@@ -221,6 +221,167 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 	}
 }
 
+func TestFixedWakeRetirementEndsAtAModeOrBindingChange(t *testing.T) {
+	t.Parallel()
+	const (
+		owner      = "system:serviceaccount:example-ns:retire-daemon"
+		mover      = "system:serviceaccount:example-ns:moved-daemon"
+		audience   = "envoy-nats"
+		deletes    = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
+		own        = "legion-go-ACME-wake-project"
+		alternate  = "legion-go-ACME-wake-project%2"
+		generation = own + "/0123456789abcdefghijkl"
+		wake       = "notifications.legion.acme.wake"
+	)
+	for _, row := range []struct{ name, next, eligible string }{
+		{name: "fixed to fresh mode", next: owner},
+		{name: "binding moves to another ServiceAccount", next: mover, eligible: mover},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issuer := oidctest.New(t)
+			key := issuer.PublishKey(t, "first-key")
+			provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{Name: "first", URL: issuer.URL()}}})
+			require.NoError(t, err)
+			tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{audience})}}
+			keys := testnats.NewCalloutKeys(t)
+			adminSeed, adminKey := testnats.User(t)
+			server, url := testnats.StartWithCalloutServer(t, keys,
+				testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+			admin, err := testnats.ConnectSeed(t, url, adminSeed)
+			require.NoError(t, err)
+			t.Cleanup(admin.Close)
+			testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+			js, err := jetstream.New(admin)
+			require.NoError(t, err)
+			create := func(on *nats.Conn, name string) {
+				t.Helper()
+				creator, err := jetstream.New(on)
+				require.NoError(t, err)
+				_, err = creator.CreateConsumer(t.Context(), bus.Stream, jetstream.ConsumerConfig{
+					Durable: name, FilterSubject: wake, AckPolicy: jetstream.AckExplicitPolicy,
+				})
+				require.NoError(t, err, "create %s", name)
+			}
+			deleted := func(by *operatorConn, name string) {
+				t.Helper()
+				scoped, err := jetstream.New(by.Conn)
+				require.NoError(t, err)
+				require.NoError(t, scoped.DeleteConsumer(t.Context(), bus.Stream, name))
+				_, err = js.Consumer(t.Context(), bus.Stream, name)
+				require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
+			}
+			neither := func(by *operatorConn) {
+				t.Helper()
+				for _, name := range []string{own, alternate} {
+					by.refused(t, deletes+name, nil)
+					_, err := js.Consumer(t.Context(), bus.Stream, name)
+					require.NoError(t, err, "%s was deleted", name)
+				}
+			}
+
+			deps := Deps{ServiceToken: tokens.Verify, DaemonProjects: func(account string) ([]string, bool) {
+				return []string{"ACME"}, account == owner || account == mover
+			}}
+			retires := config.FixedWakeRetirement{Project: "ACME", Issuer: "first"}
+			replicas := make([]*Service, 2)
+			// A replica reads its daemon entries only at its start, as a broker pod reads its environment.
+			restart := func(eligible string) {
+				t.Helper()
+				for i := range replicas {
+					if replicas[i] != nil {
+						replicas[i].Close()
+					}
+					settings := serviceSettings(t, url, keys)
+					settings.Services = nil
+					for _, account := range []string{owner, mover} {
+						entry := config.NATSService{Kind: config.NATSDaemon, Account: identity.Account{Kind: kubernetes.Kind, Address: account}, Issuers: []string{"first"}}
+						if account == eligible {
+							entry.WakeRetirement = retires
+						}
+						settings.Services = append(settings.Services, entry)
+					}
+					replicas[i] = startServiceWith(t, settings, deps, Decide)
+				}
+			}
+			readBack := func(eligible string) {
+				t.Helper()
+				want := map[string]config.FixedWakeRetirement{owner: {}, mover: {}}
+				if eligible != "" {
+					want[eligible] = retires
+				}
+				for i, replica := range replicas {
+					got := map[string]config.FixedWakeRetirement{}
+					for _, entry := range replica.answer.services {
+						got[entry.Account.Address] = entry.WakeRetirement
+					}
+					require.Equal(t, want, got, "replica %d's daemon wake retirement", i)
+				}
+			}
+			connect := func(account, name string) *operatorConn {
+				t.Helper()
+				claims := issuer.Claims(account, audience)
+				claims["exp"] = time.Now().Add(30 * time.Minute).Unix()
+				raw := issuer.Mint(t, key, claims)
+				return connectWith(t, url, func(opts *nats.Options) error {
+					opts.Name = name
+					return nats.UserInfo(natscred.ServiceUser, raw)(opts)
+				}, natsgrant.InboxPrefix(account))
+			}
+			open := func(cid uint64) bool {
+				t.Helper()
+				connz, err := server.Connz()
+				require.NoError(t, err)
+				for _, conn := range connz.Conns {
+					if conn.Cid == cid {
+						return true
+					}
+				}
+				return false
+			}
+			// The callout fixes a connection's permissions at its admission, so only the
+			// connection's end takes away a DELETE it was given.
+			end := func(conn *operatorConn) {
+				t.Helper()
+				cid, err := conn.GetClientID()
+				require.NoError(t, err)
+				require.True(t, open(cid), "the hub does not list connection %d before its end", cid)
+				conn.reconnect(t)
+				testwait.Eventually(t, "the hub to close the earlier connection", func() bool { return !open(cid) })
+			}
+
+			restart(owner)
+			earlier := connect(owner, "")
+			for _, name := range []string{own, alternate} {
+				create(admin, name)
+				deleted(earlier, name)
+			}
+
+			restart("")
+			end(earlier)
+			readBack("")
+			if row.eligible != "" {
+				restart(row.eligible)
+				readBack(row.eligible)
+			}
+			next := connect(row.next, own)
+			create(next.Conn, own)
+			create(admin, alternate)
+
+			neither(earlier)
+			if row.eligible == "" {
+				neither(next)
+				neither(connect(owner, generation))
+				return
+			}
+			neither(connect(owner, own))
+			for _, name := range []string{own, alternate} {
+				deleted(next, name)
+			}
+		})
+	}
+}
+
 func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *testing.T) {
 	t.Parallel()
 	const (
