@@ -15,7 +15,7 @@ theorem staleWorkerCanRetire {s : RuleRunner.State} {id : SessionId} {key : Esca
       t.native = s.native ∧ (world t).dispatch = (world s).dispatch := by
   let t : RuleRunner.State := { s with fleet := NativeTiming.retireOlder s.fleet id ⟨key, .worker, .running⟩ }
   have step : RuleRunner.Step Original s .daemon (.retireOlder id) t :=
-    .retireOlder _ _ _ _ running current (Or.inr stale) (by decide)
+    .retireOlder _ _ _ _ running current (Or.inr stale) (by decide : AttemptPhase.running ≠ .ended)
   have frame := step.runningRetirementFrame running rfl
   exact ⟨t, step, frame.1, frame.2.2.2.1, frame.2.2.2.2.2.2.1⟩
 
