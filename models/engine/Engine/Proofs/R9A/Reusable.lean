@@ -9,4 +9,3 @@ import Engine.Proofs.R9A.SendOrigin
 import Engine.Proofs.R9A.SlotFrame
 import Engine.Proofs.R9A.StartSettlement
 import Engine.Proofs.R9A.WorkerEnable
-import Engine.Proofs.R9A.AlternatingTimed

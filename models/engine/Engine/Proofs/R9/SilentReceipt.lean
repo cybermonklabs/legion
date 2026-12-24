@@ -27,16 +27,14 @@ theorem workDutyDeliveryOffered (r : Runner Original) (n id : Nat) (key : Escala
     rw [original]
     exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
 
-private theorem matchingIntakeWritesWork {s t : RuleRunner.State} {id : Nat} {attempt : SessionId}
-    (actual : RuleRunner.Step Original s .daemon (.dutyInput (.work id) attempt) t)
-    (enabled : ∃ next fleet z, NativeDuties.Step s.native.duties s.fleet s.native.finalization
-      .daemon (.delivery (.work id) attempt) next fleet z) :
-    NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery (.work id) attempt)
-      t.native.duties t.fleet t.native.finalization := by
-  have intake := actual.dutyInputEffect
+private theorem unignoredWorkDelivery {d next : NativeDuties.State} {f g : TimedFleet.State}
+    {z z' : NativeFinalization.State} {id : Nat} {attempt : SessionId}
+    (intake : NativeDuties.DutyIntake false d f z .daemon (.work id) attempt next g z')
+    (enabled : ∃ x y z'', NativeDuties.Step d f z .daemon (.delivery (.work id) attempt) x y z'') :
+    NativeDuties.Step d f z .daemon (.delivery (.work id) attempt) next g z' := by
   cases intake
   · assumption
-  · exact (‹¬ ∃ next t z, NativeDuties.Step _ _ _ _ _ next t z› enabled).elim
+  · exact (‹¬ ∃ x y z'', NativeDuties.Step _ _ _ _ _ x y z''› enabled).elim
   · contradiction
 
 private theorem deliveryClockRecorded {s t : RuleRunner.State} {p id attempt key}
@@ -44,15 +42,14 @@ private theorem deliveryClockRecorded {s t : RuleRunner.State} {p id attempt key
     (fresh : s.native.duties.reads (.work id, attempt) = none)
     (receipt : t.native.duties.reads (.work id, attempt) = some key) :
     ∃ stamp, t.native.firstDeliveryAt (.work id, attempt) = some stamp := by
-  cases actual with
-  | dutyInput s move keeps allowed =>
-    expose_names
-    change next.reads (.work id, attempt) = some key at receipt
-    change ∃ stamp, (s.native.captureDutyInput next finalization (.work id) attempt s.fleet.now).firstDeliveryAt
-      (.work id, attempt) = some stamp
-    cases before : s.native.firstDeliveryAt (.work id, attempt) with
-    | none => exact ⟨s.fleet.now, by simp [RuleRunner.NativeState.captureDutyInput, fresh, receipt, before, put]⟩
-    | some stamp => exact ⟨stamp, by simp [RuleRunner.NativeState.captureDutyInput, fresh, receipt, before]⟩
+  cases actual
+  expose_names
+  change next.reads (.work id, attempt) = some key at receipt
+  change ∃ stamp, (s.native.captureDutyInput next finalization (.work id) attempt s.fleet.now).firstDeliveryAt
+    (.work id, attempt) = some stamp
+  cases before : s.native.firstDeliveryAt (.work id, attempt) with
+  | none => exact ⟨s.fleet.now, by simp [RuleRunner.NativeState.captureDutyInput, fresh, receipt, before, put]⟩
+  | some stamp => exact ⟨stamp, by simp [RuleRunner.NativeState.captureDutyInput, fresh, receipt, before]⟩
 
 /-- The selected lawfully offered input records the exact work receipt and
 its first delivery clock. A passive old-mode receipt is not an offer. -/
@@ -67,17 +64,16 @@ theorem selectedWorkDeliveryRecordsClock (r : Runner Original) (n id : Nat) (key
   have actual := r.nativeStepAt n _ selected (by intro action impossible; cases impossible)
   have original : r.policy n = Original := by simp [Runner.policy]
   rw [owner, original] at actual
-  have consumed := matchingIntakeWritesWork actual ⟨next, f, z, legal⟩
+  have consumed := unignoredWorkDelivery actual.dutyInputEffect ⟨next, f, z, legal⟩
   obtain ⟨_, _, realKey, exactOpen, _, _, fresh, reads, _, _⟩ := consumed.deliveryExactly
   obtain ⟨a, first, aKey, _⟩ := exactOpen
   obtain ⟨b, second, bKey, _⟩ := owed
   have same := Option.some.inj (first.symm.trans second)
   subst b
   have keyEq := aKey.symm.trans bKey
-  subst realKey
   have written : (r.state (n + 1)).native.duties.reads (.work id, attempt) = some key := by
     rw [reads]
-    simp [put]
+    simp [put, keyEq]
   exact ⟨written, deliveryClockRecorded actual fresh.1 written⟩
 
 #print axioms workDutyDeliveryOffered
