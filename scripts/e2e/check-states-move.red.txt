@@ -115,8 +115,8 @@ go packages/daemon/internal/corerun/workflowcore ^TestTheSerialChangesNoJudgment
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialTableNamesEveryTesterRefusal$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheCoreTellsTheVerdictOfEveryStepButATestingStep$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
-go packages/daemon/internal/corerun/workflowcore ^TestALateTestersReportLoadsTheCheckStatesTheStoreHoldsAtItsTestedHead$ packages/daemon/internal/corerun/workflowcore/late_states_test.go
-go packages/daemon/internal/corerun/workflowcore ^TestATestingFailOfAnInputOnMainStandsAfterAReload$ packages/daemon/internal/corerun/workflowcore/merged_failure_reload_test.go
+go packages/daemon/internal/corerun/workflowcore ^TestALateTestersReportLoadsTheCheckStatesTheStoreHoldsAtItsTestedHead$ packages/daemon/internal/corerun/workflowcore/late_states_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
+go packages/daemon/internal/corerun/workflowcore ^TestATestingFailOfAnInputOnMainStandsAfterAReload$ packages/daemon/internal/corerun/workflowcore/merged_failure_reload_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 
 # The testing move's wiring, its head-read and wait-bound outbox rows, their runner and their place
 # in a project's release, a boot catch-up that holds a tester's serials and decides its testing
