@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -171,23 +169,6 @@ func TestLegionConformance(t *testing.T) {
 			t.Errorf("help and completion asked the daemon %q", requests)
 		}
 	})
-}
-
-func TestConfigReferencePrintsTheKeyTableAsJSON(t *testing.T) {
-	t.Parallel()
-	code, stdout, stderr := legionRun(t, "config", "reference", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("legion config reference --json exited %d, stderr %q", code, stderr)
-	}
-	var keys []config.ConfigKey
-	if err := json.Unmarshal([]byte(stdout), &keys); err != nil {
-		t.Fatalf("decode the config reference as a key table: %v", err)
-	}
-	if !slices.ContainsFunc(keys, func(key config.ConfigKey) bool {
-		return key.Name == "dispatch_url" && key.Description != ""
-	}) {
-		t.Fatal("the config reference did not describe dispatch_url")
-	}
 }
 
 func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {

@@ -1353,7 +1353,7 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *bus.Client, process *
 func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
 	t.Helper()
 	finish := start.Add(takeOverFinishWithin)
-	at, wait := start, 250*time.Millisecond
+	at, wait := start, takeOverFirstRetry
 	for try := int32(1); ; try++ {
 		retry := at.Add(wait)
 		testwait.Until(t, fmt.Sprintf("try %d of the take-over's create to fail, %s past the intake's start, and its retry armed %s past it",
@@ -1378,7 +1378,7 @@ func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time
 			return try
 		}
 		holdClock.Set(retry)
-		at, wait = retry, min(2*wait, 2*time.Second)
+		at, wait = retry, min(2*wait, takeOverLastRetry)
 	}
 }
 
