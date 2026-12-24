@@ -210,11 +210,8 @@ func TestControlEndpointChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	if os.Getenv("CONTROL_HOLD_STOP") != "" {
-		for {
-			if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
-				break
-			}
-			time.Sleep(time.Millisecond)
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -225,6 +222,10 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
 	cmd.Env = append(unshardedTestChildEnv(cmd), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
+	release, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +304,7 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(dir, "sigterm")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("child received SIGTERM: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+	if err := release.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if code := <-stopped; code != 0 {
@@ -381,6 +382,10 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
 	cmd.Env = append(unshardedTestChildEnv(cmd), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
+	release, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +437,7 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "sigterm")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("restart sent SIGTERM: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+	if err := release.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-restarted; err != nil {

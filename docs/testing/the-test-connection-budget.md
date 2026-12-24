@@ -55,4 +55,5 @@ At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, 
 With the default reserve, this takes 8 processes × 139 connections + 20 connections for the suite + 3 reserved for superusers = 1135, below the 1255 connections CI's Postgres allows.
 A pod's `legion-testpg` allows 1127 connections (`testlimits.ServerConnections` plus the default reserve).
 At this limit, `PoolBudget` gives each process 138 connections, one fewer than it can open at production pool sizes with the test hooks' listener.
-On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.
+On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
+`store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.
