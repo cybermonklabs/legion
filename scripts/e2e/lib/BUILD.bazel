@@ -1,7 +1,34 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
+
+bun_test(
+    name = "bun_test_daemon_go_job_patch",
+    size = "small",
+    srcs = ["daemon-go-job-patch.test.ts"],
+    bun_args = ["scripts/e2e/lib/daemon-go-job-patch.test.ts"],
+    data = [
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_github_relay",
+    size = "small",
+    srcs = ["github-relay.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
+    data = [
+        "github-relay.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
 
 bun_test(
     name = "bun_test_worker_tar",
@@ -15,6 +42,36 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tools = ["tar"],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_bucket_test",
+    size = "small",
+    src = "daemon-go-job-bucket.test.sh",
+    data = [
+        "daemon-go-job-run.sh",
+        "daemon-go-job-shared.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+harness_test(
+    name = "go_caches_test",
+    size = "small",
+    src = "go-caches.test.sh",
+    data = [
+        "dispatch-driver.sh",
+        "host-tools.sh",
+        "omp-home.sh",
+        "//scripts:e2e/dispatch-live-stop.sh",
+    ],
 )
 
 bun_script_test(
@@ -23,7 +80,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/e2e/lib",
@@ -44,6 +102,7 @@ bun_script_test(
     ],
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 # keep
@@ -72,6 +131,7 @@ with_tools_test(
 filegroup(
     name = "reads_stage1_skeleton",
     srcs = [
+        "daemon-rig.sh",
         "held-port.py",
         "loopback-dsn.py",
         "loopback-dsn.sh",
@@ -128,8 +188,6 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
-# What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
-# helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
 filegroup(
     name = "reads_live_daemon_proof",
     srcs = [

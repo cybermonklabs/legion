@@ -7,19 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-// The JSON text every decoder of this package reads, and the JSON string every hand-written encoder
-// writes: the twins of readNativeJson in packages/contracts' src/envoy-native-text.ts and of
-// ECMAScript's JSON.stringify.
-
-// notWrittenText is a decoder's refusal of text whose fields it read but which is not the text its
-// encoder writes for them.
 const notWrittenText = "not the one text of what it holds"
 
-// checkJSONText refuses JSON text that a TypeScript decoder reads as other text than
-// encoding/json does: bytes that are not UTF-8, which encoding/json reads as U+FFFD, and a \u escape
-// of a surrogate that is not one half of a pair, which encoding/json reads as U+FFFD where
-// JSON.parse keeps the lone half, which the TypeScript twin refuses. A decoder runs it over the
-// whole text before it reads a field, as the twin refuses such a string wherever it stands.
 func checkJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")
@@ -31,8 +20,6 @@ func checkJSONText(raw []byte) error {
 		unit, ok := escapedUnit(raw, i)
 		switch {
 		case !ok:
-			// Another escape, a backslash among them, whose escaped byte the loop passes over; or a
-			// malformed one, which the decoder refuses.
 			i++
 		case unit >= 0xd800 && unit <= 0xdbff:
 			if low, ok := escapedUnit(raw, i+6); !ok || low < 0xdc00 || low > 0xdfff {
@@ -48,8 +35,6 @@ func checkJSONText(raw []byte) error {
 	return nil
 }
 
-// escapedUnit is the UTF-16 code unit of the \uXXXX escape at raw[at:], and false when none stands
-// there.
 func escapedUnit(raw []byte, at int) (rune, bool) {
 	if at+6 > len(raw) || raw[at] != '\\' || raw[at+1] != 'u' {
 		return 0, false
@@ -70,15 +55,10 @@ func escapedUnit(raw []byte, at int) (rune, bool) {
 	return unit, true
 }
 
-// isJSONNull reports whether raw is JSON null, which encoding/json decodes into a Go value as no
-// change at all, where a TypeScript decoder reads it as no number, string or list.
 func isJSONNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-// wholeNumber is the JSON number raw as a whole number from 0 to max. It is digits alone, as
-// strconv.ParseUint reads them, so a sign, a fraction or an exponent is refused even where it
-// names a whole number (-0, 1.0, 1e3), as the TypeScript twin refuses each.
 func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	var number uint64
 	if isJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
@@ -87,11 +67,6 @@ func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	return number, true
 }
 
-// appendJSONString appends s, which is UTF-8, as ECMAScript's JSON.stringify writes a string: a
-// quote and a backslash escaped by a backslash, the five control characters with a short escape
-// by it, every other byte below 0x20 as \u00xx in lowercase hexadecimal, and nothing else escaped,
-// so at most six bytes stand for one byte of s. encoding/json escapes more ('<', '>', '&', U+2028
-// and U+2029), so it is not used.
 func appendJSONString(dst []byte, s string) []byte {
 	const hexDigits = "0123456789abcdef"
 	dst = append(dst, '"')

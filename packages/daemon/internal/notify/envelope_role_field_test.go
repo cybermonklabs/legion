@@ -9,14 +9,6 @@ import (
 	"testing"
 )
 
-// The listener answers a publish it stored or kept with the envelope it stored (publishResponse,
-// packages/envoy/cmd/listener/api.go), and that envelope may carry `role`, the role a message
-// Dispatch's API sent for a route to a role was sent for, and the holder epoch of a role frame it
-// forwarded: `holder_epoch` alone, or beside the `holder_generation` a role lease's writer adds
-// (the pair). publish reads such an answer by its status, and a 200 for the holder it names
-// (storedFor), so an answer with any of those fields reads as the answer without them: a 200 is a
-// delivered notice for the same holder, and a kept publish's 202 is a kept one. publish orders no
-// epochs.
 func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	const topic = "notifications.role.legion-legion-legion-1-architect"
 	envelope := map[string]any{

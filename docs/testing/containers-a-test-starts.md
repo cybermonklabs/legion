@@ -12,8 +12,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
 - A test binary that starts itself again as a helper process links no testcontainers-go.
   That library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to 910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to 20,000 processes, and the binary pays it at each of its starts.
   Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on `docker create`.
-  `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `internal/daemon` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
-  `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
+  `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to that rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
   for the envoy module's testcontainers tests, set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`), where testcontainers-go dials their ports.
   No override serves the NATS server of `packages/envoy-client/test/nats-server.ts`:
@@ -22,6 +21,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   only a test of a published release itself starts a container, through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not, and which runs the release's own binary as a process instead where it is given one, on a machine with no Docker ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
   The event-store Bazel targets start ClickHouse, JetStream and PostgreSQL where needed from declared binaries in the test's sandbox.
   The test starts Redpanda Connect from a declared binary after migrating the store.
+  Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
   The standalone Docker rig (`packages/envoy/scripts/telemetry-rig.sh`) still uses the event-store image helper.

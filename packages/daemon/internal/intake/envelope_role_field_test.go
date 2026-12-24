@@ -13,21 +13,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// decodeMessage reads the envelope of every durable frame the daemon consumes with encoding/json
-// into envoyEnvelope, which names no `role`, `holder_epoch` or `holder_generation` member, so the
-// `role` field an envelope may carry (the role a message Dispatch's API sent for a route to a role
-// was sent for) and the holder epoch a role frame carries - `holder_epoch` alone, or beside the
-// `holder_generation` a role lease's writer adds (the pair) - are ignored: each subject's envelope
-// decodes to the same message, fact and id with each of them as without them. decodeMessage
-// orders no epochs.
-//
-// A notice Envoy stores for a daemon is no Envoy envelope: its body is the listener's report itself
-// (listenerwire.RoleLaneException), and its id is its Nats-Msg-Id header (decodeDelivery). Each
-// notice of the producer-written fixture decodes to a KeptNotice under that complete id, whole, the
-// recovered notices among them, with its body as the producer wrote it: the original message's
-// dedupe key, which is not the notice's id; the read state absent or present as written, the empty
-// string a present value; and the original payload whole, with no read state inside it. A body
-// that carries the holder epoch, alone or beside its generation, decodes to the same message.
 func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	at := strconv.FormatInt(time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC).UnixMilli(), 10)
@@ -130,14 +115,11 @@ func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testi
 	}
 }
 
-// withRoleField is data, an envelope as the stream stores it, with a top-level `role` member.
 func withRoleField(t *testing.T, data []byte) []byte {
 	t.Helper()
 	return withEnvelopeMember(t, data, "role", `"legion-legion-legion-1-architect"`)
 }
 
-// withEnvelopeMember is data, an envelope as the stream stores it, with a top-level member key
-// holding the JSON value raw.
 func withEnvelopeMember(t *testing.T, data []byte, key, raw string) []byte {
 	t.Helper()
 	var envelope map[string]json.RawMessage
