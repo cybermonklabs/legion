@@ -210,6 +210,7 @@ def DutyService {rules : Rules} (r : Runner rules) (duty : NativeDuties.Duty) (a
 def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DaemonHandler e → Services r .daemon fun input => timedEvent input = some e) ∧
   (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.start key id)) ∧
+  (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.retryWorker key id)) ∧
   (∀ id, Services r .daemon (· = .gap (.endObsolete id))) ∧
   (∀ id, Services r .daemon (· = .request (.retry id))) ∧
   (∀ req, SenderService r (SenderOwner req) (.retry req)) ∧
@@ -412,6 +413,20 @@ def WorkerOwed (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : P
     RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
     RuleRunner.currentWorkerAuthorization s.native.drain s.fleet key id
 
+/-- R49: a retry of the worker run for `req` is owed. The run is not
+exhausted, its capped backoff has passed, every earlier attempt of it has a
+recorded failure, and the committed request still authorizes it. -/
+def WorkerRetryOwed (s : RuleRunner.State) (key : EscalationKey) (req : V3.RequestKey) : Prop :=
+  (timed s).current key ∧ (fleet s).hasAdmittedSlot key ∧
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
+    (world s).daemon.workerRetryOf key req ∧
+    (∀ other turn, (world s).daemon.workerTickets other = some turn → turn.key = key →
+      turn.request = req → (fleet s).engine.failures other ≠ none) ∧
+    ¬ (timed s).workerRunExhausted (key.issue, req) ∧
+    ((fleet s).engine.workerRetries (key.issue, req) |>.getD {}).nextAt ≤ (timed s).now ∧
+    ∃ work, (world s).dispatch.work key.issue req = some work ∧
+      RuleRunner.currentWorkerAuthorization s.native.drain s.fleet key work.worker
+
 def StartWritten {rules : Rules} (r : Runner rules) (n : Nat) (id : SessionId) (ticket : StartClock) : Prop :=
   (timed (r.state n)).starts id = none ∧ (timed (r.state (n + 1))).starts id = some ticket ∧
     (world (r.state (n + 1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩
@@ -422,7 +437,9 @@ def SubmittedStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) (
   (ticket.role = .architect ∧ OfferedStart r b n ticket.key ∨
    ticket.role = .worker ∧ (fleet (r.state n)).hasAdmittedSlot ticket.key ∧
      RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) ticket.key ∧
-     RuleRunner.currentWorkerAuthorization (r.state n).native.drain (timed (r.state n)) ticket.key id)
+     ∃ turn, (world (r.state (n + 1))).daemon.workerTickets id = some turn ∧
+       RuleRunner.currentWorkerAuthorization (r.state n).native.drain (timed (r.state n)) ticket.key
+         turn.work.worker)
 
 def StartNoLongerOwed {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (id : SessionId) (key : EscalationKey) : Prop :=
@@ -472,15 +489,17 @@ def PausedFrom {rules : Rules} (r : Runner rules) (n : Nat) (kept : RuleRunner.S
 inductive OwedLaunch where
   | architect (key : EscalationKey)
   | worker (key : EscalationKey) (attempt : SessionId)
+  | retry (key : EscalationKey) (request : V3.RequestKey)
   | send (attempt : SessionId) (ticket : StartClock)
 
 def OwedLaunch.key : OwedLaunch → EscalationKey
-  | .architect key | .worker key _ => key
+  | .architect key | .worker key _ | .retry key _ => key
   | .send _ ticket => ticket.key
 
 def LaunchRunnable {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) : OwedLaunch → Prop
   | .architect key => OfferedStart r b n key ∧ ¬ (world (r.state n)).openPersonWait key
   | .worker key id => WorkerOwed (r.state n) key id ∧ (fleet (r.state n)).startsOpen
+  | .retry key req => WorkerRetryOwed (r.state n) key req ∧ (fleet (r.state n)).startsOpen
   | .send id ticket => PendingStart (r.state n) id ticket ∧ (fleet (r.state n)).startsOpen ∧
       ¬ StartNoLongerOwed r b n id ticket.key
 
@@ -1694,9 +1713,12 @@ def ActionScope (s : RuleRunner.State) (issue : IssueId) (key : EscalationKey) :
   | .ask id => ∃ ask, (world s).agents.personAskIntents id = some ask ∧ ask.key = key ∧ key.issue = issue
   | .cancel id => ∃ a, (world s).daemon.attempts id = some a ∧ a.key = key ∧ key.issue = issue
 
+/-- A failed attempt of the worker run for `req` (R49): its first attempt or a
+retry, whose ticket records the request. -/
 def WorkerFailureAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : Nat)
     (issue : IssueId) (req : V3.RequestKey) (attempt : SessionId) : Prop :=
-  ∃ work ticket, (world (r.state origin)).dispatch.work issue req = some work ∧ work.worker = attempt ∧
+  ∃ work ticket turn, (world (r.state origin)).dispatch.work issue req = some work ∧
+    (world (r.state n)).daemon.workerTickets attempt = some turn ∧ turn.request = req ∧ turn.work = work ∧
     (timed (r.state n)).starts attempt = some ticket ∧ ticket.key = ⟨issue, req.runEpoch⟩ ∧
     ticket.role = .worker ∧ (timed (r.state n)).results attempt = none ∧
     (world (r.state (n + 1))).daemon.attempts attempt = some ⟨ticket.key, .worker, .ended⟩ ∧
@@ -1909,7 +1931,8 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
       (fleet (r.state (n + 1))).finalReplies id = some .refused ∧
       ((timed (r.state (n + 1))).current req.key →
         ∃ next, (timed (r.state (n + 1))).refusalDuties (.terminal id) = some next ∧ next.key = req.key)
-  | .failed => ∃ req attempt, action = .worker req ∧ WorkerFailureAt r b origin n issue req attempt
+  | .failed => ∃ req attempt, action = .worker req ∧ WorkerFailureAt r b origin n issue req attempt ∧
+      (timed (r.state (n + 1))).workerRunExhausted (issue, req)
   | .cancelled =>
       (∃ req work, action = .worker req ∧
         (world (r.state origin)).dispatch.work issue req = some work ∧ b.cancelledStart n work.worker) ∨
@@ -1950,13 +1973,26 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n i action, b.actionIntent n i action →
     RecoveryActionLaunchAvailable r b (n+1) i action →
     ∃ m ≥ n, ∃ disposition, DispositionAt r b (n + 1) m i action disposition) ∧
+  -- R49: a failed worker attempt is retried under its run's count budget and
+  -- capped backoff; only the failure that exhausts the run becomes an
+  -- obligation of its architect, once per run.
   (∀ n i req m attempt, b.actionIntent n i (.worker req) → n ≤ m →
     WorkerFailureAt r b (n + 1) m i req attempt →
     let key : EscalationKey := ⟨i, req.runEpoch⟩
-    ∃ k ≥ m, IssueReplaced r k key ∨
+    let exhausted := (timed (r.state (m + 1))).workerRunExhausted (i, req)
+    (¬ exhausted → JointLaunchAvailability r b (.retry key req) →
+      ∃ k ≥ m, IssueReplaced r k key ∨ PausedFrom r k (WorkerRetryOwed · key req) ∨
+        (∃ x y, (world (r.state (m + 1))).dispatch.issues i = some x ∧
+          (world (r.state k)).dispatch.issues i = some y ∧ x.modeEpoch ≠ y.modeEpoch) ∨
+        ∃ id, Seen r k (.retryWorker key id)) ∧
+    (exhausted → ∃ k ≥ m, IssueReplaced r k key ∨
       ∃ seq id owed, b.failureSequence m attempt = some seq ∧
         b.sourceCommit k = some (.session attempt seq, key, id) ∧
-        (world (r.state (k + 1))).dispatch.obligations id = some owed ∧ owed.key = key)
+        (world (r.state (k + 1))).dispatch.obligations id = some owed ∧ owed.key = key)) ∧
+  (∀ k attempt seq key id, b.sourceCommit k = some (.session attempt seq, key, id) →
+    ∃ run, (timed (r.state k)).workerRun attempt = some run ∧ (timed (r.state k)).workerRunExhausted run ∧
+      ∀ k' attempt' seq' id', k' ≠ k → b.sourceCommit k' = some (.session attempt' seq', key, id') →
+        (timed (r.state k')).workerRun attempt' ≠ some run)
 
 def ParentCurrency {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n key, let s := (fleet (r.state n)).engine; let t := (fleet (r.state (n + 1))).engine
@@ -2674,7 +2710,7 @@ theorem Runner.retireWhenRecurring {rules : Rules} (r : Runner rules) (n id : Na
     ∃ m ≥ n, r.event m = .retireOlder id ∧ ∃ attempt,
       (world (r.state m)).daemon.attempts id = some attempt ∧
       (world (r.state (m + 1))).daemon.attempts id = some {attempt with phase := .ended} := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
   obtain ⟨m, later, _, fired⟩ := handler id n (by
     intro k bound
     obtain ⟨m, after, t, step, urgent⟩ := recurs k bound
@@ -2955,7 +2991,8 @@ def SingleFault (m : Rules) : Prop :=
     m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart,
     m.dropsDutyHandover ≠ Original.dropsDutyHandover,
     m.growsDutyCut ≠ Original.growsDutyCut, m.wakesAfterFence ≠ Original.wakesAfterFence,
-    m.authorsWaitAfterFence ≠ Original.authorsWaitAfterFence]
+    m.authorsWaitAfterFence ≠ Original.authorsWaitAfterFence,
+    m.dropsWorkerExhaustion ≠ Original.dropsWorkerExhaustion]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧
@@ -3598,6 +3635,19 @@ def r12_19_intentReceipt (mutant : Rules) : Prop :=
       ∀ h ≥ n, ∀ outcome, ¬ DispositionAt r b (m + 1) h w.1.key.issue w.2.2 outcome)
 def r12_19_reportAfterArchitectEnd : Prop :=
   ReportObligationControl (fun r n w => ¬ LiveOrReplacing (world (r.state n)) w.report.key)
+
+/-- R49/R62: a worker run exhausts its count budget; the original makes the
+failure one obligation of its architect, the mutant never does. -/
+def r12_19_exhaustedWorker : Prop :=
+  ExactControl { dropsWorkerExhaustion := true } DurableLife true
+    (fun r b n (w : IssueId × V3.RequestKey × SessionId) =>
+      ∃ intent ≤ n, b.actionIntent intent w.1 (.worker w.2.1) ∧
+        WorkerFailureAt r b (intent + 1) n w.1 w.2.1 w.2.2 ∧
+        (timed (r.state (n + 1))).workerRunExhausted (w.1, w.2.1) ∧
+        ∀ k ≥ n, ¬ IssueReplaced r k ⟨w.1, w.2.1.runEpoch⟩)
+    (fun _ b n w => ∃ k ≥ n, ∃ seq id, b.sourceCommit k = some (.session w.2.2 seq, ⟨w.1, w.2.1.runEpoch⟩, id))
+    (fun _ b n w => ∀ k ≥ n, ∀ attempt seq id,
+      b.sourceCommit k ≠ some (.session attempt seq, ⟨w.1, w.2.1.runEpoch⟩, id))
 
 def ParentRemedy {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9B r b ∧ ParentCurrency r ∧ ParentReconcile r b ∧ ParentTimerSafe r b

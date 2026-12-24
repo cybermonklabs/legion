@@ -174,10 +174,14 @@ inductive Step : State → TimedFleet.State → NativeFinalization.State → Par
       (fresh : FreshOwed s f owed) :
       Step s f z .dispatch (.finalized key result owed)
         (s.markSource (.finalized key result) (x.key key.issue) owed) (openOwed t (x.key key.issue) owed) next
+  -- R49/R62: a failed worker attempt becomes its architect's obligation only
+  -- once its run has failed its whole retry budget, and only once per run.
   | session (s : State) (f : TimedFleet.State) (z : NativeFinalization.State)
-      (attempt : SessionId) (seq owed : Nat) (key : EscalationKey)
+      (attempt : SessionId) (seq owed : Nat) (key : EscalationKey) (run : IssueId × V3.RequestKey)
       (failure : s.failures attempt = some ⟨key, seq⟩)
       (unconsumed : s.consumedFailures attempt = none) (current : f.current key)
+      (ofRun : f.workerRun attempt = some run) (exhausted : f.workerRunExhausted run)
+      (once : ∀ other, f.workerRun other = some run → s.consumedFailures other = none)
       (fresh : FreshOwed s f owed) :
       Step s f z .dispatch (.session attempt seq owed)
         { s.markSource (.session attempt seq) key owed with
@@ -492,7 +496,8 @@ private def pendingFleet : TimedFleet.State := {
     daemon := {
       attempts := put (put (fun _ => none) 1 (some ⟨key, .architect, .running⟩)) 5
         (some ⟨key, .worker, .pending⟩)
-      architectAuthority := put (fun _ => none) key (some 1) } } } }
+      architectAuthority := put (fun _ => none) key (some 1)
+      workerTickets := put (fun _ => none) 5 (some ⟨key, ⟨0, 2⟩, ⟨2, 5⟩, 5, 0⟩) } } } }
   now := 3
   starts := put (fun _ => none) 5 (some ticket)
   sent := put (fun _ => none) 5 (some ()) }
@@ -522,13 +527,35 @@ theorem exactWorkerFailureAndDuty :
   have timed : TimedFleet.Step pendingFleet .daemon (.timeout 5) failedFleet :=
     .timeout _ _ ticket ⟨rfl, rfl, rfl⟩ (by decide)
   have opened : Step recordedFailure failedFleet {} .dispatch (.session 5 0 4) obligationState obligationFleet {} :=
-    .session _ _ _ _ _ _ key rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩
+    .session _ _ _ _ _ _ key (0, ⟨0, 2⟩) rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ rfl
+      (by unfold TimedFleet.State.workerRunExhausted; decide)
+      (fun _ _ => rfl) ⟨rfl, rfl⟩
   have delivery : Step obligationState obligationFleet {} .daemon (.delivery (.work 4) 1)
       received obligationFleet {} :=
     .delivery _ _ _ _ _ key ⟨_, rfl, rfl, rfl⟩ ⟨issue, rfl, rfl, Or.inl rfl⟩
       ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
   exact ⟨timed, rfl, opened, rfl, rfl, .deliver delivery, .drop _ _ _ _ _ rfl ⟨_, _, _, delivery⟩,
     ⟨rfl, rfl⟩, noDuplicateReceipt _ _ _⟩
+
+/-- R49: with a budget of two, the first failure leaves the run unexhausted,
+so it cannot become an obligation of its architect; with a budget of one the
+same failure does (`exactWorkerFailureAndDuty`). -/
+theorem unexhaustedWorkerNotOwed {owed : Nat} {next : State} {t : TimedFleet.State}
+    {z' : NativeFinalization.State} :
+    ¬ Step recordedFailure { failedFleet with workerBudget := 2 } {} .dispatch (.session 5 0 owed) next t z' := by
+  intro step
+  cases step with
+  | session _ _ _ _ run _ _ _ ofRun exhausted _ _ =>
+    have same : ({ failedFleet with workerBudget := 2 } : TimedFleet.State).workerRun 5 = some (0, ⟨0, 2⟩) :=
+      rfl
+    rw [same] at ofRun
+    cases ofRun
+    revert exhausted
+    unfold TimedFleet.State.workerRunExhausted
+    decide
+
+#print axioms exactWorkerFailureAndDuty
+#print axioms unexhaustedWorkerNotOwed
 
 end Controls
 

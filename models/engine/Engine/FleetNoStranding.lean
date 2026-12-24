@@ -94,6 +94,7 @@ private theorem regularNoNew (e : Fleet.Action) (native : regular e) :
       case intent => exact False.elim (show False from native)
     case retryArchitect => exact False.elim (show False from native)
     case workerIntent => exact False.elim (show False from native)
+    case retryWorker => exact False.elim (show False from native)
 
 private theorem stageTracks {s t : Fleet.State} {key : EscalationKey} {id : SessionId}
     {starts : Table SessionId StartClock} (before : Tracks s.engine.world.daemon.attempts starts)
@@ -117,6 +118,17 @@ private theorem workerTracks {s t : Fleet.State} {key : EscalationKey} {id : Ses
     exact newIdentityPut before id _ _ rfl rfl
   exact frame (by assumption)
 
+private theorem retryWorkerTracks {s t : Fleet.State} {key : EscalationKey} {id : SessionId}
+    {starts : Table SessionId StartClock} (before : Tracks s.engine.world.daemon.attempts starts)
+    (move : Fleet.Step s .daemon (.engine (.retryWorker key id)) t) (deadline : Nat) :
+    Tracks t.engine.world.daemon.attempts (put starts id (some ⟨key, .worker, deadline⟩)) := by
+  cases move
+  have frame {next : V7.State} (step : V7.Step s.engine .daemon (.retryWorker key id) next) :
+      Tracks next.world.daemon.attempts (put starts id (some ⟨key, .worker, deadline⟩)) := by
+    cases step
+    exact newIdentityPut before id _ _ rfl rfl
+  exact frame (by assumption)
+
 theorem tracksAttemptsPreserved {s t : State} {p : Part} {e : Event} (step : Step s p e t)
     (tracked : s.tracksAttempts) : t.tracksAttempts := by
   cases step <;> try exact tracked
@@ -125,6 +137,7 @@ theorem tracksAttemptsPreserved {s t : State} {p : Part} {e : Event} (step : Ste
     exact nonStartTracks (by assumption) tracked (regularNoNew _ (by assumption))
   case start => exact stageTracks tracked (by assumption) _
   case worker => exact workerTracks tracked (by assumption) _
+  case retryWorker => exact retryWorkerTracks tracked (by assumption) _
   case send =>
     rename_i target _ _ _ move
     exact nonStartTracks (e := .engine (.engine (.sendStart target))) move tracked (fun h => h)
@@ -234,6 +247,9 @@ theorem pendingUnansweredPreserved {s t : State} {p : Part} {e : Event} (step : 
     exact newPendingUnanswered move target (fun _ h => h) earlier fresh
   case worker =>
     rename_i key target next move _ fresh
+    exact newPendingUnanswered move target (fun _ h => h) earlier fresh
+  case retryWorker =>
+    rename_i key target next move _ _ fresh
     exact newPendingUnanswered move target (fun _ h => h) earlier fresh
   case send =>
     rename_i target _ _ _ move

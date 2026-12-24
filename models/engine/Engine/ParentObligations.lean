@@ -58,6 +58,9 @@ structure State where
   owed : Table ParentDutyKey ParentDuty := fun _ => none
   decisions : Table ParentDutyKey ParentDecision := fun _ => none
   retries : Table EscalationKey Retry := fun _ => none
+  /-- R49: each worker run (its work request) counts failed attempts with the
+  architect's capped backoff. -/
+  workerRetries : Table (IssueId × V3.RequestKey) Retry := fun _ => none
   failures : Table SessionId FailureCause := fun _ => none
   refused : Table ParentDutyKey Unit := fun _ => none
   parentChoices : Table ParentDutyKey ParentChoice := fun _ => none
@@ -73,6 +76,7 @@ inductive Action where
   | failedAttempt (id : SessionId)
   | retryArchitect (key : EscalationKey) (id : SessionId)
   | workerIntent (key : EscalationKey) (id : SessionId)
+  | retryWorker (key : EscalationKey) (id : SessionId)
   | reserveV7 (issue : IssueId)
   | refuseStaleDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
@@ -83,7 +87,7 @@ inductive Action where
 def Action.worldEvent : Action → Event
   | .engine event => event
   | .failedAttempt id => .attemptEnded id
-  | .retryArchitect key id | .workerIntent key id => .intent key.issue id
+  | .retryArchitect key id | .workerIntent key id | .retryWorker key id => .intent key.issue id
   | .reserveV7 i => .reserve i
   | _ => .reboot
 
@@ -208,6 +212,10 @@ inductive Step : State → Part → Action → State → Prop where
           attempts := put s.world.daemon.attempts id (some { a with phase := .ended }) } }
         retries := if a.role = .architect then
           put s.retries a.key (some (((s.retries a.key).getD {}).failed now cap)) else s.retries
+        workerRetries := match a.role, s.world.daemon.workerTickets id with
+          | .worker, some turn => put s.workerRetries (turn.key.issue, turn.request)
+              (some (((s.workerRetries (turn.key.issue, turn.request)).getD {}).failed now cap))
+          | _, _ => s.workerRetries
         failures := put s.failures id (some why) }
   | retryArchitect (s : State) (key : EscalationKey) (id : SessionId) (x : Issue) (now : Nat)
       (found : s.world.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
@@ -224,6 +232,21 @@ inductive Step : State → Part → Action → State → Prop where
       (runEpoch : request.runEpoch = key.epoch) (attemptId : work.worker = id)
       (available : s.world.daemon.attempts id = none) :
       Step s .daemon (.workerIntent key id) { s with world := { s.world with daemon := { s.world.daemon with
+        attempts := put s.world.daemon.attempts id (some ⟨key, .worker, .pending⟩)
+        workerTickets := put s.world.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) } } }
+  -- R49: a failed worker run retries in a fresh attempt for the same request.
+  -- Every earlier attempt of the run has a recorded failure, so none is live.
+  | retryWorker (s : State) (key : EscalationKey) (id : SessionId) (x : Issue)
+      (request : V3.RequestKey) (work : V3.WorkRequest)
+      (found : s.world.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
+      (active : x.active) (held : key.issue ∈ s.world.daemon.slots)
+      (committed : s.world.dispatch.work key.issue request = some work)
+      (runEpoch : request.runEpoch = key.epoch)
+      (retryOf : s.world.daemon.workerRetryOf key request)
+      (settled : ∀ other turn, s.world.daemon.workerTickets other = some turn → turn.key = key →
+        turn.request = request → s.failures other ≠ none)
+      (available : s.world.daemon.attempts id = none) :
+      Step s .daemon (.retryWorker key id) { s with world := { s.world with daemon := { s.world.daemon with
         attempts := put s.world.daemon.attempts id (some ⟨key, .worker, .pending⟩)
         workerTickets := put s.world.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) } } }
 
@@ -272,7 +295,9 @@ theorem projectsWorldStep {s t : State} {p : Part} {e : Action} (step : Step s p
   | exact .reserve _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
   | exact worldIntentAtKey _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   | exact .intentWorker _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
-      (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (Or.inl (by assumption)) (by assumption)
+  | exact .intentWorker _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (Or.inr (by assumption)) (by assumption)
 
 theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Step s p e t) :
     (∀ f : Fact, p ≠ f.owner → t.world.read f = s.world.read f) ∧

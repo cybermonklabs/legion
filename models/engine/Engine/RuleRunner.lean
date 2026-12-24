@@ -204,6 +204,8 @@ structure Rules where
   growsDutyCut : Bool := false
   wakesAfterFence : Bool := false
   authorsWaitAfterFence : Bool := false
+  /-- Fault: an exhausted worker run never becomes its architect's obligation. -/
+  dropsWorkerExhaustion : Bool := false
 
 def State.nativeStampedArchitect (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   nativeDeciderOwns s.native.drain s.fleet key ∧
@@ -320,6 +322,12 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
       (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
       (currentWorkerAuthorization s.native.drain s.fleet key id ∨ rules.fleet = .startsUnrequestedWorker)
+    | .retryWorker key id =>
+      rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
+      s.fleet.fleet.engine.world.workerIdUnclaimed id ∧
+      ∀ turn, t.fleet.engine.world.daemon.workerTickets id = some turn →
+        currentWorkerAuthorization s.native.drain s.fleet key turn.work.worker
     | .send id =>
       rules.permitsCompetingStart s ∧
       ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →
@@ -1114,7 +1122,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.trainInput event) { s with fleet, native := { s.native with finalization := next } }
   | duties (s : State) {p event next fleet finalization}
-      (internal : match event with | .delivery .. => False | _ => True)
+      (internal : match event with
+        | .delivery .. => False
+        | .session .. => rules.dropsWorkerExhaustion = false
+        | _ => True)
       (move : NativeDuties.Step s.native.duties s.fleet s.native.finalization p event next fleet finalization)
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.duties event) { s with
@@ -1946,5 +1957,16 @@ theorem retainedWorkReplyReplays (merge : OpaqueMerge.State) (mode : OpaqueModeD
   exact ⟨.request _ rfl lose, .request _ rfl replay, .request _ rfl receive⟩
 
 #print axioms retainedWorkReplyReplays
+
+/-- R49/R62 control: under `dropsWorkerExhaustion` no runner step commits a
+worker run's session source, so an exhausted run never becomes an obligation
+of its architect. The original takes it (`NativeDuties.Controls.exactWorkerFailureAndDuty`). -/
+theorem exhaustedWorkerNeverOwedUnderFault {s t : State} {p : Part} {attempt : SessionId} {seq owed : Nat} :
+    ¬ Step { dropsWorkerExhaustion := true } s p (.duties (.session attempt seq owed)) t := by
+  intro step
+  cases step with
+  | duties internal _ _ => exact Bool.noConfusion internal
+
+#print axioms exhaustedWorkerNeverOwedUnderFault
 
 end Engine.V7.RuleRunner

@@ -85,7 +85,7 @@ private def authors (f t : TimedFleet.State) (e : TimedFleet.Event)
   let c := world t
   let (kind, id) := a
   match e, kind with
-  | .start k sid, .start | .worker k sid, .start =>
+  | .start k sid, .start | .worker k sid, .start | .retryWorker k sid, .start =>
       decide (sid = id ∧ k.issue = i ∧ f.starts id = none) &&
         ((t.starts id).any fun ticket => decide (ticket.key = k))
   | .base (.admission (.reserve rid)), .admissionGrant generation =>

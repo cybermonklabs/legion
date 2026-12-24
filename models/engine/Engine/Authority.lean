@@ -164,6 +164,12 @@ def Daemon.emitWorkerTurn (d : Daemon) (id : SessionId) (role : Role) : List Wor
   | .worker, some turn => turn :: d.workerOutbox
   | _, _ => d.workerOutbox
 
+/-- R49: a worker run is its work request. A retry is a fresh attempt of the
+same run, after an earlier attempt of that run has ended. -/
+def Daemon.workerRetryOf (d : Daemon) (key : EscalationKey) (request : V3.RequestKey) : Prop :=
+  ∃ old turn, d.workerTickets old = some turn ∧ turn.key = key ∧ turn.request = request ∧
+    d.attempts old = some ⟨key, .worker, .ended⟩
+
 structure Agents where
   reports : Table Nat AuthoredReport := fun _ => none
   decisions : Table Nat AuthoredDecision := fun _ => none
@@ -513,7 +519,8 @@ inductive Move : World → Part → Event → World → Prop where
       (found : s.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
       (active : x.active) (slot : key.issue ∈ s.daemon.slots)
       (committed : s.dispatch.work key.issue request = some work)
-      (runEpoch : request.runEpoch = key.epoch) (attemptId : work.worker = id)
+      (runEpoch : request.runEpoch = key.epoch)
+      (attemptId : work.worker = id ∨ s.daemon.workerRetryOf key request)
       (fresh : s.daemon.attempts id = none) :
       Move s .daemon (.intent key.issue id) { s with daemon := { s.daemon with
         attempts := put s.daemon.attempts id (some ⟨key, .worker, .pending⟩)

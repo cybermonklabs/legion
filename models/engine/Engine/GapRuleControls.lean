@@ -64,13 +64,13 @@ def State.beforeNewAct (s : State) (key : EscalationKey) : Prop :=
   ¬ ∃ id, s.olderAttempt key.issue id
 
 def State.actGuard (s : State) : TimedFleet.Event → Prop
-  | .start key _ | .worker key _ => s.beforeNewAct key
+  | .start key _ | .worker key _ | .retryWorker key _ => s.beforeNewAct key
   | .send id | .connected id =>
     ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt → s.beforeNewAct attempt.key
   | _ => True
 
 def State.currentActGuard (s : State) : TimedFleet.Event → Prop
-  | .start key _ | .worker key _ => ∃ status, s.observed.issues key.issue = some (status, key.epoch)
+  | .start key _ | .worker key _ | .retryWorker key _ => ∃ status, s.observed.issues key.issue = some (status, key.epoch)
   | .send id | .connected id => ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →
       ∃ status, s.observed.issues attempt.key.issue = some (status, attempt.key.epoch)
   | _ => True
