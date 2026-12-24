@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
+const repositoryIDsMigration = "20261224180000_pull_request_repository_ids.up.sql"
+
 func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -61,5 +63,91 @@ func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 	restore()
 	if got := timelineRows(t, store, pulls); got != want {
 		t.Errorf("events.issue_pull_requests of TL-7 once restored:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestTwoRepositoriesOfOneNameAreTwoPullRequests(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-14T" + hm + ":00Z" }
+	repository := func(id int, node string) map[string]any {
+		return map[string]any{"repository": map[string]any{"full_name": "acme/widgets", "id": id, "node_id": node}}
+	}
+	credit := func(issue, when string, number int, repositoryID int) {
+		t.Helper()
+		payload := map[string]any{"repo": "acme/widgets", "number": number, "from": nil, "to": issue}
+		if repositoryID != 0 {
+			payload["repository_id"] = repositoryID
+		}
+		f.dispatch(issue, "issue.pull_request_attribution_changed", when, daemon, payload)
+	}
+	f.issue("TL-7", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
+	f.issue("TL-8", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
+	f.pullRequest(5, "opened", d("10:05"), d("10:05"), repository(101, "R_first"), false)
+	credit("TL-7", d("10:06"), 5, 101)
+	f.pullRequest(5, "opened", d("11:05"), d("11:05"), repository(202, "R_second"), false)
+	credit("TL-8", d("11:06"), 5, 202)
+	f.pullRequest(9, "opened", d("10:15"), d("10:15"), nil, false)
+	credit("TL-7", d("10:16"), 9, 0)
+	f.send(store)
+
+	const credits = "SELECT issue_key, repo, number, repository_id FROM events.pull_request_credits WHERE project = 'TL' ORDER BY number, repository_id"
+	if got, want := timelineRows(t, store, credits), "TL-7\tacme/widgets\t5\t101\nTL-8\tacme/widgets\t5\t202\nTL-7\tacme/widgets\t9\t0"; got != want {
+		t.Errorf("events.pull_request_credits:\n got %q\nwant %q", got, want)
+	}
+	const pulls = "SELECT issue_key, repo, number, formatDateTime(opened_at, '%H:%i') FROM events.issue_pull_requests " +
+		"WHERE project = 'TL' AND issue_key IN ('TL-7', 'TL-8') ORDER BY issue_key, number"
+	want := "TL-7\tacme/widgets\t5\t10:05\nTL-7\tacme/widgets\t9\t10:15\nTL-8\tacme/widgets\t5\t11:05"
+	if got := timelineRows(t, store, pulls); got != want {
+		t.Errorf("events.issue_pull_requests of TL-7 and TL-8:\n got %q\nwant %q", got, want)
+	}
+	const github = "SELECT issue_key, formatDateTime(at, '%H:%i'), detail FROM events.issue_events " +
+		"WHERE project = 'TL' AND issue_key IN ('TL-7', 'TL-8') AND source = 'github' ORDER BY issue_key, at"
+	wantEvents := "TL-7\t10:05\tacme/widgets#5 open\nTL-7\t10:15\tacme/widgets#9 open\nTL-8\t11:05\tacme/widgets#5 open"
+	if got := timelineRows(t, store, github); got != wantEvents {
+		t.Errorf("the GitHub events of TL-7 and TL-8:\n got %q\nwant %q", got, wantEvents)
+	}
+	const ids = "SELECT repository, number, repository_id FROM events.pull_request_deliveries GROUP BY repository, number, repository_id " +
+		"ORDER BY number, repository_id"
+	if got, want := store.Query(t, telemetrytest.Schema, ids), "acme/widgets\t5\t101\nacme/widgets\t5\t202\nacme/widgets\t9\t0"; got != want {
+		t.Errorf("events.pull_request_deliveries' keys:\n got %q\nwant %q", got, want)
+	}
+	plan := store.Query(t, telemetrytest.Admin, "EXPLAIN projections = 1 SELECT repo, number, issue_key FROM events.pull_request_credits "+
+		"WHERE (repo, number) IN (('acme/widgets', 5))")
+	if !strings.Contains(plan, "ReadFromMergeTree (events.pull_request_credit_events)") ||
+		!strings.Contains(plan, "Prewhere filter column:  tuple(repo, number) IN") || !strings.Contains(plan, "Projection by_pull_request is usable") {
+		t.Errorf("a read of events.pull_request_credits by pull request reads events.pull_request_credit_events without its filter, "+
+			"or without the projection by_pull_request usable:\n%s", plan)
+	}
+
+	text, err := telemetry.SchemaFiles.ReadFile("schema/" + repositoryIDsMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements, err := telemetry.Statements(string(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statements {
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("the migration's statement again over what it made: %v\n%s", err, statement)
+		}
+	}
+	if got := timelineRows(t, store, pulls); got != want {
+		t.Errorf("events.issue_pull_requests after the migration ran again:\n got %q\nwant %q", got, want)
+	}
+	if got, want := store.Query(t, telemetrytest.Schema, ids), "acme/widgets\t5\t101\nacme/widgets\t5\t202\nacme/widgets\t9\t0"; got != want {
+		t.Errorf("events.pull_request_deliveries' keys after the migration ran again:\n got %q\nwant %q", got, want)
+	}
+
+	restore := changedView(t, store, "issue_pull_requests", "groupUniqArrayMergeIf(d.deliveries,\n            c.repository_id = 0 OR d.repository_id = 0 OR d.repository_id = c.repository_id)",
+		"groupUniqArrayMerge(d.deliveries)")
+	if got := timelineRows(t, store, pulls); got == want || !strings.Contains(got, "TL-8\tacme/widgets\t5\t10:05") {
+		t.Errorf("control: events.issue_pull_requests that takes every delivery of the name still reads TL-8's #5 apart: %q", got)
+	}
+	restore()
+	if got := timelineRows(t, store, pulls); got != want {
+		t.Errorf("events.issue_pull_requests once restored:\n got %q\nwant %q", got, want)
 	}
 }

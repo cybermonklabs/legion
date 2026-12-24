@@ -19,13 +19,14 @@ type attributionEvent struct {
 	Actor   model.Actor
 	Notify  bool
 	Payload struct {
-		Repo   string  `json:"repo"`
-		Number int     `json:"number"`
-		URL    string  `json:"url"`
-		From   *string `json:"from"`
-		To     *string `json:"to"`
-		Source string  `json:"source"`
-		Reason string  `json:"reason"`
+		Repo         string  `json:"repo"`
+		RepositoryID int64   `json:"repository_id"`
+		Number       int     `json:"number"`
+		URL          string  `json:"url"`
+		From         *string `json:"from"`
+		To           *string `json:"to"`
+		Source       string  `json:"source"`
+		Reason       string  `json:"reason"`
 	}
 }
 
@@ -189,6 +190,65 @@ func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnAttributionMoveNamesTheRepositoryIDTheWebhookGaveTheHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	const number, repositoryID = 1920, 1296269
+	pull := firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.bystander, branch: "topic"}
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	client := fake.newTestClient()
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+	envelope := envelopePayload(t, map[string]any{
+		"action": "opened", "repository": map[string]any{"full_name": "acme/gadgets", "id": repositoryID, "node_id": "R_gadgets"},
+		"pull_request": firstSourcePullJSON(number, pull),
+	})
+	if envelope["repository_id"] != strconv.Itoa(repositoryID) {
+		t.Fatalf("the listener's envelope names the repository id %q, want %d", envelope["repository_id"], repositoryID)
+	}
+	if _, err := intake.recordPullRequestHead(ctx, envelope, number); err != nil {
+		t.Fatalf("write the head the webhook delivered: %v", err)
+	}
+	var stored *int64
+	if err := pool.QueryRow(ctx, `select repository_id from pull_request_heads where repo = 'acme/gadgets' and number = $1`, number).Scan(&stored); err != nil {
+		t.Fatalf("read the head row's repository id: %v", err)
+	}
+	if stored == nil || *stored != repositoryID {
+		t.Fatalf("the head row holds the repository id %v, want the webhook's %d", stored, repositoryID)
+	}
+	credited := attributionEvents(t, ctx, pool, issues.bystander)
+	if len(credited) != 1 || creditedTo(credited[0].Payload.To) != issues.bystander || credited[0].Payload.RepositoryID != repositoryID {
+		t.Fatalf("%s carries %+v, want one move reaching it that names the repository id %d", issues.bystander, credited, repositoryID)
+	}
+
+	pull.body = "Dispatch: " + issues.own
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, events.NewBroker(), nil, "acme/gadgets", number, time.Now()); err != nil {
+		t.Fatalf("refresh the head: %v", err)
+	}
+	for _, owner := range []string{issues.bystander, issues.own} {
+		found := attributionEvents(t, ctx, pool, owner)
+		moved := found[len(found)-1].Payload
+		if creditedTo(moved.From) != issues.bystander || creditedTo(moved.To) != issues.own || moved.RepositoryID != repositoryID {
+			t.Errorf("%s's move = %+v, want from %s to %s naming the repository id %d the row kept through a read that names none",
+				owner, moved, issues.bystander, issues.own, repositoryID)
+		}
+	}
+
+	left := seedHeadIssue(t, ctx, pool, 72)
+	if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), attributedHeadRow(172, &left, sourceTitleBody)); err != nil {
+		t.Fatalf("store a head no write named a repository id for: %v", err)
+	}
+	var named int
+	if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = $2 and payload ? 'repository_id'`,
+		left, AttributionEventType).Scan(&named); err != nil {
+		t.Fatalf("read %s's events: %v", left, err)
+	}
+	if found := attributionEvents(t, ctx, pool, left); len(found) != 1 || named != 0 {
+		t.Errorf("%s carries %d moves, %d naming a repository id; want one naming none", left, len(found), named)
 	}
 }
 

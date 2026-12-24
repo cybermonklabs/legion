@@ -311,6 +311,7 @@ export type CheckStateChangedEventPayload = z.output<typeof CheckStateChangedEve
 export const WrittenIssuePullRequestAttributionEventPayloadSchema = z
   .strictObject({
     repo: z.string(),
+    repository_id: z.number().int().positive().optional(),
     number: z.number().int(),
     url: z.string(),
     from: z.string().nullable(),

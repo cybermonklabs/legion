@@ -85,6 +85,11 @@ clickhouse_state(
     before = "20261224013000",
 )
 
+clickhouse_state(
+    name = "state_before_repository_ids",
+    before = "20261224180000",
+)
+
 [
     itest_service(
         name = name,
@@ -148,6 +153,7 @@ clickhouse_state(
         ("server_claims", "3435973836", "", ""),
         ("server_migrated", "858993459", "", ":state_migrated"),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
+        ("server_before_repository_ids", "858993459", "", ":state_before_repository_ids"),
         ("replica_1", "858993459", "clickhouse-1", ""),
         ("replica_2", "858993459", "clickhouse-2", ""),
     ]

@@ -129,7 +129,7 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 	if got := timelineRows(t, store, eventsQuery); got != wantEvents {
 		t.Errorf("events.issue_events of TL-1 by source: got %q, want %q", got, wantEvents)
 	}
-	restore = changedView(t, store, "pull_request_credits", "argMax(to_issue, (issued_at, event_id)) AS issue_key", "argMin(to_issue, (issued_at, event_id)) AS issue_key")
+	restore = changedView(t, store, "pull_request_credits", "tupleElement(arrayLast(e ->", "tupleElement(arrayFirst(e ->")
 	if got := timelineRows(t, store, eventsQuery); got == wantEvents {
 		t.Errorf("control: events.issue_events over the oldest credit of each pull request still gives %q", got)
 	}

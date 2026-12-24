@@ -74,6 +74,7 @@ type pullRequestPayload struct {
 	Base struct {
 		Ref  string `json:"ref"`
 		Repo struct {
+			ID       int64  `json:"id"`
 			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`
 		} `json:"repo"`
