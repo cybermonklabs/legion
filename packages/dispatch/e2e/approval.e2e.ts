@@ -185,10 +185,9 @@ test("exact edit options show both versions and preserve an unrelated answered q
   expect(embeddedBefore.answer?.text).toBe("Start with the two listed regions.");
   await expect
     .poll(async () => {
-      const version = (await getArtifact(spec, approver)).versions?.[0]?.number;
-      return version === undefined
-        ? ""
-        : (await getArtifactVersion(spec, version, approver)).markdown;
+      const { versions } = await getArtifact(spec, approver);
+      const version = Math.max(0, ...(versions ?? []).map(({ number }) => number));
+      return version > 0 ? (await getArtifactVersion(spec, version, approver)).markdown : "";
     })
     .toContain('state="answered"');
   const { artifact: verification } = await createIssueArtifact(issue.key, {

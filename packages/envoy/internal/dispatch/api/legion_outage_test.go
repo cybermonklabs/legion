@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,7 +72,14 @@ type outageRig struct {
 
 func newOutageRig(t *testing.T) *outageRig {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
+	return newOutageRigWith(t, testServerOptions{})
+}
+
+func newOutageRigWith(t *testing.T, options testServerOptions) *outageRig {
+	t.Helper()
+	options.issueCreateScope = true
+	options.outageIssueProjects = []string{brokerTestProject}
+	rig := newBrokerTokenRigOn(t, options)
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
@@ -183,7 +191,7 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 
 func TestLegionOutageEndWaitsForAnExactOffer(t *testing.T) {
 	t.Parallel()
-	r := newOutageRig(t)
+	r := newOutageRigWith(t, testServerOptions{settle: time.Hour})
 	r.served.deps.ExactEditOffers = true
 	registerExactEditTestProcess(t, r.database.Pool, r.served.deps.BuildCommit)
 	joined := r.send(t, "exact-join", outageJoin(1, 21, "A/x", "launch refused"))
@@ -203,10 +211,21 @@ func TestLegionOutageEndWaitsForAnExactOffer(t *testing.T) {
 		t.Fatalf("open the exact offer: %d %s", offer.Code, offer.Body.String())
 	}
 	askPath := "/api/v1/asks/" + decodeBody[model.Ask](t, offer).ID
+	if _, err := r.database.Pool.Exec(t.Context(), `
+		insert into doc_settlements_pending (artifact_id) values ($1) on conflict do nothing
+	`, spec.ID); err != nil {
+		t.Fatalf("leave an already-approved document owing settlement: %v", err)
+	}
 	end := map[string]any{"action": "end", "item": 1, "effect": 22}
 	waiting := r.send(t, "exact-end", end)
 	if waiting.Code != http.StatusServiceUnavailable || responseCode(t, waiting) != "OUTAGE_NOT_READY" {
 		t.Fatalf("end while the offer is open: %d %s; want retryable OUTAGE_NOT_READY", waiting.Code, waiting.Body.String())
+	}
+	if got := countRows(t, r.database, "select count(*) from doc_settlements_pending where artifact_id = $1", spec.ID); got != 0 {
+		t.Fatalf("the end did not exercise preliminary settlement: %d pending rows", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from request_keys where idempotency_key = 'exact-end'"); got != 0 {
+		t.Fatalf("preliminary settlement kept the refused end's request key: %d rows", got)
 	}
 	if got := countRows(t, r.database, "select count(*) from core_outage_items where dispatch_issue = $1 and not ended", key); got != 1 {
 		t.Fatalf("refused end changed the open outage: found %d open item(s)", got)
@@ -224,6 +243,17 @@ func TestLegionOutageEndWaitsForAnExactOffer(t *testing.T) {
 	ended := r.send(t, "exact-end", end)
 	if ended.Code != http.StatusOK || !decodeBody[legionOutageRecord](t, ended).Ended {
 		t.Fatalf("same end and key after explicit retraction: %d %s; want ended", ended.Code, ended.Body.String())
+	}
+	if got := countRows(t, r.database, `
+		select count(*) from request_keys where idempotency_key = 'exact-end'
+		  and committed_at is not null and recovery->'answer'->>'ended' = 'true'
+	`); got != 1 {
+		t.Fatalf("the successful end did not keep a committed recovery point: %d rows", got)
+	}
+	repeated := r.send(t, "exact-end", end)
+	if repeated.Code != http.StatusOK || repeated.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" ||
+		decodeBody[legionOutageRecord](t, repeated) != decodeBody[legionOutageRecord](t, ended) {
+		t.Fatalf("repeat of the successful end: %d %s; want the original result replayed", repeated.Code, repeated.Body.String())
 	}
 	if got := countRows(t, r.database, "select count(*) from events where issue_key=$1 and type='issue.closed'", key); got != 1 {
 		t.Fatalf("issue close events = %d, want 1", got)
