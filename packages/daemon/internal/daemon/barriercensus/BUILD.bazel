@@ -14,9 +14,9 @@ go_test(
     size = "small",
     srcs = ["barriercensus_test.go"],
     data = [":validation"],
+    embed = [":barriercensus"],
     env = {"LEGION_BARRIER_CENSUS_VALIDATION": "$(rlocationpath :validation)"},
     deps = [
-        ":barriercensus",
         "//packages/envoy/testcheckout",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/packages",

@@ -1,4 +1,4 @@
-package barriercensus_test
+package barriercensus
 
 import (
 	"os"
@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/legion/daemon/internal/daemon/barriercensus"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 )
@@ -17,8 +16,8 @@ type censusReader struct{}
 
 func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 	t.Parallel()
-	if here := reflect.TypeFor[censusReader]().PkgPath(); !strings.HasPrefix(here, barriercensus.Module+"/") {
-		t.Fatalf("UNKNOWN: the barrier census reads the packages of %s, and this test's package is %s", barriercensus.Module, here)
+	if here := reflect.TypeFor[censusReader]().PkgPath(); !strings.HasPrefix(here, Module+"/") {
+		t.Fatalf("UNKNOWN: the barrier census reads the packages of %s, and this test's package is %s", Module, here)
 	}
 	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
 		receipt := os.Getenv("LEGION_BARRIER_CENSUS_VALIDATION")
@@ -29,7 +28,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UNKNOWN: read the barrier census validation receipt %q: %v", receipt, err)
 		}
-		if got, want := string(data), barriercensus.Receipt(); got != want {
+		if got, want := string(data), Receipt(); got != want {
 			t.Fatalf("UNKNOWN: the barrier census validation receipt %q reads %q, want %q", receipt, got, want)
 		}
 		return
@@ -50,9 +49,9 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 		if pkg.TypesInfo == nil {
 			t.Fatalf("load %s for the barrier census: no type information", pkg.PkgPath)
 		}
-		dir := strings.TrimPrefix(pkg.PkgPath, barriercensus.Module+"/")
+		dir := strings.TrimPrefix(pkg.PkgPath, Module+"/")
 		seen[dir] = true
-		sites += barriercensus.Check(dir, pkg.Syntax, pkg.IgnoredFiles, pkg.TypesInfo, pkg.Fset, os.ReadFile, func(d analysis.Diagnostic) {
+		sites += Check(dir, pkg.Syntax, pkg.IgnoredFiles, pkg.TypesInfo, pkg.Fset, os.ReadFile, func(d analysis.Diagnostic) {
 			t.Errorf("%s: %s", pkg.Fset.Position(d.Pos), d.Message)
 		})
 	}
@@ -60,7 +59,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 		t.Fatal("the walk saw no lock sites")
 	}
 	t.Logf("barrier census: %d sites", sites)
-	for _, dir := range barriercensus.RequiredPackages() {
+	for _, dir := range RequiredPackages() {
 		if !seen[dir] {
 			t.Errorf("UNKNOWN: the barrier census did not read %s", dir)
 		}
