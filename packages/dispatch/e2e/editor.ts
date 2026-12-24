@@ -28,10 +28,14 @@ export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
 }
 
-export async function focusEditable(editor: Locator, timeout?: number): Promise<void> {
-  await editor.focus({ timeout });
+export async function liveEditable(editor: Locator, timeout?: number): Promise<void> {
   await expect(editor).toHaveAttribute("contenteditable", "true", { timeout });
   await expect(editor).toBeEditable({ timeout });
+}
+
+export async function focusEditable(editor: Locator, timeout?: number): Promise<void> {
+  await editor.focus({ timeout });
+  await liveEditable(editor, timeout);
 }
 
 export interface EditorModel {

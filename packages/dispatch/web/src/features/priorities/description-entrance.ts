@@ -1,3 +1,4 @@
+import type { EarlyInput } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type EditorReferences,
@@ -8,10 +9,13 @@ import {
 } from "@legion/proof-editor/reference-titles";
 import {
   type ClipboardEvent as ReactClipboardEvent,
+  type ComponentProps,
+  createElement,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -24,23 +28,26 @@ import type { EditorHandle } from "../doc/editor";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { drawnTree } from "../refs/task-comments";
 import type { PaintMarkdown } from "../refs/useRenderedMarkdown";
-import { type DescriptionEntrance, descriptionPaint } from "./PriorityDescription";
+import {
+  type DescriptionEntrance,
+  descriptionPaint,
+  PriorityDescription,
+} from "./PriorityDescription";
 
 const NO_OFFERS: readonly OfferedReference[] = [];
 const TASK_BOX = "input[data-task-checkbox]";
 const LIVE_EDITOR = '[contenteditable="true"]';
 const MOVED_PX = 4;
-const SURROGATE_PAIR = /^[\ud800-\udbff][\udc00-\udfff]$/;
+const SHORTCUT_KEY = /^[\x20-\x7e]$/;
 
 type Spot = { readonly left: number; readonly top: number };
 
 type Step =
-  | { readonly caret: Spot }
-  | { readonly anchor: Spot; readonly head: Spot }
-  | { readonly task: number }
-  | { readonly text: string }
-  | { readonly paste: string }
-  | { readonly key: "Backspace" | "Delete" | "Enter" };
+  | { readonly kind: "caret"; readonly at: Spot }
+  | { readonly kind: "range"; readonly anchor: Spot; readonly head: Spot }
+  | { readonly kind: "block"; readonly at: Spot }
+  | { readonly kind: "task"; readonly at: Spot }
+  | Extract<EarlyInput, { readonly kind: "text" | "paste" | "key" }>;
 
 type View = EditorHandle["view"];
 
@@ -127,50 +134,27 @@ function selectedIn(field: HTMLElement): Step | undefined {
   if (!field.contains(anchorNode) || !field.contains(focusNode)) return undefined;
   const anchor = spotAt(field, anchorNode, anchorOffset);
   const head = spotAt(field, focusNode, focusOffset);
-  return anchor === undefined || head === undefined ? undefined : { anchor, head };
+  return anchor === undefined || head === undefined ? undefined : { anchor, head, kind: "range" };
 }
 
-function deleteCharacter(view: View, forward: boolean): void {
-  const { $from, empty } = view.state.selection;
-  const at = $from.parentOffset;
-  const size = $from.parent.content.size;
-  if (!empty || (forward ? at >= size : at <= 0)) return;
-  const near = forward
-    ? $from.parent.textBetween(at, Math.min(size, at + 2))
-    : $from.parent.textBetween(Math.max(0, at - 2), at);
-  const width = SURROGATE_PAIR.test(near) ? 2 : 1;
-  const { pos } = $from;
-  view.dispatch(view.state.tr.delete(forward ? pos : pos - width, forward ? pos + width : pos));
-}
-
-function replay(handle: EditorHandle, field: HTMLElement, steps: readonly Step[]): void {
-  const { view } = handle;
-  if (!view.editable) return;
+function positioned(view: View, field: HTMLElement, steps: readonly Step[]): EarlyInput[] {
   const origin = field.getBoundingClientRect();
   const at = ({ left, top }: Spot) =>
     view.posAtCoords({ left: origin.left + left, top: origin.top + top })?.pos;
+  const inputs: EarlyInput[] = [];
   for (const step of steps) {
-    if ("task" in step) {
-      view.dom.querySelectorAll<HTMLInputElement>(TASK_BOX)[step.task]?.click();
-    } else if ("caret" in step || "anchor" in step) {
-      const anchor = at("caret" in step ? step.caret : step.anchor);
-      const head = at("caret" in step ? step.caret : step.head);
-      if (anchor !== undefined && head !== undefined) handle.selectBetween(anchor, head);
-    } else if ("text" in step) {
-      const { from, to } = view.state.selection;
-      const typed = () => view.state.tr.insertText(step.text, from, to);
-      const taken = view.someProp("handleTextInput", (input) =>
-        input(view, from, to, step.text, typed)
-      );
-      if (taken !== true) view.dispatch(typed());
-    } else if ("paste" in step) {
-      view.pasteText(step.paste);
+    if (step.kind === "caret" || step.kind === "range") {
+      const anchor = at(step.kind === "caret" ? step.at : step.anchor);
+      const head = at(step.kind === "caret" ? step.at : step.head);
+      if (anchor !== undefined && head !== undefined) inputs.push({ anchor, head, kind: "select" });
+    } else if (step.kind === "block" || step.kind === "task") {
+      const position = at(step.at);
+      if (position !== undefined) inputs.push({ at: position, kind: step.kind });
     } else {
-      const press = new KeyboardEvent("keydown", { key: step.key });
-      const taken = view.someProp("handleKeyDown", (keys) => keys(view, press));
-      if (taken !== true && step.key !== "Enter") deleteCharacter(view, step.key === "Delete");
+      inputs.push(step);
     }
   }
+  return inputs;
 }
 
 function seedFirst(
@@ -184,7 +168,7 @@ function seedFirst(
   };
 }
 
-export function useDescriptionEntrance(): DescriptionEntrance {
+function useDescriptionEntrance(): DescriptionEntrance {
   const [requested, setRequested] = useState(false);
   const [ready, setReady] = useState(false);
   const [answers, setAnswers] = useState<EditorReferences>();
@@ -235,7 +219,7 @@ export function useDescriptionEntrance(): DescriptionEntrance {
     [answers]
   );
 
-  const onReveal = useCallback((handle: EditorHandle) => {
+  const onReveal = useCallback((handle: EditorHandle, drawn: string) => {
     const field = box.current;
     const active = document.activeElement;
     const kept =
@@ -243,7 +227,9 @@ export function useDescriptionEntrance(): DescriptionEntrance {
       (field.contains(active) || (inside.current && (active === null || active === document.body)));
     const taken = steps.current;
     steps.current = [];
-    if (field !== null && stepsOn.current === shown.current) replay(handle, field, taken);
+    if (field !== null && taken.length > 0 && stepsOn.current === drawn && handle.view.editable) {
+      handle.replayEarlyInput(positioned(handle.view, field, taken));
+    }
     if (kept) handle.view.focus();
     setReady(true);
   }, []);
@@ -253,16 +239,15 @@ export function useDescriptionEntrance(): DescriptionEntrance {
     if (taken.length === 0) stepsOn.current = shown.current;
     const last = taken.at(-1);
     const aims = (one: Step | undefined) =>
-      one !== undefined && ("caret" in one || "anchor" in one);
+      one?.kind === "caret" || one?.kind === "range" || one?.kind === "block";
     if (aims(step) && aims(last)) taken[taken.length - 1] = step;
-    else if ("text" in step && last !== undefined && "text" in last) {
-      taken[taken.length - 1] = { text: last.text + step.text };
+    else if (step.kind === "text" && last?.kind === "text") {
+      taken[taken.length - 1] = { kind: "text", text: last.text + step.text };
     } else taken.push(step);
     setRequested(true);
   };
 
-  const takeSelection = (field: HTMLElement) => {
-    const selected = selectedIn(field);
+  const takeSelected = (selected: Step | undefined) => {
     if (selected === undefined) return;
     take(selected);
     document.getSelection()?.collapseToEnd();
@@ -291,25 +276,35 @@ export function useDescriptionEntrance(): DescriptionEntrance {
         if (target.closest(LIVE_EDITOR) !== null) return;
         const task = target.closest<HTMLInputElement>(TASK_BOX);
         if (task !== null) event.preventDefault();
-        if (!writes) return;
+        const link = task === null ? target.closest<HTMLAnchorElement>("a[href]") : null;
+        if (!writes) {
+          if (link !== null && dispatchHrefOf(link) === null && isPlainClick(nativeEvent)) {
+            event.preventDefault();
+            window.open(link.href, "_blank", "noopener,noreferrer");
+          }
+          return;
+        }
         if (start !== undefined && Math.hypot(clientX - start.x, clientY - start.y) >= MOVED_PX) {
           return;
         }
-        const link = target.closest("a");
         if (link !== null) {
-          if (dispatchHrefOf(link) !== null || !isPlainClick(nativeEvent)) return;
+          const opens = nativeEvent.ctrlKey || nativeEvent.metaKey || nativeEvent.detail === 0;
+          if (dispatchHrefOf(link) !== null || opens) return;
           event.preventDefault();
         } else if (task === null && target.closest("button") !== null) {
           return;
         }
         const origin = currentTarget.getBoundingClientRect();
-        take(
-          task !== null
-            ? { task: [...currentTarget.querySelectorAll(TASK_BOX)].indexOf(task) }
-            : ((nativeEvent.detail > 1 ? selectedIn(currentTarget) : undefined) ?? {
-                caret: { left: clientX - origin.left, top: clientY - origin.top },
-              })
-        );
+        const spot = (x: number, y: number) => ({ left: x - origin.left, top: y - origin.top });
+        if (task !== null) {
+          const { height, left, top, width } = task.getBoundingClientRect();
+          take({ at: spot(left + width / 2, top + height / 2), kind: "task" });
+        } else if (nativeEvent.detail >= 3) {
+          take({ at: spot(clientX, clientY), kind: "block" });
+        } else {
+          const word = nativeEvent.detail === 2 ? selectedIn(currentTarget) : undefined;
+          take(word ?? { at: spot(clientX, clientY), kind: "caret" });
+        }
         currentTarget.focus({ preventScroll: true });
       },
       onFocus: (event: ReactFocusEvent<HTMLDivElement>) => {
@@ -319,28 +314,35 @@ export function useDescriptionEntrance(): DescriptionEntrance {
         }
       },
       onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
-        const { altKey, ctrlKey, currentTarget, key, metaKey, nativeEvent, target } = event;
-        if (!writes || target !== currentTarget || altKey || ctrlKey || metaKey) return;
+        const { altKey, ctrlKey, currentTarget, key, metaKey, nativeEvent, shiftKey, target } =
+          event;
+        if (!writes || target !== currentTarget || metaKey || (ctrlKey && !altKey)) return;
+        if (altKey && !ctrlKey && SHORTCUT_KEY.test(key)) return;
         if (nativeEvent.isComposing || key === "Dead" || key === "Process") {
           setRequested(true);
-        } else if (key === "Enter" && !requested) {
+          return;
+        }
+        const selected = selectedIn(currentTarget);
+        if (key === "Enter" && !requested && selected === undefined) {
           event.preventDefault();
           setRequested(true);
         } else if (key === "Enter" || key === "Backspace" || key === "Delete") {
           event.preventDefault();
-          takeSelection(currentTarget);
-          take({ key });
+          takeSelected(selected);
+          take({ key, kind: "key", shiftKey });
         } else if ([...key].length === 1) {
           event.preventDefault();
-          takeSelection(currentTarget);
-          take({ text: key });
+          takeSelected(selected);
+          take({ kind: "text", text: key });
         }
       },
       onPaste: (event: ReactClipboardEvent<HTMLDivElement>) => {
-        if (!writes || event.target !== event.currentTarget) return;
+        const { clipboardData, currentTarget, target } = event;
+        if (!writes || (target instanceof Element && target.closest(LIVE_EDITOR) !== null)) return;
         event.preventDefault();
-        takeSelection(event.currentTarget);
-        take({ paste: event.clipboardData.getData("text/plain") });
+        takeSelected(selectedIn(currentTarget));
+        const html = clipboardData.getData("text/html");
+        take({ html, kind: "paste", text: clipboardData.getData("text/plain") });
       },
       onPointerDownCapture: ({ button, clientX, clientY }: ReactPointerEvent<HTMLDivElement>) => {
         inside.current = true;
@@ -354,4 +356,11 @@ export function useDescriptionEntrance(): DescriptionEntrance {
   };
 
   return { field, onReveal, paint, references, requested };
+}
+
+/** The priority page's description: its editor arrives when the reader starts to edit. */
+export function PriorityDescriptionOnDemand(
+  props: Omit<ComponentProps<typeof PriorityDescription>, "entrance">
+): ReactNode {
+  return createElement(PriorityDescription, { ...props, entrance: useDescriptionEntrance() });
 }

@@ -476,6 +476,35 @@ test("keys typed before the editor arrives are written into it once it has", asy
   expect(handle.getMarkdown()).toContain("Speedruns run again.H!");
 });
 
+test("a list marker typed before the editor arrives starts a list, as typed in the editor", async () => {
+  const { description } = page();
+  const box = await descriptionBox();
+  const { handle } = await description(() => {
+    for (const key of ["Enter", "-", " ", "m", "i", "l", "k"]) fireEvent.keyDown(box, { key });
+  });
+  expect(handle.getMarkdown()).toMatch(/\n- milk\n/);
+});
+
+test("a reader's press on a web link opens it in a new tab, as the read-only editor did", async () => {
+  const user = userEvent.setup();
+  const { writtenElsewhere } = page("rocq-lean", [], false);
+  const box = await descriptionBox();
+  expect(await within(box).findByText("Speedruns run again.")).toBeDefined();
+  writtenElsewhere({ description: "See [the runbook](https://example.test/runbook)." });
+  const link = await within(box).findByRole("link", { name: "the runbook" });
+  const opened = spyOn(window, "open").mockImplementation(() => null);
+  try {
+    await user.click(link);
+    expect(opened).toHaveBeenCalledWith(
+      "https://example.test/runbook",
+      "_blank",
+      "noopener,noreferrer"
+    );
+  } finally {
+    opened.mockRestore();
+  }
+});
+
 test("the reader's description kept beside the editor outlives the disclosure closing, and is written when they use it", async () => {
   const user = userEvent.setup();
   const { description, editors, patch, writtenElsewhere } = page();

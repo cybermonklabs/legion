@@ -119,7 +119,7 @@ export interface DescriptionEntrance {
     readonly label: string;
     readonly writes: boolean;
   }): EntranceField | undefined;
-  onReveal(editor: EditorHandle): void;
+  onReveal(editor: EditorHandle, drawn: string): void;
   paint(titles: ReferenceTitles | undefined): PaintMarkdown;
 }
 
@@ -366,7 +366,7 @@ export function PriorityDescription({
   useLayoutEffect(() => {
     if (!editor) return;
     editor.reveal();
-    onReveal?.(editor);
+    onReveal?.(editor, seen.current);
   }, [editor, onReveal]);
 
   useEffect(() => {

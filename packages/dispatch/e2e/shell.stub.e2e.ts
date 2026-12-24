@@ -540,5 +540,54 @@ priorityTest(
       await page.keyboard.press("Z");
       await expect(editor, `a key after ${choose} replaces what it selected`).toHaveText(replaced);
     }
+
+    let gate = Promise.withResolvers<void>();
+    gate.resolve();
+    const release = () => gate.resolve();
+    const hold = async () => {
+      gate = Promise.withResolvers<void>();
+      await page.reload();
+      await expect(preview).toBeVisible();
+    };
+    await page.route(editorChunk, async (route) => {
+      await gate.promise;
+      await route.continue();
+    });
+
+    await hold();
+    const later = PRIORITY_DESCRIPTION.indexOf("before");
+    const typedAt = await characterAt(from);
+    const laterAt = await characterAt(later);
+    await page.mouse.click(typedAt.left, typedAt.y);
+    await page.keyboard.type("big ");
+    await page.mouse.click(laterAt.left, laterAt.y);
+    await page.keyboard.type("X");
+    release();
+    await expect(editor, "a press after typed text lands where it was made").toHaveText(
+      `${PRIORITY_DESCRIPTION.slice(0, from)}big ${PRIORITY_DESCRIPTION.slice(from, later)}X${PRIORITY_DESCRIPTION.slice(later)}`
+    );
+
+    await hold();
+    const lastAt = await characterAt(PRIORITY_DESCRIPTION.length - 1);
+    await page.mouse.click(lastAt.right, lastAt.y);
+    await preview.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", " **done**");
+      document.activeElement?.dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData })
+      );
+    });
+    release();
+    await expect(
+      editor.locator("strong"),
+      "a paste before the editor is read as markdown"
+    ).toHaveText("done");
+
+    await hold();
+    const tripleAt = await characterAt(from + 2);
+    await page.mouse.click(tripleAt.left, tripleAt.y, { clickCount: 3 });
+    await page.keyboard.press("Z");
+    release();
+    await expect(editor, "a key after a triple press replaces the paragraph").toHaveText("Z");
   }
 );
