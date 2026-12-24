@@ -2591,7 +2591,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	var keys []record.RoleRunKey
 	var stepIssues []record.Issue
 	for _, member := range issues {
-		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&
+		if member.Key != root.Key && member.Tree == root.Tree && record.InWorkflow(member) &&
 			len(workflow.OpenStepsOf(member)) > 0 {
 			stepIssues = append(stepIssues, member)
 		}
@@ -2604,7 +2604,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		return err
 	}
 	walk := func(member record.Issue, carried bool) error {
-		if member.Tree != root.Tree || record.OutOfWorkflow(member.Status) {
+		if member.Tree != root.Tree || !record.InWorkflow(member) {
 			return nil
 		}
 		if member.Phase == phase.Admitted {

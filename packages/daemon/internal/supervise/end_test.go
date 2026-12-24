@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -103,7 +104,7 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateWorking)
-			stops := len(h.calls("Stop"))
+			stops, releases := len(h.calls("Stop")), len(h.calls("Release"))
 
 			err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: cuts})
 
@@ -113,13 +114,15 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 				}
 				h.wantState(StateWorking)
 				h.wantCalls("Stop", stops)
+				h.wantCalls("Release", releases)
 				return
 			}
 			if err != nil {
 				t.Fatalf("a backlog's end of a claim in a turn = %v, want the session ended now", err)
 			}
 			h.wantState(StateQueued)
-			h.wantCalls("Stop", stops+1)
+			h.wantCalls("Stop", stops)
+			h.wantCalls("Release", releases+1)
 			got := h.claim()
 			if got.Session != session || got.Locator != nil {
 				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
@@ -130,6 +133,32 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 			if e := got.EndedWork; !e.Turn {
 				t.Fatalf("the end records %+v, want the turn it cut off", e)
 			}
+		})
+	}
+}
+
+func TestABacklogsEndOfAClaimBetweenTurnsReleasesItsProcess(t *testing.T) {
+	t.Parallel()
+	for _, cuts := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a backlog's end", false: "control: another end"}[cuts], func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateIdle)
+			stops, releases := len(h.calls("Stop")), len(h.calls("Release"))
+
+			h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: cuts})
+
+			h.wantState(StateQueued)
+			if got := h.claim(); got.Session != session || got.Locator != nil {
+				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
+			}
+			if cuts {
+				h.wantCalls("Stop", stops)
+				h.wantCalls("Release", releases+1)
+				return
+			}
+			h.wantCalls("Stop", stops+1)
+			h.wantCalls("Release", releases)
 		})
 	}
 }
@@ -152,6 +181,34 @@ func TestAnEndOfALaunchWhoseAgentIsNotReadyLandsAtOnce(t *testing.T) {
 			}
 			h.wantCalls("Stop", stops+1)
 		})
+	}
+}
+
+func TestAnOldLaunchTakesNoFirstWorkAfterABacklogsEndOrItsRelaunch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateRegistered)
+	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: true})
+	h.wantState(StateQueued)
+	register := RequestRegister{Claim: h.token, Generation: 1, Session: session, SessionFile: sessionFile}
+	ready := RequestReady{Claim: h.token, Generation: 1, Session: session}
+	for _, old := range []Event{register, ready} {
+		if err := h.handle(old); err == nil {
+			t.Fatalf("%T of the launch the backlog's end stopped was accepted, want it refused", old)
+		}
+	}
+	h.wantState(StateQueued)
+
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantState(StateLaunching)
+	for _, old := range []Event{register, ready} {
+		if err := h.handle(old); !errors.Is(err, claim.StaleGeneration) {
+			t.Fatalf("%T of the stopped launch after the relaunch = %v, want the stale-generation refusal", old, err)
+		}
+	}
+	h.wantState(StateLaunching)
+	if p := h.claim().Pending; p != nil && !p.DeliveredAt.IsZero() {
+		t.Fatalf("the claim delivered %+v to a launch, want no work delivered before the new launch is ready", p)
 	}
 }
 

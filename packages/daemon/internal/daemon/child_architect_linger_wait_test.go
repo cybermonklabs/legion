@@ -1,123 +1,46 @@
 package daemon
 
 import (
-	"context"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
+func TestAChildsStartQueuedBeforeItsRootsParkDoesNothingAndOnlyTheChildsOwnTodoReentersIt(t *testing.T) {
 	t.Parallel()
-	t.Run("a reopen inside the linger", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		parkTheRootBeforeTheChildsRowsRun(rig)
+	for _, tc := range []struct {
+		name   string
+		before func(*childArchitectRig)
+	}{
+		{"a child set to todo before the park", func(rig *childArchitectRig) { rig.written("release", childAt("todo", 2)) }},
+		{"a request's next change before the park", startTheRequestedChange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newChildArchitectRig(t)
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			tc.before(rig)
+			parkTheRoot(rig)
 
-		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
-		wantTheWaitingStartToAct(rig, token, called)
-	})
-
-	t.Run("a request's next change, reopened inside the linger", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		startTheRequestedChange(rig)
-		parkTheRoot(rig)
-
-		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
-		wantTheWaitingStartToAct(rig, token, called)
-	})
-
-	t.Run("a linger that has run out", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		rig.written("release", childAt("todo", 2))
-		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-			Title: "root", Rank: "U"})
-		root := readIssue(t, rig.pool, doorRoot)
-		if root == nil || !root.Lingers() {
-			t.Fatalf("the parked root = %+v, want its tree lingering", root)
-		}
-		expired := time.Now().Add(-time.Minute)
-		root.LingerUntil = &expired
-		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return recordtest.WriteIssue(ctx, tx, rig.records, *root)
-		}); err != nil {
-			t.Fatalf("expire the root's linger without moving its tasks: %v", err)
-		}
-		rig.drain()
-		if attempts := architectStartAttempts(rig); attempts == 0 {
-			t.Fatal("the outbox never tried the start of the child's architect after the linger ran out")
-		}
-		if _, found := rig.sup.Machine(token); found {
-			t.Fatal("the child got an architect claim while its tree lingers past its deadline, want its start waiting with no claim created")
-		}
-
-		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
-		wantTheWaitingStartToAct(rig, token, called)
-	})
-
-	t.Run("a re-admitted root waiting for its slot", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		parkTheRootBeforeTheChildsRowsRun(rig)
-
-		var held int
-		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from slots`).Scan(&held); err != nil || held != 0 {
-			t.Fatalf("the parked tree holds %d slots (%v), want the park to have given back every one", held, err)
-		}
-		others, ranks := []string{"LEGION-20", "LEGION-21", "LEGION-22"}, []string{"W", "X", "Y"}
-		for i, key := range others {
-			rig.put(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key,
-				Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: ranks[i], HandedOver: true, LastDispatchSeq: 1})
-			openTree(t, rig.pool, "LEGION", key)
-		}
-		holdSlot(t, rig.pool, others...)
-
-		called := len(rig.rt.Calls())
-		rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
-			Title: "root", Rank: "U"})
-		if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || root.Status != "todo" || root.Phase != phase.Admitted {
-			t.Fatalf("the root after its todo under a full cap = %s at %s lingering until %v, want it re-admitted and waiting in the line at admitted in todo",
-				root.Status, root.Phase, root.LingerUntil)
-		}
-		before := architectStartAttempts(rig)
-		testwait.Eventually(t, "another attempt of the waiting start of the child's architect while its root waits for a slot", func() bool {
+			called := len(rig.rt.Calls())
+			reopenTheRoot(rig)
 			rig.drain()
-			return architectStartAttempts(rig) > before
+			setTheChildToTodo(rig)
+			rig.drain()
+			if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+				t.Fatalf("the child's architect was launched %+v after the park, want the start queued before the park to do nothing", launches)
+			}
 		})
-		if _, found := rig.sup.Machine(token); found {
-			t.Fatal("the child got an architect claim while its re-admitted root waits for a slot, want its start waiting until the tree is opened")
-		}
-		if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-			t.Fatalf("the child's architect was launched %+v while its root waits for a slot, want no launch", launches)
-		}
-
-		rig.apply("other-parked", intake.DispatchIssue{Key: others[0], ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", HandedOver: true,
-			Title: others[0], Rank: "W"})
-		if root := readIssue(t, rig.pool, doorRoot); root.Status != "in_progress" {
-			t.Fatalf("the root after a slot came free stands %s at %s, want it promoted in_progress", root.Status, root.Phase)
-		}
-		wantTheWaitingStartToAct(rig, token, called)
-	})
+	}
 }
 
 func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun(t *testing.T) {
@@ -170,22 +93,36 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	}
 }
 
-func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
-	rig.t.Helper()
-	rig.written("release", childAt("todo", 2))
-	parkTheRoot(rig)
-}
-
 func parkTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
 		Title: "root", Rank: "U"})
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(rig.t, doorChild, claim.RoleArchitect)); found {
-		rig.t.Fatal("the lingering tree's child got an architect claim, want its start waiting with no claim created")
+		rig.t.Fatal("the lingering tree's child got an architect claim, want none created")
 	}
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		rig.t.Fatalf("the lingering tree's outbox left %d starts of the child's architect queued, want its first start waiting", starts)
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Done {
+		rig.t.Fatalf("the child after its root's park stands at %s, want its run left by the stop", got.Phase)
+	}
+	if starts := rig.architectStarts(doorChild); starts != 0 {
+		rig.t.Fatalf("the parked tree's outbox left %d starts of the child's architect queued, want the start queued before the stop finished without acting", starts)
+	}
+}
+
+func setTheChildToTodo(rig *childArchitectRig) {
+	rig.t.Helper()
+	child := readIssue(rig.t, rig.pool, doorChild)
+	seq := child.LastDispatchSeq
+	if child.DispatchStatus == "todo" {
+		seq++
+		rig.apply("child-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
+			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke"})
+	}
+	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq + 1, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke"})
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase == phase.Done || got.Tree != doorRoot || got.Generation != child.Generation+1 {
+		rig.t.Fatalf("the child after a person's todo = %s in the tree of %s at generation %d, want it re-entered in the tree of %s at generation %d",
+			got.Phase, got.Tree, got.Generation, doorRoot, child.Generation+1)
 	}
 }
 
@@ -222,30 +159,7 @@ func reopenTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 		Title: "root", Rank: "U"})
-	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
-		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Done || got.Tree != doorRoot {
+		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want it still stopped in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}
-}
-
-func wantTheWaitingStartToAct(rig *childArchitectRig, token claim.Token, called int) {
-	rig.t.Helper()
-	testwait.Eventually(rig.t, "the waiting start of the child's architect to run once the tree runs again", func() bool {
-		rig.drain()
-		return rig.architectStarts(doorChild) == 0
-	})
-	launches := launchesSince(rig.rt, token, called)
-	if len(launches) != 1 || launches[0].Method != "Spawn" {
-		rig.t.Fatalf("the tree running again launched the child's architect %+v, want one spawn of a fresh claim", launches)
-	}
-	rig.wantChildsArchitectToldItsIssues([]string{doorChild})
-}
-
-func architectStartAttempts(rig *childArchitectRig) int {
-	rig.t.Helper()
-	var attempts int
-	if err := rig.pool.QueryRow(rig.ctx, `select attempts from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).Scan(&attempts); err != nil {
-		rig.t.Fatalf("read the attempts of the queued start of %s's architect, want one start waiting: %v", doorChild, err)
-	}
-	return attempts
 }

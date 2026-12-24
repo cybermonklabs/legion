@@ -2928,7 +2928,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	switch payload.Op {
 	case "start":
 		if workflowStart(payload) {
-			if record.OutOfWorkflow(issue.Status) {
+			if !record.InWorkflow(issue) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)

@@ -435,15 +435,24 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	rig := childStatusRig(t)
 	architect := rig.provenSession(t, childStatusArchitect)
 	controller := rig.provenSession(t, childStatusController)
+	const worker, otherController = "ses-legion-worker", "ses-other-project-controller"
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": legionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", legionOtherProject, created.Code, created.Body.String())
+	}
+	otherDaemon := rig.brokerCredential(t, "the daemon token of "+legionOtherProject, func(answer *ciphertoken.Introspection) {
+		*answer = liveDaemonTokenOf(answer.Thumbprint, legionOtherProject)
+	})
+	requireTaken(t, "bind the other project's status controller", otherDaemon.send(t, http.MethodPut, controllerAPIPath(legionOtherProject),
+		map[string]any{"session": nil, "status_session": otherController, "revision": 1}), http.StatusOK)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			issue := rig.issue(t, []string{"Legion", "keep"}, "", "todo")
-			rig.publishRoles(t, issue, architectOf(childStatusArchitect))
+			rig.publishRoles(t, issue, architectOf(childStatusArchitect), issueRoleHolder{Role: "implementer", Session: worker})
 			path := "/api/" + version + "/issues/" + issue
 			replace := map[string]any{"labels": []string{"keep"}, "title": "Also change this"}
 			before := childStatusSnapshotOf(t, rig, issue)
 			for _, as := range []legionCredential{
-				architect, rig.credential(t, legionDaemonToken),
+				architect, rig.provenSession(t, worker), rig.provenSession(t, otherController), rig.credential(t, legionDaemonToken),
 				{send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": childStatusController})},
 			} {
 				requireChildStatusRefusal(t, as.send(t, http.MethodPatch, path, replace), "LEGION_LABEL_NOT_PERMITTED", "legion")
