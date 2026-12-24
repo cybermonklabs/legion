@@ -3,7 +3,6 @@ package rolelease
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -20,11 +19,10 @@ type AccountsMoved struct {
 	MovedAt time.Time
 }
 
-// The account names that accounts.moved holds, and its key.
+// The account names that accounts.moved holds.
 const (
 	LeasesAccount     = "RoleLeases"
 	SuccessionAccount = "RoleSuccession"
-	accountsMovedKey  = "accounts.moved"
 )
 
 // BootstrapRecoveryID is the recovery id of the bootstrap generation, which had no earlier executor
@@ -42,16 +40,6 @@ type accountsMovedWire struct {
 	MovedAt           *string `json:"moved_at,omitzero"`
 }
 
-func rebuiltKey(generation uint64) string { return "dropped.rebuilt." + generationToken(generation) }
-
-func parseRebuiltKey(key string) (uint64, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) != 3 || tokens[0] != "dropped" || tokens[1] != "rebuilt" {
-		return 0, malformed(KindRebuilt, key, "the key is not dropped.rebuilt.<generation>, the one key of the dropped. family")
-	}
-	return parseGenerationToken(KindRebuilt, key, tokens[2])
-}
-
 // EncodeRebuiltRecord encodes the value of the generation gate key.
 func EncodeRebuiltRecord(key string, record RebuiltRecord) ([]byte, error) {
 	data, err := encodeCanonical(rebuiltWire{OlderExecutorsEnded: new(true), CheckedAt: new(formatFixedTime(record.CheckedAt))})
@@ -67,7 +55,7 @@ func EncodeRebuiltRecord(key string, record RebuiltRecord) ([]byte, error) {
 // DecodeRebuiltRecord strictly decodes the value of dropped.rebuilt.<generation>: exactly
 // older_executors_ended true and checked_at.
 func DecodeRebuiltRecord(key string, data []byte) (RebuiltRecord, error) {
-	if _, err := parseRebuiltKey(key); err != nil {
+	if _, err := keyOf(KindRebuilt, key); err != nil {
 		return RebuiltRecord{}, err
 	}
 	var wire rebuiltWire
@@ -100,8 +88,8 @@ func EncodeAccountsMoved(key string, record AccountsMoved) ([]byte, error) {
 // DecodeAccountsMoved strictly decodes the value of accounts.moved: exactly leases_account
 // RoleLeases, succession_account RoleSuccession and moved_at.
 func DecodeAccountsMoved(key string, data []byte) (AccountsMoved, error) {
-	if key != accountsMovedKey {
-		return AccountsMoved{}, malformed(KindAccountsMoved, key, "the key is not %s", accountsMovedKey)
+	if _, err := keyOf(KindAccountsMoved, key); err != nil {
+		return AccountsMoved{}, err
 	}
 	var wire accountsMovedWire
 	if err := decodeStrict(KindAccountsMoved, key, data, &wire); err != nil {
@@ -145,7 +133,10 @@ func CheckRebuildGate(generation uint64, recoveryID string, value []byte, found 
 	if recoveryID == BootstrapRecoveryID {
 		return nil
 	}
-	key := rebuiltKey(generation)
+	key, err := FormatKey(KeyInfo{Kind: KindRebuilt, Generation: generation})
+	if err != nil {
+		return &GateRefusal{Gate: KindRebuilt, Err: err}
+	}
 	if !found {
 		return &GateRefusal{Gate: KindRebuilt, Err: fmt.Errorf("%s is absent", key)}
 	}
@@ -159,9 +150,9 @@ func CheckRebuildGate(generation uint64, recoveryID string, value []byte, found 
 // accounts.moved, value with found false when the key is absent, decodes strictly.
 func CheckAccountMoveGate(value []byte, found bool) error {
 	if !found {
-		return &GateRefusal{Gate: KindAccountsMoved, Err: fmt.Errorf("%s is absent", accountsMovedKey)}
+		return &GateRefusal{Gate: KindAccountsMoved, Err: fmt.Errorf("%s is absent", AccountsMovedKey)}
 	}
-	if _, err := DecodeAccountsMoved(accountsMovedKey, value); err != nil {
+	if _, err := DecodeAccountsMoved(AccountsMovedKey, value); err != nil {
 		return &GateRefusal{Gate: KindAccountsMoved, Err: err}
 	}
 	return nil

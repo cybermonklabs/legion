@@ -1,9 +1,6 @@
 package rolelease
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 // SessionCopyTTL is the 72-hour session-copy TTL: a new empty succession link ends at its creation
 // plus this TTL, and exact succession holds only while the checkpoint's coverage is no older.
@@ -38,8 +35,6 @@ const (
 )
 
 const (
-	successionLinkKeyPrefix  = "link."
-	successionCheckpointKey  = "checkpoint"
 	successionCheckpointKind = "succession_checkpoint"
 	successionCheckpointForm = 1
 )
@@ -56,18 +51,6 @@ type successionCheckpointWire struct {
 	Version        *uint64 `json:"version,omitzero"`
 	CoveredThrough *string `json:"covered_through,omitzero"`
 	CompletedAt    *string `json:"completed_at,omitzero"`
-}
-
-func successionLinkKey(successor, predecessor string) string {
-	return successionLinkKeyPrefix + successor + "." + predecessor
-}
-
-func parseSuccessionLinkKey(key string) (string, string, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) != 3 || tokens[0] != "link" || !validSessionToken(tokens[1]) || !validSessionToken(tokens[2]) {
-		return "", "", malformed(KindSuccessionLink, key, "the key is not link.<successor>.<predecessor> of two session ids")
-	}
-	return tokens[1], tokens[2], nil
 }
 
 // EncodeSuccessionLink encodes the link stored at key. It refuses a link that DecodeSuccessionLink
@@ -91,10 +74,11 @@ func EncodeSuccessionLink(key string, link SuccessionLink) ([]byte, error) {
 // DecodeSuccessionLink strictly decodes the link stored at key: its sessions are its key's, and its
 // end is no earlier than its creation.
 func DecodeSuccessionLink(key string, data []byte) (SuccessionLink, error) {
-	successor, predecessor, err := parseSuccessionLinkKey(key)
+	info, err := keyOf(KindSuccessionLink, key)
 	if err != nil {
 		return SuccessionLink{}, err
 	}
+	successor, predecessor := info.Successor, info.Predecessor
 	var wire successionLinkWire
 	if err := decodeStrict(KindSuccessionLink, key, data, &wire); err != nil {
 		return SuccessionLink{}, err
@@ -140,8 +124,8 @@ func EncodeSuccessionCheckpoint(key string, checkpoint SuccessionCheckpoint) ([]
 // DecodeSuccessionCheckpoint strictly decodes the checkpoint stored at key, the reserved checkpoint:
 // its coverage is no later than its completion.
 func DecodeSuccessionCheckpoint(key string, data []byte) (SuccessionCheckpoint, error) {
-	if key != successionCheckpointKey {
-		return SuccessionCheckpoint{}, malformed(KindSuccessionCheckpoint, key, "the key is not %s", successionCheckpointKey)
+	if _, err := keyOf(KindSuccessionCheckpoint, key); err != nil {
+		return SuccessionCheckpoint{}, err
 	}
 	var wire successionCheckpointWire
 	if err := decodeStrict(KindSuccessionCheckpoint, key, data, &wire); err != nil {
@@ -175,7 +159,7 @@ func DecideSuccessionMode(value []byte, found bool, now time.Time) SuccessionMod
 	if !found {
 		return SuccessionRetainedOnly
 	}
-	checkpoint, err := DecodeSuccessionCheckpoint(successionCheckpointKey, value)
+	checkpoint, err := DecodeSuccessionCheckpoint(SuccessionCheckpointKey, value)
 	if err != nil || now.Sub(checkpoint.CoveredThrough) > SessionCopyTTL {
 		return SuccessionRetainedOnly
 	}

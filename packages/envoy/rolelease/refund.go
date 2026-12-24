@@ -3,7 +3,6 @@ package rolelease
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 )
 
 // PendingRefundKey is the key of a pending refund,
@@ -28,24 +27,11 @@ func (k PendingRefundKey) String() string {
 
 // ParsePendingRefundKey strictly parses a pending-refund key.
 func ParsePendingRefundKey(key string) (PendingRefundKey, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) != 5 || tokens[0] != "refund" {
-		return PendingRefundKey{}, malformed(KindPendingRefund, key, "the key is not refund.<generation>.<sender-hash>.<publication-hash>.<instance>")
-	}
-	generation, err := parseGenerationToken(KindPendingRefund, key, tokens[1])
+	info, err := keyOf(KindPendingRefund, key)
 	if err != nil {
 		return PendingRefundKey{}, err
 	}
-	parsed := PendingRefundKey{Generation: generation, SenderHash: tokens[2], PublicationHash: tokens[3], Instance: tokens[4]}
-	switch {
-	case !isLowerHex(parsed.SenderHash, 64):
-		return PendingRefundKey{}, malformed(KindPendingRefund, key, "the sender hash is not 64 lowercase hex characters")
-	case !isLowerHex(parsed.PublicationHash, 64):
-		return PendingRefundKey{}, malformed(KindPendingRefund, key, "the publication hash is not 64 lowercase hex characters")
-	case !isLowerHex(parsed.Instance, 32):
-		return PendingRefundKey{}, malformed(KindPendingRefund, key, "the reservation instance is not 32 lowercase hex characters")
-	}
-	return parsed, nil
+	return PendingRefundKey{Generation: info.Generation, SenderHash: info.SenderHash, PublicationHash: info.PublicationHash, Instance: info.Instance}, nil
 }
 
 // PendingRefund is the value of a pending-refund key: the same holder generation, sender,

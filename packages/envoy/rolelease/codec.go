@@ -38,12 +38,23 @@ func DecodeValue(key string, value []byte) (Record, error) {
 }
 
 var valueDecoders = map[Kind]func(key string, value []byte) (any, error){
-	KindLease:    decodeAs(DecodeLease),
-	KindStamp:    decodeAs(DecodeStamp),
-	KindComplete: decodeAs(DecodeComplete),
+	KindLease:                decodeAs(DecodeLease),
+	KindStamp:                decodeAs(DecodeStamp),
+	KindComplete:             decodeAs(DecodeComplete),
+	KindAdmission:            decodeAs(DecodeAdmissionRecord),
+	KindIndex:                decodeAs(DecodeIndexEntry),
+	KindForward:              decodeAs(DecodeForwardRecord),
+	KindRebuilt:              decodeAs(DecodeRebuiltRecord),
+	KindImportGroup:          decodeAs(DecodeImportGroup),
+	KindImportCoverage:       decodeAs(DecodeImportCoverage),
+	KindControlHead:          decodeAs(DecodeControlHead),
+	KindControlOperation:     decodeAs(DecodeControlOperation),
+	KindAccountsMoved:        decodeAs(DecodeAccountsMoved),
+	KindMarkerCheckpoint:     decodeAs(DecodeMarkerCollectionCheckpoint),
+	KindPendingRefund:        decodeAs(DecodePendingRefund),
+	KindSuccessionLink:       decodeAs(DecodeSuccessionLink),
+	KindSuccessionCheckpoint: decodeAs(DecodeSuccessionCheckpoint),
 }
-
-var keyTails = map[Kind]func(key string, info *KeyInfo, tail []string) error{}
 
 func decodeAs[T any](decode func(key string, value []byte) (T, error)) func(string, []byte) (any, error) {
 	return func(key string, value []byte) (any, error) { return decode(key, value) }

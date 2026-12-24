@@ -52,7 +52,7 @@ func registryKindRows(t testing.TB) []registryKindRow {
 			completeMalformed = append(completeMalformed, kindVector{v.Name, []byte(v.Value)})
 		}
 	}
-	return []registryKindRow{
+	return append([]registryKindRow{
 		{
 			kind: rolelease.KindLease, key: leaseKey, valid: leaseValid, malformed: leaseMalformed,
 			unknown: setLeaseMember(t, leaseValid, "/active/x_unknown", 1),
@@ -68,7 +68,7 @@ func registryKindRows(t testing.TB) []registryKindRow {
 			unknown: []byte(`{"generation":7,"from":3,"x_unknown":1}`),
 			overMax: []byte(`{"generation":7,"from":9007199254740992}`),
 		},
-	}
+	}, recordRegistryRows(t)...)
 }
 
 func registryRowFailures(decode valueDecoder, rows []registryKindRow, otherValues [][]byte) []string {
@@ -89,7 +89,7 @@ func registryRowFailures(decode valueDecoder, rows []registryKindRow, otherValue
 		if record, err := decode(row.key, row.unknown); !refusedAs(row.kind, record, err) {
 			failed = append(failed, fmt.Sprintf("%s: an unknown member refuses", row.kind))
 		}
-		if record, err := decode(row.key, row.overMax); !refusedAs(row.kind, record, err) {
+		if record, err := decode(row.key, row.overMax); row.overMax != nil && !refusedAs(row.kind, record, err) {
 			failed = append(failed, fmt.Sprintf("%s: a counter above 2^53-1 refuses", row.kind))
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -127,49 +126,6 @@ func ImportGroupID(role, source, eventID, sourceEventID string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func importGroupKey(generation uint64, role, groupID string) string {
-	return "kimp." + generationToken(generation) + "." + role + "." + groupID
-}
-
-func importCoverageKey(generation uint64, role string) string {
-	return "kcov." + generationToken(generation) + "." + role
-}
-
-func parseImportGroupKey(key string) (uint64, string, string, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) < 4 || len(tokens) > 5 || tokens[0] != "kimp" {
-		return 0, "", "", malformed(KindImportGroup, key, "the key is not kimp.<generation>.<role>.<group-id>")
-	}
-	generation, err := parseGenerationToken(KindImportGroup, key, tokens[1])
-	if err != nil {
-		return 0, "", "", err
-	}
-	role, groupID := strings.Join(tokens[2:len(tokens)-1], "."), tokens[len(tokens)-1]
-	if !validRoleToken(role) {
-		return 0, "", "", malformed(KindImportGroup, key, "%q is no role key", role)
-	}
-	if !isLowerHex(groupID, 64) {
-		return 0, "", "", malformed(KindImportGroup, key, "%q is not a 64-character lowercase hex group id", groupID)
-	}
-	return generation, role, groupID, nil
-}
-
-func parseImportCoverageKey(key string) (uint64, string, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) < 3 || len(tokens) > 4 || tokens[0] != "kcov" {
-		return 0, "", malformed(KindImportCoverage, key, "the key is not kcov.<generation>.<role>")
-	}
-	generation, err := parseGenerationToken(KindImportCoverage, key, tokens[1])
-	if err != nil {
-		return 0, "", err
-	}
-	role := strings.Join(tokens[2:], ".")
-	if !validRoleToken(role) {
-		return 0, "", malformed(KindImportCoverage, key, "%q is no role key", role)
-	}
-	return generation, role, nil
-}
-
 // EncodeImportGroup encodes the group stored at key. It refuses a group that DecodeImportGroup
 // would refuse.
 func EncodeImportGroup(key string, group ImportGroup) ([]byte, error) {
@@ -214,10 +170,11 @@ func EncodeImportGroup(key string, group ImportGroup) ([]byte, error) {
 // DecodeImportGroup strictly decodes the group stored at key. It refuses a group whose tuple hashes
 // to another group id than its key's, or that names another role than its key.
 func DecodeImportGroup(key string, data []byte) (ImportGroup, error) {
-	_, role, groupID, err := parseImportGroupKey(key)
+	info, err := keyOf(KindImportGroup, key)
 	if err != nil {
 		return ImportGroup{}, err
 	}
+	role, groupID := info.Role, info.GroupID
 	var wire importGroupWire
 	if err := decodeStrict(KindImportGroup, key, data, &wire); err != nil {
 		return ImportGroup{}, err
@@ -323,7 +280,7 @@ func EncodeImportCoverage(key string, coverage ImportCoverage) ([]byte, error) {
 
 // DecodeImportCoverage strictly decodes the coverage record stored at key.
 func DecodeImportCoverage(key string, data []byte) (ImportCoverage, error) {
-	if _, _, err := parseImportCoverageKey(key); err != nil {
+	if _, err := keyOf(KindImportCoverage, key); err != nil {
 		return ImportCoverage{}, err
 	}
 	var wire importCoverageWire
@@ -550,7 +507,7 @@ func DecodePairLookupRequest(data []byte) (PairLookupRequest, error) {
 	if wire.StreamID != nil {
 		r.StreamID = c.stream("stream_id", wire.StreamID)
 	}
-	if c.err == nil && !validRoleToken(r.Role) {
+	if c.err == nil && !isRoleKeyToken(r.Role) {
 		c.fail("member \"role\" is %q, no role key", r.Role)
 	}
 	if c.err != nil {

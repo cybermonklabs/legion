@@ -1,9 +1,6 @@
 package rolelease
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 // ForwardSwitchWait is how long after its barrier a generation's forward record can switch to the
 // prefixed forward id form.
@@ -33,16 +30,6 @@ type forwardWire struct {
 	Outstanding *uint64 `json:"outstanding,omitzero"`
 }
 
-func forwardKey(generation uint64) string { return "fwd." + generationToken(generation) }
-
-func parseForwardKey(key string) (uint64, error) {
-	token, found := strings.CutPrefix(key, "fwd.")
-	if !found || strings.Contains(token, ".") {
-		return 0, malformed(KindForward, key, "the key is not fwd.<generation>")
-	}
-	return parseGenerationToken(KindForward, key, token)
-}
-
 // EncodeForwardRecord encodes the record stored at key. It refuses a record that
 // DecodeForwardRecord would refuse.
 func EncodeForwardRecord(key string, record ForwardRecord) ([]byte, error) {
@@ -66,10 +53,11 @@ func EncodeForwardRecord(key string, record ForwardRecord) ([]byte, error) {
 // DecodeForwardRecord strictly decodes the record stored at key. An undecodable record grants no
 // switch and no id form.
 func DecodeForwardRecord(key string, data []byte) (ForwardRecord, error) {
-	generation, err := parseForwardKey(key)
+	info, err := keyOf(KindForward, key)
 	if err != nil {
 		return ForwardRecord{}, err
 	}
+	generation := info.Generation
 	var wire forwardWire
 	if err := decodeStrict(KindForward, key, data, &wire); err != nil {
 		return ForwardRecord{}, err

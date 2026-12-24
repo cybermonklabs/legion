@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // SendState is the persistence state of a SEND admission record, apart from its wire answer.
@@ -352,25 +354,6 @@ type controlWire struct {
 	ClosedBy     *string     `json:"closed_by,omitzero"`
 }
 
-func admissionKey(generation uint64, idHash string) string {
-	return "adm." + generationToken(generation) + "." + idHash
-}
-
-func parseAdmissionKey(key string) (uint64, string, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) != 3 || tokens[0] != "adm" {
-		return 0, "", malformed(KindAdmission, key, "the key is not adm.<generation>.<id-hash>")
-	}
-	generation, err := parseGenerationToken(KindAdmission, key, tokens[1])
-	if err != nil {
-		return 0, "", err
-	}
-	if !isLowerHex(tokens[2], 64) {
-		return 0, "", malformed(KindAdmission, key, "%q is not a 64-character lowercase hex id-hash", tokens[2])
-	}
-	return generation, tokens[2], nil
-}
-
 // EncodeAdmissionRecord encodes the admission record stored at key. It refuses a record that its
 // strict decoder would refuse.
 func EncodeAdmissionRecord(key string, record AdmissionRecord) ([]byte, error) {
@@ -394,7 +377,7 @@ func EncodeAdmissionRecord(key string, record AdmissionRecord) ([]byte, error) {
 // DecodeAdmissionRecord strictly decodes the admission record stored at key: exactly one of the
 // SEND and CONTROL arms, every required member present, every value in range.
 func DecodeAdmissionRecord(key string, data []byte) (AdmissionRecord, error) {
-	if _, _, err := parseAdmissionKey(key); err != nil {
+	if _, err := keyOf(KindAdmission, key); err != nil {
 		return AdmissionRecord{}, err
 	}
 	var wire admissionWire
@@ -472,7 +455,7 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	}
 	if c.present("stated_sender", w.StatedSender != nil) {
 		r.StatedSender = *w.StatedSender
-		if !validText(r.StatedSender) {
+		if !isPlainText(r.StatedSender) {
 			c.fail("member \"stated_sender\" holds a control character")
 		}
 	}
@@ -529,7 +512,7 @@ func checkSend(c *recordCheck, r SendRecord) {
 	if !slices.Contains([]SendState{SendAccepting, SendStored, SendSettled, SendUncertain, SendRefused, SendEnded}, r.State) {
 		c.fail("member \"state\" is %q, no SEND state", r.State)
 	}
-	if !validPublicationID(r.PublicationID) {
+	if !isRecordText(r.PublicationID) {
 		c.fail("member \"publication_id\" is no publication id")
 	}
 	if !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, r.SenderKind) {
@@ -544,10 +527,10 @@ func checkSend(c *recordCheck, r SendRecord) {
 	if r.Caller != nil && r.Caller.Kind != r.SenderKind {
 		c.fail("the verified sending caller is of kind %q, and the sender of kind %q", r.Caller.Kind, r.SenderKind)
 	}
-	if !validRoleToken(r.Role) {
+	if !isRoleKeyToken(r.Role) {
 		c.fail("member \"role\" is %q, no role key", r.Role)
 	}
-	if !validProjectToken(r.Project) {
+	if !isProjectToken(r.Project) {
 		c.fail("member \"project\" is %q, no project", r.Project)
 	}
 	switch r.Path {
@@ -689,11 +672,11 @@ func checkControl(c *recordCheck, r ControlRecord) {
 	if c.err != nil {
 		return
 	}
-	if !validRoleToken(r.Role) {
+	if !isRoleKeyToken(r.Role) {
 		c.fail("member \"role\" is %q, no role key", r.Role)
 	}
 	for i, project := range r.Scope {
-		if !validProjectToken(project) || (i > 0 && r.Scope[i-1] >= project) {
+		if !isProjectToken(project) || (i > 0 && r.Scope[i-1] >= project) {
 			c.fail("member \"scope\" is not an ascending list of distinct projects")
 			break
 		}
@@ -750,7 +733,7 @@ func callerFromWire(c *recordCheck, member string, w *callerWire) *SendingCaller
 	}
 	if w.Session != nil {
 		caller.Session = *w.Session
-		if !validSessionToken(caller.Session) {
+		if !native.ValidNativeSessionID(caller.Session) {
 			c.fail("member %q is no session id", member+".session")
 		}
 	}
@@ -781,10 +764,10 @@ func holderFromWire(c *recordCheck, member string, w *holderWire) *HolderSnapsho
 	if c.present(member+".process", w.Process != nil) {
 		holder.Process = *w.Process
 	}
-	if !validSessionToken(holder.Session) {
+	if !native.ValidNativeSessionID(holder.Session) {
 		c.fail("member %q is no session id", member+".session")
 	}
-	if !validProcessToken(holder.Process) {
+	if !isClientInstanceID(holder.Process) {
 		c.fail("member %q is no client instance id", member+".process")
 	}
 	if !slices.Contains([]HolderState{HolderLive, HolderUnresponsive, HolderGone, HolderStopped}, holder.State) {
@@ -1137,20 +1120,4 @@ func DecideRoleSendAnswer(s SendSituation) (RoleSendAnswer, error) {
 
 func unavailableAnswer(reason UnavailableReason, retryAfterMS uint64) RoleSendAnswer {
 	return RoleSendAnswer{Outcome: OutcomeUnavailable, Reason: string(reason), RetryAfterMS: retryAfterMS}
-}
-
-const fixedTimeLayout = "2006-01-02T15:04:05.000000000Z"
-
-func formatFixedTime(t time.Time) string { return t.UTC().Format(fixedTimeLayout) }
-
-func (c *recordCheck) time(member string, value *string) time.Time {
-	if !c.present(member, value != nil) {
-		return time.Time{}
-	}
-	t, err := time.Parse(fixedTimeLayout, *value)
-	if err != nil || t.IsZero() || t.Format(fixedTimeLayout) != *value {
-		c.fail("member %q is %q, not an RFC 3339 UTC time with nine fraction digits", member, *value)
-		return time.Time{}
-	}
-	return t
 }
