@@ -747,13 +747,13 @@ func DispatchOutboxInbox(machineID string) string {
 // its listener's, so that start is refused the read of the first other consumer it lists, and
 // returns the refusal.
 // Subscribe: every session's agent stream frames, the document-room subjects, and Dispatch's reply
-// prefix, ReplyRoot.dispatch.<machine id in the listener's spelling>.>, under which its outbox
-// connection takes its inbox (DispatchOutboxInbox).
+// prefix, ReplyRoot.dispatch.<machine id in the listener's spelling>.>, the inbox root of a NATS
+// connection of Dispatch's own: no session's grant publishes under it, so no session can answer
+// there in place of the stream.
 //
-// The infra that gives envoy-dispatch its machine id and the broker and hubs that serve that
-// subscribe reach a stack before or with a Dispatch release whose outbox connection takes
-// DispatchOutboxInbox: under a grant without it the server refuses that connection's
-// subscriptions, and that Dispatch reports itself not ready and its outbox sends nothing.
+// Dispatch's outbox connection takes DispatchOutboxInbox under that prefix: under a grant without
+// it the server refuses that connection's subscriptions, and that Dispatch reports itself not
+// ready and its outbox sends nothing.
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
 // The create of several filter subjects uses no filter token in its subject. The intake never
