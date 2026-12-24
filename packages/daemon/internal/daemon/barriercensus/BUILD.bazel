@@ -1,15 +1,26 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:nogo_receipt.bzl", "nogo_receipt")
 
 go_library(
     name = "barriercensus",
     srcs = ["barriercensus.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/daemon/barriercensus",
-    visibility = [
-        "//bazel/go:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
+    visibility = ["//bazel/go:__pkg__"],
     deps = ["@org_golang_x_tools//go/analysis"],
+)
+
+go_test(
+    name = "barriercensus_test",
+    size = "small",
+    srcs = ["barriercensus_test.go"],
+    data = [":validation"],
+    env = {"LEGION_BARRIER_CENSUS_VALIDATION": "$(rlocationpath :validation)"},
+    deps = [
+        ":barriercensus",
+        "//packages/envoy/testcheckout",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/packages",
+    ],
 )
 
 nogo_receipt(
@@ -26,5 +37,4 @@ nogo_receipt(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/treelifecycle",
     ],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

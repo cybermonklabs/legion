@@ -1,4 +1,4 @@
-package daemon
+package barriercensus_test
 
 import (
 	"os"
@@ -35,7 +35,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 		return
 	}
 	loaded, err := packages.Load(&packages.Config{
-		Dir:  testcheckout.In(t, "../.."),
+		Dir:  testcheckout.In(t, "../../.."),
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax,
 	}, "./...")
 	if err != nil || len(loaded) == 0 {
