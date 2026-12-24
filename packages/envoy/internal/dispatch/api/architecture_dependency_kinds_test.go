@@ -316,7 +316,10 @@ func TestTheReferencesReadAnswersADependsOnEdgeWithItsKind(t *testing.T) {
 // component; on /api/v2 the page and its total count the kept edges alone, so a page of one still
 // totals every kept edge. A value that is not exactly build or runtime is refused, one with spaces
 // around it and the empty value among them, 400 INVALID_QUERY naming the parameter and the value,
-// and so is the key given twice, naming the parameter and how many times it is given.
+// and so is the key given twice, naming the parameter and how many times it is given. A query that
+// names dependency_kind, as sent or decoded, and holds a pair that does not decode is refused 400
+// INVALID_QUERY too, on /api/v1 naming the parameter, since the pair dropped can be the kind; on
+// /api/v1 a query that names no dependency_kind still drops such a pair and answers every edge.
 func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newDependencyKindServer(t, map[string]string{
@@ -382,6 +385,29 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 				}
 			})
 		}
+	}
+	for _, read := range referencesReads {
+		for _, suffix := range []string{
+			"&dependency_kind=build;runtime",
+			"&dependency_kind=%zz",
+			"&dependency%5Fkind=build;runtime",
+			"&dependency_kind=build&other=a;b",
+		} {
+			target := referencesTarget(read.path, "from", "api", nil) + suffix
+			t.Run(target, func(t *testing.T) {
+				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+				refusal := decodeBody[errorBody](t, response)
+				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
+					(read.list == "edges" && !strings.Contains(refusal.Error, "dependency_kind")) {
+					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY, naming dependency_kind on /api/v1", target, response.Code, refusal.Code, refusal.Error)
+				}
+			})
+		}
+	}
+	target := referencesTarget("/api/v1/references", "from", "api", nil) + "&other=a;b"
+	want := []string{"depends_on out CORE/delivery runtime", "depends_on out CORE/events runtime", "depends_on out CORE/store build"}
+	if got := referenceEdgeLines(t, getJSONObject(t, handler, target), "edges"); !slices.Equal(got, want) {
+		t.Errorf("GET %s, which names no dependency_kind, answers the edges %q, want %q", target, got, want)
 	}
 }
 
@@ -666,8 +692,9 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 		for index, file := range files {
 			files[index] = filepath.Base(file)
 		}
+		files = slices.DeleteFunc(files, func(file string) bool { return file == "README.md" })
 		if slices.Sort(read); !slices.Equal(files, read) {
-			t.Errorf("testdata/main-answer-shapes holds %q, and the reads hold %q: every file is one read's", files, read)
+			t.Errorf("testdata/main-answer-shapes holds %q beside its README.md, and the reads hold %q: every other file is one read's", files, read)
 		}
 		for _, row := range clientOfMainReads {
 			t.Run(row.shape, func(t *testing.T) {
