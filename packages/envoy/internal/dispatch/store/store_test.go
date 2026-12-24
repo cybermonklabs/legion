@@ -1612,7 +1612,6 @@ func SetTestParallelismForTest() {
 	}
 }
 
-// built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
 func RunStoreTestsForTest(m *testing.M) int {
 	started := time.Now()
 	code := testwait.Run(m)

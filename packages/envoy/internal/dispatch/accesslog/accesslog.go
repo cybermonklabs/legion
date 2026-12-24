@@ -946,8 +946,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // leaves a deadline set on its connection past the end of the body while its handler works (api's
 // readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
 // shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
-// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// the request's own handler marks it, on its goroutine, once its parts are done. A writer this
+// leaves it live.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -990,9 +989,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // read as success (net/http ends the request's context on that half-close too). Any other failure
 // that reaches a request its client also ended, as a dependency's answer can land together with
 // the close, is that failure and reports false; so does a cancel the client did not cause - a
-// handler's own context, the server's lifetime - which leaves the request's context live, and a
-// chain carries whatever the request wrapped it in, the caller's own identity among it, and the
-// request line already names the route and the caller (CodeQL go/clear-text-logging).
+// handler's own context, the server's lifetime - which leaves the request's context live.
 func ClosedByClient(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, context.Canceled) {
 		return false

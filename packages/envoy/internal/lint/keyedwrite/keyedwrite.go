@@ -227,7 +227,6 @@ const detachedField = report.ModulePath + "/internal/dispatch/api.serverDelivery
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
 // the one space it holds.
 var (
-	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
 	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	writingCall    = writingCallOf(WritingSQLFunctions)
 )
