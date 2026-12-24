@@ -167,15 +167,20 @@ func TestTheCountIsACachedGenericPlan(t *testing.T) {
 	}
 }
 
-// The count refuses a transaction (ReferencedByCount): it reads in a read-only transaction of its
-// own, whose rollback would end the caller's. Passed a transaction that has set a value of its own,
-// it answers an error, and the transaction still holds the value. Were the count sent on the
-// transaction, it would answer no error, and its rollback would end the transaction and the value.
-func TestTheCountRefusesATransaction(t *testing.T) {
+// The count reads in the caller's transaction it is passed (ReferencedByCount), the snapshot that
+// holds the reader's grants: it answers what it answers on the pool, and leaves the transaction
+// open, still holding a value the transaction set. Were it to begin and roll back a transaction of
+// its own there, the rollback would end the caller's and the value.
+func TestTheCountReadsInTheCallersTransaction(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	fixture := newReferencedByArmsFixture(t)
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
+	want, err := ReferencedByCount(ctx, fixture.database.Pool, referencedByBob.who, query)
+	if err != nil {
+		t.Fatalf("count the list of %s on the pool: %v", fixture.issue, err)
+	}
+	tx, err := fixture.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("begin the caller's transaction: %v", err)
 	}
@@ -184,8 +189,12 @@ func TestTheCountRefusesATransaction(t *testing.T) {
 	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
 		t.Fatalf("set the transaction's own value: %v", err)
 	}
-	if _, err := ReferencedByCount(ctx, tx, referencedByBob.who, referencedByQueryFor("ACME-1", ReferencedByDetails, referencedByBob)); err == nil {
-		t.Errorf("the count passed a transaction answered no error")
+	got, err := ReferencedByCount(ctx, tx, referencedByBob.who, query)
+	if err != nil {
+		t.Fatalf("count the list of %s in the caller's transaction: %v", fixture.issue, err)
+	}
+	if want == 0 || got != want {
+		t.Errorf("the count in the caller's transaction is %d; on the pool %d, want the same and more than none", got, want)
 	}
 	var held string
 	if err := tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&held); err != nil {

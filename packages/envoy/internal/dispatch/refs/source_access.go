@@ -2,35 +2,35 @@ package refs
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // sourceReadable is the SQL that is true of an edge's source, whose kind is kindExpr and whose id,
-// as the from side of an edge spells it (edgeFrom), is idExpr, when the viewer bound at
-// viewerParam (access.VisibilityArgument) may read the project or the conversation the source
-// belongs to, or the person, the session or the role it is: the rule of the paged Referenced by
-// list's rows and its footnoted documents (Query.viewer). It is a case over the kind, each arm one
-// of access's own clauses over the row the id names (nodeKind.access), so the rule of who reads a
-// project, a conversation, a person, a session and a role has one home, access.go and items.go; a
-// kind with no arm is no source any reader reads. The count holds each counted kind's source to the
-// same clauses inside its test of that kind (countedRows.condition), over the row the test reads.
+// as the from side of an edge spells it (edgeFrom), is idExpr, when the reader may read it: the
+// rule of the paged Referenced by list's rows, its footnoted documents and the nodes a page names
+// (Query.viewer, withholdUnreadNames). It is a case over the kind, each arm the kind's rule
+// (nodeKind.access), and a kind with no arm is no source any reader reads. The count holds each
+// counted kind's source to the same rules inside its test of that kind (countedRows.condition).
+// viewer answers the placeholder of the reader's access argument (access.VisibilityArgument), or
+// is nil for a reader who sees every row, whom a rule holds only to the reservations it reads.
 //
-// It is not the graph's visibility rule (visibility.go), which the read binds beside it and which
-// says whether a node is reserved for its author, but where that rule's test of a node does not
-// read its reservation: a block of an ask, a comment or a message, whose text is its item's, is
-// held to its item's own reservation here (itemBlockSourceReadable), for the credential bound at
-// seen. Nor is it a test of graph_nodes.project_key alone: the store names no project on an item's
-// block (graphcensus' projectKinds), and an item of no project is read through the party rule of
-// its conversation (access.PartyClause), which refuses some conversations to a viewer who sees
-// every project, so no arm is skipped for such a viewer either.
-func sourceReadable(kindExpr, idExpr, seen, viewerParam string) string {
+// A rule reads access's own clauses over the row the id names, so the rule of who reads a
+// project, a conversation, a person, a session and a role has one home, access.go and items.go;
+// an item of no project is read through the party rule of its conversation (access.PartyClause),
+// which refuses some conversations to a viewer who sees every project. Beside them a rule holds a
+// source to the reservation of what owns it, which the graph's visibility rule (visibility.go),
+// bound over the source itself, does not read: a document's block to its document's
+// (documentReadable) and an item's block to its item's (itemVisible), for the credential bound at
+// seen.
+func sourceReadable(kindExpr, idExpr, seen string, viewer func() string) string {
 	var sql strings.Builder
 	sql.WriteString(`(case ` + kindExpr)
-	viewer := func() string { return viewerParam }
 	for _, kind := range VisibilityKinds() {
 		if rule := nodeRegistry[kind].access; rule != nil {
 			sql.WriteString(`
@@ -42,37 +42,87 @@ func sourceReadable(kindExpr, idExpr, seen, viewerParam string) string {
 	return sql.String()
 }
 
-// sourceAccessRule is the access rule of a source kind nodeRegistry resolves (nodeKind.access):
-// the test of sourceReadable over the source whose id is id, for the viewer whose placeholder
-// viewer answers, which a test calls only where it writes the viewer, since a statement binds the
-// viewer's argument only where a test reads it (countedRows.condition), and the credential whose
-// visibility argument seen names. Each probe is an exists by its row's key, ended by `offset 0` so
-// it stays a probe of that key for each row, as access.HiddenPrivateProjectClause writes one: a
-// uuid through store.CastableUUID, which answers null rather than failing the statement on an id
-// no uuid spells, and a block by its node_id, which each blocks table indexes by hash.
+// sourceAccessRule is the rule of a source kind nodeRegistry resolves (nodeKind.access): the test
+// of sourceReadable over the source whose id is id, for the reader whose access argument's
+// placeholder viewer answers (nil for a reader who sees every row, for whom only the reservations
+// the rule reads hold), and the credential whose visibility argument seen names. A rule calls
+// viewer only where it writes the argument, since a statement binds it only where a test reads it
+// (countedRows.condition). Each probe is an exists by its row's key, ended by `offset 0` so it
+// stays a probe of that key for each row, as access.HiddenPrivateProjectClause writes one: a uuid
+// through store.CastableUUID, which answers null rather than failing the statement on an id no
+// uuid spells, and a block by its node_id, which each blocks table indexes by hash.
 type sourceAccessRule func(id, seen string, viewer func() string) string
+
+// everyRowTrue is the rule a kind with no reservation of an owner renders for a reader who sees
+// every row.
+const everyRowTrue = `true`
+
+// readerArgument answers the placeholder of viewer's access argument, which bind binds the first
+// time a rule asks for it, or nil for a reader who sees every row.
+func readerArgument(bind func(any) string, viewer model.Viewer) func() string {
+	if viewer.All {
+		return nil
+	}
+	placeholder := ""
+	return func() string {
+		if placeholder == "" {
+			placeholder = bind(access.VisibilityArgument(viewer))
+		}
+		return placeholder
+	}
+}
+
+// binder binds each value it is given as the next parameter of args and answers its placeholder.
+func binder(args *[]any) func(any) string {
+	return func(value any) string {
+		*args = append(*args, value)
+		return "$" + strconv.Itoa(len(*args))
+	}
+}
 
 // issueSourceReadable is the rule of an issue: its own project.
 func issueSourceReadable(id, _ string, viewer func() string) string {
+	if viewer == nil {
+		return everyRowTrue
+	}
 	return access.IssueProjectClause(id, viewer())
 }
 
 // artifactSourceReadable is the rule of a document of an issue or of a project, or of a file of an
 // agent's conversation.
 func artifactSourceReadable(id, _ string, viewer func() string) string {
+	if viewer == nil {
+		return everyRowTrue
+	}
 	return `exists (select 1 from artifacts source_document where source_document.id = ` + store.CastableUUID(id) +
 		` and ` + access.DocumentClause("source_document", viewer()) + ` offset 0)`
 }
 
-// blockSourceReadable is the rule of a document's block: its document's.
-func blockSourceReadable(id, _ string, viewer func() string) string {
+// blockSourceReadable is the rule of a document's block: its document's, and its document's own
+// reservation (documentReadable).
+func blockSourceReadable(id, seen string, viewer func() string) string {
 	return `exists (select 1 from document_blocks source_block
 			join artifacts source_document on source_document.id = source_block.artifact_id
-			where source_block.node_id = ` + id + ` and ` + access.DocumentClause("source_document", viewer()) + ` offset 0)`
+			where source_block.node_id = ` + id + ` and ` + documentReadable("source_document", seen, viewer) + ` offset 0)`
+}
+
+// documentReadable is the rule of the document the artifacts row alias names, as what owns a
+// block: access's clause over it for the reader whose argument's placeholder viewer answers, and
+// for every reader the document's own reservation, the graph's visibility rule over its node (a
+// document is keyed in the store by its ref_key).
+func documentReadable(alias, seen string, viewer func() string) string {
+	rule := VisibleKind(graphstore.KindArtifact, alias+`.ref_key`, seen)
+	if viewer != nil {
+		rule = access.DocumentClause(alias, viewer()) + ` and ` + rule
+	}
+	return rule
 }
 
 // componentSourceReadable is the rule of a component: its project.
 func componentSourceReadable(id, _ string, viewer func() string) string {
+	if viewer == nil {
+		return everyRowTrue
+	}
 	return `exists (select 1 from components source_component
 			where source_component.project_key = split_part(` + id + `, '/', 1)
 			and source_component.project_key || '/' || source_component.id = ` + id + `
@@ -82,24 +132,33 @@ func componentSourceReadable(id, _ string, viewer func() string) string {
 // personSourceReadable is access's own rule of a person, who belongs to no project and no
 // conversation.
 func personSourceReadable(id, _ string, viewer func() string) string {
+	if viewer == nil {
+		return everyRowTrue
+	}
 	return access.PersonClause(id, viewer())
 }
 
 // sessionSourceReadable is access's own rule of a session, which belongs to no project and no
 // conversation.
 func sessionSourceReadable(id, _ string, viewer func() string) string {
+	if viewer == nil {
+		return everyRowTrue
+	}
 	return access.SessionClause(id, viewer())
 }
 
 // roleSourceReadable is access's own rule of a role, which belongs to no project and no
 // conversation.
 func roleSourceReadable(id, _ string, viewer func() string) string {
+	if viewer == nil {
+		return everyRowTrue
+	}
 	return access.RoleClause(id, viewer())
 }
 
 // pageSourceReadable is the rule of a page, which belongs to no project and no conversation, and
 // which the graph's visibility rule already holds.
-func pageSourceReadable(string, string, func() string) string { return `true` }
+func pageSourceReadable(string, string, func() string) string { return everyRowTrue }
 
 // resultSourceReadable is the rule of a result, which no reader reads: the whole read resolves no
 // result for a source (loadResultNodes answers one only for a read that opts in), so a result is no
@@ -114,30 +173,46 @@ func resultSourceReadable(string, string, func() string) string { return `false`
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id, _ string, viewer func() string) string {
+		if viewer == nil {
+			return everyRowTrue
+		}
 		owners, rule := itemReadable(kind, "source_item", viewer())
 		return `exists (select 1 from ` + tables.items + ` source_item` + owners + ` where source_item.id = ` + store.CastableUUID(id) +
 			` and ` + rule + ` offset 0)`
 	}
 }
 
-// itemBlockSourceReadable is the test of a block of an item of kind by its node id: its item's,
-// and its item's own reservation (itemBlockVisible).
+// itemBlockSourceReadable is the test of a block of an item of kind by its node id: its item's
+// rule, and its item's own reservation (itemVisible) for every reader.
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id, seen string, viewer func() string) string {
-		owners, rule := itemReadable(kind, "source_item", viewer())
+		owners, rule := itemRule(kind, "source_item", seen, viewer)
 		return `exists (select 1 from ` + tables.blocks + ` source_block
 			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + `
-			where source_block.node_id = ` + id + ` and ` + rule + itemBlockVisible(kind, "source_item", seen) + ` offset 0)`
+			where source_block.node_id = ` + id + ` and ` + rule + ` offset 0)`
 	}
 }
 
-// itemBlockVisible is ` and ` the graph's visibility rule of the item of kind aliased item, for the
-// credential whose visibility argument seen names: a block of an item is held to its item's
-// reservation, as CurrentItemBlock holds it, since no writer makes a node of an item block's own
-// kind, whose test always passes.
-func itemBlockVisible(kind ItemKind, item, seen string) string {
-	return ` and ` + VisibleKind(string(kind), item+`.id::text`, seen)
+// itemRule is the rule of the item of kind aliased item, as what owns a block, and the joins it
+// reads: access's clause for the reader whose argument's placeholder viewer answers (itemReadable)
+// and for every reader the item's own reservation (itemVisible).
+func itemRule(kind ItemKind, item, seen string, viewer func() string) (owners, rule string) {
+	rule = itemVisible(kind, item, seen)
+	if viewer != nil {
+		var readable string
+		owners, readable = itemReadable(kind, item, viewer())
+		rule = readable + ` and ` + rule
+	}
+	return owners, rule
+}
+
+// itemVisible is the graph's visibility rule of the item of kind aliased item, for the credential
+// whose visibility argument seen names: a block of an item is held to its item's reservation, as
+// CurrentItemBlock holds it, since no writer makes a node of an item block's own kind, whose test
+// always passes.
+func itemVisible(kind ItemKind, item, seen string) string {
+	return VisibleKind(string(kind), item+`.id::text`, seen)
 }
 
 // itemReadable is access's clause over the item row aliased alias, and the joins it reads, to add
@@ -159,6 +234,9 @@ func itemReadable(kind ItemKind, alias, viewer string) (owners, rule string) {
 // viewer sees.
 func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id, _ string, viewer func() string) string {
+		if viewer == nil {
+			return everyRowTrue
+		}
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
 			and (source_node.project_key is null or ` + access.ProjectClause("source_node.project_key", viewer()) + `) offset 0)`
@@ -225,7 +303,7 @@ func referencedByBlockTest(_ func() string, seen string, viewer func() string) s
 			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)
 			and (source_document.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
 				or source_document.ref_key = any((select documents from block_scope)::text[]))` +
-		loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
+		loaderVisible(BlockNodeKind, "x.node_id", seen) + ` and ` + documentReadable("source_document", seen, viewer) + ` offset 0)`
 }
 
 // referencedByResultTest is the test of a result, which none passes: loadResultNodes resolves a
@@ -234,7 +312,7 @@ func referencedByResultTest(func() string, string, func() string) string { retur
 
 // accessOf is ` and ` the access rule of kind's source, e.other_id, for the viewer whose
 // placeholder viewer answers and the credential seen names (nodeKind.access), and "" where viewer
-// is nil.
+// is nil, for whom the rule of each kind that calls it is true.
 func accessOf(kind, seen string, viewer func() string) string {
 	if viewer == nil {
 		return ""
@@ -301,9 +379,8 @@ func referencedByItemTest(kind ItemKind) sourceNodeTest {
 
 // referencedByItemBlockTest is the test of a block of an item of kind: a block its item holds now,
 // and of a message only where the message has an issue, since a direct message has no address and
-// loadMessageBlockNodes resolves none of its blocks; where viewer names the reader's access
-// argument, its item readable by it (itemReadable) and not reserved from it (itemBlockVisible) in
-// the same exists, as the pages' access rule holds it (itemBlockSourceReadable).
+// loadMessageBlockNodes resolves none of its blocks; and its item's rule (itemRule) in the same
+// exists, as the pages' access rule holds it (itemBlockSourceReadable).
 func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string, seen string, viewer func() string) string {
@@ -311,21 +388,13 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 		if kind == ItemMessage {
 			where = ` and t.issue_key is not null`
 		}
-		issue := own()
-		if issue != "" {
+		if issue := own(); issue != "" {
 			where += ` and t.issue_key is distinct from ` + issue
 		}
-		join, rule := "", ""
-		if viewer != nil {
-			var owners string
-			owners, rule = itemReadable(kind, "t", viewer())
-			join, rule = owners, ` and `+rule+itemBlockVisible(kind, "t", seen)+` offset 0`
-		}
-		if where != "" || rule != "" {
-			join = ` join ` + tables.items + ` t on t.id = x.` + tables.item + join
-		}
-		return `exists (select 1 from ` + tables.blocks + ` x` + join + ` where x.node_id = e.other_id and ` +
-			`x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) + rule + `)`
+		owners, rule := itemRule(kind, "t", seen, viewer)
+		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` t on t.id = x.` + tables.item + owners +
+			` where x.node_id = e.other_id and x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) +
+			` and ` + rule + ` offset 0)`
 	}
 }
 

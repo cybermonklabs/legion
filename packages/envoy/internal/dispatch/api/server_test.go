@@ -235,6 +235,7 @@ type testServerOptions struct {
 	questionMapETagKeys          [][]byte
 	questionBlocksCache          *refs.QuestionBlocksCache
 	questionMapHooks             *questionMapReadHooks
+	referenceReadHooks           *referenceReadHooks
 	graphExcerptLogs             *slog.Logger
 	ciRecord                     *ciRecordRig
 	ciEvidence                   cievents.Reader
@@ -519,6 +520,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		served.questionBlocksCache = options.questionBlocksCache
 	}
 	served.questionMapHooks = options.questionMapHooks
+	served.referenceReadHooks = options.referenceReadHooks
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)

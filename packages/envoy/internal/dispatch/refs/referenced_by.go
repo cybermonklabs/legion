@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +112,8 @@ func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, qu
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
-// having read none of its links.
+// having read none of its links. No node of the page names a node the reader may not read
+// (withholdUnreadNames).
 func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -156,7 +155,72 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 			at++
 		}
 	}
+	if err := withholdUnreadNames(ctx, q, who, query.Viewer, &page); err != nil {
+		return ReferencedByPage{}, err
+	}
 	return page, nil
+}
+
+// withholdUnreadNames takes from the page's nodes each node they name that the reader may not
+// read, by its kind's rule (sourceReadable) or its own reservation (VisibleEnd): a node's parent,
+// of any kind, with its version, and the issue it belongs to. The rows stay, as the whole read
+// answers them.
+func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *ReferencedByPage) error {
+	type name struct{ kind, id string }
+	nodes := []*model.GraphNode{&page.Node}
+	for index := range page.Edges {
+		nodes = append(nodes, &page.Edges[index].Node)
+	}
+	parentOf := func(node *model.GraphNode) name {
+		kind := node.Parent.Kind
+		if item, _, _, ok := ParseItemBlockNode(node.Parent.ID); ok && kind == BlockNodeKind {
+			kind = item.BlockKind()
+		}
+		return name{kind, node.Parent.ID}
+	}
+	held := map[name]bool{}
+	var kinds, ids []string
+	named := func(n name) {
+		if !held[n] {
+			held[n] = true
+			kinds, ids = append(kinds, n.kind), append(ids, n.id)
+		}
+	}
+	for _, node := range nodes {
+		if node.Parent != nil {
+			named(parentOf(node))
+		}
+		if node.IssueKey != nil {
+			named(name{graphstore.KindIssue, *node.IssueKey})
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	args := []any{kinds, ids, VisibilityArg(who)}
+	readable := sourceReadable("n.kind", "n.id", "$3", readerArgument(binder(&args), viewer)) +
+		` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
+	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id) where not coalesce(`+readable+`, false)`, args...)
+	if err != nil {
+		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
+	}
+	unread := map[name]bool{}
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		unread[name{kind, id}] = true
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
+	}
+	for _, node := range nodes {
+		if node.Parent != nil && unread[parentOf(node)] {
+			node.Parent, node.ParentVersion = nil, nil
+		}
+		if node.IssueKey != nil && unread[name{graphstore.KindIssue, *node.IssueKey}] {
+			node.IssueKey = nil
+		}
+	}
+	return nil
 }
 
 // ReferencedByCount is how many rows the surface's list of query's issue holds for who: the rows
@@ -170,21 +234,21 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 // (TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates), so the count reads no
 // candidates; TestReferencedByCountIsTheRowsItsPagesHold holds it to the pages joined.
 //
-// q is a pool or one connection, and a transaction is refused: the count reads in a read-only
-// transaction of its own, whose rollback would end the caller's, and which opens, sets its plan,
-// counts and rolls back in one pipeline (BatchSender), one round trip on a connection that has the
-// statement prepared and two on its first count, where pgx prepares it. A count that fails leaves
-// its connection in its failed transaction, since the pipeline skips the rollback after a failed
-// statement: the pool closes such a connection as it takes it back, and a caller that passes one
-// connection rolls it back. The statement is pgx's cached one, planned once for each connection
-// under force_generic_plan and read again under that plan until an analyze invalidates it.
-// Planning it with its values took 25 of the count's 133 ms on every request on a preview seeded
-// to production's links, for a plan no better: the issue's id is read behind `(select $1::text)`
-// in either plan, and the generic plan of this statement held after each of 8 analyzes there.
+// q is a pool, one connection or the caller's transaction. On a pool or a connection the count
+// reads in a read-only transaction of its own, which opens, sets its plan, counts and rolls back in
+// one pipeline (BatchSender), one round trip on a connection that has the statement prepared and
+// two on its first count, where pgx prepares it; in a transaction, the caller's snapshot, which
+// holds the reader's grants too, it sets its plan and counts in one pipeline and leaves the
+// transaction open, its settings set for the rest of it. A count that fails on a pool or a
+// connection leaves that connection in its failed transaction, since the pipeline skips the
+// rollback after a failed statement: the pool closes such a connection as it takes it back, and a
+// caller that passes one connection rolls it back. The statement is pgx's cached one, planned once
+// for each connection under force_generic_plan and read again under that plan until an analyze
+// invalidates it. Planning it with its values took 25 of the count's 133 ms on every request on a
+// preview seeded to production's links, for a plan no better: the issue's id is read behind
+// `(select $1::text)` in either plan, and the generic plan of this statement held after each of 8
+// analyzes there.
 func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, query ReferencedByQuery) (int, error) {
-	if _, ok := q.(pgx.Tx); ok {
-		return 0, fmt.Errorf("count the referenced by rows of %s: the count reads in a transaction of its own, and was passed one", query.Issue)
-	}
 	if err := query.valid(); err != nil {
 		return 0, err
 	}
@@ -192,9 +256,12 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 	if err != nil {
 		return 0, err
 	}
+	_, inTransaction := q.(pgx.Tx)
 	var count int
 	batch := &pgx.Batch{}
-	store.QueueExec(batch, "begin the count's read", "begin transaction read only")
+	if !inTransaction {
+		store.QueueExec(batch, "begin the count's read", "begin transaction read only")
+	}
 	store.QueueExec(batch, "turn jit off for the count", "set local jit = off")
 	store.QueueExec(batch, "plan the count generically", "set local plan_cache_mode = force_generic_plan")
 	batch.Queue(statement, args...).QueryRow(func(row pgx.Row) error {
@@ -203,7 +270,9 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 		}
 		return nil
 	})
-	store.QueueExec(batch, "end the count's read", "rollback")
+	if !inTransaction {
+		store.QueueExec(batch, "end the count's read", "rollback")
+	}
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return 0, err
 	}
@@ -223,21 +292,8 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	bind := func(value any) string {
-		args = append(args, value)
-		return "$" + strconv.Itoa(len(args))
-	}
-	// viewer is the placeholder of the reader's access argument, bound where a test first names it.
-	var viewer func() string
-	if !query.Viewer.All {
-		placeholder := ""
-		viewer = func() string {
-			if placeholder == "" {
-				placeholder = bind(access.VisibilityArgument(query.Viewer))
-			}
-			return placeholder
-		}
-	}
+	bind := binder(&args)
+	viewer := readerArgument(bind, query.Viewer)
 	// condition binds the reader's access argument only where a counted kind's test reads it, and
 	// block_scope, which only a block's test names, reads it after that test bound it.
 	counted := query.counted()
@@ -250,8 +306,7 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 }
 
 // BatchSender sends a batch of statements in one pipeline on one connection: a store.Pool, which
-// sends it on a pooled connection, or one connection of its own. A pgx.Tx sends one too, and
-// ReferencedByCount refuses it.
+// sends it on a pooled connection, one connection of its own, or a pgx.Tx, in its transaction.
 type BatchSender interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }

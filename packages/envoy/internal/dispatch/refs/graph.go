@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -498,14 +497,10 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	registry := nodeRegistry
 	if query.blocks != nil {
 		scope := *query.blocks
-		viewer := model.Viewer{All: true}
-		if query.viewer != nil {
-			viewer = *query.viewer
-		}
 		// The scope counts no block the reader may not read (readBlockScope), so neither does the
 		// read: one block alone is read as ids[0], and two or more keep the documents their ids name.
 		registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-			readable, err := readableBlocks(ctx, q, who, viewer, ids)
+			readable, err := readableBlocks(ctx, q, who, scope.reader, ids)
 			if err != nil || len(readable) == 0 {
 				return err
 			}
@@ -645,7 +640,7 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, statement+edgeRowsOrder, args...)
+	rows, err := q.Query(ctx, statement+edgeRowsOrder, query.planned(args)...)
 	if err != nil {
 		return nil, fmt.Errorf("read graph edges: %w", err)
 	}
@@ -809,14 +804,11 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		args = append(args, *query.Through)
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
-	bind := func(value any) string {
-		args = append(args, value)
-		return "$" + strconv.Itoa(len(args))
-	}
-	if query.viewer != nil && !query.viewer.All {
+	bind := binder(&args)
+	if query.viewer != nil {
 		// other_kind and other_id are the source's kind and its id as the from side spells it
 		// (edgeFrom): the access rule reads the same row the source's own loader reads.
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, bind(access.VisibilityArgument(*query.viewer))))
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, readerArgument(bind, *query.viewer)))
 	}
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
@@ -839,14 +831,22 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		}
 		sql.WriteString(" and kind = any(" + bind(kinds) + ") and other_kind = any(" + bind(fromKinds) + ") and other_id = any(" + bind(fromIDs) + ")" +
 			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bind(named) + ")")
-		// It is planned with its values, under QueryExecModeDescribeExec, as loadBlockNodes'
-		// arrays are (blockNodesAddressed): the plan a connection keeps for the statement reads an
-		// array as one of unknown length. On the same seed the first page's two checks took 123 ms
-		// under the plans the pool's connections kept, and 49 ms planned with their values, where
-		// a batch of 32 runs in 1.2 ms beside about 6.5 ms of planning.
-		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
 	return sql.String(), args, seen, nil
+}
+
+// planned is the arguments of query's statement as a read sends them: under
+// QueryExecModeDescribeExec where the statement names the batch of edges onlyEdges holds, which is
+// planned with its values, as loadBlockNodes' arrays are (blockNodesAddressed), since the plan a
+// connection keeps for it reads an array as one of unknown length. On a seed of 8,160 links into
+// an issue the first page's two checks took 123 ms under the plans the pool's connections kept,
+// and 49 ms planned with their values, where a batch of 32 runs in 1.2 ms beside about 6.5 ms of
+// planning.
+func (query Query) planned(args []any) []any {
+	if len(query.onlyEdges) == 0 {
+		return args
+	}
+	return append([]any{pgx.QueryExecModeDescribeExec}, args...)
 }
 
 func foldsAnswers(query Query) bool {

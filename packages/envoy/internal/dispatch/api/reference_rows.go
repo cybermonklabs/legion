@@ -11,14 +11,12 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -81,33 +79,29 @@ type referencedByCountV2 struct {
 }
 
 // listReferenceRowsV2 answers GET /api/v2/reference-rows (and its /api/v1 path): the page
-// refs.ReferencedByRows reads, shaped as readReferences shapes the whole read. The page, the
-// excerpts stored on the documents' own mentions among its rows (refs.SetDocumentMentionExcerpts),
-// the documents whose excerpts the whole read gives footnotes (footnotedEdges) and the whole texts
-// of the blocks whose cuts may need one (graphExcerptBlockTexts) are read in one read transaction
-// whose first statement sets jit off (inJITOffRead), as inReferencesListRead reads the whole list,
-// and nothing is parsed inside it. The page reads the issue's node before any of its list, so an
-// issue of a project the caller may not read is answered 404 having read no link. For a caller
-// that sent Dispatch-Trees: 1 each excerpt then carries its tree with the footnotes the whole read
-// gives it (readGraphFootnotes) and without the task-form comments the whole read hides
+// refs.ReferencedByRows reads, shaped as readReferences shapes the whole read. The reader's grants,
+// the page, the excerpts stored on the documents' own mentions among its rows
+// (refs.SetDocumentMentionExcerpts), the documents whose excerpts the whole read gives footnotes
+// (footnotedEdges) and the whole texts of the blocks whose cuts may need one
+// (graphExcerptBlockTexts) are read in one snapshot (inReferenceSnapshot), and nothing is parsed
+// inside it. The page reads the issue's node before any of its list, so an issue of a project the
+// caller may not read is answered 404 having read no link. For a caller that sent Dispatch-Trees: 1
+// each excerpt then carries its tree with the footnotes the whole read gives it
+// (readGraphFootnotes) and without the task-form comments the whole read hides
 // (graphExcerptsHidden), so each row is the bytes the same edge is in the whole read's answer.
 func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[referencedByRowsV2Query](r)
-	listing, who, ok := s.referencedByListing(w, r, query.referencedByFilter)
+	ctx, listing, who, ok := s.referencedByListing(w, r, query.referencedByFilter)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
 	trees := wantsDisplayTrees(r)
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)
-	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+	ctx, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
-			return err
-		}
-		if err = withholdUnreadIssues(ctx, tx, who, listing.Viewer, &page); err != nil {
 			return err
 		}
 		edges := refs.Query{Origins: listing.Origins, Direction: "in", Kind: "issue", ID: listing.Issue}
@@ -154,67 +148,66 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// withholdUnreadIssues takes from the page's nodes each issue they name that the caller may not
-// read: an issue's parent, which may stand in another project, and the issue a node belongs to,
-// each held to its project as the gate holds an issue key (issueKeyHiddenSQL) and to its own
-// reservation (refs.VisibleKind), for who and viewer. The whole read answers each such key.
-func withholdUnreadIssues(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *refs.ReferencedByPage) error {
-	nodes := []*model.GraphNode{&page.Node}
-	for index := range page.Edges {
-		nodes = append(nodes, &page.Edges[index].Node)
-	}
-	var keys []string
-	for _, node := range nodes {
-		if node.Parent != nil && node.Parent.Kind == "issue" {
-			keys = append(keys, node.Parent.ID)
-		}
-		if node.IssueKey != nil {
-			keys = append(keys, *node.IssueKey)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	slices.Sort(keys)
-	args := []any{slices.Compact(keys), refs.VisibilityArg(who)}
-	hidden := `not ` + refs.VisibleKind("issue", "k.key", "$2")
-	if !viewerSeesEveryRow(viewer) {
-		args = append(args, access.VisibilityArgument(viewer))
-		hidden += ` or ` + issueKeyHiddenSQL("k.key", "$3")
-	}
-	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) k(key) where `+hidden, args...)
+// referenceReadHooks lets a test act inside a reference read's snapshot, between its read of the
+// reader's grants and its first read of a row.
+type referenceReadHooks struct {
+	afterViewer func()
+}
+
+// inReferenceSnapshot runs read in one repeatable-read, read-only transaction with jit off, as
+// inReferencesListRead reads the whole list, whose first read is the reader's grants
+// (snapshotViewerOf), which it sets as listing's Viewer: the rows and the rule that holds them are
+// read as of one moment, so a grant revoked during the read lets no row of its project through.
+// It answers ctx carrying that reader.
+func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.ReferencedByQuery, read func(context.Context, pgx.Tx) error) (context.Context, error) {
+	pool, err := s.readyPool()
 	if err != nil {
-		return fmt.Errorf("read which issues a page of %s names the caller may not read: %w", page.Node.ID, err)
+		return ctx, err
 	}
-	withheld, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return fmt.Errorf("read which issues a page of %s names the caller may not read: %w", page.Node.ID, err)
+		return ctx, err
 	}
-	for _, node := range nodes {
-		if node.Parent != nil && node.Parent.Kind == "issue" && slices.Contains(withheld, node.Parent.ID) {
-			node.Parent, node.ParentVersion = nil, nil
-		}
-		if node.IssueKey != nil && slices.Contains(withheld, *node.IssueKey) {
-			node.IssueKey = nil
-		}
+	defer func() {
+		rollback, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
+		defer cancelRollback()
+		_ = tx.Rollback(rollback)
+	}()
+	if _, err := tx.Exec(ctx, "set local jit = off"); err != nil {
+		return ctx, err
 	}
-	return nil
+	held, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return ctx, err
+	}
+	listing.Viewer = viewer
+	if hooks := s.referenceReadHooks; hooks != nil && hooks.afterViewer != nil {
+		hooks.afterViewer()
+	}
+	return held, read(held, tx)
 }
 
 // getReferenceRowCountV2 answers GET /api/v2/reference-row-count (and its /api/v1 path): how many
 // rows the surface's list holds (refs.ReferencedByCount), in one statement that counts them from
-// each link's ids with every check the pages make, and reads no node of a row. The issue is read and
-// tested first, on the pool, as the pages read it (refs.ReferencedByIssue), and the count in a read
-// of its own, one pipeline that sets jit off as the pages' read does and plans the count
+// each link's ids with every check the pages make, and reads no node of a row. The reader's grants,
+// the issue, which the count tests first as the pages read it (refs.ReferencedByIssue), and the
+// count are read in one snapshot (inReferenceSnapshot), the count in one pipeline that plans it
 // generically.
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
 	filter := v2Query[referencedByCountV2Query](r).referencedByFilter
-	listing, who, ok := s.referencedByListing(w, r, filter)
+	ctx, listing, who, ok := s.referencedByListing(w, r, filter)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	_, found, err := refs.ReferencedByIssue(ctx, s.deps.Store.Pool, who, listing)
+	found, count := false, 0
+	_, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if _, found, err = refs.ReferencedByIssue(ctx, tx, who, listing); err != nil || !found {
+			return err
+		}
+		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -223,34 +216,26 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, referencedByIssueMissing(filter.To))
 		return
 	}
-	count, err := refs.ReferencedByCount(ctx, s.deps.Store.Pool, who, listing)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
 }
 
-// referencedByListing is the list filter names (referencedByListingOf), read for the request's
-// caller: its recorded actor, who, and the projects it reads now (requestViewer) as the list's
-// Viewer. It writes a refusal itself and answers false: a credential that does not resolve before
-// anything of the query is read, as optionalActor refuses it.
-func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, filter referencedByFilter) (refs.ReferencedByQuery, model.Actor, bool) {
+// referencedByListing is the list filter names (referencedByListingOf), for the request's caller:
+// its recorded actor, who, and a context that carries the caller, whose grants the read takes in
+// its own snapshot (inReferenceSnapshot). It writes a refusal itself and answers false: a
+// credential that does not resolve before anything of the query is read, as optionalActor refuses
+// it.
+func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, filter referencedByFilter) (context.Context, refs.ReferencedByQuery, model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return refs.ReferencedByQuery{}, model.Actor{}, false
+		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
 	listing, err := referencedByListingOf(filter, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return refs.ReferencedByQuery{}, model.Actor{}, false
+		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
-	if listing.Viewer, err = s.requestViewer(requestWithViewer(r, actor).Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return refs.ReferencedByQuery{}, model.Actor{}, false
-	}
-	return listing, actor.Recorded(), true
+	return requestWithViewer(r, actor).Context(), listing, actor.Recorded(), true
 }
 
 // referencedByIssueMissing is the 404 of an issue the list cannot be read of, one that does not

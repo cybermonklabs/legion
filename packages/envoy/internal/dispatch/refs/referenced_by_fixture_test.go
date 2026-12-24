@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,17 +19,22 @@ import (
 )
 
 // referencedByFootnoteDocuments is how many documents of the main seed cite its issue from a
-// block whose excerpt calls a footnote; one more document cites it in its own text, its stored
-// excerpt calling one too.
+// block whose excerpt calls a footnote, but for one document reserved for alice that does too; one
+// more document cites it in its own text, its stored excerpt calling one too.
 const referencedByFootnoteDocuments = 20
 
 // referencedByFixture is the main seed: the issue ACME-1 and every link into it, and, where the
-// seed writes them, the child issue of PRIV and the node id of the block of a comment on an issue
-// of PRIV that link it.
+// seed writes them, the links of PRIV into it, by kind and citing node, and the document of PRIV
+// a comment citing it is anchored to.
 type referencedByFixture struct {
-	database                   *store.Store
-	issue                      string
-	privateIssue, privateBlock string
+	database                      *store.Store
+	issue                         string
+	privateIssue                  string
+	privateRows                   []referencedByArmRow
+	privateDocument, privateReply string
+	reservedDocument              string
+	reserved                      referencedByWithheld
+	replies                       []referencedByReply
 }
 
 // newReferencedByFixture writes the main seed, each link at a minute of its own past
@@ -52,10 +58,13 @@ type referencedByFixture struct {
 //   - referencedByFootnoteDocuments documents, each from a block whose excerpt calls a footnote
 //     (14 to 90, every four) through the store's tuples, and in its own text, which the block's
 //     link hides;
-//   - and one document in its own text alone (50), whose stored excerpt calls a footnote.
+//   - one document in its own text alone (50), whose stored excerpt calls a footnote;
+//   - and, newest of all, nodes reserved for alice beside rows that cite it (reservedForAlice).
 //
-// With private, the private project PRIV adds a child issue of ACME-1 (125) and a block of a
-// comment on its own issue (61), each the only link of its source.
+// With private, the private project PRIV adds a child issue of ACME-1 (125), a block of a comment
+// (61), of an ask (155) and of a message (156) on its own issue, that issue's ask (152), comment
+// (153) and message (154) in their own text and a document of PRIV in its own text (151), each the
+// only link of its source, and a comment of ACME-2 anchored to that document (150).
 func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -126,13 +135,30 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		values ('artifact', $1, 'issue', 'ACME-1', 'mentions', $2, 'b1', 'Its own note[^2] cites dispatch://ACME-1.', 1)`, mentioning, seed.at(50))
 
 	fixture := referencedByFixture{database: database, issue: "ACME-1"}
+	seed.reservedForAlice(&fixture)
 	if private {
 		createPrivateReferenceProject(t, seed.tx, "PRIV")
 		seed.issue("PRIV-1", new("ACME-1"), seed.at(125))
 		seed.issue("PRIV-2", nil, seed.at(15))
 		privateComment := seed.comment("PRIV-2", nil, seed.at(16))
 		fixture.privateIssue = "PRIV-1"
-		fixture.privateBlock = seed.itemBlockLink(ItemComment, privateComment, "b1", 0, "ACME-1", seed.at(61))
+		fixture.privateDocument, _ = seed.documentIn("PRIV", "", "secret-md", seed.at(17))
+		fixture.privateReply = seed.anchoredComment("ACME-2", fixture.privateDocument, seed.at(150))
+		seed.mention("comment", fixture.privateReply, "ACME-1", seed.at(150))
+		fixture.privateRows = []referencedByArmRow{
+			{"child_of", "issue", fixture.privateIssue},
+			{"mentions", BlockNodeKind, seed.itemBlockLink(ItemComment, privateComment, "b1", 0, "ACME-1", seed.at(61))},
+			{"mentions", "artifact", fixture.privateDocument},
+			{"mentions", "ask", seed.ask("PRIV-2", seed.at(152))},
+			{"mentions", "comment", seed.comment("PRIV-2", nil, seed.at(153))},
+			{"mentions", "message", seed.message("PRIV-2", seed.at(154))},
+		}
+		for at, row := range fixture.privateRows[2:] {
+			seed.mention(row.nodeKind, row.nodeID, "ACME-1", seed.at(151+at))
+		}
+		fixture.privateRows = append(fixture.privateRows,
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, seed.ask("PRIV-2", seed.at(155)), "b1", 0, "ACME-1", seed.at(155))},
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemMessage, seed.message("PRIV-2", seed.at(156)), "b1", 0, "ACME-1", seed.at(156))})
 	}
 
 	var footnoted int
@@ -141,8 +167,9 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		where r.to_kind = 'issue' and r.to_id = 'ACME-1' and strpos(d.excerpt, '[^') > 0`).Scan(&footnoted); err != nil {
 		t.Fatalf("count the footnoted blocks: %v", err)
 	}
-	if footnoted != referencedByFootnoteDocuments {
-		t.Fatalf("%d blocks citing ACME-1 hold an excerpt that calls a footnote; the seed wrote %d", footnoted, referencedByFootnoteDocuments)
+	if footnoted != referencedByFootnoteDocuments+1 {
+		t.Fatalf("%d blocks citing ACME-1 hold an excerpt that calls a footnote; the seed wrote %d and one reserved for alice",
+			footnoted, referencedByFootnoteDocuments)
 	}
 	seed.commit()
 	return fixture
@@ -571,6 +598,150 @@ func (s *referencedBySeed) storeTuple(fromKind, fromID, kind, toKind, toID strin
 	execFixture(s.t, s.tx, "write "+fromKind+" "+fromID+" -"+kind+"-> "+toKind+" "+toID, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ($1, $2, $3, $4, $5, $6, '{"kind":"user","id":"alice"}', 0)`, fromKind, fromID, kind, toKind, toID, at)
+}
+
+type referencedByReply struct {
+	what, kind, id string
+	parent         model.NodeParent
+	issue          string
+}
+
+func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
+	s.t.Helper()
+	document, documentKey := s.document("", "reserved-md", s.at(131))
+	s.indexedBlockLinks(document, 1, s.at(131), "A reserved plan cites dispatch://ACME-1 with a note[^1].\n", "[^1]: The reserved note.\n")
+	reserveForAuthor(s.t, s.tx, "artifact", documentKey)
+	public, _ := s.document("", "public-md", s.at(132))
+	s.indexedBlockLinks(public, 1, s.at(132), "A reserved note on dispatch://ACME-1.\n")
+	publicBlock := s.blockNode(public, "b1")
+	reserveForAuthor(s.t, s.tx, BlockNodeKind, publicBlock)
+	head := s.comment("ACME-2", nil, s.at(133))
+	headBlock := s.itemBlockLink(ItemComment, head, "b1", 0, "ACME-1", s.at(133))
+	reserveForAuthor(s.t, s.tx, "comment", head)
+	ask := s.ask("ACME-2", s.at(135))
+	askBlock := s.itemBlock(ItemAsk, ask, "b1", new(0), s.at(135))
+	reserveForAuthor(s.t, s.tx, "ask", ask)
+	message := s.message("ACME-2", s.at(136))
+	messageBlock := s.itemBlock(ItemMessage, message, "b1", new(0), s.at(136))
+	reserveForAuthor(s.t, s.tx, "message", message)
+	s.issue("ACME-6", nil, s.at(19))
+	reserveForAuthor(s.t, s.tx, "issue", "ACME-6")
+	const session = "session-reserved-for-alice"
+	execFixture(s.t, s.tx, "mark the session projects filled", `insert into session_projects_filled default values`)
+	execFixture(s.t, s.tx, "place "+session+" in ACME", `insert into session_projects (session_id, project_key) values ($1, 'ACME')`, session)
+	execFixture(s.t, s.tx, "tie "+session+" to carol", `insert into session_owners (session_id, login) values ($1, 'carol')`, session)
+	reserveForAuthor(s.t, s.tx, graphstore.KindSession, session)
+	sourceID := scanFixture(s.t, s.tx, "create ACME's architecture source", `
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ('ACME', 'acme/acme', 'main', 1, '{"kind":"user","id":"alice"}') returning id::text`)
+	snapshotID := scanFixture(s.t, s.tx, "create ACME's architecture snapshot", `
+		insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'abc123', '{}'::jsonb) returning id::text`)
+	for _, component := range []struct{ id, parent string }{{id: "core"}, {id: "api", parent: "core"}} {
+		execFixture(s.t, s.tx, "create component "+component.id, `
+			insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+			values ('ACME', $1, $1, '', nullif($2, ''), $3::bigint, $4::bigint)`, component.id, component.parent, snapshotID, sourceID)
+	}
+	reserveForAuthor(s.t, s.tx, "component", "ACME/core")
+	const (
+		lens         = "77777777-7777-4777-8777-777777777771"
+		lensRisk     = "77777777-7777-4777-8777-777777777772"
+		blockRisk    = "77777777-7777-4777-8777-777777777773"
+		documentRisk = "77777777-7777-4777-8777-777777777774"
+	)
+	documentBlock := s.blockNode(document, "b1")
+	s.storeNode(graphstore.KindLens, lens, "ACME", s.at(144))
+	reserveForAuthor(s.t, s.tx, graphstore.KindLens, lens)
+	for _, placed := range []struct{ kind, id, toKind, toID string }{
+		{graphstore.KindRisk, lensRisk, graphstore.KindLens, lens},
+		{graphstore.KindRisk, documentRisk, BlockNodeKind, documentBlock},
+		{graphstore.KindRisk, blockRisk, BlockNodeKind, headBlock},
+	} {
+		s.storeNode(placed.kind, placed.id, "ACME", s.at(145))
+		s.storeTuple(placed.kind, placed.id, graphstore.TuplePartOf, placed.toKind, placed.toID, s.at(145))
+	}
+
+	commentReply := scanFixture(s.t, s.tx, "reply to the reserved comment", `
+		insert into comments (issue_key, author, body, reply_to, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'A reply.', $1::uuid, $2) returning id::text`, head, s.at(134))
+	askReply := scanFixture(s.t, s.tx, "comment in the reserved ask's thread", `
+		insert into comments (issue_key, author, body, ask_id, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'A reply.', $1::uuid, $2) returning id::text`, ask, s.at(135))
+	messageReply := scanFixture(s.t, s.tx, "reply to the reserved message", `
+		insert into messages (issue_key, author, body, in_reply_to, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'A reply.', $1::uuid, $2) returning id::text`, message, s.at(136))
+	commentBlockReply := scanFixture(s.t, s.tx, "reply to the reserved comment's block", `
+		insert into comments (issue_key, author, body, reply_to, replies_to_block, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'A reply.', $1::uuid, $2, $3) returning id::text`, head, headBlock, s.at(137))
+	askBlockReply := scanFixture(s.t, s.tx, "reply to the reserved ask's block", `
+		insert into comments (issue_key, author, body, ask_id, replies_to_block, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'A reply.', $1::uuid, $2, $3) returning id::text`, ask, askBlock, s.at(138))
+	messageBlockReply := scanFixture(s.t, s.tx, "reply to the reserved message's block", `
+		insert into messages (issue_key, author, body, in_reply_to, replies_to_block, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'A reply.', $1::uuid, $2, $3) returning id::text`, message, messageBlock, s.at(139))
+	anchoredAsk := scanFixture(s.t, s.tx, "anchor an ask to the reserved document", `
+		insert into asks (issue_key, author, question, anchor, created_at)
+		values ('ACME-2', '{"kind":"user","id":"bob"}', 'Which?', jsonb_build_object('artifact_id', $1::text, 'version', 1), $2)
+		returning id::text`, document, s.at(141))
+	file := scanFixture(s.t, s.tx, "write a file of "+session, `
+		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
+		values ($1, 'notes-md', 'notes-md', 'doc', '{"kind":"user","id":"carol"}', $2) returning id::text`, session, s.at(143))
+	replies := []referencedByReply{
+		{"a comment replying to a comment reserved for alice", "comment", commentReply, model.NodeParent{Kind: "comment", ID: head}, ""},
+		{"a comment in the thread of an ask reserved for alice", "comment", askReply, model.NodeParent{Kind: "ask", ID: ask}, ""},
+		{"a message replying to a message reserved for alice", "message", messageReply, model.NodeParent{Kind: "message", ID: message}, ""},
+		{"a comment replying to a block of a comment reserved for alice", "comment", commentBlockReply, model.NodeParent{Kind: BlockNodeKind, ID: headBlock}, ""},
+		{"a comment replying to a block of an ask reserved for alice", "comment", askBlockReply, model.NodeParent{Kind: BlockNodeKind, ID: askBlock}, ""},
+		{"a message replying to a block of a message reserved for alice", "message", messageBlockReply,
+			model.NodeParent{Kind: BlockNodeKind, ID: messageBlock}, ""},
+		{"a comment anchored to a document reserved for alice", "comment", s.anchoredComment("ACME-2", document, s.at(140)),
+			model.NodeParent{Kind: "artifact", ID: document}, ""},
+		{"an ask anchored to a document reserved for alice", "ask", anchoredAsk, model.NodeParent{Kind: "artifact", ID: document}, ""},
+		{"a comment on an issue reserved for alice", "comment", s.comment("ACME-6", nil, s.at(142)), model.NodeParent{Kind: "issue", ID: "ACME-6"}, "ACME-6"},
+		{"a file of a session reserved for alice", "artifact", file, model.NodeParent{Kind: graphstore.KindSession, ID: session}, ""},
+		{"a component whose parent component is reserved for alice", "component", "ACME/api", model.NodeParent{Kind: "component", ID: "ACME/core"}, ""},
+		{"a risk of a lens reserved for alice", graphstore.KindRisk, lensRisk, model.NodeParent{Kind: graphstore.KindLens, ID: lens}, ""},
+		{"a risk on a block of a document reserved for alice", graphstore.KindRisk, documentRisk, model.NodeParent{Kind: BlockNodeKind, ID: documentBlock}, ""},
+		{"a risk on a block of a comment reserved for alice", graphstore.KindRisk, blockRisk, model.NodeParent{Kind: BlockNodeKind, ID: headBlock}, ""},
+	}
+	for at, reply := range replies {
+		s.mention(reply.kind, reply.id, "ACME-1", s.at(134+at))
+	}
+	fixture.reservedDocument, fixture.replies = document, replies
+	fixture.reserved = referencedByWithheld{
+		rows:      []string{publicBlock, headBlock},
+		documents: []string{ArtifactRef(nil, "ACME", nil, "reserved-md", "doc", false)},
+		names:     []string{head, ask, message, headBlock, askBlock, messageBlock, document, documentBlock, "ACME-6", session, "ACME/core", lens},
+	}
+}
+
+func (s *referencedBySeed) blockNode(document, blockID string) string {
+	s.t.Helper()
+	return scanFixture(s.t, s.tx, "read block "+blockID+" of "+document, `
+		select node_id from document_blocks where artifact_id = $1::uuid and block_id = $2`, document, blockID)
+}
+
+func (s *referencedBySeed) anchoredComment(issue, document string, at time.Time) string {
+	s.t.Helper()
+	return scanFixture(s.t, s.tx, "anchor a comment of "+issue+" to "+document, `
+		insert into comments (issue_key, author, body, anchor, created_at)
+		values ($1, '{"kind":"user","id":"bob"}', 'A comment.', jsonb_build_object('artifact_id', $2::text, 'version', 1), $3)
+		returning id::text`, issue, document, at)
+}
+
+func (f referencedByFixture) withheld(who model.Actor, viewer model.Viewer) referencedByWithheld {
+	var withheld referencedByWithheld
+	if who != privateAuthor {
+		withheld.rows = append(withheld.rows, f.reserved.rows...)
+		withheld.documents = append(withheld.documents, f.reserved.documents...)
+		withheld.names = append(withheld.names, f.reserved.names...)
+	}
+	if f.privateIssue != "" && !viewer.All && !slices.Contains(viewer.Sees, "PRIV") {
+		for _, row := range f.privateRows {
+			withheld.rows = append(withheld.rows, row.nodeID)
+		}
+		withheld.names = append(withheld.names, f.privateDocument)
+	}
+	return withheld
 }
 
 // writeFirstPageSeed writes ACME-1 and the first page's seed by SQL: each block's node, its row,
