@@ -61,21 +61,29 @@ const cutHandlerLine = "an intake handler outran its limit and was cut"
 // slowFacts has (backlog_test.go:17-22), which never reads the context it is handed. It is this
 // file's own rather than slowFacts because the row's whole question is one of when, so the step
 // has to report the deadline it was given, when its sleep returned, and what the daemon had
-// written about the message by that moment.
+// written about the message by its entry and by that moment.
 //
-// Only the first delivery sleeps: the second delivery is how the row sees the message come
-// back, and a second sleep would only hold it in the daemon for another limit. Which of the nak
-// and the expired window brings it is ConsumerSpec.HandlerLimit's account and the race the
-// comment at the end of the row records.
+// Only one delivery sleeps, the first to reach the step before its deadline: the next is how the
+// row sees the message come back, and a second sleep would only hold it in the daemon for another
+// limit. Which of the nak and the expired window brings it is ConsumerSpec.HandlerLimit's account
+// and the race the comment at the end of the row records. The delivery that sleeps need not be the
+// message's first: on a loaded machine a delivery can spend its whole limit before the step, in
+// the read of its event back from Dispatch or the wait for the fact gate, and be cut there, so
+// the log as it stood at the entry is what tells that delivery's lines from the sleeping one's.
+// One that reaches the step only after its deadline would put a cut written at that deadline
+// before the entry, where the row does not look, so it does not sleep: it gives up on its
+// cancelled context, and the message comes back.
 type ignoredContextStep struct {
 	sleep time.Duration
 	logs  *lockedBuffer
 
 	mu           sync.Mutex
-	entered      []time.Time
+	sleeping     bool
+	again        bool
 	deadline     time.Time
 	hadDeadline  bool
 	returned     time.Time
+	logsAtEntry  string
 	logsAtReturn string
 }
 
@@ -83,24 +91,34 @@ type ignoredContextStep struct {
 // context entirely: the sleep runs to its own length whether the deadline passed during it or
 // not, which is what makes this handler the one the limit's guarantee does not hold for.
 func (s *ignoredContextStep) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-	s.mu.Lock()
-	s.entered = append(s.entered, time.Now())
-	first := len(s.entered) == 1
-	s.mu.Unlock()
-	if !first {
-		return Result{}, nil
-	}
 	// The deadline is read to report it, never waited on. Reading it is what lets the row make
 	// its measurements against the handling's own deadline, the instant consumeMessage put on the
 	// context, instead of against a time the test body worked out from its own clock.
 	deadline, hadDeadline := ctx.Deadline()
+	s.mu.Lock()
+	if s.sleeping {
+		s.again = true
+		s.mu.Unlock()
+		return Result{}, nil
+	}
+	// The log is read before the clock: a delivery the check lets sleep read it before its
+	// deadline, so a line written at that deadline comes after the entry, where the row looks.
+	atEntry := s.logs.String()
+	if hadDeadline && !time.Now().Before(deadline) {
+		s.mu.Unlock()
+		// ctx.Err() can still be nil here: the context's timer fires after its deadline.
+		return Result{}, context.DeadlineExceeded
+	}
+	s.sleeping = true
+	s.deadline, s.hadDeadline = deadline, hadDeadline
+	s.logsAtEntry = atEntry
+	s.mu.Unlock()
 	s.sleepIgnoringTheCancelledContext()
 	// What the daemon had written is read here, from inside the handler, rather than in the test
 	// body: the row's claim is about this moment, the one where the deadline is long past and the
 	// step is only now returning, and no read the test body makes afterwards can stand for it.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.deadline, s.hadDeadline = deadline, hadDeadline
 	s.logsAtReturn = s.logs.String()
 	s.returned = time.Now()
 	return Result{}, nil
@@ -113,21 +131,21 @@ func (s *ignoredContextStep) sleepIgnoringTheCancelledContext() {
 	time.Sleep(s.sleep)
 }
 
-// deliveries is when each delivery of the fact reached the step, which is how the row sees the
-// redelivery that follows the cut.
-func (s *ignoredContextStep) deliveries() []time.Time {
+// deliveredAgain says a delivery reached the step after the one that slept, which is how the row
+// sees the redelivery that follows the cut.
+func (s *ignoredContextStep) deliveredAgain() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]time.Time(nil), s.entered...)
+	return s.again
 }
 
-// firstReturn is what the first delivery recorded: the deadline it was handed and whether it was
-// handed one at all, when its sleep returned, and the log as it stood at that moment. Every value
-// is zero until that sleep has returned.
-func (s *ignoredContextStep) firstReturn() (deadline time.Time, hadDeadline bool, returned time.Time, logs string) {
+// slept is what the delivery that slept recorded: the deadline it was handed and whether it was
+// handed one at all, when its sleep returned, and the log as it stood at its entry and at that
+// return. Every value is zero until that sleep has returned.
+func (s *ignoredContextStep) slept() (deadline time.Time, hadDeadline bool, returned time.Time, atEntry, atReturn string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.deadline, s.hadDeadline, s.returned, s.logsAtReturn
+	return s.deadline, s.hadDeadline, s.returned, s.logsAtEntry, s.logsAtReturn
 }
 
 // This row proves what the intake cut relies on, by driving one fact of the daemon's own Dispatch
@@ -158,25 +176,23 @@ func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	defer stop()
 	// One fact, published once the consumers are open, since a durable created where the pool
 	// keeps no position for it starts at the next message (openConsumer): every line the row
-	// reads is this fact's, and the one redelivery it sees is the cut's.
+	// reads is this fact's, and each redelivery it sees follows a cut.
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-350.issue.updated", feed.published(t,
 		`{"id":350,"issue_key":"CAPTURE-350","seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 			`"payload":{"key":"CAPTURE-350","status":"backlog","title":"a fact whose step ignores its context","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`))
 
-	testwait.Eventually(t, "the fact whose step ignored its context was cut and delivered again", func() bool {
-		return len(step.deliveries()) >= 2
-	})
-	// The consumers stop on that second delivery, so the row reads a log nothing is still writing
-	// and leaves the fact alone rather than working it a third time.
+	testwait.Eventually(t, "the fact whose step ignored its context was cut and delivered again", step.deliveredAgain)
+	// The consumers stop on the delivery after the one that slept, so the row reads a log nothing is
+	// still writing and leaves the fact alone rather than working it again.
 	stop()
 
-	deadline, hadDeadline, returned, atReturn := step.firstReturn()
+	deadline, hadDeadline, returned, atEntry, atReturn := step.slept()
 	if !hadDeadline {
 		t.Fatalf("the handler was handed a context with no deadline, so there was no limit for its step to outrun: consumeMessage runs every handling under context.WithTimeout(ctx, spec.HandlerLimit)")
 	}
 	// First, that the deadline passed while the step was still running, which is what makes the
-	// rest of the row a measurement of the cut and not of the handler's own end. The step was
-	// entered after the deadline was set and before it passed, so a step that ran its sleep
+	// rest of the row a measurement of the cut and not of the handler's own end. The step sleeps
+	// only for a delivery that entered it before its deadline, so a step that ran its sleep
 	// through the deadline returns at least ignoredSleep - HandlerLimit after it; one the limit
 	// had ended would return at the deadline.
 	late := returned.Sub(deadline)
@@ -186,31 +202,35 @@ func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	}
 	// Second, that at that moment — the deadline long past, the step only now returning — the
 	// daemon had done nothing about the message. This is the assertion the claim rests on: the
-	// warning and the nak are not the deadline's, they are the handler's return's.
-	if line := logLine(atReturn, cutHandlerLine); line != "" {
+	// warning and the nak are not the deadline's, they are the handler's return's. The log is
+	// read from the step's entry on, since a line before it is an earlier delivery's, one cut
+	// before it reached the step.
+	during := atReturn[len(atEntry):]
+	if line := logLine(during, cutHandlerLine); line != "" {
 		t.Errorf("the daemon said an intake handler outran its limit and was cut while that handler's step was still running, %s past its deadline: %s", late, line)
 	}
-	if line := logLine(atReturn, nakFailure); line != "" {
+	if line := logLine(during, nakFailure); line != "" {
 		t.Errorf("the daemon naked the message while its handler's step was still running, %s past its deadline: %s", late, line)
 	}
 	// Third, that both happened once the step returned: the cut is real, it was only waiting.
 	written := logs.String()
-	cut := logLine(written, cutHandlerLine)
+	after := written[len(atReturn):]
+	cut := logLine(after, cutHandlerLine)
 	if cut == "" {
-		t.Fatalf("no line says an intake handler outran its limit and was cut, and one ran %s past its %s limit, in:\n%s", late, spec.HandlerLimit, written)
+		t.Fatalf("no line after the step returned says an intake handler outran its limit and was cut, and one ran %s past its %s limit, in:\n%s", late, spec.HandlerLimit, after)
 	}
 	for _, attribute := range []string{"consumer=", "event_id=", "fact=intake.DispatchIssue", "limit=" + spec.HandlerLimit.String()} {
 		if !strings.Contains(cut, attribute) {
 			t.Errorf("the cut handler's line carries no %s, which is what names the cut: %s", attribute, cut)
 		}
 	}
-	if naked := logLine(written, nakFailure); naked == "" {
-		t.Errorf("no line says the cut fact was naked, and a handling the limit cut asks for the nak rather than the acknowledgement, in:\n%s", written)
+	if naked := logLine(after, nakFailure); naked == "" {
+		t.Errorf("no line after the step returned says the cut fact was naked, and a handling the limit cut asks for the nak rather than the acknowledgement, in:\n%s", after)
 	}
-	// The row asserts nothing about the second delivery itself, and this is why. That it lands
-	// after the first returned cannot fail: this consumer works one message at a time
-	// (jetstream.PullMaxMessages(1) in consumeConsumer), so no second delivery can reach the
-	// step before the first returns. Which of the two things that bring it back actually did —
+	// The row asserts nothing about the delivery after the one that slept, and this is why. That it
+	// lands after the sleeping one returned cannot fail: this consumer works one message at a time
+	// (jetstream.PullMaxMessages(1) in consumeConsumer), so no other delivery can reach the
+	// step before the sleeping one returns. Which of the two things that bring it back actually did —
 	// the acknowledgement window, which the sleep outlasts, or the nak that follows the cut —
 	// is a race nothing here settles: the window's redelivery is marked while the step sleeps,
 	// but with no pull request outstanding it is handed over only at the client's next pull,
@@ -220,7 +240,7 @@ func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	// under a loaded one, the nak's. So an assertion either way is an assertion about which
 	// goroutine the scheduler ran first.
 	//
-	// Its NumDelivered would say outright that this is the same message's second delivery, and
+	// Its NumDelivered would say outright that this is a later delivery of the same message, and
 	// it is out of reach here: Handler.Apply is handed a context, a transaction and the fact,
 	// and the only metadata that context carries is the stream position withStreamPosition put
 	// in it — consumer, stream sequence and stream time, no count.
