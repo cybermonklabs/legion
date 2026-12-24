@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// askBlockScannerCase is one row of testdata/ask-block-scanner.json, the one corpus of the two
-// hand-written block scanners: this package's QuestionBlocks and packages/contracts'
-// readAskBlocks (dispatch-block-reader.ts), whose test reads the same file. A row is a document
-// (Lines, joined by line feeds), the ids of the ask blocks that open in it (IDs), and the rule it
-// holds (Why). Pmdoc says whether Parse holds the row too: the rows it parses without refusing the
-// document (a block with a body and a closing fence) are held to the ask blocks it reads, and the
-// others, openers with no body that a scanner reads and the parser refuses in a write, to the
-// scanners alone.
 type askBlockScannerCase struct {
 	Name  string   `json:"name"`
 	Why   string   `json:"why"`
@@ -24,20 +16,6 @@ type askBlockScannerCase struct {
 	IDs   []string `json:"ids"`
 }
 
-// QuestionBlocks reads an ask block only where the parser opens one, and each row of the shared
-// corpus holds its ids to Parse too where the row says the parser reads it. A backslash in a
-// footnote's label escapes the `]` after it, as the renderer writes a label that holds one
-// (escapeFootnoteLabel), so a block or a fence written on that label's line opens there, and the
-// definition's later blocks stand four columns in, as the renderer writes them. A label of a form
-// feed is a label: goldmark's white space is the space, the tab and the line endings alone. A line
-// four columns or more past its containers opens no block: it is indented code. A later line of a
-// paragraph there, an inline code span's among them, can open no block either, but a write
-// refuses such a line, so no version holds one. After a front-matter opener that no line closes,
-// no typed block opens at the document's level (frontmatterAttempt). A document that starts with a
-// byte order mark is read as the document without it, as Parse reads it: an ask block opened on
-// the first line behind the mark opens, and front matter behind it is front matter. A second mark
-// is the first line's first character, so the line behind two marks opens no block and no front
-// matter.
 func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 	raw, err := os.ReadFile("testdata/ask-block-scanner.json")
 	if err != nil {

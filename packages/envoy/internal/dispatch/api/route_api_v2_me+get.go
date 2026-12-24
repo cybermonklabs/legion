@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead(asOfCallerRow),
+		Sight: sightOwn,
+		Read:  declaredRead(asOfCallerRow),
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
 			"other credential, a personal token holding the person scope included, since the kind names the " +
@@ -46,7 +47,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
-			"including a job's token, an exchange entry's token naming its account and every read-only credential.",
+			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
+			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},

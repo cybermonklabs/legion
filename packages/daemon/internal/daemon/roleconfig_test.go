@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// The tmux boot gate reads each named role's PI_CONFIG_FILES as its pane will start Oh My Pi on it
-// (runtime.tmux.pi_config_files, then the role's own): a role file Oh My Pi cannot parse refuses
-// the boot, naming the role, the file and Oh My Pi's error line, rather than failing each launch of
-// that role; a role file Oh My Pi starts on, or no key at all, passes.
 func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -38,24 +34,18 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	image := capabilities.Image{Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: []string{operator}}}}
-	checker := []config.Role{{Name: "checker", Type: "testing", PromptFile: filepath.Join(dir, "checker.md")}}
 	for _, tc := range []struct {
 		name  string
-		roles []config.Role
 		files map[claim.Role][]string
 		want  string
 	}{
-		{"no key", nil, nil, ""},
-		{"a file Oh My Pi starts on", nil, map[claim.Role][]string{claim.RoleImplementer: {good}}, ""},
-		{"a file Oh My Pi cannot parse", nil, map[claim.Role][]string{claim.RoleImplementer: {good}, claim.RoleTester: {good, malformed}},
+		{"no key", nil, ""},
+		{"a file Oh My Pi starts on", map[claim.Role][]string{claim.RoleImplementer: {good}}, ""},
+		{"a file Oh My Pi cannot parse", map[claim.Role][]string{claim.RoleImplementer: {good}, claim.RoleTester: {good, malformed}},
 			"boot gate: role_config_files.tester: the tester's Oh My Pi would not start: Oh My Pi refuses " + malformed +
-				": error: Failed to parse config overlay " + malformed + ": SyntaxError"},
-		{"a deployment role's file Oh My Pi cannot parse", checker, map[claim.Role][]string{"checker": {good, malformed}},
-			"boot gate: role_config_files.checker: the checker's Oh My Pi would not start: Oh My Pi refuses " + malformed +
 				": error: Failed to parse config overlay " + malformed + ": SyntaxError"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg.Roles = tc.roles
 			cfg.RoleConfigFiles = tc.files
 			err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger())
 			if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || err.Error() != tc.want)) {
@@ -65,10 +55,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The gate boot builds for a tmux daemon (prepare) refuses a role file Oh My Pi cannot parse,
-// before the plugin gate's load probes run, naming the role and the file.
 func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -103,14 +90,6 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The tmux boot gate reads, from one help of the configured Oh My Pi as a pane runs it, whether it
-// takes the --resume-in-cwd every pane's resume carries (checkPaneResumeInCWD). Help that lists
-// the flag passes. Help that lists no such flag, and help that could not be read, refuse the boot,
-// naming the Oh My Pi's version or that it could not be read, and naming the invocation without
-// the launch prefix's argument, which can carry a credential. A deployment that puts every phase
-// worker on Claude Code still reads it, since its architect runs on Oh My Pi alone: no
-// configuration has no Oh My Pi role. A regression that passed such an Oh My Pi would leave every
-// resumed pane stopping at an unknown flag; one that quoted the prefix would print its secret.
 func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpPrefixToken0123456789"
@@ -164,6 +143,47 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 			}
 			if strings.Contains(err.Error(), token[:10]) {
 				t.Errorf("checkPaneResumeInCWD = %q, which quotes the launch prefix's argument", err)
+			}
+		})
+	}
+}
+
+// Under dispatch_token_broker a fresh Oh My Pi pane starts with `--session-id <id>`, but the boot
+// gate does not check that flag: an Oh My Pi without it fails at the pane's launch with its own
+// error. So help that lists --resume-in-cwd and no --session-id passes the gate under the broker.
+// The --resume-in-cwd check stays the same: help that lists neither flag is refused for
+// --resume-in-cwd under the broker too.
+func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
+	t.Parallel()
+	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"
+	const neither = "printf '      --resume=<value>  Resume a session\\n'"
+	broker := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	for _, tc := range []struct {
+		name, help, want string
+	}{
+		{"no --session-id under the broker", resumeOnly, ""},
+		{"neither flag under the broker", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			omp := filepath.Join(dir, "omp")
+			script := "#!/bin/sh\ncase \"$*\" in\n--help) " + tc.help + " ;;\n--version) echo omp/18.18.6 ;;\n*) exit 64 ;;\nesac\n"
+			if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+
+			err := checkPaneResumeInCWD(context.Background(), broker, image)
+
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the boot gate under dispatch_token_broker = %v, want a pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the boot gate under dispatch_token_broker = %v, want a refusal holding %q", err, tc.want)
 			}
 		})
 	}

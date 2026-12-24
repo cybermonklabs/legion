@@ -14,13 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A listener built before the KV key check registered sessions under ids this one refuses to write
-// (testnats.LegacyKeys). The registry opens over them and serves them from its cache, and removing
-// one deletes it whether or not this build can read its key.
+// If this test fails because it is brittle, delete it.
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

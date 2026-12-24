@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recoveredBySearchMessage is the message of the line the reconcile writes for each fact its
-// merged-PR search or its deploy-run listing stored that no delivery had brought. A delivery that
-// reached Dispatch stored the fact before the pass read it, so each such line names a GitHub
-// delivery that failed, or one the pass read ahead of, which age_seconds tells apart: the seconds
-// from GitHub's event to the pass that found it. The lines are what shows whether the search and
-// the listing still recover anything, before either is cut.
 const recoveredBySearchMessage = "dispatch delivery: recovered_by_search"
 
 func (r *Reconcile) logger() *slog.Logger {
@@ -23,8 +17,6 @@ func (r *Reconcile) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// logRecoveredPullRequest is the line of a merged pull request the search stored with no row of
-// it stored before: its pull_request closed delivery, at its merge, stored nothing.
 func (r *Reconcile) logRecoveredPullRequest(repoFull string, number int, mergedAt, now time.Time) {
 	r.logger().Info(recoveredBySearchMessage, "source", "merged-PR search", "repo", repoFull, "number", number,
 		"recovered", "pull_request", "delivery", "pull_request closed",
@@ -37,8 +29,6 @@ func pullRequestStored(ctx context.Context, q store.Queryer, repo string, number
 	return stored, err
 }
 
-// storedRunState is what the deploy-run listing reads of a run's row on each side of its writes:
-// whether the row records the run's end, the attempt it names, and whether its jobs are complete.
 type storedRunState struct {
 	concluded    bool
 	attempt      *int
@@ -77,12 +67,6 @@ func fetchedRunIDs(runs []FetchedRun) []int64 {
 	return ids
 }
 
-// recoveredRunFact is the first fact the pass wrote of a run that its row lacked, judged from the
-// row before the pass's writes (before, absent where !wasStored) and after them (after, absent where
-// !isStored): the run itself, where no row was stored; its attempt, where the row named another; its
-// end; and its complete jobs, which the intake reads once the run ends. "" where the pass wrote
-// none of them. Each names the workflow_run delivery that would have stored it and every fact after
-// it.
 func recoveredRunFact(before storedRunState, wasStored bool, after storedRunState, isStored bool) string {
 	switch {
 	case !isStored:
@@ -99,12 +83,6 @@ func recoveredRunFact(before storedRunState, wasStored bool, after storedRunStat
 	return ""
 }
 
-// logRecoveredRuns writes the line of each run of runs whose row the deploy-run listing's writes
-// gave a fact it lacked (recoveredRunFact), with before the rows as the pass read them ahead of
-// those writes. It judges every run the pass wrote, a run whose jobs it then failed to read among
-// them, since the next pass finds its row and so would never judge it. A failed read of the rows
-// after the writes is logged at ERROR with the runs it leaves unjudged, so a reading of the lines
-// does not take them for none.
 func (r *Reconcile) logRecoveredRuns(ctx context.Context, repoFull string, runs []FetchedRun, before map[int64]storedRunState, now time.Time) {
 	if len(runs) == 0 {
 		return
