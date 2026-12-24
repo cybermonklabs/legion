@@ -995,7 +995,7 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 }
 
 func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
-	s := newStream(nil, uuid.Nil, 1)
+	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
 	const pieces = 1025 // The ACP SDK admits 1024 notifications before disconnecting.
 	for i := range pieces {
 		s.offerLive(live{turn: 1, step: 2, text: fmt.Sprintf("%04d π ", i)})
@@ -1024,7 +1024,7 @@ func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
 }
 
 func TestLiveDeltaBatchStopsAtACommittedBoundary(t *testing.T) {
-	s := newStream(nil, uuid.Nil, 1)
+	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
 	s.offerLive(live{turn: 1, step: 2, text: "before"})
 	s.kickNow()
 	s.offerLive(live{turn: 1, step: 2, text: "after"})
@@ -1056,4 +1056,30 @@ func TestFirstLivePieceDoesNotWaitForBatch(t *testing.T) {
 			t.Fatalf("first live piece waited %s for batching", elapsed)
 		}
 	})
+}
+
+func TestSlowPeerLiveBudgetIncludesAllItsSessions(t *testing.T) {
+	slow := newConn(t.Context(), nil, nil, event.Actor{})
+	other := newConn(t.Context(), nil, nil, event.Actor{})
+	text := strings.Repeat("a", 900<<10)
+	// Each of these fits its session's budget. The writer has already taken
+	// the batches, so testing only the offer queue would miss this backlog.
+	for range 18 {
+		s := newStream(slow, uuid.New(), 1)
+		s.offerLive(live{turn: 1, step: 1, text: text})
+		if len(s.takeLive()) != 1 || slow.ctx.Err() != nil {
+			t.Fatal("the connection exceeded its budget too early")
+		}
+	}
+	s := newStream(slow, uuid.New(), 1)
+	s.offerLive(live{turn: 1, step: 1, text: text})
+	cause := context.Cause(slow.ctx)
+	if cause == nil || !strings.Contains(cause.Error(), "16 MiB") || len(s.takeLive()) != 0 {
+		t.Fatalf("the congested connection stayed open or queued past its 16 MiB limit: %v", cause)
+	}
+	s = newStream(other, uuid.New(), 1)
+	s.offerLive(live{turn: 1, step: 1, text: "independent connection"})
+	if other.ctx.Err() != nil || len(s.takeLive()) != 1 {
+		t.Fatal("closing the slow connection interrupted another client")
+	}
 }

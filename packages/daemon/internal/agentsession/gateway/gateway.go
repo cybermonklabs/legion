@@ -90,6 +90,8 @@ type Gateway struct {
 // context ends: its clients' streams could no longer move.
 var ErrNoticesStopped = errors.New("gateway: the log's commit notices stopped, so no stream can move")
 
+var errLiveConnectionBudget = errors.New("gateway: ACP connection exceeded its 16 MiB pending live update budget")
+
 // New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
 // connection move only on them.
 func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
@@ -215,6 +217,10 @@ func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) e
 // stdio, until ctx ends or the log's commit notices stop (ErrNoticesStopped); then it closes ln
 // and every connection it accepted. A connection's client authenticates with its own caller token
 // (legionacp.AuthMethodToken).
+// A client following very many sessions should use several connections. If
+// one socket exceeds its pending live update budget, the gateway logs the
+// reason and closes that socket. A reconnect can read the durable log from
+// the last sequence it applied.
 func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.Caller) error {
 	if len(callers) == 0 {
 		return errors.New("gateway: a listener needs at least one caller")
@@ -293,8 +299,12 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, caller
 	select {
 	case <-side.Done():
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-c.ctx.Done():
+		cause := context.Cause(c.ctx)
+		if errors.Is(cause, errLiveConnectionBudget) {
+			g.opts.Logger.Warn("gateway: closing a slow ACP connection", "connection", c.id, "error", cause)
+		}
+		return cause
 	case <-g.stopped:
 		return ErrNoticesStopped
 	}

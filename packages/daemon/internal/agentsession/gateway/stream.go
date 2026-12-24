@@ -38,6 +38,7 @@ type live struct {
 	waitUntil  *time.Time
 	more       []string
 	moreBytes  int
+	charge     int64
 }
 
 // stream carries one session's committed events to one connection, in seq order, from the seq
@@ -58,6 +59,7 @@ type stream struct {
 	queued       []live
 	livePackets  int // queued, held, or currently being written
 	liveBytes    int
+	liveCharge   int64
 	liveBoundary bool // a log update separates the next delta from the queued tail
 	// next is the seq the pump reads next.
 	next    int64
@@ -98,6 +100,10 @@ func (s *stream) kickNow() {
 
 func (s *stream) offerLive(l live) {
 	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+		return
+	}
 	// Count all unsent live data, including a batch blocked on the peer's
 	// socket. Admit a single large provider delta if no other text is pending.
 	if s.livePackets != 0 && s.liveBytes+len(l.text) > liveBufferBytes {
@@ -105,13 +111,26 @@ func (s *stream) offerLive(l live) {
 		s.mu.Unlock()
 		return
 	}
-	if n := len(s.queued); !s.liveBoundary && n != 0 && s.queued[n-1].extend(l) {
-		s.liveBytes += len(l.text)
+	n := len(s.queued)
+	merge := !s.liveBoundary && n != 0 && s.queued[n-1].canExtend(l)
+	if !merge && s.livePackets == liveBuffer {
+		s.dropped[step{l.turn, l.step}] = true
 		s.mu.Unlock()
 		return
 	}
-	if s.livePackets == liveBuffer {
-		s.dropped[step{l.turn, l.step}] = true
+	// Charge backing text and bookkeeping even for an empty fragment.
+	l.charge = int64(len(l.text)) + 128
+	if !s.c.reserveLive(l.charge) {
+		s.mu.Unlock()
+		return
+	}
+	s.liveCharge += l.charge
+	if merge {
+		last := &s.queued[n-1]
+		last.more = append(last.more, l.text)
+		last.moreBytes += len(l.text)
+		last.charge += l.charge
+		s.liveBytes += len(l.text)
 		s.mu.Unlock()
 		return
 	}
@@ -126,18 +145,12 @@ func (s *stream) offerLive(l live) {
 	}
 }
 
-// extend joins only adjacent text of the same step and kind. Attempt failures
-// and waits are protocol boundaries, not prose. Keep queue memory and packet
-// size bounded, even for a provider emitting one character at a time.
-func (l *live) extend(next live) bool {
-	if l.failed || next.failed || l.waitUntil != nil || next.waitUntil != nil ||
-		l.turn != next.turn || l.step != next.step || l.thought != next.thought ||
-		len(l.more)+1 == liveBatchPieces || len(l.text)+l.moreBytes+len(next.text) > liveBatchBytes {
-		return false
-	}
-	l.more = append(l.more, next.text)
-	l.moreBytes += len(next.text)
-	return true
+// canExtend admits only adjacent text of the same step and kind. Attempt
+// failures and waits are protocol boundaries, not prose.
+func (l *live) canExtend(next live) bool {
+	return !l.failed && !next.failed && l.waitUntil == nil && next.waitUntil == nil &&
+		l.turn == next.turn && l.step == next.step && l.thought == next.thought &&
+		len(l.more)+1 < liveBatchPieces && len(l.text)+l.moreBytes+len(next.text) <= liveBatchBytes
 }
 
 // takeLive answers the queued live events, in the order they were offered, and empties the queue.
@@ -238,6 +251,13 @@ func (s *stream) drainForPump(ctx context.Context) bool {
 // waitTurn reads from the log below next; one that waits on the session through the connection
 // reads the log for it (conn.waitTurn).
 func (s *stream) retire() {
+	// A session can retire while its connection keeps other subscriptions.
+	// Return any budget for live data made obsolete by the session's end.
+	s.mu.Lock()
+	s.queued, s.held = nil, nil
+	s.c.releaseLive(s.liveCharge)
+	s.livePackets, s.liveBytes, s.liveCharge = 0, 0, 0
+	s.mu.Unlock()
 	s.c.mu.Lock()
 	if s.c.streams[s.sid] == s {
 		delete(s.c.streams, s.sid)
@@ -334,6 +354,8 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	s.mu.Lock()
 	s.livePackets--
 	s.liveBytes -= len(l.text)
+	s.liveCharge -= l.charge
+	s.c.releaseLive(l.charge)
 	s.mu.Unlock()
 }
 
