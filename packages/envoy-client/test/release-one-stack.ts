@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, rm } from "node:fs/promises";
 import * as path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -30,9 +30,6 @@ import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
 
-/** The pi-envoy entry every Oh My Pi session loads. */
-const PI_ENVOY_ENTRY = path.join(CHECKOUT, "packages", "pi-envoy", "extensions", "envoy.ts");
-
 /** The `dispatch` command's source entry, which the sessions' shells run. */
 const DISPATCH_ENTRY = path.join(CHECKOUT, "packages", "envoy-client", "bin", "dispatch.ts");
 
@@ -44,7 +41,11 @@ const LISTENER_AUDIENCE = "release-one-stack-listener";
 export interface ListenerIdentity {
   /** The file of Dispatch's token, as `ENVOY_ACCOUNT_TOKEN_FILE` takes it. */
   readonly tokenFile: string;
-  /** The listener's settings that admit that token as Dispatch's own principal. */
+  /** The bearer every other caller presents (`ENVOY_API_TOKEN`): a listener that takes any
+   *  credential refuses a request that carries none, so a session needs one to register. */
+  readonly sessionToken: string;
+  /** The listener's settings that admit Dispatch's token as its own principal and the session
+   *  bearer as every other caller's credential. */
   readonly listenerEnv: Readonly<Record<string, string>>;
   stop(): Promise<void>;
 }
@@ -113,14 +114,59 @@ export async function startListenerIdentity(directory: string): Promise<Listener
   writeFileSync(tokenFile, `${unsigned}.${base64url(new Uint8Array(signature))}\n`, {
     mode: 0o600,
   });
+  const sessionToken = fixtureSecret("envoy");
   return {
     tokenFile,
+    sessionToken,
     listenerEnv: {
+      ENVOY_API_TOKEN: sessionToken,
       ENVOY_OIDC_ISSUER: issuer,
       ENVOY_OIDC_AUDIENCE: LISTENER_AUDIENCE,
       ENVOY_OIDC_ACCOUNTS: DISPATCH_PRINCIPAL,
       ENVOY_DISPATCH_PRINCIPAL: DISPATCH_PRINCIPAL,
     },
+    stop: async () => {
+      await server.stop(true);
+    },
+  };
+}
+
+/** A stand-in for the secrets broker of the host the test runs on. */
+export interface HostBroker {
+  /** The settings a pod gives its own processes to trade credentials at its broker
+   *  (`AGENT_SECRETS_*`, `DISPATCH_TOKEN_BROKER`), naming this stand-in. */
+  readonly env: Readonly<Record<string, string>>;
+  /** Every request it took, as `<method> <path>`. */
+  readonly calls: readonly string[];
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts a stand-in for the host's secrets broker on loopback, which records each request and
+ * answers 503. With the test's own environment naming it, a process the stack started from the
+ * host's environment rather than its own trades there, and the stand-in records the call.
+ */
+export function startHostBroker(directory: string): HostBroker {
+  const calls: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      calls.push(`${request.method} ${new URL(request.url).pathname}`);
+      return new Response("no process of the stack trades at the host's broker", { status: 503 });
+    },
+  });
+  const machineTokenFile = path.join(directory, "host-machine-token");
+  // fixture-secret-next-line: a made-up machine token the stand-in broker never checks, so a call that presents it is only recorded
+  writeFileSync(machineTokenFile, `${fixtureSecret("host")}\n`, { mode: 0o600 });
+  return {
+    env: {
+      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: machineTokenFile,
+      DISPATCH_TOKEN_BROKER: "1",
+    },
+    calls,
     stop: async () => {
       await server.stop(true);
     },
@@ -143,6 +189,9 @@ export interface RecordingProxy {
   readonly url: string;
   /** Every request so far, oldest first. */
   readonly requests: readonly RecordedRequest[];
+  /** Resolves once each request it is forwarding now is recorded with its upstream's answer: a
+   *  server commits a write before its answer reaches the proxy. */
+  settled(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -172,6 +221,7 @@ export function startRecordingProxy(
   holds: ProxyHolds = {}
 ): RecordingProxy {
   const requests: RecordedRequest[] = [];
+  const forwarding = new Set<Promise<Response>>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -198,20 +248,32 @@ export function startRecordingProxy(
       const headers = new Headers(request.headers);
       headers.delete("host");
       headers.delete("content-length");
-      const answer = await fetch(new URL(url.pathname + url.search, upstream(taken)), {
-        method: request.method,
-        headers,
-        ...(body === "" ? {} : { body }),
-        redirect: "manual",
-        decompress: false,
-      });
-      record(answer.status);
-      return answer;
+      const forward = async (): Promise<Response> => {
+        const answer = await fetch(new URL(url.pathname + url.search, upstream(taken)), {
+          method: request.method,
+          headers,
+          ...(body === "" ? {} : { body }),
+          redirect: "manual",
+          decompress: false,
+        });
+        record(answer.status);
+        return answer;
+      };
+      const forwarded = forward();
+      forwarding.add(forwarded);
+      try {
+        return await forwarded;
+      } finally {
+        forwarding.delete(forwarded);
+      }
     },
   });
   return {
     url: `http://127.0.0.1:${server.port}`,
     requests,
+    settled: async () => {
+      await Promise.allSettled([...forwarding]);
+    },
     stop: async () => {
       await server.stop(true);
     },
@@ -309,6 +371,36 @@ export function answersListsIn(turn: ModelTurn): string[] {
     )
     .map(messageText)
     .filter((text) => text.startsWith(SESSION_ANSWERS_MARKER));
+}
+
+/** Whether a message of `turn`'s request other than a list of people's answers holds `text`: the
+ *  newest message, or an earlier one, such as a card the session showed with no turn of its own
+ *  and read in its next. */
+export function readsOutsideLists(turn: ModelTurn, text: string): boolean {
+  return ownMessages(turn.request.body).some((message) => {
+    const said = messageText(message);
+    return !said.startsWith(SESSION_ANSWERS_MARKER) && said.includes(text);
+  });
+}
+
+/** What `turn`'s request brings the model since its last reply, its JSON escapes undone: each
+ *  message after that reply but the lists of people's answers. Inputs that reach a session at one
+ *  step, such as cards folded in beside a tool's result, are messages of their own there, and the
+ *  newest message can be one that holds no text. */
+export function newInputText(turn: ModelTurn): string {
+  const messages = ownMessages(turn.request.body);
+  const reply = messages.findLastIndex(
+    (message) =>
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "assistant"
+  );
+  return messages
+    .slice(reply + 1)
+    .filter((message) => !messageText(message).startsWith(SESSION_ANSWERS_MARKER))
+    .flatMap(stringsIn)
+    .join("\n");
 }
 
 /** What `turn`'s model reads as people's answers: the newest whole list pi-envoy placed in the
@@ -413,8 +505,9 @@ export function shellStep(host: "omp" | "claude", command: string): Block {
 }
 
 /**
- * A directory holding the `dispatch` command a session's shell runs: this checkout's source entry
- * on the Bun that runs the test.
+ * A directory holding the `dispatch` command a session's shell runs where its plugin ships none
+ * (this checkout's source entry on the Bun that runs the test), and `bun`, which the `dispatch` an
+ * Oh My Pi session's pi-envoy ships runs its CLI with.
  */
 export function dispatchCommandBin(directory: string): string {
   const bin = path.join(directory, "bin");
@@ -424,6 +517,13 @@ export function dispatchCommandBin(directory: string): string {
     `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(DISPATCH_ENTRY)} "$@"\n`,
     { mode: 0o755 }
   );
+  writeFileSync(
+    path.join(bin, "bun"),
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
+    {
+      mode: 0o755,
+    }
+  );
   return bin;
 }
 
@@ -431,6 +531,8 @@ export function dispatchCommandBin(directory: string): string {
 export interface SessionStack {
   /** The Envoy listener's URL. */
   readonly envoyUrl: string;
+  /** The bearer the session presents to the listener (`ListenerIdentity.sessionToken`). */
+  readonly envoyToken: string;
   /** The NATS the listener and the sessions share. */
   readonly natsUrl: string;
   /** The Dispatch the session reaches: a recording proxy's URL. */
@@ -440,6 +542,15 @@ export interface SessionStack {
   readonly model: StubModel;
   /** The directory holding the `dispatch` command (`dispatchCommandBin`). */
   readonly bin: string;
+  /** The pi-envoy bundle every Oh My Pi session loads (`builtPiEnvoy`). */
+  readonly extension: string;
+}
+
+/** GETs `route` from the stack's listener with the bearer a session presents there. */
+export function listenerGet(stack: SessionStack, route: string): Promise<Response> {
+  return fetch(`${stack.envoyUrl}${route}`, {
+    headers: { Authorization: `Bearer ${stack.envoyToken}` },
+  });
 }
 
 const RegistryEntry = z.object({
@@ -448,10 +559,10 @@ const RegistryEntry = z.object({
 
 /** The listener's entry for `session` while it is live, or undefined before it registers. */
 export async function liveEntry(
-  envoyUrl: string,
+  stack: SessionStack,
   session: string
 ): Promise<z.infer<typeof RegistryEntry> | undefined> {
-  const response = await fetch(`${envoyUrl}/v1/registry/${encodeURIComponent(session)}`);
+  const response = await listenerGet(stack, `/v1/registry/${encodeURIComponent(session)}`);
   if (!response.ok) return undefined;
   return RegistryEntry.parse(await response.json());
 }
@@ -473,9 +584,9 @@ export interface OmpSession {
 const OmpState = z.object({ sessionId: z.string(), isSettled: z.boolean().optional() });
 
 /**
- * Starts the real Oh My Pi (`binary`) in RPC mode with pi-envoy alone loaded, its model the
- * stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through the stack's
- * proxy, and resolves once the listener lists the session live.
+ * Starts the real Oh My Pi (`binary`) in RPC mode with the stack's pi-envoy build alone loaded,
+ * its model the stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through
+ * the stack's proxy, and resolves once the listener lists the session live.
  */
 export async function startOmpSession(
   binary: string,
@@ -489,13 +600,14 @@ export async function startOmpSession(
   const rpc: Rpc = spawnRpc(
     binary,
     {
-      extensions: [PI_ENVOY_ENTRY],
+      extensions: [stack.extension],
       home,
       workspace,
       sessions,
       bin: stack.bin,
       env: {
         ENVOY_URL: stack.envoyUrl,
+        ENVOY_TOKEN: stack.envoyToken,
         ENVOY_NATS_URL: stack.natsUrl,
         DISPATCH_URL: stack.dispatchUrl,
         DISPATCH_TOKEN: stack.token,
@@ -521,7 +633,7 @@ export async function startOmpSession(
   };
   const { sessionId: sid } = await state();
   await until(`Oh My Pi session ${label} (${sid}) to register with the listener`, async () =>
-    Promise.race([liveEntry(stack.envoyUrl, sid), rpc.closed])
+    Promise.race([liveEntry(stack, sid), rpc.closed])
   );
   return {
     label,
@@ -534,6 +646,40 @@ export async function startOmpSession(
     },
     end: () => rpc.end(),
   };
+}
+
+/**
+ * A copy of the plugin at `plugin` at `copy`, each file its own. Every file of a Bazel test's
+ * runfiles is a link into the output tree: Claude Code loads no hooks module that resolves outside
+ * the plugin's directory ("Path escapes plugin directory"), so a session given the runfile itself
+ * runs without the mod and never takes BTW; and pi-envoy runs the `dispatch` beside its bundle.
+ */
+export async function ownPluginCopy(plugin: string, copy: string): Promise<string> {
+  await cp(plugin, copy, { recursive: true, dereference: true });
+  return copy;
+}
+
+/** The bundle Oh My Pi loads of the pi-envoy package unpacked at `plugin` (under `package/`), as
+ *  its manifest names it (`omp.extensions`). */
+export async function builtPiEnvoy(plugin: string): Promise<string> {
+  const root = path.join(plugin, "package");
+  const manifest = z
+    .object({ omp: z.object({ extensions: z.tuple([z.string()]) }) })
+    .parse(JSON.parse(await readFile(path.join(root, "package.json"), "utf8")));
+  return path.join(root, manifest.omp.extensions[0]);
+}
+
+/** The lines of Claude Code's debug log at `log` that say why a part of a plugin did not run: a
+ *  module it refused to load, and what the plugin's MCP server wrote to its standard error. Each
+ *  is told once, without the time Claude Code wrote it at. */
+async function pluginComplaints(log: string): Promise<string> {
+  const lines = (await readFile(log, "utf8").catch(() => ""))
+    .split("\n")
+    .filter((line) => line.includes("Plugin loading errors") || line.includes("Server stderr"))
+    .map((line) => line.slice(line.indexOf(" ") + 1));
+  return lines.length === 0
+    ? `${log} holds no plugin loading error and nothing the MCP server wrote to its stderr`
+    : [...new Set(lines)].join("\n");
 }
 
 /** A real Claude Code session with this checkout's claude-envoy, driven in stream-json. */
@@ -554,7 +700,9 @@ export interface ClaudeSession {
  * `stack.dispatchUrl`, and resolves once the listener lists it live with its mod connected (it
  * takes BTW only then). Its root is under /tmp, where the mod's socket path fits. Given `resumed`,
  * an ended session of `sid`, it resumes that conversation in its root, so the plugin's records of
- * it are the ones that session kept and its start hook runs again.
+ * it are the ones that session kept and its start hook runs again. Claude Code writes its debug
+ * log in the root, and a session that never registers so names what Claude Code and the plugin's
+ * channel server refused.
  */
 export async function startClaudeSession(
   binary: string,
@@ -571,6 +719,7 @@ export async function startClaudeSession(
     path.join(root, name)
   ) as [string, string, string, string];
   for (const directory of [home, config, work, state]) await mkdir(directory, { recursive: true });
+  const debugLog = path.join(root, `debug-${randomUUID()}.log`);
   const child: Subprocess<"pipe", "pipe", "pipe"> = Bun.spawn(
     [
       binary,
@@ -586,6 +735,8 @@ export async function startClaudeSession(
       "--verbose",
       resumed === undefined ? "--session-id" : "--resume",
       sid,
+      "--debug-file",
+      debugLog,
     ],
     {
       cwd: work,
@@ -601,6 +752,7 @@ export async function startClaudeSession(
         DISPATCH_TOKEN: stack.token,
         DISPATCH_STATE_DIR: state,
         ENVOY_URL: stack.envoyUrl,
+        ENVOY_TOKEN: stack.envoyToken,
         ENVOY_NATS_URL: stack.natsUrl,
         // The mod's shortest poll pass (`POLL_FLOOR_MS`, claude-envoy hooks/mod.ts), so a turn
         // queued behind another starts without waiting out the default hold.
@@ -639,14 +791,21 @@ export async function startClaudeSession(
     child.stdin.flush();
   };
   turn("Start the session.");
-  await until(
-    `Claude Code session ${label} (${sid}) to register with its mod connected`,
-    async () =>
-      Promise.race([
-        liveEntry(stack.envoyUrl, sid).then((entry) => entry?.capabilities?.includes("btw")),
-        exited,
-      ])
-  );
+  try {
+    await until(
+      `Claude Code session ${label} (${sid}) to register with its mod connected`,
+      async () =>
+        Promise.race([
+          liveEntry(stack, sid).then((entry) => entry?.capabilities?.includes("btw")),
+          exited,
+        ])
+    );
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\nClaude Code's debug log:\n${await pluginComplaints(debugLog)}`,
+      { cause: error }
+    );
+  }
   return {
     label,
     sid,

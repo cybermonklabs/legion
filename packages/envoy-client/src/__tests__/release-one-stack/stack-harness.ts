@@ -1,7 +1,8 @@
-import { expect } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { existsSync, readFileSync } from "node:fs";
+import * as path from "node:path";
+import { restartRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -28,23 +29,29 @@ import {
 } from "../../../test/envoy-stack";
 import {
   answersListsIn,
+  builtPiEnvoy,
   type ClaudeSession,
   captureFrames,
   DISPATCH_MODEL_LABEL,
   dispatchCommandBin,
   type FrameCapture,
   framesOf,
+  type HostBroker,
   isMessageRoute,
   type ListenerIdentity,
+  listenerGet,
   type ModelTurn,
   newestText,
+  newInputText,
   type OmpSession,
+  ownPluginCopy,
   type RecordedRequest,
   type RecordingProxy,
   type SessionStack,
   type StubModel,
   shellStep,
   startClaudeSession,
+  startHostBroker,
   startListenerIdentity,
   startOmpSession,
   startRecordingProxy,
@@ -70,7 +77,6 @@ export const ASK_QUESTION = "Should the canary roll back before the merge freeze
 export const ASK_OPTIONS = [{ label: "Roll back" }, { label: "Keep it" }];
 export const DEFINED_WORD = "canary";
 export const BASE_ANSWER_LIMIT_MS = 30_000;
-export const BASE_FIRST_LIMIT_MS = 45_000;
 export const STEP_18_ROW =
   "c-rollout: a release-1 plugin reading a base process holds and drops the base's unmarked posts it received";
 export const ANSWERS_ROUTE = /^\/api\/v[12]\/agents\/[^/]+\/answers$/;
@@ -117,12 +123,109 @@ export function running<T>(value: T | undefined, what: string): T {
   return value;
 }
 
-type Lane = "mentions" | "direct" | "claude" | "browser" | "base-first";
+/** What a lane's stack starts before its rows run. */
+interface LaneSetup {
+  /** The Oh My Pi sessions it starts, by label. */
+  readonly omp?: readonly string[];
+  /** The Claude Code sessions it starts, by label. */
+  readonly claude?: readonly string[];
+  /** Whether its rows start Oh My Pi sessions of their own. */
+  readonly ompRows?: boolean;
+  /** Whether its rows start Claude Code sessions of their own. */
+  readonly claudeRows?: boolean;
+  /** Whether its rows start the base's Dispatch first and the head's beside it, so the lane
+   *  starts no Dispatch of its own. */
+  readonly baseFirst?: boolean;
+  /** Whether it keeps every frame stored on a session's subject. */
+  readonly frames?: boolean;
+  /** Whether Dispatch reaches the listener through a recording proxy that holds the sends a row
+   *  names in `heldSends`. */
+  readonly listenerProxy?: boolean;
+  /** Whether Dispatch asks the stand-in model for Rewrite and Define. */
+  readonly rewriteDefine?: boolean;
+  /** Whether it makes the project and its issue. */
+  readonly issue?: boolean;
+  /** The session that claims the issue, by label. */
+  readonly claimant?: string;
+  /** The session that holds the issue's reviewer role, by label. */
+  readonly reviewer?: string;
+}
+
+/** Each lane, by the name its file carries: `<lane>.live.test.ts`. */
+const LANES = {
+  mentions: { omp: ["A", "B"], frames: true, issue: true, claimant: "B" },
+  "mentions-reviewer": { omp: ["B", "C"], frames: true, issue: true, reviewer: "C" },
+  "mentions-frames": {
+    omp: ["T", "C"],
+    frames: true,
+    issue: true,
+    reviewer: "C",
+    rewriteDefine: true,
+  },
+  direct: { claudeRows: true, frames: true },
+  "direct-takes": { omp: ["S"], frames: true, listenerProxy: true, issue: true },
+  "direct-lists": { omp: ["S"], frames: true, issue: true },
+  "direct-holds": { omp: ["S"], frames: true, issue: true },
+  "direct-acts": { omp: ["S", "T"], frames: true },
+  "message-acts": { omp: ["T"], frames: true, issue: true },
+  claude: { claude: ["S2"], issue: true },
+  browser: { omp: ["S"] },
+  "base-first": { baseFirst: true, claudeRows: true },
+  "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
+} satisfies Record<string, LaneSetup>;
+
+type Lane = keyof typeof LANES;
 type PersonRequest = <T>(method: string, route: string, body?: unknown) => Promise<T>;
 const AnswerItem = z.object({ id: z.string(), kind: z.string(), targeted: z.boolean().optional() });
 type AnswerItem = z.infer<typeof AnswerItem>;
 
+/** The longest attempt a lane may take on its 4-CPU build Job. */
+const LANE_ATTEMPT_MS = 45_000;
+/** What a lane's attempt takes after its last row: the stack's stop and the runner's own end. */
+const LANE_STOP_MS = 3_000;
+/** How much of a session's requests a failed wait for that session shows. */
+const TRAIL_REQUESTS = 4;
+const TRAIL_CHARACTERS = 600;
+
+/**
+ * When the lane's attempt began, on `performance.now()`'s clock. `bazel/sh/deadline.sh` starts the
+ * attempt's clock before the lane's services start, and exports its end (`LEGION_DEADLINE_END`,
+ * epoch seconds) and its span (`TEST_TIMEOUT`); outside it, this process's start.
+ */
+function attemptStart(): number {
+  const end = Number(process.env.LEGION_DEADLINE_END);
+  const span = Number(process.env.TEST_TIMEOUT);
+  return end > 0 && span > 0 ? (end - span) * 1_000 - performance.timeOrigin : 0;
+}
+
+/** When the lane's rows must have ended, so that its attempt, its stop included, fits 45 s. */
+const laneEnd = (): number => attemptStart() + LANE_ATTEMPT_MS - LANE_STOP_MS;
+
+/** The guard (`restartRowGuard`) under which a wait gives up `ms` from now: `deadlineFor` keeps
+ *  a margin of the larger of 1 s and a twentieth of the guard. */
+function guardFor(ms: number): number {
+  const span = Math.max(0, ms);
+  return Math.ceil(span <= 19_000 ? span + 1_000 : (span * 20) / 19);
+}
+
+/** The pattern `bun test -t` (`--test-name-pattern`) runs rows by, read off this process's
+ *  command line. */
+function rowPattern(): RegExp | undefined {
+  const args = existsSync("/proc/self/cmdline")
+    ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
+    : process.argv;
+  const at = args.findIndex((arg) => arg === "-t" || arg === "--test-name-pattern");
+  const named =
+    at === -1
+      ? args
+          .find((arg) => arg.startsWith("--test-name-pattern="))
+          ?.slice("--test-name-pattern=".length)
+      : args[at + 1];
+  return named === undefined ? undefined : new RegExp(named);
+}
+
 export function createStackHarness(lane: Lane) {
+  const setup: LaneSetup = LANES[lane];
   const directories = useDispatchCliDirectories();
   const envoyDirectory = useEnvoyStackDirectory();
   const baseDirectory = useDispatchStackDirectory();
@@ -130,6 +233,7 @@ export function createStackHarness(lane: Lane) {
   const scratch = temporaryDirectory(`release-one-stack-${lane}`);
   const dispatchServer = useDispatchServerBuild();
   const cleanup: Cleanup = [];
+  let hostBroker: HostBroker | undefined;
   let identity: ListenerIdentity | undefined;
   let envoy: EnvoyStack | undefined;
   let stack: DispatchStack | undefined;
@@ -139,11 +243,42 @@ export function createStackHarness(lane: Lane) {
   let frames: FrameCapture | undefined;
   let sessionStack: SessionStack | undefined;
   let plugin = "";
+  let piEnvoy = "";
   let issue = "";
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
+  const rows: { readonly title: string; readonly weight: number }[] = [];
+  let rowsBegun = 0;
+  let shareEnd = 0;
+  const pattern = rowPattern();
+  // Each row's waits end at its share of what the lane has left, its weight against the weights
+  // of the rows still to run, so a row that hangs leaves each later row its own result inside the
+  // attempt. Bun runs a file's rows one at a time in the order they were registered.
+  beforeEach(() => {
+    const selected = rows.filter((each) => pattern?.test(each.title) ?? true);
+    const ahead = (selected.length > 0 ? selected : rows).slice(rowsBegun);
+    rowsBegun += 1;
+    const weight = ahead[0]?.weight ?? 1;
+    const weights = ahead.reduce((sum, each) => sum + each.weight, 0);
+    const now = performance.now();
+    shareEnd = now + ((laneEnd() - now) * weight) / Math.max(weight, weights);
+    restartRowGuard(guardFor(shareEnd - now));
+  });
+  /** Registers a row of the lane, `weight` saying how much of the lane's time it may take against
+   *  the rows after it. */
+  function row(title: string, body: () => Promise<void>, weight = 1): void {
+    rows.push({ title, weight });
+    test(title, body);
+  }
+  /** Makes the row's waits end within `ms`, or at its share's end where that comes first, and
+   *  answers the span it set. */
+  function limitRow(ms: number): number {
+    const span = Math.max(0, Math.min(ms, shareEnd - performance.now()));
+    restartRowGuard(guardFor(span));
+    return Math.round(span);
+  }
   const live = dispatchCliLive({
     stack: () => stack,
     session: DESK,
@@ -187,13 +322,43 @@ export function createStackHarness(lane: Lane) {
       select id::text from comments where direct_session_id = ${sid} order by created_at, id`
       )
     ).map(({ id }) => id);
-  const answerOfAttempt = (post: string, target: string, attempt = 1): Promise<Post> =>
-    until(`the answer of attempt ${attempt} of ${post} to ${target}`, async () => {
-      const recorded = (await attemptsOf(post)).find(
-        (each) => each.target === target && each.attempt === attempt
+  /** `error`, with the newest message of each of the last requests session `label` sent the
+   *  stand-in since request `mark`, which hold a shell step's output where one ran, and the
+   *  requests the host's broker stand-in took: a wait for what a session should have done then
+   *  names what it did. */
+  function withTrail(error: unknown, label: string | undefined, mark = 0): Error {
+    const lines = [error instanceof Error ? error.message : String(error)];
+    if (label !== undefined) {
+      const sent = turnsOf(label, mark).slice(-TRAIL_REQUESTS);
+      lines.push(`${label}'s last requests to the stand-in model:`);
+      lines.push(
+        ...(sent.length === 0
+          ? ["none"]
+          : sent.map((turn) => `- ${newInputText(turn).slice(-TRAIL_CHARACTERS)}`))
       );
-      return recorded?.reply_id ? postOf(recorded.reply_id) : undefined;
+    }
+    const traded = hostBroker?.calls ?? [];
+    if (traded.length > 0)
+      lines.push(`requests at the host's secrets broker: ${traded.join(", ")}`);
+    return new Error(lines.join("\n"), { cause: error });
+  }
+  async function answerOfAttempt(post: string, target: string, attempt = 1): Promise<Post> {
+    const answer = await until(
+      `the answer of attempt ${attempt} of ${post} to ${target}`,
+      async () => {
+        const recorded = (await attemptsOf(post)).find(
+          (each) => each.target === target && each.attempt === attempt
+        );
+        return recorded?.reply_id ? postOf(recorded.reply_id) : undefined;
+      }
+    ).catch((error: unknown) => {
+      const sid = target.startsWith("session:") ? target.slice("session:".length) : undefined;
+      const label = [...omp.values(), ...claude.values()].find((each) => each.sid === sid)?.label;
+      throw withTrail(error, label);
     });
+    await running(proxy, "the recording proxy").settled();
+    return answer;
+  }
   const recordedSince = (mark: number): RecordedRequest[] =>
     running(proxy, "the recording proxy").requests.slice(mark);
   function expectNoMessageRoute(mark: number, row: string): void {
@@ -209,6 +374,10 @@ export function createStackHarness(lane: Lane) {
     expect(
       recorded.filter((request) => isMessageRoute(request.path)),
       `${row}: requests to a message route`
+    ).toEqual([]);
+    expect(
+      running(hostBroker, "the host's broker stand-in").calls,
+      `${row}: requests at the host's secrets broker`
     ).toEqual([]);
   }
   const wrote = (mark: number, route: string, method = "POST"): RecordedRequest[] =>
@@ -237,6 +406,43 @@ export function createStackHarness(lane: Lane) {
       delivery: "steer",
       ...input,
     });
+  let signedIn: Promise<string> | undefined;
+  /** The person's own session cookie, from the stack's dev sign-in, as `live.asPerson` signs in. */
+  const personsCookie = (): Promise<string> => {
+    signedIn ??= (async () => {
+      const dispatch = running(stack, "the Dispatch stack");
+      const answer = await fetch(
+        `${dispatch.url}/auth/_dev/signin?login=${encodeURIComponent(PERSON)}`,
+        { redirect: "manual" }
+      );
+      const cookie = answer.headers
+        .getSetCookie()
+        .find((header) => header.startsWith("dsession="))
+        ?.split(";")[0];
+      if (answer.status !== 302 || cookie === undefined) {
+        throw new Error(`dev sign-in as ${PERSON}: ${answer.status} ${await answer.text()}`);
+      }
+      return cookie;
+    })();
+    return signedIn;
+  };
+  /** A write of the person's own, signed in, sent through the recording proxy, so a row records it
+   *  beside the requests of the sessions and of the `dispatch` command. */
+  async function asPersonThroughProxy<T>(method: string, route: string, body: unknown): Promise<T> {
+    const answer = await fetch(`${running(proxy, "the recording proxy").url}${route}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: await personsCookie(),
+        Origin: running(stack, "the Dispatch stack").url,
+      },
+      body: JSON.stringify(body),
+    });
+    const text = await answer.text();
+    if (!answer.ok)
+      throw new Error(`${method} ${route} through the proxy: ${answer.status} ${text}`);
+    return JSON.parse(text) as T;
+  }
   const answered = new Set<string>();
   function answerDirectPosts(stand: StubModel): void {
     stand.answer(async (turn) => {
@@ -310,9 +516,9 @@ export function createStackHarness(lane: Lane) {
         : undefined
     );
     s.send({ type: "prompt", message: asked });
-    const listener = running(envoy, "the Envoy stack").envoyUrl;
+    const listening = running(sessionStack, "the session stack");
     await until(`${s.label} to hold ${claimed}`, async () => {
-      const answer = await fetch(`${listener}/v1/roles/${encodeURIComponent(claimed)}`);
+      const answer = await listenerGet(listening, `/v1/roles/${encodeURIComponent(claimed)}`);
       return answer.ok && RoleAnswer.parse(await answer.json()).holder === s.sid;
     });
   }
@@ -322,8 +528,10 @@ export function createStackHarness(lane: Lane) {
       .filter((turn) => turn.label === label);
   const takingTurn = (label: string, mark: number, body: string): Promise<ModelTurn> =>
     until(`the request of ${label} that takes "${body}"`, () =>
-      turnsOf(label, mark).find((turn) => newestText(turn).includes(body))
-    );
+      turnsOf(label, mark).find((turn) => newInputText(turn).includes(body))
+    ).catch((error: unknown) => {
+      throw withTrail(error, label, mark);
+    });
   function expectNotListed(turns: readonly ModelTurn[], body: string, what: string): void {
     const listing = turns.flatMap((turn, at) =>
       answersListsIn(turn).some((list) => list.includes(body)) ? [at] : []
@@ -449,11 +657,13 @@ export function createStackHarness(lane: Lane) {
 
   const sessionStackAt = (dispatchUrl: string, token = fixtureSecret("dsp")): SessionStack => ({
     envoyUrl: running(envoy, "the Envoy stack").envoyUrl,
+    envoyToken: running(identity, "the listener identity").sessionToken,
     natsUrl: running(envoy, "the Envoy stack").natsUrl,
     dispatchUrl,
     token,
     model: stand(),
     bin: dispatchCommandBin(scratch),
+    extension: piEnvoy,
   });
 
   async function phase<T>(name: string, start: () => T | Promise<T>): Promise<T> {
@@ -468,25 +678,49 @@ export function createStackHarness(lane: Lane) {
   }
 
   async function start(): Promise<void> {
-    useRowGuard(45_000);
-    const labels = {
-      mentions: ["A", "B", "C", "T"],
-      direct: ["S", "T"],
-      claude: [],
-      browser: ["S"],
-      "base-first": [],
-    }[lane];
-    if ((labels.length > 0 || lane === "base-first") && !LEGION_TEST_OMP) {
-      throw new Error("LEGION_TEST_OMP names no Oh My Pi binary; the stack's sessions need one");
+    restartRowGuard(guardFor(laneEnd() - performance.now()));
+    try {
+      await startStack();
+    } finally {
+      console.log(
+        `release-one-stack ${lane}: setup ended at ${(performance.now() - attemptStart()).toFixed(0)} ms of the attempt, which began ${(-attemptStart()).toFixed(0)} ms before this process`
+      );
     }
-    if (lane === "direct" || lane === "claude" || lane === "base-first") {
+  }
+
+  async function startStack(): Promise<void> {
+    const ompLabels = setup.omp ?? [];
+    const claudeLabels = setup.claude ?? [];
+    if (ompLabels.length > 0 || setup.ompRows) {
+      if (!LEGION_TEST_OMP) {
+        throw new Error("LEGION_TEST_OMP names no Oh My Pi binary; the stack's sessions need one");
+      }
+      const built = path.join(
+        running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+        running(
+          process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN,
+          "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
+        )
+      );
+      piEnvoy = await phase("pi-envoy plugin copy", async () =>
+        builtPiEnvoy(await ownPluginCopy(built, path.join(scratch, "pi-envoy-plugin")))
+      );
+    }
+    if (claudeLabels.length > 0 || setup.claudeRows) {
       if (!LEGION_TEST_CLAUDE) {
         throw new Error(
           "LEGION_TEST_CLAUDE names no Claude Code binary; the stack's sessions need one"
         );
       }
-      plugin = running(process.env.RELEASE_ONE_CLAUDE_PLUGIN, "RELEASE_ONE_CLAUDE_PLUGIN");
+      const runfile = running(process.env.RELEASE_ONE_CLAUDE_PLUGIN, "RELEASE_ONE_CLAUDE_PLUGIN");
+      plugin = await phase("Claude Code plugin copy", () =>
+        ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))
+      );
     }
+    // The test's own environment names a broker, as a pod's does, so a process the stack started
+    // from it rather than from its own settings would trade there.
+    hostBroker = startHostBroker(scratch);
+    Object.assign(process.env, hostBroker.env);
     identity = await phase("listener identity", () => startListenerIdentity(scratch));
     envoy = await phase("Envoy stack", () =>
       startEnvoyStack({
@@ -495,17 +729,17 @@ export function createStackHarness(lane: Lane) {
       })
     );
     model = await phase("stub model", () => startStubModel());
-    if (lane === "mentions" || lane === "direct" || lane === "base-first") {
+    if (setup.frames) {
       frames = await phase("frame capture", () =>
         captureFrames(running(envoy, "the Envoy stack").natsUrl)
       );
     }
-    if (lane === "base-first") return;
+    if (setup.baseFirst) return;
 
     answerDirectPosts(model);
-    if (lane === "mentions") answerRewriteAndDefine(model);
+    if (setup.rewriteDefine) answerRewriteAndDefine(model);
     const listenerUrl = envoy.envoyUrl;
-    if (lane === "direct") {
+    if (setup.listenerProxy) {
       envoyProxy = await phase("listener recording proxy", () =>
         startRecordingProxy(() => listenerUrl, {
           before: ({ path: route, body }) =>
@@ -528,7 +762,7 @@ export function createStackHarness(lane: Lane) {
         env: {
           ENVOY_URL: envoyProxy?.url ?? listenerUrl,
           ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
-          ...(lane === "mentions"
+          ...(setup.rewriteDefine
             ? {
                 DISPATCH_TEST_HOOKS: "1",
                 DISPATCH_TEST_MODEL_URL: stand().root,
@@ -542,8 +776,9 @@ export function createStackHarness(lane: Lane) {
     );
     const dispatch = stack;
     proxy = await phase("Dispatch recording proxy", () => startRecordingProxy(() => dispatch.url));
-    sessionStack = sessionStackAt(proxy.url, stack.token);
-    if (lane !== "browser") {
+    const sessions = sessionStackAt(proxy.url, stack.token);
+    sessionStack = sessions;
+    if (setup.issue) {
       await phase("project and issue", async () => {
         await live.asPerson("POST", "/api/v1/projects", {
           key: PROJECT,
@@ -553,63 +788,74 @@ export function createStackHarness(lane: Lane) {
         role = `legion-${PROJECT.toLowerCase()}-${issue.toLowerCase()}-reviewer`;
       });
     }
-    for (const label of labels) {
+    // One at a time: omp gives up when loading its extensions takes 10 s, and sessions that start
+    // side by side on a lane's four CPUs take longer than that.
+    for (const label of ompLabels) {
       omp.set(
         label,
         await phase(`Oh My Pi ${label}`, () =>
-          startOmpSession(
-            running(LEGION_TEST_OMP, "LEGION_TEST_OMP"),
-            label,
-            running(sessionStack, "the session stack"),
-            cleanup
-          )
+          startOmpSession(running(LEGION_TEST_OMP, "LEGION_TEST_OMP"), label, sessions, cleanup)
         )
       );
     }
-    if (lane === "claude") {
+    for (const label of claudeLabels) {
       claude.set(
-        "S2",
-        await phase("Claude Code S2", () =>
+        label,
+        await phase(`Claude Code ${label}`, () =>
           startClaudeSession(
             running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
             plugin,
-            "S2",
+            label,
             randomUUID(),
-            running(sessionStack, "the session stack"),
+            sessions,
             cleanup
           )
         )
       );
     }
-    if (lane === "mentions") {
-      await phase("B's issue claim", async () => {
-        const claimed = await live.runAs(session("B").sid, "claim", ["--issue", issue]);
-        if (claimed.code !== 0) {
-          throw new Error(
-            `B's dispatch claim exited ${claimed.code}: ${claimed.stderr}${claimed.stdout}`
-          );
-        }
-      });
-      await phase("C's reviewer role", () => claimRole(session("C"), role));
-    }
+    const { claimant, reviewer } = setup;
+    await Promise.all([
+      claimant === undefined
+        ? undefined
+        : phase(`${claimant}'s issue claim`, async () => {
+            const claimed = await live.runAs(session(claimant).sid, "claim", ["--issue", issue]);
+            if (claimed.code !== 0) {
+              throw new Error(
+                `${claimant}'s dispatch claim exited ${claimed.code}: ${claimed.stderr}${claimed.stdout}`
+              );
+            }
+          }),
+      reviewer === undefined
+        ? undefined
+        : phase(`${reviewer}'s reviewer role`, () => claimRole(session(reviewer), role)),
+    ]);
   }
 
   async function stop(): Promise<void> {
-    for (const gate of heldSends.values()) gate.resolve();
-    for (const step of cleanup.splice(0).reverse()) await step();
-    await frames?.stop();
-    await proxy?.stop();
-    await stack?.stop();
-    await envoyProxy?.stop();
-    await envoy?.stop();
-    await model?.stop();
-    await identity?.stop();
+    await phase("stop", async () => {
+      for (const gate of heldSends.values()) gate.resolve();
+      for (const step of cleanup.splice(0).reverse()) await step();
+      await frames?.stop();
+      await proxy?.stop();
+      await stack?.stop();
+      await envoyProxy?.stop();
+      await envoy?.stop();
+      await model?.stop();
+      await identity?.stop();
+      await hostBroker?.stop();
+    });
+    console.log(
+      `release-one-stack ${lane}: stopped at ${(performance.now() - attemptStart()).toFixed(0)} ms of the attempt`
+    );
   }
 
   return {
     start,
     stop,
     phase,
+    row,
+    limitRow,
+    asPersonThroughProxy,
     session,
     database,
     attemptsOf,

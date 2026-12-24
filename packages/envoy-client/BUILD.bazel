@@ -512,6 +512,32 @@ bun_output(
     ],
 )
 
+# pi-envoy as `bun pm pack` ships it (packages/pi-envoy/scripts/pack-check.sh packs it the same
+# way), unpacked under package/: the stack's Oh My Pi sessions load its dist/envoy.js, so the
+# `dispatch` their shells run is its bin/dispatch and dist/dispatch.js.
+bun_output(
+    name = "release_one_pi_envoy_plugin",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+        "//packages/cipher-client:tree",
+        "//packages/contracts:files_all",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-shared:tree",
+        "//scripts:bundled-dependencies.ts",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    command = [
+        "bash",
+        "-c",
+        "cd packages/pi-envoy && jq '.omp.extensions = [\"dist/envoy.js\"]' package.json > \"$TMPDIR/package.json\" && mv \"$TMPDIR/package.json\" package.json && bun pm pack --destination \"$TMPDIR/pack\" && tar -xzf \"$TMPDIR\"/pack/*.tgz -C \"$1\"",
+        "release-one-pi-envoy-plugin",
+    ],
+    tools = ["//bazel/tools:jq"],
+)
+
 _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     "scripts/release-one-stack-run.sh",
     "bin/dispatch.ts",
@@ -519,13 +545,16 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     _RELEASE_ONE_T0,
     "//packages/dispatch:web_dist",
     "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ":release_one_pi_envoy_plugin",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
+    "//skills:tree",
 ]
 
 _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE": "$(rlocationpath %s)" % _RELEASE_ONE_BASE,
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0": "$(rlocationpath %s)" % _RELEASE_ONE_T0,
+    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN": "$(rlocationpath :release_one_pi_envoy_plugin)",
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
 }
 
