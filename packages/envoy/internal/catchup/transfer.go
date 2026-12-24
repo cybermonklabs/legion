@@ -149,8 +149,10 @@ func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, err
 
 // TransferLatchWrittenBackSeries counts the activation latches that a committing registration of a
 // moved session wrote back from its activated transfer key, where the slot record it read before
-// its batch held no latch or one below the move's place, also where the commit's answer is lost:
-// each a latch that a restore took, which alerts at its first count.
+// its batch held no latch or one below the move's place in the chain, also where the commit's answer
+// is lost: each a latch that envoy_context_records restored without envoy_transfers, or
+// envoy_transfers restored to before the key's end after the collector deleted the slot record,
+// left missing. It alerts at its first count.
 const TransferLatchWrittenBackSeries = "envoy_catchup_transfer_latch_written_back_total"
 
 // activation is what a registration that activates a transfer takes from it: the head's
@@ -179,10 +181,11 @@ func latchHolds(latch *listenerwire.CatchupSlotLatch, place uint64) bool {
 // refusal. A key that is missing, or that holds another transfer id, is refused transfer_pending
 // and raises the alert: the counter envoy_catchup_transfer_key_missing_total and an error log naming
 // the session. Under prepared, committed and aborted the registration is refused transfer_pending.
-// Under activated it is ordinary, whatever records of the session have expired, but where the slot
-// record's latch does not hold the key's own transition place, so that the registration writes the
-// latch back, a key whose place is not the newest move's place in the chain is refused
-// transfer_pending and raises the same alert. Under open whose source_stream is not the digest of
+// Under activated it is ordinary, whatever records of the session have expired, where the slot
+// record's latch holds the newest move's place in the chain (latchHolds), whatever the key's own
+// transition place; otherwise a key at that place has the registration write the latch back, and a
+// key at another place is refused transfer_pending and raises the same alert. Under open whose
+// source_stream is not the digest of
 // ENVOY_NOTIFICATIONS' identity now (native.TransferDigest) it is refused transfer_pending; under
 // open with that digest it is ordinary where the slot record's latch holds the move's place back
 // (latchHolds), a key whose place is not that place is refused transfer_pending with the same
@@ -221,7 +224,10 @@ func (s *Service) transferGate(ctx context.Context, conn *bus.Client, sid string
 			keyPlace = key.Commit.Transition.Place
 		}
 		if key.State == native.TransferActivated {
-			if !latchHolds(slots.Latch, keyPlace) && keyPlace != gate.place {
+			if latchHolds(slots.Latch, gate.place) {
+				return nil, nil, nil
+			}
+			if keyPlace != gate.place {
 				return nil, nil, s.keyPlaceMismatch(sid, key.TransferID, keyPlace, gate.place)
 			}
 			return nil, &listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: keyPlace}, nil

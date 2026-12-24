@@ -709,10 +709,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			latch := activated.latch
 			next.Latch = &latch
 		}
-		writeBack := keyLatch != nil && !latchHolds(slots.Latch, keyLatch.Place)
-		if writeBack && keyLatch.Place != gate.place {
-			return listenerwire.CatchupRegisterResult{}, s.keyPlaceMismatch(sid, keyLatch.Transfer, keyLatch.Place, gate.place)
-		}
+		writeBack := keyLatch != nil && !latchHolds(slots.Latch, gate.place)
 		if writeBack {
 			next.Latch = keyLatch
 		}
@@ -724,7 +721,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		var refused *refusedError
 		if writeBack && !errors.As(err, &refused) && !errors.Is(err, bus.ErrBatchBusy) && !errors.Is(err, bus.ErrStreamRefused) {
 			s.transferLatchWrittenBack.Inc()
-			s.logger.Error("catch-up wrote back a moved session's activation latch, which a restore took from its slot record",
+			s.logger.Error("catch-up wrote back a moved session's activation latch that its slot record lacked: envoy_context_records was restored without envoy_transfers, or envoy_transfers was restored to before the transfer key's end after the collector deleted the slot record",
 				"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place, "confirmed", err == nil)
 		}
 		if err != nil {

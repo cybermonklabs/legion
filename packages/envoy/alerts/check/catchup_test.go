@@ -39,6 +39,7 @@ var catchupAlertNames = []string{
 	"envoy_catchup_stream_lost_messages",
 	"envoy_catchup_undecided_copy_wait",
 	"EnvoyCatchupTransferLatchWrittenBack",
+	"EnvoyCatchupTransferKeyMissing",
 }
 
 // joinedRule compares a series that keeps pod and joins the comparison to the Deployment outside
