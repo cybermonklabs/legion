@@ -38,8 +38,7 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 	var attempt record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, fact.IssueKey)
-		if err != nil || !found || issue.Mode != "a2" || issue.Status == "" || record.OutOfWorkflow(issue.Status) ||
-			issue.RunEpoch != fact.RunEpoch || issue.ModeEpoch != fact.ModeEpoch {
+		if err != nil || !found || !issue.CurrentForEngineSession(w.dispatchProject, fact.RunEpoch, fact.ModeEpoch) {
 			return err
 		}
 		a := record.SessionAttempt{ID: uuid.NewString(), Issue: fact.IssueKey, Role: fact.Payload.Role,

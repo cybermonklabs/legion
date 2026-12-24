@@ -15,22 +15,24 @@ func TestAStaleRuntimeHandleEndsOnceWithoutCharging(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		refusal  error
-		want     []string
+		want     []ClaimEndKind
 		relaunch bool
 	}{
-		{"stale", runtime.ErrStaleHandle, []string{"failed/stale_handle"}, false},
-		{"stale after relaunch", runtime.ErrStaleHandle, []string{"failed/stale_handle"}, true},
+		{"stale", runtime.ErrStaleHandle, []ClaimEndKind{ClaimEndStaleHandle}, false},
+		{"stale after relaunch", runtime.ErrStaleHandle, []ClaimEndKind{ClaimEndStaleHandle}, true},
 		{"current", nil, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h := newHarnessOf(t, rootClaim())
-			previous := runtime.Locator{Claim: rootToken, Incarnation: "previous process"}
+			c := rootClaim()
+			previous := runtime.Locator{Claim: rootToken, Runtime: runtime.RuntimeTmux, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%2"}}
 			if row.relaunch {
-				h.m.previous = &previous
+				c.Locator = &previous
 			}
-			var facts []string
-			h.m.deps.RecordEngineEnd = func(_ context.Context, _ Claim, status, cause string) error {
-				facts = append(facts, status+"/"+cause)
+			h := newHarnessOf(t, c)
+			var facts []ClaimEndKind
+			h.m.deps.RecordClaimEnd = func(_ context.Context, _ Claim, kind ClaimEndKind) error {
+				facts = append(facts, kind)
 				return nil
 			}
 			if row.refusal != nil {
@@ -47,7 +49,7 @@ func TestAStaleRuntimeHandleEndsOnceWithoutCharging(t *testing.T) {
 			}
 			h.wantCalls("Spawn", 1)
 			if row.relaunch {
-				if got := h.wantCalls("Suspend", 1)[0].Locator; got != previous {
+				if got := h.wantCalls("Suspend", 1)[0].Locator; !reflect.DeepEqual(got, previous) {
 					t.Fatalf("stopped %+v, want previous process %+v", got, previous)
 				}
 			} else {

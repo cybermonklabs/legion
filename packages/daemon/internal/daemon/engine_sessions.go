@@ -21,6 +21,12 @@ type engineSessionFactWriter interface {
 	PostEngineSessionFact(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error)
 }
 
+func (w *workflowRuntime) attachEngineSessionHooks(deps *supervise.Deps) {
+	deps.PrepareEngineLaunch = w.prepareEngineLaunch
+	deps.RecordEngineReceipt = w.recordEngineReceipt
+	deps.RecordClaimEnd = w.recordClaimEnd
+}
+
 func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Claim, finder runtime.EngineLaunchFinder) (runtime.Locator, bool, error) {
 	var launch runtime.EngineLaunch
 	if c.Issue == "" || c.Role == claim.RoleController {
@@ -34,12 +40,8 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 			return err
 		}
 		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
-		if err != nil || !found || issue.Mode != "a2" || issue.Project != w.dispatchProject ||
-			issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
+		if err != nil || !found || !issue.CurrentForEngineSession(w.dispatchProject, attempt.RunEpoch, attempt.ModeEpoch) {
 			return err
-		}
-		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
-			return nil
 		}
 		launch = runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation,
 			AttemptID: attempt.ID, SessionID: attempt.SessionID}
@@ -64,7 +66,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		if err != nil || !found || issue.Mode != "a2" {
 			return err
 		}
-		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
+		if !issue.OpenForEngineSession(w.dispatchProject) {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -168,6 +170,8 @@ func (w *workflowRuntime) recordClaimEnd(ctx context.Context, c supervise.Claim,
 			cause = "start_timeout"
 		}
 		return w.recordEngineEnd(ctx, c, record.SessionFailed, cause)
+	case supervise.ClaimEndStaleHandle:
+		return w.recordEngineEnd(ctx, c, record.SessionFailed, "stale_handle")
 	case supervise.ClaimEndStopped:
 		return w.recordEngineEnd(ctx, c, record.SessionEnded, "cancelled")
 	case supervise.ClaimEndExited:
@@ -207,6 +211,9 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 		return fmt.Errorf("cannot record engine session fact without the Dispatch engine writer")
 	}
 	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
+	if state == record.SessionFailed || state == record.SessionEnded {
+		identity += ":" + cause
+	}
 	for _, key := range eventKey {
 		identity += ":" + key
 	}

@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,19 @@ const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch,
 	session_id, state, cause, intent_at, receipt_at, ended_at`
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
+
+var closedEngineSessionStatuses = append([]string{""}, OutOfWorkflowStatuses...)
+
+const currentOpenEngineSessionRun = `i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
+	and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch and not (i.status = any($2))`
+
+func (i EngineIssue) OpenForEngineSession(project string) bool {
+	return i.Project == project && i.Mode == "a2" && !slices.Contains(closedEngineSessionStatuses, i.Status)
+}
+
+func (i EngineIssue) CurrentForEngineSession(project string, runEpoch, modeEpoch int64) bool {
+	return i.RunEpoch == runEpoch && i.ModeEpoch == modeEpoch && i.OpenForEngineSession(project)
+}
 
 func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 	var a SessionAttempt
@@ -125,11 +139,9 @@ type EngineRequestedStart struct {
 
 func PendingEngineRequestedStarts(ctx context.Context, tx pgx.Tx, project string) ([]EngineRequestedStart, error) {
 	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.issue_key, a.role, a.claim_token
-		from session_attempts a join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
-		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
+		from session_attempts a join engine_issues i on `+currentOpenEngineSessionRun+`
 		where a.state = 'wanted' and a.request_id is not null and a.receipt_at is null
-		  and i.status <> '' and not (i.status = any($2))
-		order by a.intent_at, a.attempt_id`, project, OutOfWorkflowStatuses)
+		order by a.intent_at, a.attempt_id`, project, closedEngineSessionStatuses)
 	if err != nil {
 		return nil, err
 	}
@@ -138,12 +150,10 @@ func PendingEngineRequestedStarts(ctx context.Context, tx pgx.Tx, project string
 
 func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]EngineFirstTurn, error) {
 	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.session_id from session_attempts a
-		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
-		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
+		join engine_issues i on `+currentOpenEngineSessionRun+`
 		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
-		  and not (i.status = any($2))
-		order by a.receipt_at, a.attempt_id`, project, OutOfWorkflowStatuses)
+		order by a.receipt_at, a.attempt_id`, project, closedEngineSessionStatuses)
 	if err != nil {
 		return nil, err
 	}

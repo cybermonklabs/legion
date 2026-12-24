@@ -470,6 +470,7 @@ const (
 	ClaimEndFailed ClaimEndKind = iota + 1
 	ClaimEndExited
 	ClaimEndStopped
+	ClaimEndStaleHandle
 )
 
 type Deps struct {
@@ -479,7 +480,6 @@ type Deps struct {
 	Specs                   Specs
 	PrepareEngineLaunch     func(context.Context, Claim) (runtime.SessionStart, error)
 	EngineSpecs             EngineSpecs
-	RecordEngineEnd         func(context.Context, Claim, string, string) error
 	RecordEngineReceipt     func(context.Context, Claim) error
 	EngineOwnsIssue         func(context.Context, string) (bool, error)
 	RecordClaimEnd          func(context.Context, Claim, ClaimEndKind) error
@@ -2057,7 +2057,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 		if errors.Is(err, runtime.ErrStaleHandle) {
 			err = errors.Join(err, m.stopPrevious(starting))
-			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
+			return errors.Join(err, m.failWithEnd(ctx, CauseLaunchRefused, err.Error(), ClaimEndStaleHandle))
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
@@ -2889,10 +2889,10 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
-	return m.failWithEngineCause(ctx, cause, why, "")
+	return m.failWithEnd(ctx, cause, why, ClaimEndFailed)
 }
 
-func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, why, engineCause string) error {
+func (m *Machine) failWithEnd(ctx context.Context, cause FailureCause, why string, kind ClaimEndKind) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
@@ -2909,12 +2909,8 @@ func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, w
 		"promptRetires", m.claim.Budgets.PromptRetires)
 	m.awaitRecord(after)
 	var eventErr error
-	if engineCause != "" {
-		if m.deps.RecordEngineEnd != nil {
-			eventErr = m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause)
-		}
-	} else if m.deps.RecordClaimEnd != nil {
-		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), ClaimEndFailed)
+	if m.deps.RecordClaimEnd != nil {
+		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), kind)
 	}
 	return errors.Join(eventErr, m.durableWrite(ctx, StateFailed, m.persist))
 }

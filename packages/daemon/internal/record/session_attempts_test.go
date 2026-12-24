@@ -52,3 +52,43 @@ func TestSessionAttemptRecordsIntentBeforeReady(t *testing.T) {
 		}
 	})
 }
+
+func TestFirstTurnWaitsUntilTheIssueStatusIsKnown(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	at := time.Now()
+	issue := EngineIssue{IssueKey: "TEST-215", Project: "TEST", Revision: 10,
+		RunEpoch: 2, Mode: "a2", ModeEpoch: 1, AppliedEventSeq: 9}
+	attempt := SessionAttempt{ID: "00000000-0000-4000-8000-000000000002", Issue: issue.IssueKey,
+		Revision: issue.Revision, RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch,
+		Role: "implementer", RequestID: "00000000-0000-4000-8000-000000000001", Claim: "fixture-claim", IntentAt: at}
+	const session = "registered-session"
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := ApplyEngineIssueIdentity(ctx, tx, issue); err != nil {
+			t.Fatal(err)
+		}
+		if _, added, err := WantSessionAttempt(ctx, tx, attempt); err != nil || !added {
+			t.Fatalf("write the request fixture: added %t, error %v", added, err)
+		}
+		if _, started, err := StartSessionAttempt(ctx, tx, attempt.ID, 1, session); err != nil || !started {
+			t.Fatalf("write the launch fixture: started %t, error %v", started, err)
+		}
+		if _, running, err := RunSessionAttempt(ctx, tx, attempt.ID, 1, session, at); err != nil || !running {
+			t.Fatalf("write the receipt fixture: running %t, error %v", running, err)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if turns, err := ReadyEngineFirstTurns(ctx, tx, issue.Project); err != nil || len(turns) != 0 {
+			t.Errorf("a request became eligible for its first turn without a projected status: %+v, %v", turns, err)
+		}
+		issue.Status, issue.AppliedEventSeq = "testing", 10
+		if _, err := ApplyEngineIssueStatus(ctx, tx, issue); err != nil {
+			t.Fatal(err)
+		}
+		want := EngineFirstTurn{AttemptID: attempt.ID, SessionID: session}
+		if turns, err := ReadyEngineFirstTurns(ctx, tx, issue.Project); err != nil || len(turns) != 1 || turns[0] != want {
+			t.Fatalf("the working status should release the first turn for %+v: %+v, %v", want, turns, err)
+		}
+	})
+}
