@@ -12,26 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A page of a bucket's key list (KeyValue.StoredKeys, through
-// subjectsPageAt) whose STREAM.INFO reaches the server while the proxy freezes the server's
-// replies, so its answer is withheld, and whose connection the proxy then cuts, answers
-// ErrRequestLostWithConnection while nats.go has the connection down (testnats.RequireLostAnswer).
-// One row asks through the handle's owning client (requestConfirmed), the other through a handle no
-// client owns, on a connection of its own that reconnects (RequestConfirmedOnConn). A row whose page
-// answered the loss logs, on one line, that answer's time after the cut and after nats.go's report
-// of the drop, read from a status listener registered before the cut, for a reader of how soon the
-// loss is answered; nothing in the row decides on those times.
-//
-// At the base, subjectsPageAt's nats.go request (RequestWithContext) waits through the drop, since
-// nats.go fails no request that waits for its reply when its connection drops, and each row waits
-// out its own deadline (ownWait) and fails at the loss's assertion.
 func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)
 	for _, row := range []struct {
-		name string
-		// handle is the row's bucket handle, the connection its page goes out on, the proxy that
-		// connection goes through, and the URL of the server behind that proxy.
+		name   string
 		handle func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy, string)
 	}{
 		{"owned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy, string) {
@@ -62,13 +47,16 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			kv, conn, proxy, uri := row.handle(t)
 			arrived := jetStreamPlaceArrivals(t, uri, subject)
 			report := watchDropReport(t, conn)
 			proxy.FreezeServerReplies()
 			var answeredAt time.Time
+			var callerEnd error
 			answers := answerOnOwnWait(t, conn, func(ctx context.Context) error {
 				_, err := kv.StoredKeys(ctx, ">", 0)
+				callerEnd = ctx.Err()
 				answeredAt = time.Now()
 				return err
 			})
@@ -77,6 +65,9 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			proxy.Cut()
 			answer := testwait.Receive(t, "the page, whose connection was cut under it, to answer while the proxy refuses every reconnect", answers)
 			testnats.RequireLostAnswer(t, "the page", answer, ErrRequestLostWithConnection)
+			if callerEnd != nil {
+				t.Fatalf("the caller ended before it read the connection loss: %v", callerEnd)
+			}
 			t.Logf("the page's answer at the drop: %s after the cut, %s after nats.go reported the drop: %v", answeredAt.Sub(cut), report.since(t, answeredAt), answer.Err)
 		})
 	}

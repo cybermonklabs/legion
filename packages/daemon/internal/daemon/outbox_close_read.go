@@ -1,15 +1,20 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -32,11 +37,10 @@ import (
 // again, so the read below is made at the merge's final head and the close judged on it can
 // count it. That step is not part of the read's time.
 //
-// The read's time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. Its generation comes from the last issue
-// snapshot read before readAt, after any merge metadata completion, not from the queued payload.
-// A waiting row may predate a next change; a generation change after that snapshot never relabels
-// the read. The read is:
+// The read's time precedes its first evidence read, including the stored task and merge heads.
+// Its generation comes from the issue snapshot, not from the queued payload. A read in flight
+// across an entry into verifying cannot count as starting after the entry.
+// The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
 //     only where a due before_merge check that carries no ci_repo and names no branch has
@@ -45,9 +49,12 @@ import (
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
-//     PlanDocument), so the close can tell a check removed or reworded since the approval;
+//     VersionBlocks), so the close can tell a check removed or reworded since the approval;
 //   - GitHub's directed comparison of each check's recorded repository merge with its selected
-//     different after_merge basis, binding positive ancestry to this read.
+//     different after_merge basis, binding positive ancestry to this read;
+//   - GitHub's comparison of each passed head of a task of the issue's plan in force with the head
+//     of each merge of the issue's set, naming each passed head no merged head holds
+//     (readUnmergedHeads), which the close never closes over.
 //
 // A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
 // so the record says the read failed, and fails the row, so the outbox reads again on its backoff,
@@ -109,8 +116,14 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	}
 	generation := issue.Generation
-	readAt := r.now().UTC()
-	answer, readErr := r.readCloseChecks(ctx, *issue)
+	readAt := r.closeReadStartedAt()
+	heads, err := r.closeHeadsOf(ctx, *issue)
+	if err != nil {
+		err = fmt.Errorf("read the passed heads and merges of %s for the read of its checks: %w", row.Issue, err)
+		log.Info(ended, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
+		return err
+	}
+	answer, readErr := r.readCloseChecks(ctx, *issue, heads)
 	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
@@ -148,6 +161,13 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return answeredMeanwhile{readErr}
 	}
 	return readErr
+}
+
+func (r *outbox) closeReadStartedAt() time.Time {
+	if r.closeReadClock != nil {
+		return r.closeReadClock().UTC()
+	}
+	return r.now().UTC()
 }
 
 // answeredMeanwhile is the error of a close read that failed after another read of the project
@@ -350,11 +370,124 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 	return r.pullRequestOnGitHubIn(ctx, recorded, issue.Merge.Number)
 }
 
+type closeHeads struct {
+	candidates  []record.UnmergedHead
+	carried     []record.UnmergedHead
+	mergedHeads []string
+}
+
+func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHeads, error) {
+	var heads closeHeads
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		heads = closeHeads{}
+		issues := []string{issue.Key}
+		plans, err := r.records.PlansOf(ctx, tx, issues)
+		if err != nil {
+			return err
+		}
+		if plan := plans[issue.Key]; plan != nil && plan.Version.Generation == issue.Generation && len(plan.Tasks) > 0 {
+			phases, err := r.records.Phases(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			pulls, err := r.records.TaskPullRequestRows(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			completions := firstImplementerCompletions(phases)
+			// The plan comes in the database's collation and the rows in byte order, so they join by
+			// task id. The store puts each task's own pull request first among its rows.
+			own := make(map[string]*record.PullRequest, len(pulls))
+			for at := range pulls {
+				if _, seen := own[pulls[at].Task]; !seen {
+					own[pulls[at].Task] = &pulls[at]
+				}
+			}
+			for _, task := range plan.Tasks {
+				if task.PassedHead != "" {
+					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: task.PassedHead})
+				}
+				pr := own[task.Task]
+				if pr == nil || !record.IssueMerged(pr) {
+					continue
+				}
+				held := completions[task.Task]
+				if held == pr.HeadSHA {
+					continue
+				}
+				if held != "" && held != task.PassedHead {
+					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: held})
+				}
+			}
+		}
+		carried, err := r.records.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		heads.candidates = append(heads.candidates, carried...)
+		heads.carried = carried
+		sets, err := r.records.PullRequestSetsOf(ctx, tx, issues)
+		if err != nil {
+			return err
+		}
+		keepHead := func(merge record.Merge) {
+			head := cmp.Or(merge.Head, merge.SHA)
+			if head != "" && merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) && !slices.Contains(heads.mergedHeads, head) {
+				heads.mergedHeads = append(heads.mergedHeads, head)
+			}
+		}
+		keepHead(issue.Merge)
+		pulls := sets[issue.Key]
+		for i := range pulls {
+			if record.IssueMerged(&pulls[i]) {
+				keepHead(pulls[i].MergeSnapshot())
+			}
+		}
+		return nil
+	})
+	return heads, err
+}
+
+// firstImplementerCompletions retains the first implementer's handoff for each task, even if it
+// has no commit, matching the order in which Phases returns the rows.
+func firstImplementerCompletions(phases []record.PhaseRow) map[string]string {
+	var commits map[string]string
+	for _, row := range phases {
+		if row.Role == claim.RoleImplementer && row.StepPlace > 0 {
+			if _, seen := commits[row.StepTask]; !seen {
+				if commits == nil {
+					commits = make(map[string]string)
+				}
+				commits[row.StepTask] = row.HandoffCommit
+			}
+		}
+	}
+	return commits
+}
+
+// sameRepository says whether recorded names repository, the issue's own, under the name each is
+// served by now (repositories.serving), compared without case. A merge snapshot that names no
+// repository is of the issue's own, as a release before wrote one.
+func (r *outbox) sameRepository(recorded, repository string) bool {
+	if recorded == "" {
+		return true
+	}
+	one, err := ghrepo.Parse("the merge's repository", recorded)
+	if err != nil {
+		return false
+	}
+	other, err := ghrepo.Parse("the issue's repository", repository)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(r.repositories.serving(one).String(), r.repositories.serving(other).String())
+}
+
 // readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
 // Its primary-head supplement always uses the recorded merge's head. A read that fails after the
 // results answered answers them beside its error, so the failed read names the Verification
 // document they named.
-func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (record.CheckReadAnswer, error) {
+func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads closeHeads) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
 		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue.Key, err)
@@ -388,7 +521,66 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 		return record.CheckReadAnswer{Results: results}, err
 	}
 	answer.MergeAncestry = ancestry
+	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
+		return record.CheckReadAnswer{Results: results}, err
+	}
 	return answer, nil
+}
+
+// The pull request's final head holds its commits even when the base records only a squash commit.
+func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
+	judged := make(map[string]bool, len(heads.candidates))
+	var github githubrest.Client
+	var repository ghrepo.Repository
+	var reading context.Context
+	for _, candidate := range heads.candidates {
+		if _, seen := judged[candidate.Head]; seen {
+			continue
+		}
+		if len(heads.mergedHeads) > 0 && !commitid.Valid(candidate.Head) {
+			return nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
+		}
+		held := slices.Contains(heads.mergedHeads, candidate.Head)
+		if !held && len(heads.mergedHeads) > 0 {
+			if reading == nil {
+				if r.tokens == nil {
+					return nil, nil, errors.New("the outbox has no GitHub App token manager")
+				}
+				recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
+				if err != nil {
+					return nil, nil, err
+				}
+				repository = r.repositories.serving(recorded)
+				var cancel context.CancelFunc
+				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
+				defer cancel()
+				if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
+					return nil, nil, err
+				}
+			}
+			for _, merged := range heads.mergedHeads {
+				if !commitid.Valid(merged) {
+					return nil, nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
+				}
+				if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
+					return nil, nil, err
+				}
+				if held {
+					break
+				}
+			}
+		}
+		judged[candidate.Head] = held
+		if !held {
+			unmerged = append(unmerged, candidate)
+		}
+	}
+	for _, carried := range heads.carried {
+		if judged[carried.Head] {
+			heldCarried = append(heldCarried, carried.Head)
+		}
+	}
+	return unmerged, heldCarried, nil
 }
 
 // readMergeAncestry compares only each check's first selected after_merge basis.
@@ -497,17 +689,17 @@ func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string
 	if err != nil {
 		return record.CheckApproval{}, err
 	}
-	current, err := r.dispatch.PlanDocument(ctx, artifactID, approval.LatestVersion)
+	current, err := r.dispatch.VersionBlocks(ctx, artifactID, approval.LatestVersion)
 	if err != nil {
 		return record.CheckApproval{}, fmt.Errorf("read version %d: %w", approval.LatestVersion, err)
 	}
-	read := record.CheckApproval{Version: approved, Current: current.Blocks}
+	read := record.CheckApproval{Version: approved, Current: current}
 	if approved > 0 {
-		earlier, err := r.dispatch.PlanDocument(ctx, artifactID, approved)
+		earlier, err := r.dispatch.VersionBlocks(ctx, artifactID, approved)
 		if err != nil {
 			return record.CheckApproval{}, fmt.Errorf("read the approved version %d: %w", approved, err)
 		}
-		read.Approved = earlier.Blocks
+		read.Approved = earlier
 	}
 	return read, nil
 }

@@ -106,7 +106,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	}
 	runs := 0
 	for _, start := range roleStarts(t, pool, child, claim.RoleTester) {
-		if start.CheckLook > 0 && record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+		if start.CheckLook > 0 && record.LookHolds(&done, check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 			runs++
 		}
 	}

@@ -223,9 +223,9 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 // of the same create, after the first made the bucket, is that run.
 func TestACreateOfABucketThereWithItsOwnConfigurationIsPresent(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	_, uri := testnats.Start(t)
+	hub, uri := testnats.Start(t)
 	conn, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, conn)
+	requests := watchStreamRequests(t, hub, conn)
 	args := []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket, "--bucket", bus.RoleClaimBucket}
 	wantFirst := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix +
 		"created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix
@@ -677,7 +677,7 @@ func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 // subject's are usage errors.
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	_, uri, seed := listenerUserServer(t)
 	_, js := jetStream(t, uri)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	stream := "KV_" + bus.KnownSessionBucket
@@ -806,7 +806,7 @@ func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream), []string{"-js"}, true)
 	conn, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, conn)
+	requests := watchStreamRequests(t, server, conn)
 	t.Setenv("NATS_NKEY_SEED", seed)
 
 	ctx, interrupt := context.WithCancelCause(context.Background())
@@ -1058,7 +1058,8 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 		{"control: a present bucket, the version read off the connected connection", true, false, 0, bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			uri, js := server(t)
+			hub, uri := testnats.Start(t)
+			_, js := jetStream(t, uri)
 			if c.present {
 				makeBuckets(t, js, bus.KnownSessionBucket)
 			}
@@ -1071,7 +1072,7 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 					t.Fatalf("a closed connection reports server version %q, want none: this row holds nothing", version)
 				}
 			}
-			requests := watchStreamRequests(t, conn)
+			requests := watchStreamRequests(t, hub, conn)
 			var stdout, stderr strings.Builder
 			code := createBuckets(t.Context(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, func(string) {})
 			if code != c.code || stdout.String() != c.stdout || stderr.String() != c.stderr {

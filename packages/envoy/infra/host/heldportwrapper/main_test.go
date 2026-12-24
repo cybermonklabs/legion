@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/infra/internal/heldport"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/sockettest"
@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 }
 
 // The wrapper's real-process tests: the wrapper this directory builds, run as the held-port image
-// runs it, against the socket server the live tests use (pulumitest.HoldPort) and the real
+// runs it, against the socket server the live tests use (heldport.HoldPort) and the real
 // envoy-listener of this branch.
 
 // The wrapper takes the socket the test holds and becomes the listener, which serves on it: the
@@ -44,7 +44,7 @@ func TestTheListenerServesTheHeldSocketInTheWrappersProcess(t *testing.T) {
 	reapOrphans(t)
 	wrapper := cmdtest.Build(t, "envoy-listener-heldport")
 	listener := buildListener(t)
-	held := pulumitest.HoldPort(t)
+	held := heldport.HoldPort(t)
 	port := held.Addr().(*net.TCPAddr).Port
 	bustest.ProvisionURL(t, testnats.URL(t), 1)
 	process := startWrapper(t, wrapper, port, listener)
@@ -93,7 +93,7 @@ func TestWithNoSocketServedTheWrapperExitsNamingIt(t *testing.T) {
 	t.Cleanup(func() { _ = held.Close() })
 	port := held.Addr().(*net.TCPAddr).Port
 	process := startWrapper(t, wrapper, port, filepath.Join(t.TempDir(), "never-executed"))
-	requireFailedNaming(t, process, pulumitest.HeldPortSocket(port))
+	requireFailedNaming(t, process, heldport.HeldPortSocket(port))
 	requireTheTestsAlone(t, held)
 }
 
@@ -101,11 +101,11 @@ func TestATargetThatCannotRunLeavesTheSocketTheTestsAlone(t *testing.T) {
 	skipOffLinux(t)
 	reapOrphans(t)
 	wrapper := cmdtest.Build(t, "envoy-listener-heldport")
-	held := pulumitest.HoldPort(t)
+	held := heldport.HoldPort(t)
 	port := held.Addr().(*net.TCPAddr).Port
 	missing := filepath.Join(t.TempDir(), "no-such-listener")
 	process := startWrapper(t, wrapper, port, missing)
-	requireFailedNaming(t, process, pulumitest.HeldPortSocket(port))
+	requireFailedNaming(t, process, heldport.HeldPortSocket(port))
 	if output := process.Output.String(); !strings.Contains(output, "execute "+missing) {
 		t.Errorf("the wrapper did not say it failed to execute %s:\n%s", missing, output)
 	}
@@ -244,7 +244,7 @@ func holdersOf(t *testing.T, inode uint64) map[int][]int {
 func TestAnOrphanThatHoldsTheSocketIsAHolder(t *testing.T) {
 	skipOffLinux(t)
 	reapOrphans(t)
-	held := pulumitest.HoldPort(t)
+	held := heldport.HoldPort(t)
 	inode := listeningInode(t, held.Addr().(*net.TCPAddr).Port)
 	file, err := held.File()
 	if err != nil {

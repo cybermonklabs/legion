@@ -64,16 +64,6 @@ func (c *Cluster) AwaitReplicated(t testing.TB, stream string) {
 	c.awaitApplied(t, stream, info.Cluster.RaftGroup, leader)
 }
 
-// awaitApplied waits until every running member has applied, in stream's Raft group named group,
-// every entry the group's leader, member leader, has committed, and fails the test when one has not
-// by the end of a wait on a server's own fact (until, testDeadline, read once for every member),
-// whose failure prints the member's Raft group as it last read it, or that the member listed no
-// Raft group of that name.
-// Any copy may answer a direct get, and the leader answers a write once a quorum holds it, so a
-// copy outside that quorum can answer a read of a record the write replaced; once every copy has
-// applied the write, none does. The stream is the global account's, as a stream of a cluster
-// StartCluster started is: nats-server lists a stream's Raft group under the account that holds the
-// stream (Server.Raftz).
 func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 	t.Helper()
 	raft := func(i int) *natsserver.RaftzGroup { return c.raftGroup(i, group) }
@@ -95,9 +85,6 @@ func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 	}
 }
 
-// raftGroup is member i's copy of the Raft group named group of a stream of the global account,
-// as the member lists it (Server.Raftz), or nil for a member that is not running or lists no such
-// group.
 func (c *Cluster) raftGroup(i int, group string) *natsserver.RaftzGroup {
 	srv := c.Servers[i].natsServer()
 	if srv == nil {

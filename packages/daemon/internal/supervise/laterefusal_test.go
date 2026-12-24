@@ -125,7 +125,7 @@ func TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if sent := gated.Prompts(); len(sent) != 1 || sent[0].DeliveryID != first.DeliveryID {
 		t.Fatalf("prompts after the restart = %+v, want the one re-send of %s", sent, first.DeliveryID)
@@ -206,7 +206,7 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 				t.Fatal(err)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			// Every later prompt goes straight through.
 			go func() {
 				for range gated.entered {
@@ -259,9 +259,9 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		replayed bool
-		hold     func(h *harness, failure error) string
+		name      string
+		unawaited bool
+		hold      func(h *harness, failure error) string
 	}{
 		{name: "suspended", hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
@@ -270,7 +270,7 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 			return id
 		}},
-		{name: "suspended, replayed", replayed: true, hold: func(h *harness, failure error) string {
+		{name: "suspended, replayed", unawaited: true, hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
@@ -302,7 +302,7 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 					h.advance(testProbe)
 				}
 
-				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.replayed})
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.unawaited})
 
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("pending after the refusal = %+v, want the task retired", p)
@@ -359,13 +359,13 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 				t.Fatal(err)
 			}
-			marked := h.prompts()[0].Request
+			marked := h.prompts()[0].SendID
 			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marked {
-				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's request %s", p, resent, marking, marked)
+				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's send %s", p, resent, marking, marked)
 			}
 
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
-				ConnSequence: gated.Sequence(), Request: marked}); err != nil {
+				ConnSequence: gated.Sequence(), SendID: marked}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -377,7 +377,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark cleared: the refusal names the prompt that set it", p, marking)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		})
 	}
 }
@@ -423,7 +423,7 @@ func TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered(t *testing.T) {
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if outstanding := h.outstanding(); !slices.Contains(outstanding, first) {
 		t.Fatalf("after the re-send's acknowledgement the prompts waiting on a result are %v, want %s: the acknowledgement is the re-send's", outstanding, first)
 	}
@@ -468,7 +468,7 @@ func TestAReplayedRefusalLeavesATaskThisConnectionReSent(t *testing.T) {
 			}
 			acknowledge := func() {
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			}
 			// Handled without waiting, since the re-send's goroutine is held until it is acknowledged.
 			replay := func(ev Event) {
@@ -542,7 +542,7 @@ func TestALateAcknowledgementOfATaskWhoseTurnRanWaitsForItsResult(t *testing.T) 
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.claim().Pending; p == nil || p.ID != id {
 		t.Fatalf("after the late acknowledgement the claim holds %+v, want %s held for its prompt's result", p, id)
 	}
@@ -626,7 +626,7 @@ func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
 				t.Fatalf("the row still holds delivery %+v after the acknowledgement's decision, want the retirement made", d)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		})
 	}
 }
@@ -746,7 +746,7 @@ func TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello(t *testing.T
 			handle(StreamHello{Claim: testToken, Generation: h.generation()})
 			handle(StreamTurnStart{Claim: testToken}) // the agent's own turn, replayed
 			replacement.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
 
 			replacement.Conn.FailPrompt(busyRefusal())
@@ -871,7 +871,7 @@ func TestAReplayedRefusalLeavesATaskANewerConnectionReSent(t *testing.T) {
 			}
 			acknowledge := func() {
 				newest.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			}
 			if ack == "before the turn starts" {
 				acknowledge()

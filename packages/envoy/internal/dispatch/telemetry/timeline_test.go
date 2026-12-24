@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -471,4 +472,190 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.issue_type_summaries_public("+window+")"); got != "4" {
 		t.Errorf("legion_reader reads %s type rows of TL, want 4", got)
 	}
+}
+
+const (
+	treeFactsVersion = 20261222030200
+	treeFactsSchema  = "schema/20261222030200_tree_facts.up.sql"
+)
+
+func rootsQuery(view, issues, at string) string {
+	return fmt.Sprintf("SELECT project, issue_key, parent, root, depth FROM events.%s(issues = '%s', at = '%s') ORDER BY issue_key", view, issues, at)
+}
+
+func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const filed, moved, before, closed = "2026-12-15 09:00:00", "2026-12-17 10:00:00.125", "2026-12-17 10:00:00.124", "2026-12-19 09:00:00"
+	whole := func(parent, status string) string {
+		return fmt.Sprintf(`{"parent":"%s","status":"%s","labels":[]}`, parent, status)
+	}
+	exec := func(t *testing.T, login telemetry.Login, sql string) {
+		t.Helper()
+		if err := store.Client(login).Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	row := func(table string, id int, event, project, key, at, parent, status string) {
+		t.Helper()
+		dispatchRow(t, store, table, id, event, project, key, at, whole(parent, status))
+	}
+	row(liveEvents, 9500001, "issue.created", "TR", "TR-1", filed, "", "todo")
+	row(liveEvents, 9500002, "issue.created", "TR", "TR-2", filed, "TR-1", "todo")
+	row(historyEvents, 9500003, "issue.created", "TR", "TR-3", filed, "TR-2", "todo")
+	row(historyEvents, 9500004, "issue.closed", "TR", "TR-3", closed, "TR-2", "done")
+	// A historical copy on a different key must be superseded, not just deduplicated by key.
+	row(liveEvents, 9500005, "issue.created", "TR", "TR-4", filed, "TR-1", "todo")
+	row(historyEvents, 9500005, "issue.created", "TR", "TR-90", filed, "TR-99", "todo")
+	// Write the stale history fact that overlapping live and history inserts can leave.
+	exec(t, telemetrytest.Admin, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
+SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9500005`)
+
+	text, err := telemetry.SchemaFiles.ReadFile(treeFactsSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration, err := telemetry.Statements(string(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(t *testing.T) {
+		for _, sql := range migration {
+			exec(t, telemetrytest.Schema, sql)
+		}
+	}
+	apply(t)
+	check := func(t *testing.T, login telemetry.Login, query, want string) {
+		t.Helper()
+		if got := store.Query(t, login, query); got != want {
+			t.Errorf("%s: got %q, want %q", query, got, want)
+		}
+	}
+	checkRoots := func(t *testing.T, issues, at, want string) {
+		t.Helper()
+		check(t, telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), want)
+	}
+
+	t.Run("Refill", func(t *testing.T) {
+		const old = "SELECT issue_key, parent FROM events.issue_facts FINAL WHERE project = 'TR' AND event_id IN (9500002, 9500004, 9500005) ORDER BY issue_key"
+		check(t, telemetrytest.DispatchReader, old, "TR-2\t\nTR-3\t\nTR-4\t\nTR-90\t")
+		for _, first := range []string{
+			"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)",
+			"-- (a)",
+		} {
+			for _, sql := range referenceSQL(t, first) {
+				if strings.HasPrefix(sql, "INSERT INTO events.issue_facts ") || strings.Contains(sql, "\nINSERT INTO events.issue_facts ") {
+					exec(t, telemetrytest.Schema, sql)
+				}
+			}
+		}
+		check(t, telemetrytest.DispatchReader, old, "TR-2\tTR-1\nTR-3\tTR-2\nTR-4\tTR-1")
+	})
+	t.Run("TwoLevels", func(t *testing.T) {
+		checkRoots(t, "TR-%", filed, "TR\tTR-1\t\tTR-1\t0\nTR\tTR-2\tTR-1\tTR-1\t1\nTR\tTR-3\tTR-2\tTR-1\t2\nTR\tTR-4\tTR-1\tTR-1\t1")
+		checkRoots(t, "TR-2", "2026-12-15 08:59:59.999", "")
+	})
+	row(liveEvents, 9500010, "issue.created", "XR", "XR-1", filed, "", "todo")
+	row(liveEvents, 9500011, "issue.updated", "TR", "TR-2", moved, "XR-1", "in_progress")
+	dispatchRow(t, store, liveEvents, 9500012, "issue.claimed", "TR", "TR-2", moved, `{"status":"in_progress","parent":"TR-99"}`)
+	t.Run("ParentMove", func(t *testing.T) {
+		checkRoots(t, "TR-3", before, "TR\tTR-3\tTR-2\tTR-1\t2")
+		checkRoots(t, "TR-3", moved, "TR\tTR-3\tTR-2\tXR-1\t2")
+	})
+	t.Run("ParentRemoved", func(t *testing.T) {
+		// A whole issue.updated whose parent is null removes RM-2's parent from its time on. An
+		// earlier partial fact, which carries no parent, does not remove it.
+		const claimed, removed, justBefore = "2026-12-16 09:00:00", "2026-12-18 09:00:00.500", "2026-12-18 09:00:00.499"
+		dispatchRow(t, store, liveEvents, 9500060, "issue.created", "RM", "RM-1", filed, whole("", "todo"))
+		dispatchRow(t, store, liveEvents, 9500061, "issue.created", "RM", "RM-2", filed, whole("RM-1", "todo"))
+		dispatchRow(t, store, liveEvents, 9500062, "issue.created", "RM", "RM-3", filed, whole("RM-2", "todo"))
+		dispatchRow(t, store, liveEvents, 9500063, "issue.claimed", "RM", "RM-2", claimed, `{"status":"in_progress"}`)
+		dispatchRow(t, store, liveEvents, 9500064, "issue.updated", "RM", "RM-2", removed, `{"parent":null,"status":"in_progress","labels":[]}`)
+		checkRoots(t, "RM-%", justBefore, "RM\tRM-1\t\tRM-1\t0\nRM\tRM-2\tRM-1\tRM-1\t1\nRM\tRM-3\tRM-2\tRM-1\t2")
+		checkRoots(t, "RM-%", removed, "RM\tRM-1\t\tRM-1\t0\nRM\tRM-2\t\tRM-2\t0\nRM\tRM-3\tRM-2\tRM-2\t1")
+	})
+	exec(t, telemetrytest.Admin, "SYSTEM STOP MERGES events.issue_facts")
+	t.Run("LiveWins", func(t *testing.T) {
+		// Both copies arrive after the migration and disagree for the same key.
+		row(historyEvents, 9500020, "issue.updated", "TR", "TR-4", moved, "TR-2", "todo")
+		row(liveEvents, 9500020, "issue.updated", "TR", "TR-4", moved, "TR-1", "todo")
+		check(t, telemetrytest.DispatchReader, "SELECT parent FROM events.issue_facts WHERE project = 'TR' AND issue_key = 'TR-4' AND event_id = 9500020 ORDER BY parent", "TR-1\nTR-2")
+		check(t, telemetrytest.DispatchReader, "SELECT parent FROM events.issue_facts FINAL WHERE project = 'TR' AND issue_key = 'TR-4' AND event_id = 9500020", "TR-1")
+		checkRoots(t, "TR-4", moved, "TR\tTR-4\tTR-1\tTR-1\t1")
+		checkRoots(t, "TR-90", moved, "")
+	})
+	exec(t, telemetrytest.Admin, "SYSTEM START MERGES events.issue_facts")
+	t.Run("HistoryOnly", func(t *testing.T) {
+		checkRoots(t, "TR-3", closed, "TR\tTR-3\tTR-2\tXR-1\t2")
+		// Run the same walk with whole facts derived from the live table alone.
+		const live = `(SELECT project, issue_key, event_id, issued_at,
+    type IN ('issue.created', 'issue.updated', 'issue.closed') AND JSONHas(payload, 'labels') AS whole,
+    JSONExtractString(payload, 'parent') AS parent FROM events.dispatch_events FINAL)`
+		for _, sql := range migration {
+			if !strings.Contains(sql, "CREATE OR REPLACE VIEW events.issue_root_paths\n") {
+				continue
+			}
+			control := strings.Replace(sql, "VIEW events.issue_root_paths\n", "VIEW control.issue_root_paths\n", 1)
+			control = strings.Replace(control, "events.issue_facts FINAL", live, 1)
+			exec(t, telemetrytest.Admin, "CREATE DATABASE control")
+			exec(t, telemetrytest.Admin, control)
+			query := func(key string) string {
+				return fmt.Sprintf("SELECT issue_key, root FROM control.issue_root_paths(issues = '%s', at = '%s', scope = 'all')", key, closed)
+			}
+			check(t, telemetrytest.Admin, query("TR-2"), "TR-2\tXR-1")
+			check(t, telemetrytest.Admin, query("TR-3"), "")
+			return
+		}
+		t.Fatal("migration did not define events.issue_root_paths for the live-only control")
+	})
+	t.Run("FirstStart", func(t *testing.T) {
+		row(liveEvents, 9500030, "issue.updated", "TR", "TR-2", closed, "XR-1", "in_progress")
+		exec(t, telemetrytest.Admin, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload)
+VALUES (9500031, 'issue.updated', 'TR', 'TR-2', 'session', 'later-id', '2026-12-17 10:00:00.125', '{"labels":[],"status":"in_progress","parent":"XR-1"}')`)
+		check(t, telemetrytest.DispatchReader, "SELECT project, issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'TR'",
+			"TR\tTR-2\t2026-12-17 10:00:00.125\tuser\tann@example.com")
+	})
+	exec(t, telemetrytest.Admin, "SYSTEM STOP MERGES events.issue_facts")
+	t.Run("FirstStartFromHistory", func(t *testing.T) {
+		start := func(table string, id int, key, at, actor string) {
+			t.Helper()
+			exec(t, telemetrytest.Admin, fmt.Sprintf(`INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))`, table, id, key, actor, at, whole("", "in_progress")))
+		}
+		// FS-1's first start is in the history load alone, by another actor than its later live start.
+		start(historyEvents, 9500070, "FS-1", "2026-12-16 08:00:00.250", "history-actor")
+		start(liveEvents, 9500071, "FS-1", "2026-12-17 08:00:00.250", "live-actor")
+		// The history and live copies of FS-2's one start disagree on its time and actor. The live
+		// copy arrives second, and FINAL keeps it over the earlier time of the history copy.
+		start(historyEvents, 9500072, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
+		start(liveEvents, 9500072, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
+		check(t, telemetrytest.DispatchReader, "SELECT actor_id FROM events.issue_facts WHERE project = 'FS' AND issue_key = 'FS-2' ORDER BY actor_id", "history-copy\nlive-copy")
+		check(t, telemetrytest.DispatchReader, "SELECT issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'FS' ORDER BY issue_key",
+			"FS-1\t2026-12-16 08:00:00.250\tsession\thistory-actor\nFS-2\t2026-12-16 09:00:00.250\tsession\tlive-copy")
+	})
+	exec(t, telemetrytest.Admin, "SYSTEM START MERGES events.issue_facts")
+	t.Run("Cycle", func(t *testing.T) {
+		row(liveEvents, 9500040, "issue.created", "CY", "CY-1", filed, "CY-2", "todo")
+		row(liveEvents, 9500041, "issue.created", "CY", "CY-2", filed, "CY-1", "todo")
+		checkRoots(t, "CY-1", filed, "CY\tCY-1\tCY-2\tCY-2\t1")
+	})
+	t.Run("DepthCap", func(t *testing.T) {
+		exec(t, telemetrytest.Admin, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, issued_at, payload)
+SELECT 9500100 + number, 'issue.created', 'DP', concat('DP-', toString(number)),
+    toDateTime64('2026-12-15 09:00:00', 3, 'UTC'),
+    concat('{"labels":[],"parent":"', if(number = 33, '', concat('DP-', toString(number+1))), '"}')
+FROM numbers(34)`)
+		checkRoots(t, "DP-0", filed, "DP\tDP-0\tDP-1\tDP-32\t32")
+	})
+	t.Run("Public", func(t *testing.T) {
+		dispatchRow(t, store, liveEvents, 9500051, "project.created", "TR", "", filed, `{"visibility":"public"}`)
+		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "TR-3", closed), "TR\tTR-3\tTR-2\tTR-2\t1")
+		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "TR-2", closed), "TR\tTR-2\t\tTR-2\t0")
+		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "XR-%", closed), "")
+		check(t, telemetrytest.Reader, "SELECT issue_key FROM events.first_starts_public WHERE project = 'TR'", "TR-2")
+	})
+	row(liveEvents, 9500042, "issue.created", "CY", "CY-3", filed, "", "todo")
+	t.Run("Reapply", func(t *testing.T) {
+		apply(t)
+		checkRoots(t, "CY-3", filed, "CY\tCY-3\t\tCY-3\t0")
+	})
 }

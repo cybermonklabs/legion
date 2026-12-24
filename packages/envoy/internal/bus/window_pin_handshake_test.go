@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldHandshakeClient is a client of its own, owning the stream and connected with options, through
-// a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. The hold is
-// released and the proxy restored before the client closes, since nats.go's Close waits for its
-// connection lock, which a held handshake or a held write holds. Its windows run on the real clock,
-// where a first send's wait for a connection ends at publishAcknowledgementTimeout, unless options
-// set a window clock. The rows of this file and of conn_lives_check_test.go pass
-// WithWindowClock(clocktest.Held()), a fake they never move, so a first send's wait for a connection
-// and a Probe's flush are each ended by nothing but the answer the row waits for; they make each
-// first send of such a window through firstSend, or on a goroutine of its own whose answer they
-// Receive, so a pin that never comes fails the row naming it.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
@@ -40,38 +30,12 @@ func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *test
 	return client, hold
 }
 
-// firstSend makes the first send (pinToSend) of w, a window not yet pinned of a heldHandshakeClient
-// given WithWindowClock(clocktest.Held()), inside the shared wait, and returns what it answered.
-// That send waits for a connection on the held window clock, which nothing moves, so only a pin
-// ends it: made on the test goroutine, a pin loop that never pins would hang the test binary to
-// Go's alarm, where here the wait gives up naming what, the pin the row waits for.
 func firstSend(t *testing.T, w *window, what string) (err error) {
 	t.Helper()
 	testwait.Returns(t, what, func() { err = w.pinToSend() })
 	return err
 }
 
-// A window's pin is not held across a reconnect's handshake. While the hub holds its answer to the
-// client's CONNECT, nats.go holds its connection lock, and a send of a window that read the
-// connection under the window's pin held the pin until the handshake attempt ended: the send that
-// held it gave no answer, and every other send of the window waited behind it. The row decides by
-// events and counts, never by how long a call took:
-//   - pinned before the hold: two sends and a Probe of a window pinned before the hold, made at once
-//     while a handshake is held, each answer ErrUnavailable within that attempt
-//     (HandshakeHold.AnswersWithinAttempt);
-//   - first send during the hold: two first sends of a window made during the hold each reach that
-//     window's wait for a connection (pinFirst) while neither has answered, so they wait side by side
-//     and neither waits behind the other on the pin; once the hold is released, both pin the
-//     connection.
-//
-// The controls: each client pins a window before the hold, and once the hold is released and the
-// client has heard of its reconnect, a new window sends twice, so the answers are the hold's and not
-// a client that cannot connect. The held attempt ends only when the row ends it
-// (HoldReconnectUntilEnded gives the client a connect timeout of the test's own), so no timer of
-// nats.go's ends a call the row waits for. The negative control is the pin as it was
-// (ensureConnWithContext, Stats and current() under pinning): its answers do not come while the
-// attempt is held, so the wait for them gives up, and its first sends do not both reach their wait
-// for a connection while the handshake is held.
 func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	pinsAgain := func(t *testing.T, client *Client, hold *testnats.HandshakeHold) {
@@ -117,9 +81,6 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 		count := func() { waits.Add(1) }
 		w.connectionWaitEntered.Store(&count)
 		answers := make(chan error, 2)
-		// Each first send waits for a connection on the client's window clock, a fake nothing moves
-		// (clocktest.Held), so the minute never passes and only the hold's release ends the
-		// wait: a defect run fails on the row's own wait below, on the line that names the cause.
 		for range 2 {
 			go func() { answers <- w.pin(time.Minute) }()
 		}
@@ -147,8 +108,6 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	})
 }
 
-// heardReconnects returns a channel that takes a value each time client has heard of a reconnect:
-// its reconnect hooks run after it has reported the reconnect (queueReconnect, ConnectionChanged).
 func heardReconnects(client *Client) <-chan struct{} {
 	heard := make(chan struct{}, 4)
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
@@ -161,29 +120,6 @@ func heardReconnects(client *Client) <-chan struct{} {
 	return heard
 }
 
-// A window pinned after nats.go has reconnected its connection, and before the client has heard of
-// that reconnect, keeps its pin once the client hears of it; and a window pinned before the drop
-// refuses the reconnected connection before the client has heard of the drop, before it has heard of
-// the reconnect, and after. nats.go marks a reconnected connection connected before its callback
-// goroutine runs the client's onDisconnect and queueReconnect, and onDisconnect waits for the
-// client's lock, which a caller may hold while nats.go's lock keeps it waiting: Drain holds it
-// while it reads the connection's reconnect count. So a check that waited for the client to hear of
-// an event would let the old window send on the reconnected connection in that gap, and a check that
-// took any client event since the pin for a loss would refuse the new window's good connection once
-// the client heard.
-//
-// The row holds both gaps open. It holds the client's lock through the drop and the reconnect, as
-// that caller would, so the client has heard of neither; then a disconnect hook, which runs on
-// nats.go's callback goroutine ahead of the reconnect's callback, holds the client between hearing of
-// the drop and hearing of the reconnect. Every step waits for an event: nats.go reconnected with the
-// reconnect counted, the hook entered, the client's reconnect hook run.
-//
-// The controls: nats.go reads the connection connected, with the reconnect counted, before the
-// windows are checked; the client has heard of neither event at the first check, of the drop alone
-// at the next, and of the reconnect by the last; and a window pinned after the client heard sends.
-// The negative controls: a check that reads nothing of nats.go's until the client has heard of an
-// event lets the old window send before the client hears of the drop; a check that takes any client
-// event since the pin for a loss refuses the new window once the client heard.
 func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
@@ -207,8 +143,6 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	})
 	heard := heardReconnects(client)
 
-	// The client's lock, held as Drain holds it while it waits for nats.go's lock to read the
-	// reconnect count. Let go before the client closes, whose Close takes it.
 	client.mu.Lock()
 	var unlocked sync.Once
 	unlock := func() { unlocked.Do(client.mu.Unlock) }
@@ -251,18 +185,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	}
 }
 
-// A window does not take a connection that stays connected for a lost one while a write holds
-// nats.go's connection lock: a slow socket holds it for as long as the write takes, and nothing
-// about the connection has changed. A send and a Probe of a window pinned before the write answer
-// nil once the link moves again, and the send is stored. The Probe is given the outbox's probe
-// budget (outbox's probeTimeout, 2 s), as the batch's probe of a connection whose sends failed is,
-// on the client's window clock, which the row never moves, so only the lock decides when it answers.
-//
-// The controls: nats.go's lock is held while the send and the Probe wait (RequireLockHeld), and both
-// answer once the lock is let go. The negative control is a pin that reads nats.go's status within
-// 100 ms on every send: it takes the held write for a lost connection, and the send and the Probe
-// answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
-// dropped.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its negative control reads nats.go's status within 100 ms of the wall clock on every send, which parallel load pushed past (#5217).
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
@@ -277,7 +200,6 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 		EventID: fmt.Sprintf("held-write-%d", time.Now().UnixNano()), Source: "dispatch",
 		Topic: "notifications.agent.held-write", DedupeKey: fmt.Sprintf("held.write.%d", time.Now().UnixNano()),
 	}
-	// PublishAsync writes on its caller's goroutine, so the send is made on one of its own.
 	sent := make(chan error, 1)
 	go func() { sent <- <-w.PublishAsync(item) }()
 	probed := make(chan error, 1)

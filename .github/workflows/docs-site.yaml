@@ -5,8 +5,8 @@ name: Docs site
 # and //docs/site:build) in its test legs.
 #
 # Two booleans add trailing steps that only docs-pages.yaml needs: upload-pages-artifact the two
-# uploads of the site, and save-cache the cache save. The call passes no secret, so the build uses
-# no remote cache.
+# uploads of the site, and save-cache the cache save. The call passes none of the four cache
+# secrets this file declares optional, so the build uses no remote cache.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -36,6 +36,16 @@ on:
         description: Save the go-docs cache entry, on a push to main whose restore missed the exact key.
         type: boolean
         default: false
+    # setup-bazel uses the R2 remote cache only where the call passes all four.
+    secrets:
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
 
 env:
   # A `|` between proxy entries makes a go command fall through to the next source after ANY error,

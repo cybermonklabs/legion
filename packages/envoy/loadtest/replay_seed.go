@@ -1,11 +1,5 @@
 package main
 
-// loadgen replay-seed: recreates a replay bundle's state (replay_bundle.go) on a load-test stack
-// through Dispatch's API, as replay_seed_plan.go decides it. Every logged id is mapped to the
-// local one in public.loadtest_replay_ids the moment the local object exists, so a killed seed
-// resumes where it stopped. It logs keys, ids, statuses, Dispatch's error codes, sizes and
-// counts, never a text.
-
 import (
 	"context"
 	"encoding/csv"
@@ -29,15 +23,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/cipheroauth"
 )
 
-// replayIDsDDL is the logged-to-local id map a seed writes as it goes and a resumed seed reads,
-// with the anchors replay-check-seed reads beside it.
-//
-// Both are tables of public, the schema Dispatch's own tables live in, and not of a schema of
-// this tool's own, for the reason loopIDsDDL gives (loopseed_write.go): a schema named as the
-// database's login is shadows public for every unqualified name (dispatch://INFRA-988).
 const replayIDsDDL = `create table if not exists public.loadtest_replay_ids (
   kind text not null, logged_id text not null, local_id text not null,
   primary key (kind, logged_id));
@@ -47,8 +35,6 @@ create table if not exists public.loadtest_replay_anchors (
   quote_at int not null default -1,
   primary key (kind, logged_id))`
 
-// quoteAt is the byte offset in the text at At of the anchor's quote when the choice pinned an
-// occurrence of a repeated quote, -1 otherwise (the check then needs the quote to be unique).
 func quoteAt(c anchorChoice) int {
 	if c.Occurrence != nil {
 		return c.QuoteAt
@@ -56,7 +42,6 @@ func quoteAt(c anchorChoice) int {
 	return -1
 }
 
-// public.loadtest_replay_ids kinds.
 const (
 	idIssue           = "issue"
 	idArtifact        = "artifact"
@@ -136,11 +121,9 @@ func runReplaySeed(args []string) error {
 	return s.run(ctx, plans)
 }
 
-// withDatabase is the Postgres URL with its database replaced.
 func withDatabase(pgURL, db string) (string, error) {
 	u, err := url.Parse(pgURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		return "", errors.New("postgres url: does not parse")
 	}
 	u.Path = "/" + db
@@ -157,22 +140,18 @@ type replaySeeder struct {
 	workers     int
 	lg          *log.Logger
 	start       time.Time
-	// versionRead is versionSize's statement, which run writes once for the form the database
-	// stores a document version in (versionForm).
 	versionRead string
 
 	mu      sync.Mutex
 	ops     *csv.Writer
-	marks   map[string]int // local document id -> open anchored marks the seed has made on it
-	counts  map[string]int // writes by kind
-	rules   map[string]int // anchors this run placed, by chooseAnchor branch
+	marks   map[string]int
+	counts  map[string]int
+	rules   map[string]int
 	skipped map[string]int
 	writes  atomic.Int64
 	done    atomic.Int64
 }
 
-// seedError stops the seed: a refusal that is not transient, named by step, logged id, status and
-// Dispatch's error code, never the body.
 type seedError struct {
 	step, logged string
 	status       int
@@ -211,23 +190,18 @@ func (s *replaySeeder) run(ctx context.Context, plans []seedIssuePlan) error {
 	go s.progress(stop, len(plans))
 	defer close(stop)
 
-	// Step 0: the project. It is created as seedPerson, through the identity header, so that it
-	// names them as its default assignee: the create takes the person creating it where the call
-	// names no login, and the seed's session acts for nobody (internal/dispatch/api/projects.go).
 	if _, err := s.write(ctx, seedWrite{kind: "project-create", step: "project", logged: s.b.State.Project,
 		method: "POST", path: "/api/v1/projects", w: who{person: seedPerson},
 		body: jsonBody(map[string]any{"key": s.b.State.Project, "name": s.b.State.Project}),
 		ok:   []int{http.StatusConflict}}); err != nil {
 		return err
 	}
-	// Step 1: every issue number in order, one at a time.
 	for _, p := range plans {
 		if err := s.createIssue(ctx, p); err != nil {
 			return err
 		}
 	}
 	s.lg.Printf("issues created: %d in %s", len(plans), time.Since(s.start).Round(time.Second))
-	// Steps 2-5: per issue, issues in parallel.
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(s.workers)
 	for _, p := range plans {
@@ -288,8 +262,6 @@ func (s *replaySeeder) skip(what string, n int) {
 	s.mu.Unlock()
 }
 
-// --- requests ------------------------------------------------------------------------------------
-
 type rawBody struct {
 	contentType string
 	payload     []byte
@@ -298,13 +270,11 @@ type rawBody struct {
 func jsonBody(v any) rawBody {
 	b, err := json.Marshal(v)
 	if err != nil {
-		panic(err) // every body is maps, strings and numbers
+		panic(err)
 	}
 	return rawBody{"application/json", b}
 }
 
-// actorOf is how the seed acts as a logged actor: a session through the agent bearer with the
-// session named in the body, a user through the identity header.
 func actorOf(a *replayActor) (who, map[string]any, error) {
 	if a == nil {
 		return who{}, sessionActor(replaySeedActorID), nil
@@ -319,7 +289,6 @@ func actorOf(a *replayActor) (who, map[string]any, error) {
 	return who{}, nil, fmt.Errorf("actor kind %q cannot be acted as", a.Kind)
 }
 
-// withActor adds the body's actor when the request acts as a session.
 func withActor(body map[string]any, actor map[string]any) map[string]any {
 	if actor != nil {
 		body["actor"] = actor
@@ -327,9 +296,6 @@ func withActor(body map[string]any, actor map[string]any) map[string]any {
 	return body
 }
 
-// seedWrite is one write the seed sends: kind names it in the counts and the ops log, step and
-// logged name it in a log line or a refusal (a kind may cover several steps), and ok lists the
-// statuses other than 2xx the caller accepts.
 type seedWrite struct {
 	kind     string
 	issue    string
@@ -344,11 +310,6 @@ type seedWrite struct {
 	ok       []int
 }
 
-// write sends one write, retrying a transport error or an outage status (a 408, a 429, a 5xx) with
-// backoff, and records it in the counts and the ops log. A 2xx or a status in ok returns the body;
-// any other status is a *seedError. A write the seed's context ended returns that context's error
-// alone: its cause is the error another issue's write failed with (errgroup), and wrapped here it
-// would read as this write's own refusal (anchored would take another write's 413 for its quote's).
 func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) {
 	backoff := 250 * time.Millisecond
 	for attempt := 0; ; attempt++ {
@@ -381,7 +342,6 @@ func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) 
 	}
 }
 
-// errClass names a transport error without the URL it may carry.
 func errClass(err error) string {
 	if err == nil {
 		return "no error"
@@ -404,7 +364,6 @@ func (s *replaySeeder) record(kind, issue string, docBytes int, docID string, la
 	}
 }
 
-// ticks is Dispatch's utime+stime in clock ticks, -1 when its pid is unknown or gone.
 func (s *replaySeeder) ticks() int64 {
 	if s.ops == nil || s.dispatchPID == 0 {
 		return -1
@@ -422,8 +381,6 @@ func (s *replaySeeder) addMark(docID string, n int) {
 	s.mu.Unlock()
 }
 
-// idOf decodes the id of a created object: top-level "id", or the "artifact" an upload answers
-// with, or the "ask" an approval request answers with.
 func idOf(body []byte) string {
 	type withID struct {
 		ID string `json:"id"`
@@ -445,14 +402,10 @@ func idOf(body []byte) string {
 	return ""
 }
 
-// --- step 1: issues ------------------------------------------------------------------------------
-
 func (s *replaySeeder) createIssue(ctx context.Context, p seedIssuePlan) error {
 	if _, ok := s.ids.get(idIssue, p.Key); ok {
 		return nil
 	}
-	// A seed killed after Dispatch created the issue but before the mapping was written left it
-	// unmapped: adopt it.
 	var key, primary string
 	err := s.pool.QueryRow(ctx, `select key, coalesce((select id::text from public.artifacts where issue_key = issues.key and is_primary), '')
 		from public.issues where project_key = $1 and number = $2`, s.b.State.Project, p.Number).Scan(&key, &primary)
@@ -481,8 +434,6 @@ func (s *replaySeeder) createIssue(ctx context.Context, p seedIssuePlan) error {
 	return s.mapIssue(ctx, p, created.Key, created.PrimaryArtifactID)
 }
 
-// issueBody is the issue-create body of p, as whom it is sent and the size of the spec it carries
-// (a placeholder carries none).
 func (s *replaySeeder) issueBody(p seedIssuePlan) (who, map[string]any, int, error) {
 	body := map[string]any{"project": s.b.State.Project, "title": placeholderTitle, "force": true}
 	if p.placeholder() {
@@ -531,7 +482,6 @@ func primaryArtifact(is *replayIssue) *replayArtifact {
 	return nil
 }
 
-// docText is a document's markdown at the bundle's instant.
 func (s *replaySeeder) docText(a *replayArtifact) (string, error) {
 	if a.TextPath == "" {
 		return "", fmt.Errorf("document %s has no text in the bundle", a.ID)
@@ -549,9 +499,6 @@ func (s *replaySeeder) docText(a *replayArtifact) (string, error) {
 	return string(b), nil
 }
 
-// --- steps 2-5: one issue ------------------------------------------------------------------------
-
-// issueDoc is one of an issue's documents as the seed tracks it, with its history plan.
 type issueDoc struct {
 	a     *replayArtifact
 	local string
@@ -560,9 +507,6 @@ type issueDoc struct {
 	is    *replayIssue
 }
 
-// blockSteps are the ask steps of the typed ask blocks on document a, each with the version it
-// lands at: an answered block's answer; a resolved block's answer, if it was answered, then its
-// resolve.
 func blockSteps(is *replayIssue, a *replayArtifact) (steps []askStep, versions []int) {
 	for i, ask := range is.Asks {
 		if ask.BlockID == nil || ask.BlockArtifactID == nil || *ask.BlockArtifactID != a.ID {
@@ -589,7 +533,6 @@ func docPlan(is *replayIssue, a *replayArtifact, text string) (historyPlan, erro
 	return p, nil
 }
 
-// blockIDs are the block ids of the steps' asks.
 func blockIDs(is *replayIssue, steps []askStep) map[string]bool {
 	ids := map[string]bool{}
 	for _, st := range steps {
@@ -598,9 +541,6 @@ func blockIDs(is *replayIssue, steps []askStep) map[string]bool {
 	return ids
 }
 
-// firstVersionText is what a document is created with: its text at At when its whole history is
-// that version, else the base (the text less the plan's run, every answered or resolved block
-// stripped to open) and a padding paragraph that makes version 1 plan.Sizes[0] bytes.
 func firstVersionText(is *replayIssue, a *replayArtifact, text string, p historyPlan) string {
 	steps, _ := blockSteps(is, a)
 	if p.Restore == 1 {
@@ -616,7 +556,7 @@ func firstVersionText(is *replayIssue, a *replayArtifact, text string, p history
 
 func (s *replaySeeder) seedIssue(ctx context.Context, p seedIssuePlan) error {
 	is := p.Issue
-	docs := map[string]*issueDoc{} // logged id -> document
+	docs := map[string]*issueDoc{}
 	var order []*issueDoc
 	for i := range is.Artifacts {
 		a := &is.Artifacts[i]
@@ -639,7 +579,6 @@ func (s *replaySeeder) seedIssue(ctx context.Context, p seedIssuePlan) error {
 			order = append(order, d)
 		}
 	}
-	// Step 2: the other documents, then the files, then each document's history.
 	for _, d := range order {
 		if d.a.Primary {
 			local, ok := s.ids.get(idArtifact, d.a.ID)
@@ -675,7 +614,6 @@ func (s *replaySeeder) seedIssue(ctx context.Context, p seedIssuePlan) error {
 	if err := s.loadMarks(ctx, locals); err != nil {
 		return err
 	}
-	// Step 3: comments.
 	plan := planComments(is)
 	s.skip("comments-of-resolved-threads", plan.SkippedResolved)
 	s.skip("comments-on-asks-not-open", plan.SkippedAsk)
@@ -694,16 +632,11 @@ func (s *replaySeeder) seedIssue(ctx context.Context, p seedIssuePlan) error {
 			return err
 		}
 	}
-	// Step 4: asks, each with its thread.
 	for i := range is.Asks {
 		if err := s.ask(ctx, p.Key, docs, &is.Asks[i], plan.ByAsk[is.Asks[i].ID], &orphans); err != nil {
 			return err
 		}
 	}
-	// Step 5: the issue's fields, then its claim. The marks the comments and asks left are settled
-	// first, while the issue is open: a settlement after a close opens no ask for a block with no
-	// ask row and writes its version after the history, so closing the issue with a settlement owed
-	// would leave its ask blocks unindexed and a version past the replayed history.
 	if err := s.waitSettled(ctx, p.Key, locals); err != nil {
 		return err
 	}
@@ -734,18 +667,14 @@ func (s *replaySeeder) ensureDoc(ctx context.Context, key string, d *issueDoc) e
 	return s.ids.put(ctx, idArtifact, d.a.ID, local)
 }
 
-// docCreateBody is the body that creates a document of an issue with its version 1 text.
 func docCreateBody(name, text string) map[string]any {
 	return map[string]any{"name": name, "content": text, "actor": sessionActor(replaySeedActorID)}
 }
 
-// adoptArtifact finds an artifact of the issue by name that no logged id maps to yet: one a killed
-// seed created without recording it.
 func (s *replaySeeder) adoptArtifact(ctx context.Context, key, name string) (string, error) {
 	return s.adoptUnmapped(ctx, idArtifact, `select id::text from public.artifacts where issue_key = $1 and name = $2 order by created_at`, key, name)
 }
 
-// adoptUnmapped is the first id query returns that no logged id of kind maps to yet, "" when none.
 func (s *replaySeeder) adoptUnmapped(ctx context.Context, kind, query string, args ...any) (string, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -763,8 +692,6 @@ func (s *replaySeeder) adoptUnmapped(ctx context.Context, kind, query string, ar
 	return "", nil
 }
 
-// ensureFile maps a recorded file or image to its local artifact: one a killed seed already made
-// under the name the replay sends it as (replayFileName), else the one its upload makes now.
 func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArtifact) error {
 	if _, ok := s.ids.get(idArtifact, a.ID); ok {
 		return nil
@@ -782,8 +709,6 @@ func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArti
 		if a.MIME != nil && *a.MIME != "" {
 			mimeType = *a.MIME
 		}
-		// The upload form is built in one place (multipartFile): the boundary is the replay's,
-		// derived from the rng seed and the logged id, and the parts are the same bytes.
 		ct, body, err := multipartFile(s.rngSeed, &replayFile{Name: name, MIME: mimeType, Seed: a.ID, Size: *a.Size,
 			Actor: sessionActor(replaySeedActorID)})
 		if err != nil {
@@ -801,14 +726,6 @@ func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArti
 	return s.ids.put(ctx, idArtifact, a.ID, local)
 }
 
-// history takes a document from the version it stands at to its logged version as its plan says
-// (planHistory): each padded version resizes the padding paragraph so the version changes size by
-// its planned change from the version Dispatch stored before it (historyPlan.padLen), sending only
-// the paragraph's changed tail (padNext, padEdit); an ask step version re-sends that typed ask
-// block's answer or resolve, a change Dispatch makes; the restore version deletes the padding
-// paragraph by its block id and puts the run back. Version 1's own size is free: no change is
-// compared for it. Every step must write exactly one version, and each padded or restored version
-// must change size by exactly its planned change.
 func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]*issueDoc, d *issueDoc) error {
 	p := d.plan
 	cur, err := s.maxVersion(ctx, d.local)
@@ -818,7 +735,6 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 	if cur < 1 || cur > p.Final {
 		return fmt.Errorf("history %s: document stands at version %d, logged version %d", d.a.ID, cur, p.Final)
 	}
-	// edit writes version n over version n-1, which is size bytes.
 	edit := func(n, size int, ops []any) error {
 		if _, err := s.write(ctx, seedWrite{kind: "history-edit", issue: key, docBytes: size, docID: d.local, step: "history-edit", logged: fmt.Sprintf("%s@%d", d.a.ID, n),
 			method: "POST", path: "/api/v1/artifacts/" + d.local + "/edits", body: jsonBody(historyEditBody(ops))}); err != nil {
@@ -839,8 +755,6 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 		pad := currentPad(markdown)
 		switch {
 		case len(p.AskAt[n]) > 0:
-			// The version's answers and resolves are sent back to back, inside Dispatch's settle
-			// delay, so that together they write exactly one version, as production's did.
 			if err := s.waitSettled(ctx, key, []string{d.local}); err != nil {
 				return err
 			}
@@ -881,16 +795,10 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 					break
 				}
 			}
-			// The restored version is compared with the text at At as the text route serves both
-			// (servedText): a version this build writes holds no answer's words or selection and
-			// no open ask's state, so no block's answer is read off it; replay-check-seed compares
-			// the answers as the asks' nodes hold them.
 			if servedText(got) != servedText(d.text) {
 				return fmt.Errorf("history %s: the restored version %d has %d bytes and differs from the text at At (%d bytes) outside its ask blocks' server-owned attributes", d.a.ID, n, len(got), len(d.text))
 			}
 			if stepsLater {
-				// Its size rests on the later answers' and resolves' changes matching
-				// production's; the check compares them.
 				continue
 			}
 		default:
@@ -914,8 +822,6 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 	return nil
 }
 
-// versionSize is a version's size as Dispatch serves it (versions.Form.SizeOf) and its text
-// (versions.Form.TextOf), read in the database's form (replaySeeder.versionRead).
 func (s *replaySeeder) versionSize(ctx context.Context, artifactID string, n int) (int, string, error) {
 	var size int
 	var markdown string
@@ -923,7 +829,6 @@ func (s *replaySeeder) versionSize(ctx context.Context, artifactID string, n int
 	return size, markdown, err
 }
 
-// currentPad is the padding paragraph a padded version ends with, empty when it has none.
 func currentPad(markdown string) string {
 	lines := strings.Split(strings.TrimRight(markdown, "\n"), "\n")
 	if last := lines[len(lines)-1]; strings.HasPrefix(last, padToken) {
@@ -932,20 +837,15 @@ func currentPad(markdown string) string {
 	return ""
 }
 
-// historyEditBody is the body of a history edit made of ops.
 func historyEditBody(ops []any) map[string]any {
 	return map[string]any{"ops": ops, "actor": sessionActor(replaySeedActorID)}
 }
 
-// padEditOp is the replace that turns padding paragraph cur into next (padEdit).
 func padEditOp(cur, next string) map[string]any {
 	find, with := padEdit(cur, next)
 	return map[string]any{"op": "replace", "find": find, "with": with}
 }
 
-// restoreEditOps are the restore version's ops: the padding paragraph's block padBlock deleted by
-// its id ("" when the version holds none), so the body never carries the padding, and the run
-// inserted back before the heading block beforeBlock, or at the end when beforeBlock is "".
 func restoreEditOps(padBlock, run, beforeBlock string) []any {
 	var ops []any
 	if padBlock != "" {
@@ -962,9 +862,6 @@ func restoreEditOps(padBlock, run, beforeBlock string) []any {
 	return ops
 }
 
-// restoreOps are the restore version's ops over markdown, the version before it, which ends with
-// the padding paragraph pad: the blocks are read from Dispatch for the paragraph's block id and, for
-// a run that does not reach the text's end, the id of the heading it goes back before (headingAt).
 func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pad string) ([]any, error) {
 	p := d.plan
 	res := s.api.call(ctx, "GET", "/api/v1/artifacts/"+d.local+"/blocks", who{}, nil)
@@ -1006,16 +903,12 @@ func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pa
 	return restoreEditOps(padBlock, run, before), nil
 }
 
-// headingAt is the offset in markdown of the heading the plan's run goes back before: that heading
-// line's occurrence nearest the run's offset.
 func headingAt(d *issueDoc, markdown string) (int, error) {
 	heading := d.text[d.plan.RunEnd:]
 	if i := strings.IndexByte(heading, '\n'); i >= 0 {
 		heading = heading[:i]
 	}
 	best := -1
-	// Searched in "\n"+markdown, so a heading on the first line is found; an index there is the
-	// heading's offset in markdown.
 	padded := "\n" + markdown
 	for off := 0; ; {
 		i := strings.Index(padded[off:], "\n"+heading+"\n")
@@ -1047,8 +940,6 @@ func (s *replaySeeder) maxVersion(ctx context.Context, artifactID string) (int, 
 	return n, err
 }
 
-// waitSettled waits until Dispatch owes no settlement on the documents, so their typed ask blocks
-// are indexed and no settlement version lands after the history.
 func (s *replaySeeder) waitSettled(ctx context.Context, key string, docs []string) error {
 	deadline := time.Now().Add(5 * time.Minute)
 	for {
@@ -1070,7 +961,6 @@ func (s *replaySeeder) waitSettled(ctx context.Context, key string, docs []strin
 	}
 }
 
-// loadMarks reads the open anchored items on the documents (a resumed seed's earlier writes).
 func (s *replaySeeder) loadMarks(ctx context.Context, docs []string) error {
 	for _, d := range docs {
 		n, err := openAnchored(ctx, s.pool, d)
@@ -1084,8 +974,6 @@ func (s *replaySeeder) loadMarks(ctx context.Context, docs []string) error {
 	return nil
 }
 
-// openAnchored counts a document's open anchored items: unresolved anchored root comments and
-// anchored asks not resolved.
 func openAnchored(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, doc string) (int, error) {
@@ -1096,9 +984,6 @@ func openAnchored(ctx context.Context, q interface {
 	return n, err
 }
 
-// --- step 3: comments ----------------------------------------------------------------------------
-
-// localComment is a comment of the issue no logged id maps to yet.
 type localComment struct {
 	id, body, author, quote string
 }
@@ -1125,8 +1010,6 @@ func (s *replaySeeder) unmappedComments(ctx context.Context, key string) ([]loca
 	return out, nil
 }
 
-// adoptComment maps a comment a killed seed created without recording it: the oldest unmapped
-// comment, when it is this one (same body and author).
 func (s *replaySeeder) adoptComment(ctx context.Context, c *replayComment, d *issueDoc, orphans *[]localComment) (bool, error) {
 	if len(*orphans) == 0 {
 		return false, nil
@@ -1199,8 +1082,6 @@ func (s *replaySeeder) comment(ctx context.Context, key string, docs map[string]
 	return err
 }
 
-// commentBody is the body that posts comment c, as whom: a reply names its local parent, a root on
-// an ask its local ask (anchored adds an anchored root's anchor).
 func commentBody(c *replayComment, parent, ask string) (who, map[string]any, error) {
 	w, actor, err := actorOf(&c.Actor)
 	if err != nil {
@@ -1216,8 +1097,6 @@ func commentBody(c *replayComment, parent, ask string) (who, map[string]any, err
 	return w, body, nil
 }
 
-// anchorField is a write's anchor on local document doc at quote (and its occurrence, when the
-// choice pinned one).
 func anchorField(doc, quote string, c anchorChoice) map[string]any {
 	anchor := map[string]any{"artifact": doc, "quote": quote}
 	if c.Occurrence != nil {
@@ -1234,7 +1113,6 @@ func (s *replaySeeder) mapCreated(ctx context.Context, kind, logged string, res 
 	return s.ids.put(ctx, kind, logged, local)
 }
 
-// choose is chooseAnchor for a logged anchor on a seeded document.
 func (s *replaySeeder) choose(d *issueDoc, logged string, a *replayAnchor, skipLogged bool) anchorChoice {
 	blockID := ""
 	if a.BlockID != nil {
@@ -1243,8 +1121,6 @@ func (s *replaySeeder) choose(d *issueDoc, logged string, a *replayAnchor, skipL
 	return chooseAnchor(d.text, s.b.State.BlockMaps[d.a.ID], blockID, a.Quote, a.Orphaned, skipLogged, s.rngSeed, d.a.ID, logged)
 }
 
-// recordAnchor keeps the branch and the chosen block's span of a seeded anchor in
-// public.loadtest_replay_anchors, where replay-check-seed reads them.
 func (s *replaySeeder) recordAnchor(ctx context.Context, kind, logged, local string, d *issueDoc, c anchorChoice) error {
 	_, err := s.pool.Exec(ctx, `insert into public.loadtest_replay_anchors (kind, logged_id, local_id, logged_doc, branch, block_id, span_start, span_end, quote_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (kind, logged_id) do update set local_id = excluded.local_id,
@@ -1260,11 +1136,6 @@ func (s *replaySeeder) recordAnchor(ctx context.Context, kind, logged, local str
 	return nil
 }
 
-// anchored posts an anchored comment or ask where chooseAnchor puts it: the logged quote, or a
-// sentence of the logged block or of the nearest surviving block, trying the choice's candidates
-// in order; when Dispatch refuses the logged quote, the choice is made again without it. It
-// records the branch, the fallback when the quote is not the logged one, the document's new mark
-// and the mapping, and returns the local id.
 func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueDoc, logged string, a *replayAnchor, w who, path string, body map[string]any) (string, error) {
 	rowKind, fallbackKind := idComment, idFallbackComment
 	if kind == "ask" {
@@ -1296,17 +1167,13 @@ func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueD
 				s.addMark(d.local, 1)
 				return local, s.ids.put(ctx, rowKind, logged, local)
 			}
-			// Only a 4xx that is no outage refuses the quote (oauthrefusal.Refuses): an outage
-			// status (a 408 or a 429, past write's retries) says nothing of the quote, so the seed
-			// stops on it rather than anchoring the item on another sentence.
 			var se *seedError
-			if !errors.As(err, &se) || !oauthrefusal.Refuses(se.status) {
+			if !errors.As(err, &se) || !cipheroauth.Refuses(se.status) {
 				return "", err
 			}
 			s.lg.Printf("%s %s: quote refused (branch %s, status %d code %q)", kind, logged, choice.Branch, se.status, se.code)
 			last = err
 		}
-		// Only a refused logged quote (or its occurrence) is chosen again, without it.
 		if choice.Branch != ruleLoggedQuote && choice.Occurrence == nil {
 			break
 		}

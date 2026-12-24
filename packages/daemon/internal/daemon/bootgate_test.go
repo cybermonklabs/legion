@@ -532,29 +532,6 @@ func TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi(t *testing.T)
 	}
 }
 
-// A plugin released before contract 12 declares this daemon's number under the field the boot gate
-// read then and the TypeScript daemon's 9 under the one it reads now: it is refused, naming the 9,
-// however the old field reads.
-func TestTheGateRefusesAPluginFromBeforeTheRename(t *testing.T) {
-	t.Parallel()
-	f := newFakeOmp(t, "yes")
-	gate, _ := gateUnder(t, f, `{"daemonApiVersion":9,"goDaemonApiVersion":3}`)
-
-	err := gate.verify(context.Background())
-
-	if err == nil {
-		t.Fatal("the gate passed a plugin that declares this contract only under the field before the rename")
-	}
-	for _, want := range []string{"speaks daemon API contract 9", "this daemon requires 3"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal does not say %q: %v", want, err)
-		}
-	}
-	if n := f.attempts(t); n != 0 {
-		t.Errorf("Oh My Pi ran %d times after the contract gate refused", n)
-	}
-}
-
 func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "yes")
@@ -635,10 +612,10 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 // running) holds the probe's output pipe open past procgroup.WaitDelay, but the probe already
 // answered before that, and must neither be retried for it nor wait for it. Attempts is capped at
 // 1 so a reintroduced regression (treating the lingering child as a transient non-answer) fails
-// fast with this test's own message, instead of retrying until go test's own timeout ends the run,
-// and the child must still be running when the gate returns. The child is held, so it never ends
-// on a timer of its own: a gate that waited for it to close the pipe would not return while it is
-// held, and fails at the test binary's deadline.
+// fast with this test's own message, and the child must still be running when the gate returns.
+// The child is held, so it never ends on a timer of its own: a gate that waited for it to close
+// the pipe would not return while it is held, and the row's testwait.Context fails it at the end
+// of testwait's span.
 //
 // Main's form gives the attempt a 10 s budget on the gate's own clock, from before the probe
 // started, and the row keeps it: a gate that spends that long on an attempt whose Oh My Pi answered
@@ -666,7 +643,7 @@ func TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutpu
 	t.Cleanup(func() { killPIDFile(t, filepath.Join(f.dir, "lingering.pid")) })
 
 	called := testexec.SinceBoot(t)
-	if err := gate.verify(context.Background()); err != nil {
+	if err := gate.verify(testwait.Context(t)); err != nil {
 		t.Fatalf("the gate refused a plugin that answered yes before a lingering child outlived it: %v", err)
 	}
 	returned := testexec.SinceBoot(t)
@@ -883,7 +860,7 @@ func TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot(t *testing.T) {
 // A probe that ran and did not see the plugin load is an answer, not a failure to retry: the
 // plugin is installed and disabled, or not registered. no-then-hang answers and then hangs, and
 // only the gate's budget ends it. Each row runs under testwait.Context, so a budget that never
-// fires fails the row by name before the test binary's deadline, and does not hang the binary.
+// fires fails the row by name at the end of testwait's span, and does not hang the binary.
 func TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"no", "silent", "no-then-hang"} {

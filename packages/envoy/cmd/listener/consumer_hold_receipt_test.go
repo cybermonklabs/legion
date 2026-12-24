@@ -119,7 +119,7 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 		item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
 		rig := startHold(t, holder, holdOptions{item: &item, header: header})
 		first := rig.requireHeld(t, 1)
-		if _, err := rig.harness.registry.SetRole(next, "test-machine", role, false); err != nil {
+		if _, _, err := rig.harness.registry.SetRole(next, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, next, err)
 		}
 		ctx := testwait.Context(t)

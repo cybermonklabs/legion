@@ -34,7 +34,8 @@ const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener
 
 Each flag's help names the component input it sets, and a value the component refuses is refused
 here, naming the flag. "envoy-infra render <subcommand> --help" lists a subcommand's flags. Exit
-codes: 0 printed; 2 refused, as "refused: --<flag>: <reason>", or a usage error.
+codes: 0 printed; 1 stdout refused the rendering, as "<command>: could not print the rendering:
+<reason>"; 2 refused, as "refused: --<flag>: <reason>", or a usage error.
 
 `
 
@@ -65,7 +66,7 @@ func newSubcommand(name, synopsis string, stderr io.Writer, flags map[string]str
 	fs.Usage = func() {}
 	s := &subcommand{fs: fs, stderr: stderr, flags: flags}
 	s.printUsage = func() {
-		fmt.Fprintf(stderr, "usage: envoy-infra render %s %s\n\n", name, synopsis)
+		stderrf(stderr, "usage: envoy-infra render %s %s\n\n", name, synopsis)
 		fs.SetOutput(stderr)
 		fs.PrintDefaults()
 		fs.SetOutput(io.Discard)
@@ -75,7 +76,7 @@ func newSubcommand(name, synopsis string, stderr io.Writer, flags map[string]str
 
 // usage reports a usage error, then the subcommand's usage, and returns its exit code.
 func (s *subcommand) usage(problem string) int {
-	fmt.Fprintf(s.stderr, "%s: %s\n", s.fs.Name(), problem)
+	stderrf(s.stderr, "%s: %s\n", s.fs.Name(), problem)
 	s.printUsage()
 	return 2
 }
@@ -110,7 +111,7 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 		}
 	})
 	if len(seeded) > 0 {
-		fmt.Fprintf(s.stderr, "refused: %s: an nkey seed, which is never an argument (not echoed)\n", strings.Join(seeded, ", "))
+		stderrf(s.stderr, "refused: %s: an nkey seed, which is never an argument (not echoed)\n", strings.Join(seeded, ", "))
 		return nil, 2, true
 	}
 	if s.fs.NArg() > 0 {
@@ -126,8 +127,28 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 
 // refused reports a refusal of the value the flag name sets and returns its exit code.
 func (s *subcommand) refused(name string, err error) int {
-	fmt.Fprintf(s.stderr, "refused: --%s: %v\n", name, err)
+	stderrf(s.stderr, "refused: --%s: %v\n", name, err)
 	return 2
+}
+
+// print exits 1 when stdout refuses the rendering: a rendering the caller did not receive is none.
+func (s *subcommand) print(stdout io.Writer, text string) int {
+	_, err := io.WriteString(stdout, text)
+	return s.printResult(err)
+}
+
+func (s *subcommand) printResult(err error) int {
+	if err != nil {
+		stderrf(s.stderr, "%s: could not print the rendering: %v\n", s.fs.Name(), err)
+		return 1
+	}
+	return 0
+}
+
+// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
+// go, and the exit code still carries the outcome.
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
 }
 
 // refusedInput reports the component's refusal of one of its inputs, naming the flag that set it,
@@ -148,8 +169,8 @@ func (s *subcommand) refusedInput(err error) int {
 // Command runs `envoy-infra render` on args, the words after "render", and returns its exit code.
 func Command(args []string, stdout, stderr io.Writer) int {
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "envoy-infra render: %s\n", problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "envoy-infra render: %s\n", problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if len(args) == 0 {
@@ -157,7 +178,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s", usageText)
 		return 0
 	case "nats-start-script":
 		return natsStartScript(args[1:], stdout, stderr)
@@ -219,8 +240,7 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return s.refusedInput(err)
 	}
-	fmt.Fprint(stdout, script)
-	return 0
+	return s.print(stdout, script)
 }
 
 func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
@@ -304,7 +324,9 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	for _, variable := range variables {
-		fmt.Fprintln(stdout, variable)
+		if _, err := fmt.Fprintln(stdout, variable); err != nil {
+			return s.printResult(err)
+		}
 	}
 	return 0
 }
@@ -342,8 +364,7 @@ func metricFilters(args []string, stdout, stderr io.Writer) int {
 	if err := encoder.Encode(filters); err != nil {
 		panic(fmt.Sprintf("%s: encoding the filters: %v", s.fs.Name(), err)) // a []rendering.MetricFilter always encodes
 	}
-	fmt.Fprint(stdout, out.String())
-	return 0
+	return s.print(stdout, out.String())
 }
 
 // spelledAsSchema refuses a key of the JSON value text, which decoded was decoded from, that is

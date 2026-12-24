@@ -5,6 +5,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls github_targets().""
 
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":families/ci_run.bzl", "CI_LEG_TEST_DATA", "CI_LEG_TEST_ENV")
 
 def github_targets():
     """Declares the targets."""
@@ -54,16 +55,18 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: ci-ok's browser row accounting step (a stand-in gh and a stand-in reader):
-    # what it downloads and hands the reader, and the refusals before the reader runs.
-    harness_test(
+    # Job test-arm64: what ci-ok downloads, the refusals before the reader runs, and whether the
+    # real reader accepts the browser leg's recovered artifacts.
+    tool_harness_test(
         name = "ci_ok_browser_rows_test",
         src = "ci-ok-browser-rows.test.sh",
-        data = [
+        data = CI_LEG_TEST_DATA + [
+            "ci-leg.test.sh",
             "ci-ok-browser-rows.sh",
             "gh-read.sh",
-            "test-lib.sh",
         ],
+        tools = ["bun"],
+        env = CI_LEG_TEST_ENV,
     )
 
     # Job test-arm64: ci-ok's reading of its own run before its verdict (a stand-in gh and a
@@ -154,6 +157,7 @@ def github_targets():
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "ci-route.sh",
             "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",

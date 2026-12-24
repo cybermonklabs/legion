@@ -5,17 +5,24 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -237,6 +244,66 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	}
 }
 
+type attestationKinds struct {
+	handoffTokens
+	mu           sync.Mutex
+	mintKinds    []string
+	compareKinds []string
+}
+
+func (c *attestationKinds) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	c.mu.Lock()
+	c.mintKinds = append(c.mintKinds, githubrate.CallerOf(ctx))
+	c.mu.Unlock()
+	return c.handoffTokens.Token(ctx, role, owner)
+}
+
+func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "/compare/") {
+		c.mu.Lock()
+		c.compareKinds = append(c.compareKinds, githubrate.CallerOf(r.Context()))
+		c.mu.Unlock()
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// An attesting completion that names a head the inputs' recorded join does not hold compares each
+// input with that head on GitHub, minting the token and comparing under the attestation kind, so
+// none of its calls counts under other; the handoff's own pull request read keeps its kind.
+func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
+	// Not parallel: githubrest.SetTransport changes the process's GitHub transport.
+	calls := &attestationKinds{}
+	githubrest.SetTransport(calls)
+	t.Cleanup(func() { githubrest.SetTransport(nil) })
+	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = calls })
+	req.Verdict, req.FailedTasks = "pass", nil
+	req.Commit, req.GrantID = "a-head-that-needs-compare", tester.grant(t)
+	_ = h.complete(req)
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	minted := false
+	for _, kind := range calls.mintKinds {
+		switch kind {
+		case "attestation":
+			minted = true
+		case HandoffPullRequestCaller:
+		default:
+			t.Fatalf("the attesting completion minted under the caller kinds %q, want the compare's under attestation", calls.mintKinds)
+		}
+	}
+	if !minted {
+		t.Fatalf("the attesting completion minted under the caller kinds %q, want one under attestation for its compare", calls.mintKinds)
+	}
+	if len(calls.compareKinds) == 0 {
+		t.Fatal("the completion made no compare request")
+	}
+	for _, kind := range calls.compareKinds {
+		if kind != "attestation" {
+			t.Fatalf("the completion compared under the caller kinds %q, want each under attestation", calls.compareKinds)
+		}
+	}
+}
+
 // INFRA-9239: the tester's step entered again at the head the pull request stands at, on entry 2,
 // while the tester's claim, in a turn of its own, still serves entry 1 and holds entry 2's task
 // unconfirmed. The workflow core takes a completion of the entry before at the recorded head, so
@@ -300,6 +367,195 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 	completion(t, h.complete(req))
 	if last := lastCompletion(t, facts); last.Entry != 1 || last.AttestationRead == nil || last.AttestationRead.Entry != 2 {
 		t.Fatalf("the completion carries entry %d and the read %+v, want the claim's entry 1 and a read of the run's entry 2", last.Entry, last.AttestationRead)
+	}
+}
+
+func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
+			records := record.NewStore()
+			setJoined := func(joinedA string) {
+				t.Helper()
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.SetJoinedHeads(ctx, tx, attester.issue, 1, "c", req.Commit, map[string]string{"a": joinedA, "b": "source-b"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				task := storedTaskID(t, tx, records, attester.issue, 1, "a")
+				if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				return records.PutReturnCounts(ctx, tx, attester.issue, 1, "a", record.ReturnCounts{Pass: 1})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if role == claim.RoleTester {
+				pass := req
+				pass.Verdict, pass.GrantID = "pass", attester.grant(t)
+				refused(t, h.complete(pass), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			}
+			req.FailedTasks = []string{"a"}
+			setJoined("another-a-head")
+			req.GrantID = attester.grant(t)
+			refused(t, h.complete(req), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			if len(facts.recorded()) != 0 {
+				t.Fatal("the refused reports applied a fact")
+			}
+			setJoined("source-a")
+			req.GrantID = attester.grant(t)
+			completion(t, h.complete(req))
+			proof := lastCompletion(t, facts).AttestationRead
+			if proof == nil || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+				t.Fatalf("report proof = %+v, want both inputs read at the joined head", proof)
+			}
+		})
+	}
+}
+
+func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		holdA, stale bool
+	}{
+		{name: "both_inputs_still_rework_the_joined_heads", holdA: true},
+		{name: "only_the_unnamed_input_reworks"},
+		{name: "an_input_passed_at_another_head_after_the_read", holdA: true, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
+				if tc.stale {
+					o.Completions = passInputAfterAttestationRead{CompletionRunner: o.Completions, pool: o.Pool}
+				}
+			})
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, id := range []string{"a", "b"} {
+					if id == "a" && !tc.holdA {
+						continue
+					}
+					task := storedTaskID(t, tx, records, attester.issue, 1, id)
+					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
+						return err
+					}
+					if id == "a" {
+						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req.Summary, req.FailedTasks, req.GrantID = "A failed", []string{"a"}, attester.grant(t)
+			answer := h.complete(req)
+			if tc.stale {
+				refused(t, answer, http.StatusConflict, "ATTESTATION_STALE_READ")
+			} else {
+				completion(t, answer)
+				proof := lastCompletion(t, facts).AttestationRead
+				if proof == nil || len(proof.Inputs) != 2 || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+					t.Fatalf("report proof = %+v, want both heads the route read", proof)
+				}
+			}
+			var evidence []record.Attestation
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				evidence, err = records.Attestations(ctx, tx, attester.issue, 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stale {
+				if keys := completionKeys(t, h, attester.issue); len(keys) != 0 || len(evidence) != 0 {
+					t.Fatalf("the stale report left completion keys %v or evidence %+v", keys, evidence)
+				}
+				return
+			}
+			if len(evidence) != 1 || evidence[0].Task != "a" || evidence[0].SourceHead != "source-a" || evidence[0].Verdict != "fail" {
+				t.Fatalf("evidence = %+v, want the failure of A and no pass of B", evidence)
+			}
+		})
+	}
+}
+
+type passInputAfterAttestationRead struct {
+	workflowcore.CompletionRunner
+	pool *store.Pool
+}
+
+func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key string, event composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, subject, 1, "b", "repaired-b"); err != nil {
+			return err
+		}
+		task, err := recordtest.TaskOf(ctx, tx, records, subject, 1, "b")
+		if err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed)
+	}); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	return p.CompletionRunner.Apply(ctx, subject, key, event)
+}
+
+// The restore path (Review11126, Review11126Deep on #11126): a rollback's roll forward marks the
+// step's run uncounted, and the boot opens a run of entry 0 in its place
+// (record.Store.OpenUncountedStep, workflow's OpenUncountedRuns), while the claim still serves the
+// entry the ended run raised, 1. The route's ancestry read names the open run's entry, 0
+// (readEntry), and rule 14c compares entries only where both are above 0, so the completion is
+// taken rather than refused at every try.
+func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	records, ctx := record.NewStore(), context.Background()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
+			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			return err
+		}
+		// The fixture's run of c's step raised entry 1, the entry the claim serves; it ends, and
+		// the boot opens the step's run again with no entry raised.
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, r := range open {
+			if r.Ref.Task().String() == "c" {
+				if _, _, err := records.EndRun(ctx, tx, r.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		started := time.Now()
+		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 0, Task: "Attest the work of A and B."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
+					Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, tester.grant(t)
+	completion(t, h.complete(req))
+	if last := lastCompletion(t, facts); last.AttestationRead == nil || last.AttestationRead.Entry != 0 {
+		t.Fatalf("the completion's read is %+v, want a read of the uncounted run's entry 0", last.AttestationRead)
 	}
 }
 

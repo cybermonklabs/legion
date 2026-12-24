@@ -74,7 +74,7 @@ func hashGateApproval(t *testing.T, name, issue string, change func(approval map
 		}
 	}))
 	defer server.Close()
-	read, err := dispatch.New(server.URL, nil).Approval(context.Background(), hashGateDocument)
+	read, err := dispatch.New(server.URL, DaemonAPIVersion(), nil).Approval(context.Background(), hashGateDocument)
 	if err != nil {
 		t.Fatalf("read the GET body of %s: %v", name, err)
 	}

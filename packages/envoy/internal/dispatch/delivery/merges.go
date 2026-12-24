@@ -87,7 +87,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 
 var mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
-	where issue_key = $1 and state = 'merged'
+	where issue_key = $1 and state = 'merged' and read_via is null
 	order by ` + NewestMergeFirst
 
 var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")

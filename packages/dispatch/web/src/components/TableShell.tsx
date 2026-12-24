@@ -36,16 +36,15 @@ interface TableRecipe {
   readonly headCell: string;
   readonly row: string;
   /** What a head takes on top of `head` when it stays at the top of the scrolling box. The
-   *  comfortable and dense heads already paint their own background; the compact and tight ones
-   *  have none to stick over the rows with. */
+   *  comfortable and dense heads already paint their own background; the compact one has none to
+   *  stick over the rows with. */
   readonly stickyHead: string;
   readonly table: string;
   /** `relative` is load-bearing: a head cell's `sr-only` span is absolutely positioned, and with
    *  no positioned ancestor inside the scroll box its containing block is the page, so it sits
    *  at the scrolled table's own x and widens the document past the viewport. `overflow-x-auto`
-   *  computes `overflow-y: auto` as well, so a caller that caps the box's height (the delivery
-   *  measures panel's `max-h-48`) scrolls its rows under a sticky head with no overflow class of
-   *  its own. */
+   *  computes `overflow-y: auto` as well, so a caller that caps the box's height scrolls its rows
+   *  under a sticky head with no overflow class of its own. */
   readonly wrapper: string;
 }
 
@@ -55,14 +54,11 @@ interface TableRecipe {
  *  - `dense` is the comfortable table's look at the type and padding of a table read in a narrow
  *    tab beside other content (an issue's Steps), whose box sits inside a card of the caller's
  *    rather than drawing one;
- *  - `tight` is the compact table's look with half its cell padding, in a box with a rounded
- *    border of its own. It is for many one-line rows of figures in a short scrolling box (the
- *    Delivery page's measures per day);
  *  - `snug` is the comfortable table's look with one line to a row: each row a control's 44 px
  *    and the head 36 px, 8 px of padding at each side of a cell and 12 px at the row's outer
  *    edges, and a head that does not wrap. It is for a list whose every row is one line, its
  *    controls at its end, in a page's column (Settings' agent tokens). */
-export type TableDensity = "comfortable" | "compact" | "dense" | "snug" | "tight";
+export type TableDensity = "comfortable" | "compact" | "dense" | "snug";
 
 const RECIPE: Record<TableDensity, TableRecipe> = {
   comfortable: {
@@ -110,17 +106,6 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
     stickyHead: "sticky top-0",
     table: "w-full text-left text-sm",
     wrapper: `relative overflow-x-auto rounded-xl border ${card}`,
-  },
-  tight: {
-    body: "",
-    cell: "px-2 py-0.5",
-    empty: `px-2 py-0.5 ${textMutedOnSurface}`,
-    head: textMutedOnSurface,
-    headCell: "px-2 py-1 font-normal",
-    row: `border-t ${borderDefault}`,
-    stickyHead: `sticky top-0 ${surfaceBg}`,
-    table: "w-full text-xs tabular-nums",
-    wrapper: `relative overflow-x-auto rounded border ${borderDefault}`,
   },
 };
 
@@ -203,9 +188,7 @@ export interface TableShellProps {
 /**
  * The scroll box and the `<table>` in it: the one table of a page that offers no search, no
  * sorting and no filtering. `DataTable` is the other one - the TanStack table whose columns
- * sort, filter and resize. The one-definition guard (`components/one-definition.test.ts`)
- * rejects a page's own `<table>` in the source files it scans under `features/` and points to
- * these two components instead.
+ * sort, filter and resize.
  *
  * A caller decides where the box sits (`className`, its own outer placement), what the table is
  * called (`label`), how much room a row takes (`size`), whether the head stays put while the

@@ -12,30 +12,40 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestLoggerOutputsValidJSON(t *testing.T) {
-	// Capture stderr
-	oldStderr := os.Stderr
-	r, w, _ := os.Pipe()
+// stderrOf is what log wrote on os.Stderr, read back from a pipe that stands in for os.Stderr while
+// log runs. New takes os.Stderr as it is called, so log calls New.
+func stderrOf(t *testing.T, log func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("open a pipe to capture stderr: %v", err)
+	}
+	stderr := os.Stderr
 	os.Stderr = w
+	log()
+	os.Stderr = stderr
+	if err := w.Close(); err != nil {
+		t.Fatalf("close the pipe that captured stderr: %v", err)
+	}
+	var captured bytes.Buffer
+	if _, err := captured.ReadFrom(r); err != nil {
+		t.Fatalf("read the captured stderr: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("close the pipe's read end: %v", err)
+	}
+	return captured.String()
+}
 
-	logger := New("test-machine")
-	logger.Info("test message", slog.String("key", "value"))
+func TestLoggerOutputsValidJSON(t *testing.T) {
+	output := stderrOf(t, func() {
+		New("test-machine").Info("test message", slog.String("key", "value"))
+	})
 
-	w.Close()
-	os.Stderr = oldStderr
-
-	// Read captured output
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
-	// Parse as JSON
 	var logEntry map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
 		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
 	}
-
-	// Verify required fields
 	if logEntry["machine_id"] != "test-machine" {
 		t.Errorf("expected machine_id=test-machine, got %v", logEntry["machine_id"])
 	}
@@ -49,7 +59,6 @@ func TestLoggerOutputsValidJSON(t *testing.T) {
 		t.Errorf("expected key=value, got %v", logEntry["key"])
 	}
 
-	// Verify timestamp is ISO 8601
 	ts, ok := logEntry["ts"].(string)
 	if !ok {
 		t.Fatalf("ts field is not a string: %v", logEntry["ts"])
@@ -60,29 +69,14 @@ func TestLoggerOutputsValidJSON(t *testing.T) {
 }
 
 func TestDeliveryLogIncludesDeliveryFields(t *testing.T) {
-	// Capture stderr
-	oldStderr := os.Stderr
-	r, w, _ := os.Pipe()
-	os.Stderr = w
+	output := stderrOf(t, func() {
+		New("test-machine").DeliveryLog(slog.LevelInfo, "delivery test", "session-123", "topic.test", "event-456", "delivered")
+	})
 
-	logger := New("test-machine")
-	logger.DeliveryLog(slog.LevelInfo, "delivery test", "session-123", "topic.test", "event-456", "delivered")
-
-	w.Close()
-	os.Stderr = oldStderr
-
-	// Read captured output
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
-	// Parse as JSON
 	var logEntry map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
 		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
 	}
-
-	// Verify delivery-specific fields
 	if logEntry["session_id"] != "session-123" {
 		t.Errorf("expected session_id=session-123, got %v", logEntry["session_id"])
 	}
@@ -95,36 +89,20 @@ func TestDeliveryLogIncludesDeliveryFields(t *testing.T) {
 	if logEntry["delivery_status"] != "delivered" {
 		t.Errorf("expected delivery_status=delivered, got %v", logEntry["delivery_status"])
 	}
-
-	// Verify base fields still present
 	if logEntry["machine_id"] != "test-machine" {
 		t.Errorf("expected machine_id=test-machine, got %v", logEntry["machine_id"])
 	}
 }
 
 func TestLoggerErrorLevel(t *testing.T) {
-	// Capture stderr
-	oldStderr := os.Stderr
-	r, w, _ := os.Pipe()
-	os.Stderr = w
+	output := stderrOf(t, func() {
+		New("test-machine").Error("error message", slog.String("error", "test error"))
+	})
 
-	logger := New("test-machine")
-	logger.Error("error message", slog.String("error", "test error"))
-
-	w.Close()
-	os.Stderr = oldStderr
-
-	// Read captured output
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
-	// Parse as JSON
 	var logEntry map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
 		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
 	}
-
 	if logEntry["level"] != "ERROR" {
 		t.Errorf("expected level=ERROR, got %v", logEntry["level"])
 	}

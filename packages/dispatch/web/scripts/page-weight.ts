@@ -1,51 +1,3 @@
-/**
- * `bun run measure:page-weight -- <mode> …` (dispatch://INFRA-5939, `t-page-weight`): what each
- * route of a `--manifest` build makes a browser download, by chunk and by module, and the JSON
- * each view receives on its first load. It prints readings and holds no bound of its own; its
- * `compare` mode holds the bounds a pull request states.
- *
- *   static <outDir>
- *   chains <outDir> <module substring>...
- *   browse <outDir> --login <login> [--targets <file>] [--out <dir under $TMPDIR>] [--screenshots]
- *          [--only <id,...>] [--cap-ms <ms>] [--width <px>] [--height <px>]
- *          [--issue <key>] [--project <key>] [--session <id>] [--broadcast <id>]
- *          [--machine <name>] [--priority <id>] [--document <slug>]
- *   compare <base out dir> <head out dir> [--expect <file>]
- *
- * `<outDir>` is read as Vite reads `--outDir` (a relative path is below `web/`).
- *
- * `static` splits every JavaScript file of `assets/` into the entry (the HTML entry chunk's static
- * closure), each route's own static closure beyond it, and the rest (`other` of
- * `bundle-budget.ts`), and names, for each file of the rest, the files whose code names it.
- *
- * `chains` reads the `module-graph.json` that a build with `page-weight.vite.config.ts` writes, and
- * prints for each module whose path holds a substring the shortest chain of static imports from
- * the HTML entry, with the line of each importer that names the next module.
- *
- * `browse` serves the build on 127.0.0.1 and loads each target of `--targets`
- * (`page-weight-targets.json` by default) in a new Chromium context, so each load starts with an
- * empty cache. A target's path names its data by placeholder (`{issue}`, `{login}` …), filled from
- * the option of that name, so no account's data is written in the file: a target whose
- * placeholder has no value is not loaded and reads UNKNOWN. The server answers `/auth/whoami` as
- * the person `--login` names, sends each `GET /api/...` through `DISPATCH_PROXY_SOCKET` (run it
- * under `DISPATCH_TOKEN_BROKER=1 dispatch proxy --socket <new dir>/s --`, which carries reads
- * alone), and answers every other method 405 without sending it, so a run writes nothing. It opens
- * no `/ws/live`, so socket frames are not in the JSON bytes. A load ends when 1,500 ms pass with no
- * request in flight, or at `--cap-ms`. The server counts what it sends, which sees what a worker
- * fetches too. Each JavaScript file is split by module with its source map. A target that fetched
- * no JavaScript reads UNKNOWN for it, and one that received no 2xx `/api/` answer UNKNOWN for its
- * JSON. It writes `readings.json`, `js.tsv` and `json.tsv` to `--out`, a directory under `$TMPDIR`
- * (a new one by default), since the readings hold the measured data, and a screenshot of each load
- * there only under `--screenshots`.
- *
- * `compare` reads two `browse` outputs and prints, for each target, its change in JavaScript and
- * JSON bytes, the files and the reads only one run has, each file one run fetched more times than
- * the other, and a verdict. `--expect` names a JSON array of `PageWeightExpectation`s
- * (`page-weight-readings.ts`). The command exits 1 when one fails, and 2 when a target reloaded in
- * one run (it fetched a file more times there), when an expectation names a target missing or
- * UNKNOWN in either run, when the file holds an unknown key, a check of the wrong shape, an
- * expectation with no check or no expectation, and on an option it does not take.
- */
 import {
   existsSync,
   mkdirSync,
@@ -114,7 +66,6 @@ function staticReport(outDir: string): number {
     console.log(`route=${id} files=${files.size} bytes=${size(files)}`);
     for (const file of files) console.log(`  ${written.get(file)} ${file}`);
   }
-  // `other`, as `bundle-budget.ts` counts it: every file neither the entry nor a route loads.
   const lined = new Set([
     ...layout.entry,
     ...[...layout.routes.values()].flatMap((files) => [...files]),
@@ -130,8 +81,6 @@ function staticReport(outDir: string): number {
     const head = largest(packages, 3)
       .map(([name, n]) => `${name} ${n}`)
       .join(", ");
-    // The files whose code names this one: the chunk that imports it dynamically or starts it
-    // as a worker.
     const by = [...code]
       .filter(([name, text]) => name !== file && text.includes(basename(file)))
       .map(([name]) => basename(name))
@@ -141,7 +90,6 @@ function staticReport(outDir: string): number {
   return 0;
 }
 
-/** The line of `importer` that imports `imported`, or `?` where none is found. */
 function importLine(importer: string, imported: string): string {
   if (!existsSync(importer) || !statSync(importer).isFile()) return "?";
   const stem = basename(imported).replace(/\.(m?[jt]sx?|css)$/, "");
@@ -191,8 +139,6 @@ function chains(outDir: string, needles: readonly string[]): number {
   }
   let code = 0;
   for (const needle of needles) {
-    // A name that no module of the build holds would read as "no static chain" for any build, so
-    // it is UNKNOWN rather than an answer.
     if (!Object.keys(graph).some((id) => repoPath(id).includes(needle))) {
       console.log(`UNKNOWN ${needle}: no module of the graph matches`);
       code = 2;
@@ -215,7 +161,6 @@ function chains(outDir: string, needles: readonly string[]): number {
   return code;
 }
 
-/** The options of each mode, for `parseArgs`. */
 const BROWSE_OPTIONS = {
   "cap-ms": { type: "string" },
   height: { type: "string" },
@@ -229,9 +174,6 @@ const BROWSE_OPTIONS = {
 } as const;
 const COMPARE_OPTIONS = { expect: { type: "string" } } as const;
 
-/** The values and positionals of `args`, read as `options` declares; or undefined, after the
- *  usage, where `args` holds an option the mode does not take or one without its value, which
- *  would otherwise run the mode with nothing to check. */
 function readArgs(
   args: string[],
   options: ParseArgsOptionsConfig
@@ -251,9 +193,6 @@ function readArgs(
   }
 }
 
-/** `--out`, or a new directory under `$TMPDIR`; or why `--out` is refused: it is outside
- *  `$TMPDIR`, or it already holds files, which a run that failed would leave for `compare` to
- *  judge as this run's. A refused `--out` is not made. */
 function outDirectory(given: string | undefined): { out: string } | { refused: string } {
   const tmp = resolve(tmpdir());
   if (given === undefined) return { out: mkdtempSync(join(tmp, "page-weight-")) };
@@ -270,7 +209,6 @@ function outDirectory(given: string | undefined): { out: string } | { refused: s
   return { out };
 }
 
-/** The readings as two tab-separated tables: each load's JavaScript, and its JSON. */
 function tables(readings: readonly PageWeightReading[]): { js: string; json: string } {
   const js = [
     ["target", "total", "entry", "route", "other", "brotli", "top modules", "files"].join("\t"),
@@ -367,8 +305,6 @@ async function browse(outDir: string, args: string[]): Promise<number> {
   let sent: Sent[] = [];
   let inflight = 0;
   let lastActivity = Date.now();
-  // The server reads Dispatch as this session, so it answers only this run's browser: its host,
-  // and on `/api/` the key each context holds as a cookie (`answer`).
   const key = crypto.randomUUID();
   let host = "";
   const server = Bun.serve({
@@ -420,8 +356,6 @@ async function browse(outDir: string, args: string[]): Promise<number> {
         if (inflight === 0 && Date.now() - lastActivity >= QUIET_MS) break;
         await Bun.sleep(100);
       }
-      // A page that broke downloads and reads less than the page does: the headings of the error
-      // boundary it shows and the errors it threw hold the reading UNKNOWN (`compareReadings`).
       const boundaries = await page
         .locator('[data-testid="error-boundary"] h2')
         .allTextContents()
@@ -489,8 +423,6 @@ function compare(args: string[]): number {
   return comparison.code;
 }
 
-/** The mode `args` name, run; an error it does not expect (a run directory or a file that is not
- *  there, a build with no manifest) is UNKNOWN, exit 2, since exit 1 says an expectation failed. */
 async function run(args: string[]): Promise<number> {
   const [mode, first, ...rest] = args;
   const outDir = first === undefined ? undefined : resolve(WEB_DIR, first);

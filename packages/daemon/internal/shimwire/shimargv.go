@@ -13,6 +13,8 @@ const (
 	// ReapOrphansFlag is the flag, without its dashes, that makes the shim the child subreaper of
 	// everything it starts (internal/shim's Config.ReapOrphans).
 	ReapOrphansFlag = "reap-orphans"
+	// SessionEvidenceFlag gives the opted-in shim the exact native session ID to record.
+	SessionEvidenceFlag = "session-evidence-id"
 	// AgentSecretsBinFlag is the flag, without its dashes, that names the agent-secrets executable.
 	AgentSecretsBinFlag = "agent-secrets-bin"
 	// AgentSecretsKeygen and AgentSecretsRenew are the agent-secrets tasks the shim runs as its own

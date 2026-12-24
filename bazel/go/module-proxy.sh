@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Downloads the Go modules a tree names and keeps them as a GOPROXY=file:// tree, holding every
-# module to the tree's own checked-in sums. The one downloader of this repository: go_module_proxy
+# Downloads the Go modules a tree names and keeps them as a GOPROXY=file:// tree. The one
+# downloader of this repository: go_module_proxy
 # (bazel/go/module_proxy.bzl) runs it over the workspace's module files, and dispatch_release_source
 # (packages/envoy/scripts/defs.bzl) over a release commit's whole tree.
-#
-#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode>]
+#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode> [<skeleton> [<worker-drops>]]]
 #
 # <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
 # paths from the repository's root; the download runs there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
-# Both modes download the workspace's modules and each module's own: a build of the tree runs in
-# the workspace the tree carries, whose version choice can be higher than any one module's
+# All modes download the workspace's modules at the root: a build of the tree runs in the
+# workspace the tree carries, whose version choice can be higher than any one module's
 # requirements, so a module-by-module download alone leaves a build short of the zip it resolves.
+# Then each module's own, with GOWORK=off: workspace and graph modes take every go.mod the
+# caller supplied. Released mode takes only the modules go.work uses: the release tree can
+# contain an unused module whose go line needs a newer SDK than go.work selected.
 #
 # <mode> is workspace, the default, for a tree whose module files the caller can fix
 # (go_module_proxy, over this repository's own files): a download that changes a go.mod, go.work,
@@ -24,12 +26,17 @@
 # tree reaches every module of that tree and its checked-in sums pin what its own builds read.
 # Either way the tree this script writes holds only modules those sums pin.
 #
-# Either way it takes the sums as the tree holds them before the download: `go mod download` in
+# In workspace and released modes it takes the sums as the tree holds them before the download:
 # workspace mode writes a sum to go.work.sum for every module it downloads that no sums file
 # records (cmd/go/internal/modcmd/download.go, "If we're in workspace mode, update go.work.sum"),
 # so sums read after the download would pin whatever was downloaded. The zip check is what holds
 # the tree to the commit's own pins: go in module mode verifies a zip against sum.golang.org and
 # writes no sum, so the module files' diff alone cannot see it.
+#
+# In graph mode the consumer checks for missing sums, so the tree also keeps downloads that
+# Go verified against the checksum database. The optional import skeleton lets tidy and sync
+# fetch the modules their package resolution needs, using the original module files.
+# The worker image has its own build list: worker-drops holds its go work edit flags.
 set -euo pipefail
 
 go=$1
@@ -38,10 +45,12 @@ tree=$3
 out=$4
 who=$5
 mode=${6:-workspace}
+skeleton=${7:-}
+worker_drops=${8:-}
 case $mode in
-workspace | released) ;;
+workspace | released | graph) ;;
 *)
-  echo "$who: mode is workspace or released, not $mode" >&2
+  echo "$who: mode is workspace, released or graph, not $mode" >&2
   exit 2
   ;;
 esac
@@ -50,57 +59,97 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 # Go's module cache holds directories without their write bit, which rm needs.
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
-# The module files as they stand, before any download: their paths and their bytes.
-module_files_of() {
-  (cd "$tree" && find . -name node_modules -prune -o \( -name go.mod -o -name go.work -o -name go.sum -o -name go.work.sum \) -print0 |
-    LC_ALL=C sort -z | xargs -0 -r sha256sum)
-}
-module_files_of > "$work/files-before"
-(cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
-  xargs -0 -r cat) > "$work/sums"
+if [ "$mode" = graph ]; then
+  download_args=(all)
+  if [ -n "$skeleton" ]; then
+    mkdir "$work/pristine"
+    cp -RL "$skeleton/." "$work/pristine/"
+    chmod -R u+w "$work/pristine"
+    cp -R "$tree/." "$work/pristine/"
+    chmod -R u+w "$work/pristine"
+  fi
+  if [ -n "$worker_drops" ]; then
+    cp -R "$tree" "$work/worker"
+  fi
+else
+  download_args=()
+  # Hold downloads to the module files' paths and bytes before Go can write to them.
+  module_files_of() {
+    (cd "$tree" && find . -name node_modules -prune -o \( -name go.mod -o -name go.work -o -name go.sum -o -name go.work.sum \) -print0 |
+      LC_ALL=C sort -z | xargs -0 -r sha256sum)
+  }
+  module_files_of > "$work/files-before"
+  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
+    xargs -0 -r cat) > "$work/sums"
+fi
 
 export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
   GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
   GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
 
 cd "$tree"
-# A build of this tree runs in the workspace the tree carries, and the workspace's own version
-# choice can be higher than any one module's requirements, so both downloads run in both modes:
-# the workspace's, for what a build of the tree resolves, and each module's own.
+# Workspace version selection can choose a newer version than any one module's requirements.
 if [ -f go.work ]; then
-  "$go" mod download
+  "$go" mod download "${download_args[@]}"
+fi
+if [ "$mode" = released ]; then
+  "$go" list -m -f '{{.Dir}}' > "$work/modules"
+else
+  find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
 fi
 while IFS= read -r mod; do
-  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
-done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
-
-module_files_of > "$work/files-after"
-if ! diff "$work/files-before" "$work/files-after" >&2; then
-  if [ "$mode" = workspace ]; then
-    echo "$who: go mod download added or changed the module files above; the tree holds only modules the checked-in go.mod, go.work, go.sum and go.work.sum files name and pin, so run go mod tidy and commit them" >&2
-    exit 1
-  fi
-  # A released commit: the files it carries are what they are, and the check below holds every
-  # kept zip to its sums as they stood before this download.
-  echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
+  (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
+done < "$work/modules"
+if [ -n "$worker_drops" ]; then
+  (
+    cd "$work/worker"
+    mapfile -t drops < "$worker_drops"
+    "$go" work edit "${drops[@]}"
+    "$go" mod download all
+  )
 fi
 
 download=$GOMODCACHE/cache/download
-(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
-  :
-elif [ "$mode" = workspace ] || [ ! -s "$work/unpinned" ]; then
-  echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
-  exit 1
+if [ "$mode" = graph ]; then
+  if [ -n "$skeleton" ]; then
+    cd "$work/pristine"
+    while IFS= read -r dir; do
+      [ -f "$dir/go.sum" ] || continue
+      code=0
+      (cd "$dir" && GOWORK=off GOCACHE="$work/gocache" "$go" mod tidy -diff) > "$work/tidy.diff" || code=$?
+      # A nonempty diff is a verdict for the check; no diff means the fetch did not finish.
+      if [ "$code" != 0 ] && [ ! -s "$work/tidy.diff" ]; then
+        echo "$who: go mod tidy -diff in $dir failed with no diff" >&2
+        exit 1
+      fi
+    done < "$work/modules"
+    if [ -f go.work ]; then
+      GOCACHE="$work/gocache" "$go" work sync
+    fi
+  fi
 else
-  # A released commit: the workspace download reaches every module of that tree, and the sums the
-  # commit carries pin what its own builds read. The rest are dropped here, so the tree still
-  # holds only modules those sums pin; a build that needs one of them fails on the missing zip,
-  # as it would against any proxy, rather than reading a module nothing in the commit pins.
-  while IFS= read -r zip; do
-    rm -f "$download/$zip"
-  done < "$work/unpinned"
-  echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
+  module_files_of > "$work/files-after"
+  if ! diff "$work/files-before" "$work/files-after" >&2; then
+    if [ "$mode" = workspace ]; then
+      echo "$who: go mod download added or changed the module files above; the tree holds only modules the checked-in go.mod, go.work, go.sum and go.work.sum files name and pin, so run go mod tidy and commit them" >&2
+      exit 1
+    fi
+    echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
+  fi
+
+  (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
+  if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+    :
+  elif [ "$mode" = workspace ] || [ ! -s "$work/unpinned" ]; then
+    echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
+    exit 1
+  else
+    # Keep released commits pinned to their own sums, even if a download reaches more modules.
+    while IFS= read -r zip; do
+      rm -f "$download/$zip"
+    done < "$work/unpinned"
+    echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
+  fi
 fi
 
 mkdir -p "$out"

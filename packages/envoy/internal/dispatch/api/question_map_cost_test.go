@@ -49,9 +49,12 @@ func questionBlockText(id, question string) string {
 // Postgres: whether the reader may see the document, its latest version and the asks of its
 // blocks the reader may see. It sends a second statement only for a block copied from another
 // document, whose ask it reads there, and the read of a comment's map adds the one statement that
-// finds the comment's document. Each read answers the questions of its document the reader may
-// see: alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2,
-// nor the copy of it.
+// finds the comment's document. None counts the reads of what the reader sees (withoutViewerResolves):
+// the sight gate's, which every request of the route sends before the handler, and, for a read in
+// a snapshot of its own (a copy's, a comment's), that snapshot's, which the map is held to
+// (readSourceQuestionMap). Each read answers the questions of its document the reader may see:
+// alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2, nor
+// the copy of it.
 func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -118,16 +121,19 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	for _, read := range []struct {
 		name, kind, id string
 		statements     int
+		resolves       int
 		document       string
 		alice, bob     []questionMapEntry
 	}{
-		{"a document with no question block", "artifact", plain, 1, plain, nil, nil},
-		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 1, issue.PrimaryArtifactID, everyAsk, withoutQ2},
+		{"a document with no question block", "artifact", plain, 1, 1, plain, nil, nil},
+		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 1, 1, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 		// A document source sends its map statement alone first; only when it sees a copy does it
-		// open a RepeatableRead transaction and re-read map + copy in one snapshot.
-		{"a document with a copied block", "artifact", copied, 3, copied, []questionMapEntry{ask("q2")}, nil},
-		// Non-artifact sources run scope + map inside a RepeatableRead read-only transaction.
-		{"a comment that names its document", "comment", comment, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
+		// open a RepeatableRead transaction, read the reader's grants in it and re-read map + copy
+		// in that one snapshot.
+		{"a document with a copied block", "artifact", copied, 3, 2, copied, []questionMapEntry{ask("q2")}, nil},
+		// Non-artifact sources read the grants, scope and map inside a RepeatableRead read-only
+		// transaction.
+		{"a comment that names its document", "comment", comment, 2, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			for _, reader := range []struct {
@@ -135,7 +141,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				rawStatements := counter.take()
+				rawStatements := withoutViewerResolves(t, counter.take(), read.resolves)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
@@ -146,12 +152,13 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 					}
 					statements = append(statements, sql)
 				}
-				// Beside the map's own statements the read makes the caller's one project read
-				// (access.VisibleProjectsSQL), which decides whether the caller may see the
-				// document: a document of a project they cannot see answers as a missing one
-				// (readQuestionMapWithTag). It is one per read, whatever the map holds.
-				if len(statements) != read.statements+1 {
-					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d and the caller's project read: %q",
+				// The caller's project reads (access.VisibleProjectsSQL), which decide whether the
+				// caller may see the document (a document of a project they cannot see answers as a
+				// missing one: holdQuestionMapTo), are the sight gate's, sent before the handler, and
+				// the snapshot's where the read opens one, which withoutViewerResolves requires and
+				// leaves out; the read sends no other, whatever the map holds.
+				if len(statements) != read.statements {
+					t.Errorf("%s's read of the question map of %s %s sent %d statements beside its project reads, want %d: %q",
 						reader.login, read.kind, read.id, len(statements), read.statements, rawStatements)
 				}
 				answer := decodeBody[questionMapAnswer](t, response)
@@ -176,6 +183,26 @@ func countedQuestionMapRead(handler http.Handler, login, kind, id string) *httpt
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+// withoutViewerResolves is statements without the reads of what the caller sees
+// (isViewerResolve), which it requires among them exactly resolves times: the sight gate's, sent
+// before the handler, and, for a read of the question map in a snapshot of its own, that
+// snapshot's, which the map is held to (readSourceQuestionMap). A request that sent another count
+// fails here, so a read of the grants is counted as a known statement and never dropped unseen.
+func withoutViewerResolves(t *testing.T, statements []string, resolves int) []string {
+	t.Helper()
+	sent := 0
+	for _, statement := range statements {
+		if isViewerResolve(statement) {
+			sent++
+		}
+	}
+	if sent != resolves {
+		t.Fatalf("the request resolved its caller's viewer %d times, want %d:\n%s",
+			sent, resolves, strings.Join(roundTripLines(statements), "\n"))
+	}
+	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
 }
 
 // reserveAskForItsAuthor moves the store's node of ask to visibility author, as
@@ -231,13 +258,16 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 // answered. The server's own workers send statements on the same store while the read runs, so
 // the read's are the ones the trace of its request names, each matched by its SQL to one statement
 // the recorder saw meanwhile. A transaction's begin and its commit read no row of the map and are
-// left out, so a read inside a transaction counts the statements a read outside one counts.
-func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
+// left out, so a read inside a transaction counts the statements a read outside one counts, and so
+// are the reads of what the caller sees, exactly resolves of them (withoutViewerResolves): the
+// sight gate's, which every request of the route sends before the handler, and a snapshot's, where
+// the read opens one.
+func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolves int) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
 	s.counter.take()
 	response := countedQuestionMapRead(s.handler, login, kind, id)
-	traced := s.counter.take()
+	traced := withoutViewerResolves(t, s.counter.take(), resolves)
 	if blind := s.sent.Blind(); len(blind) != 0 {
 		t.Fatalf("the recorder could not read %q, so a statement of the read may be missing", blind)
 	}
@@ -367,7 +397,9 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 			chain := replyChain(t, server.database, issue.Key, thread.anchor, depths[len(depths)-1])
 			counts := make([]int, len(depths))
 			for index, depth := range depths {
-				response, statements := server.read(t, "alice", "comment", chain[depth])
+				// The sight gate's read of what alice sees, and the read of the comment map's own
+				// snapshot, which the map is held to (readSourceQuestionMap).
+				response, statements := server.read(t, "alice", "comment", chain[depth], 2)
 				if response.Code != http.StatusOK {
 					t.Fatalf("read the question map of the reply at depth %d: status=%d body=%s", depth, response.Code, response.Body.String())
 				}
@@ -379,10 +411,11 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 				counts[index] = len(statements)
 			}
 			for _, count := range counts {
-				// The map's statements and the caller's one project read (see
-				// TestAQuestionMapOfADocumentCostsOneStatement), constant at every depth.
-				if count != thread.statements+1 {
-					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d and the caller's project read at every depth",
+				// The map's statements, constant at every depth, beside the caller's project reads,
+				// the sight gate's and the snapshot's (see
+				// TestAQuestionMapOfADocumentCostsOneStatement).
+				if count != thread.statements {
+					t.Fatalf("the question maps of the replies at depths %v sent %v statements beside the project reads, want %d at every depth",
 						depths, counts, thread.statements)
 				}
 			}
@@ -419,7 +452,9 @@ func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	var statements [2][]storetest.SentStatement
 	for index := range answers {
 		var response *httptest.ResponseRecorder
-		response, statements[index] = server.read(t, "alice", "artifact", issue.PrimaryArtifactID)
+		// A map with no copy is read in one statement with no snapshot, beside the sight gate's
+		// read of what alice sees alone.
+		response, statements[index] = server.read(t, "alice", "artifact", issue.PrimaryArtifactID, 1)
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %d of the spec's question map: status=%d body=%s", index+1, response.Code, response.Body.String())
 		}

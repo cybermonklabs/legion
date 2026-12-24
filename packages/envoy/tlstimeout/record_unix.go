@@ -67,6 +67,10 @@ import (
 // same, with what the probes saw by then: the Go probe's error is the context's end, and a curl
 // stopped before it exited of its own has no exit status.
 func (r *Recorder) RecordContext(ctx context.Context, host string, event Event) {
+	r.recordContext(ctx, host, event, context.WithTimeout)
+}
+
+func (r *Recorder) recordContext(ctx context.Context, host string, event Event, withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)) {
 	defer func() { _ = recover() }()
 	if r == nil || r.Stderr == nil || !clientWord(r.Client) {
 		return
@@ -84,12 +88,16 @@ func (r *Recorder) RecordContext(ctx context.Context, host string, event Event) 
 		started := time.Now()
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, seen.bound)
+			ctx, cancel := withTimeout(ctx, seen.bound)
 			defer cancel()
 			seen.goProbe = probeGo(ctx, host, started)
 		})
 		if r.Start != nil {
-			wg.Go(func() { seen.curl = probeCurl(ctx, r.Start, r.curl(), host, seen.bound) })
+			wg.Go(func() {
+				ctx, cancel := withTimeout(ctx, seen.bound+curlMargin)
+				defer cancel()
+				seen.curl = probeCurl(ctx, r.Start, r.curl(), host, seen.bound)
+			})
 		}
 		wg.Wait()
 	} else {

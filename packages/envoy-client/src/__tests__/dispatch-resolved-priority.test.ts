@@ -4,44 +4,25 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// The priority an issue takes from the issues above it, as the `dispatch` command prints it
-// (dispatch://INFRA-5793, J1). An issue with no priority of its own takes the priority of the
-// nearest issue above it that has one: Dispatch answers it as `resolved_priority`, with the key of
-// the issue it comes from as `priority_from` (null where the priority is the issue's own or there
-// is none), beside `priority`, which stays the issue's own. Every line that prints a priority
-// prints the resolved one and, where it is inherited, the issue it comes from: `P0 (from ACME-1)`.
-// A Dispatch older than the walk sends neither field, and the command then prints the issue's own
-// priority, as it did before.
-//
-// One stub Dispatch serves the whole file, answering as the server answers, and each row drives the
-// real CLI through `runDispatchCli` and reads what it printed, in the shape of
-// `priorities-command.test.ts`.
-
 const makeDirectory = temporaryDirectories("dispatch-resolved-priority");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const AT = "2026-11-27T00:00:00Z";
 const ASSIGNEE = "bob@example.com";
 
-/** The priority fields of one issue as a current Dispatch answers them. A Dispatch older than the
- *  walk answers the issue's own priority alone, with neither resolved field. */
 interface Priorities {
   readonly priority: number | null;
   readonly resolved_priority?: number | null;
   readonly priority_from?: string | null;
 }
 
-/** One issue of the stub's project: what its read, its listing row and its asks print. */
 interface StubIssue extends Priorities {
   readonly title: string;
   readonly status: string;
   readonly parent: string | null;
 }
 
-/** Project ACME's issues: a root at its own P0, a child under it with none of its own, a root at
- *  its own P2, a root with none, and an issue as an older Dispatch answers it, at its own P1. */
 const ISSUES: Record<string, StubIssue> = {
   "ACME-1": {
     title: "Import every project",
@@ -78,11 +59,8 @@ const ISSUES: Record<string, StubIssue> = {
   "ACME-5": { title: "Read from an older server", status: "todo", parent: null, priority: 1 },
 };
 
-/** The keys the project's listing answers: every issue but the older server's. */
 const LISTED = ["ACME-1", "ACME-2", "ACME-3", "ACME-4"];
 
-/** The priority fields of one issue, exactly as the stub holds them: an older server's lacks the
- *  two resolved fields, rather than carrying them as undefined. */
 function prioritiesOf(key: string): Priorities {
   const { priority, resolved_priority, priority_from } = ISSUES[key] ?? { priority: null };
   return {
@@ -92,7 +70,6 @@ function prioritiesOf(key: string): Priorities {
   };
 }
 
-/** One issue as `GET /api/v1/issues/{key}` answers it: the fields `dispatch read` insists on. */
 function issueBody(key: string) {
   const issue = ISSUES[key];
   return {
@@ -113,7 +90,6 @@ function issueBody(key: string) {
     open_asks: [],
     repo: null,
     resolved_repo: null,
-    // A Dispatch older than the walk is older than due dates too, and answers no `due_date`.
     ...(issue?.resolved_priority === undefined ? {} : { due_date: null }),
     last_seq: 0,
     advances: [],
@@ -121,7 +97,6 @@ function issueBody(key: string) {
   };
 }
 
-/** One row of the project's listing, as `GET /api/v1/issues` answers it. */
 function summaryRow(key: string) {
   const issue = ISSUES[key];
   return {
@@ -142,14 +117,11 @@ function summaryRow(key: string) {
   };
 }
 
-/** The ask ids of the open-asks and Inbox rows: one on the inheriting child, one on the root that
- *  holds its own P2. */
 const CHILD_ASK = "11111111-1111-4111-8111-111111111111";
 const OWN_ASK = "22222222-2222-4222-8222-222222222222";
 const CHILD_QUESTION = "Which importer do we keep?";
 const OWN_QUESTION = "Ship the parser before the importer?";
 
-/** An open ask of this session, as `GET /api/v1/asks/open` answers it, on the issue `key`. */
 function openAsk(id: string, key: string, question: string) {
   return {
     id,
@@ -169,7 +141,6 @@ function openAsk(id: string, key: string, question: string) {
   };
 }
 
-/** A row of `GET /api/v1/inbox`, asked of the person, on the issue `key`. */
 function inboxRow(id: string, key: string, question: string) {
   return {
     id,
@@ -241,16 +212,23 @@ const server = Bun.serve({
     if (pathname === "/api/v1/whoami") {
       return Response.json({ kind: "agent", owner: ASSIGNEE, service: null, scopes: ["person"] });
     }
-    if (pathname === "/api/v1/inbox") {
-      return Response.json([
+    if (pathname === "/api/v2/me/inbox") {
+      const items = [
         inboxRow(CHILD_ASK, "ACME-2", CHILD_QUESTION),
         inboxRow(OWN_ASK, "ACME-3", OWN_QUESTION),
-      ]);
+      ].map((ask) => ({ kind: "ask", type: "question", at: AT, ask }));
+      return Response.json({
+        items,
+        counts: {
+          asks_waiting: items.length,
+          threads_unread: 0,
+          needs_you: items.length,
+          by_type: {},
+        },
+        total: items.length,
+      });
     }
     if (pathname === "/api/v1/credential-requests") return Response.json({ pending: [] });
-    if (pathname === "/api/v1/me/replies") {
-      return Response.json({ rows: [], total: 0, limit: 0, offset: 0, as_of: AT });
-    }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
 });
@@ -317,8 +295,6 @@ describe("the command prints the priority an issue takes, and where it comes fro
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The row keeps the form it has: key, status, priority, title, parent. The inherited priority
-    // stands where the priority stands, with the issue it comes from beside it.
     expect(stdout.trimEnd().split("\n")).toEqual([
       "4 issues in ACME",
       "ACME-1 [in_progress] P0 Import every project",

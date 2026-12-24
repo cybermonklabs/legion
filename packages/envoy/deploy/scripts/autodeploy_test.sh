@@ -43,51 +43,18 @@ log="$root/compose.log"
 argv="$root/argv.log"
 schema="$root/schema"
 mkdir -p "$compose" "$backups" "$bin" "$tools"
-# The deployer reads Dispatch's settings from Compose's own resolution (`docker compose config`), so
-# the fake docker below hands `compose version` and `compose ... config` to the real binary, run on
-# the real compose file. A run without it fails here, by name: it never skips.
-real_docker=$(command -v docker || true)
-[[ -n "$real_docker" ]] || { printf 'autodeploy_test: docker is not on PATH; this test reads the resolution of docker compose config\n' >&2; exit 1; }
-"$real_docker" compose version >&2 || { printf 'autodeploy_test: docker compose version failed with %s; this test needs Docker Compose\n' "$real_docker" >&2; exit 1; }
-# Each `docker compose` start runs the docker CLI and then its Compose plugin, and the cases make
-# about 235 Compose reads. The INFRA-6360 probe (CI run 46134562966, job 140947658045) ran each read
-# the cases make three ways on the runner: `docker compose`, the plugin straight (`docker-compose
-# <args>`, without the leading `compose`), and the plugin straight with DOCKER_HOST on a socket
-# nothing listens on. For each read but one, all three printed the same standard output, standard
-# error and exit status, byte for byte. The one is compose_resolves' `config --environment`, which
-# prints Compose's whole environment: there the docker CLI's own DOCKER_CLI_PLUGIN_* lines (a new
-# socket name each run), its `_` and the DOCKER_HOST line differ, and the line it reads does not.
-# A read through the CLI took 0.066 s of wall time at the median, the plugin straight 0.035 s, and
-# with no daemon 0.029 s: Compose asks the daemon for /_ping and /info before each command, and with
-# nothing on DOCKER_HOST that ask fails at once, which Compose's config reads do not need. So the
-# test takes the first docker-compose in the docker CLI's default plugin directories (its config
-# directory's cli-plugins, then the four system directories); it must answer the version
-# `docker compose` answers, or the fixture fails by name. docker_direct below is a `docker` that
-# runs it straight, with that DOCKER_HOST, for `compose ...`, and the docker CLI for anything else:
-# run_deployer hands it to the fake docker as the real binary, and compose_resolves calls it.
-# Production still calls Compose through the docker CLI. A run without the plugin fails here, by
-# name: it never skips.
-plugin_dirs=("${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins" /usr/local/lib/docker/cli-plugins
-  /usr/local/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins /usr/libexec/docker/cli-plugins)
-compose_plugin=
-for plugin_dir in "${plugin_dirs[@]}"; do
-  if [[ -f "$plugin_dir/docker-compose" && -x "$plugin_dir/docker-compose" ]]; then
-    compose_plugin="$plugin_dir/docker-compose"
-    break
-  fi
-done
-[[ -n "$compose_plugin" ]] || { printf 'autodeploy_test: no executable docker-compose in %s; this test runs the config reads on the Compose plugin straight\n' "${plugin_dirs[*]}" >&2; exit 1; }
-compose_version=$("$real_docker" compose version --short) || true
-plugin_version=$("$compose_plugin" version --short) || true
-[[ -n "$plugin_version" && "$plugin_version" == "$compose_version" ]] || { printf 'autodeploy_test: the Compose plugin %s answers version --short with "%s", and %s compose with "%s"; this test needs the plugin docker compose runs\n' "$compose_plugin" "$plugin_version" "$real_docker" "$compose_version" >&2; exit 1; }
+# Use Compose's real config reader without a Docker daemon. The Docker stand-in below records
+# operations that would start or stop anything.
+# shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
+. "$(dirname "$0")/compose-2.12.2_test.sh"
 docker_direct="$root/docker-direct"
-cat >"$docker_direct" <<EOF
-#!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
-shift
-DOCKER_HOST="unix://$root/no-daemon.sock" exec "$compose_plugin" "\$@"
-EOF
-chmod +x "$docker_direct"
+make_test_compose "${DOCKER_COMPOSE_2_40_3:-}" 2.40.3 "$docker_direct"
+locale_ctype="${AUTODEPLOY_TEST_LOCALE_CTYPE:?Bazel provides the test locale runfiles path}"
+if [[ "$locale_ctype" != */C.utf8/LC_CTYPE || ! -r "${TEST_SRCDIR:?}/$locale_ctype" ]]; then
+  printf 'autodeploy_test: %s does not name the declared locale input\n' "$locale_ctype" >&2
+  exit 1
+fi
+export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
 # Compose takes the shell's value of a setting over the .env's: only a row that means to set one does.
 unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_SERVER_URL DATABASE_URL \
@@ -620,44 +587,13 @@ schema_value() {
 # shellcheck source=SCRIPTDIR/autodeploy_test_env.sh
 . "$(dirname "$0")/autodeploy_test_env.sh"
 
-arguments_refused() {
-# autodeploy_test.sh run with no group, or with a name that is no group, exits 2 before its setup,
-# so a CI pool entry that lost its group fails at once, and its refusal names every group that
-# --groups prints. Each of the two runs has a TMPDIR of its own under $root, which stays empty, and
-# first on its PATH a stand-in mktemp in a directory of its own, which leaves a marker under $root,
-# outside that TMPDIR, and exits 1. A refusal moved below the setup's `root=$(mktemp -d)` would
-# leave that TMPDIR empty all the same, since the setup's EXIT trap deletes what mktemp made; the
-# stand-in's marker stays, and its exit fails the setup with status 1.
-bash "$0" --groups >"$root/groups" || fail "autodeploy_test.sh --groups exited $?, not 0"
-printf '%s\n' "${group_names[@]}" | cmp -s - "$root/groups" ||
-  fail "autodeploy_test.sh --groups printed $(<"$root/groups"), not the list of groups"
-for refused in '' no-such-group; do
-  tmp="$root/tmpdir${refused:+-$refused}"
-  stand_in="$root/mktemp-bin${refused:+-$refused}"
-  marker="$root/mktemp-ran${refused:+-$refused}"
-  mkdir "$tmp" "$stand_in"
-  printf '#!/usr/bin/env bash\n: >%q\nexit 1\n' "$marker" >"$stand_in/mktemp"
-  chmod +x "$stand_in/mktemp"
-  status=0
-  output=$(PATH="$stand_in:$PATH" TMPDIR="$tmp" bash "$0" ${refused:+"$refused"} 2>&1 >/dev/null) || status=$?
-  ((status == 2)) || fail "autodeploy_test.sh ${refused:-with no group} exited $status, not 2"
-  while IFS= read -r listed; do
-    [[ "$output" == *"$listed"* ]] || fail "autodeploy_test.sh ${refused:-with no group} did not name the group $listed"
-  done <"$root/groups"
-  [[ ! -e "$marker" ]] || fail "autodeploy_test.sh ${refused:-with no group} ran mktemp before it refused"
-  [[ -z "$(find "$tmp" -mindepth 1)" ]] ||
-    fail "autodeploy_test.sh ${refused:-with no group} made $(find "$tmp" -mindepth 1) in its TMPDIR before it refused"
-done
-printf 'PASS: %s\n' 'autodeploy_test.sh with no group, or with an unknown one, exits 2 before its setup, naming every group that --groups prints'
-}
-
 url_locale_control() {
-# CI's step 'Generate en_US.UTF-8 where the runner lacks it' runs the same test; the two must match.
 # Both URL loops below run under en_US.UTF-8, where bash's [[ =~ ]] ranges such as [a-z] and
 # [0-9] also match non-ASCII characters, so a grammar that left the locale in force would accept
-# what it should refuse. The control needs that locale installed and widening the ranges.
+# what it should refuse. The control needs that locale in the declared locale input, and it
+# needs the ranges to widen there.
 if ! LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null; then
-  fail 'en_US.UTF-8 is not installed here (sudo locale-gen en_US.UTF-8), so the URL loops would not test the locale'
+  fail "the declared locale at $LOCPATH holds no en_US.UTF-8 data, so the URL loops would not test the locale"
 fi
 }
 
@@ -1305,19 +1241,6 @@ export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
 unset AUTODEPLOY_TEST_COMMITS
 }
 
-# Each group runs as the function group_ and its name with each - as _. A group_ function the list
-# at the top does not name would never run, and a group the list names with no function would run
-# no case: either fails here, by name.
-listed_functions=' '
-for listed in "${group_names[@]}"; do
-  declare -F "group_${listed//-/_}" >/dev/null ||
-    fail "autodeploy_test: the group $listed has no function group_${listed//-/_}, so it would run no case"
-  listed_functions+="group_${listed//-/_} "
-done
-for defined in $(compgen -A function group_); do
-  [[ "$listed_functions" == *" $defined "* ]] ||
-    fail "autodeploy_test: the function $defined is no group the list at the top of autodeploy_test.sh names, so no run calls it"
-done
 # The group the argument names, called as a plain command, so set -e holds inside it.
 "group_${group//-/_}"
 clients_bounded

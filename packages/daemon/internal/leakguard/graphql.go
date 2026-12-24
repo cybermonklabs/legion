@@ -73,23 +73,18 @@ func graphQLStrings(source string) ([]string, bool) {
 	for i := 0; i < len(source); {
 		switch {
 		case source[i] == '#':
-			for i < len(source) && source[i] != '\n' && source[i] != '\r' {
-				i++
-			}
-		case strings.HasPrefix(source[i:], `"""`):
-			value, length, ok := graphQLBlockString(source[i+len(`"""`):])
+			width, ok := graphQLCommentWidth(source[i:])
 			if !ok {
 				return nil, false
 			}
-			literals = append(literals, value)
-			i += len(`"""`) + length
+			i += width
 		case source[i] == '"':
-			value, length, ok := graphQLString(source[i+len(`"`):])
+			value, length, ok := graphQLString(source[i:])
 			if !ok {
 				return nil, false
 			}
 			literals = append(literals, value)
-			i += len(`"`) + length
+			i += length
 		default:
 			i++
 		}
@@ -97,10 +92,46 @@ func graphQLStrings(source string) ([]string, bool) {
 	return literals, true
 }
 
-// graphQLString is the value of the `"…"` literal whose text, past its opening quote, begins s,
+// graphQLCommentWidth advances past a comment only where both CR and LF-only
+// comment termination agree about which non-ignored text follows it.
+func graphQLCommentWidth(s string) (int, bool) {
+	i := strings.IndexAny(s, "\r\n")
+	if i < 0 {
+		return len(s), true
+	}
+	for i < len(s) {
+		switch s[i] {
+		case '\n':
+			return i + 1, true
+		case '\r', ' ', '\t', ',':
+			i++
+		default:
+			const bom = "\ufeff"
+			if !strings.HasPrefix(s[i:], bom) {
+				return 0, false
+			}
+			i += len(bom)
+		}
+	}
+	return i, true
+}
+
+// graphQLString decodes a string token beginning at its opening quote and returns its full width.
+func graphQLString(token string) (string, int, bool) {
+	if rest, block := strings.CutPrefix(token, `"""`); block {
+		if value, length, ok := graphQLBlockString(rest); ok {
+			return value, len(`"""`) + length, true
+		}
+		// GitHub tries an ordinary quoted string if no block delimiter matches.
+	}
+	value, length, ok := graphQLQuotedString(token[1:])
+	return value, len(`"`) + length, ok
+}
+
+// graphQLQuotedString is the value of the `"…"` literal whose text, past its opening quote, begins s,
 // and the length of that text with its closing quote. A literal with no escape is its own text,
 // and one with escapes is its runs of plain text with each escape decoded between them.
-func graphQLString(s string) (string, int, bool) {
+func graphQLQuotedString(s string) (string, int, bool) {
 	var value strings.Builder
 	escaped := false
 	// run is where the plain text not yet written to value starts.
@@ -207,33 +238,52 @@ func graphQLHex(digits string) (rune, bool) {
 	return rune(value), true
 }
 
-// graphQLBlockString is the value of the block string whose text, past its opening `"""`, begins
-// s, and the length of that text with its closing `"""`. Its raw text is every character up to
-// that close, with each `\"""` read as `"""`.
+// graphQLBlockString decodes the text after the opening triple quote and returns its width
+// including the closing delimiter. As in graphql-ruby's BLOCK_STRING_REGEXP, an escaped run
+// of exactly three quotes is content unless there is no later delimiter, in which case the
+// last escaped triple closes the block. A run of five or more closes on quotes three to five.
+// https://github.com/rmosolgo/graphql-ruby/blob/master/lib/graphql/language/lexer.rb
 func graphQLBlockString(s string) (string, int, bool) {
+	closeAt := -1
+scan:
 	for i := 0; i < len(s); {
-		switch {
-		case strings.HasPrefix(s[i:], `\"""`):
-			i += len(`\"""`)
-		case strings.HasPrefix(s[i:], `"""`):
-			return graphQLBlockValue(strings.ReplaceAll(s[:i], `\"""`, `"""`)), i + len(`"""`), true
-		default:
+		if s[i] != '"' {
 			i++
+			continue
 		}
+		end := i + 1
+		for end-i < 5 && end < len(s) && s[end] == '"' {
+			end++
+		}
+		switch run := end - i; {
+		case run == 3 && i > 0 && s[i-1] == '\\':
+			closeAt = i
+		case run >= 5:
+			i += 2
+			fallthrough
+		case run >= 3:
+			closeAt = i
+			break scan
+		}
+		i = end
 	}
-	return "", 0, false
+	if closeAt < 0 {
+		return "", 0, false
+	}
+	return graphQLBlockValue(s[:closeAt]), closeAt + 3, true
 }
 
-// graphQLBlockValue is a block string's value, from its raw text, as the specification's
-// BlockStringValue reads it: the lines, split at each line terminator; the least indentation of
-// any line after the first that holds more than spaces and tabs, taken off each line after the
-// first; then the leading and trailing lines of spaces and tabs alone dropped; and the lines left
-// joined with line feeds.
+// graphQLBlockValue matches graphql-ruby's BlockString.trim_whitespace: split
+// only at LF, count spaces for the common indent, and trim outer blank lines.
+// https://github.com/rmosolgo/graphql-ruby/blob/2be598afc24e1e3e98e67582fb8e90a3cb9645f8/lib/graphql/language/block_string.rb
 func graphQLBlockValue(raw string) string {
-	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n")
+	if raw == "" || (raw[0] != ' ' && !strings.Contains(raw, "\n")) {
+		return raw
+	}
+	lines := strings.Split(raw, "\n")
 	common := -1
 	for _, line := range lines[1:] {
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		indent := len(line) - len(strings.TrimLeft(line, " "))
 		if indent < len(line) && (common < 0 || indent < common) {
 			common = indent
 		}
@@ -243,7 +293,7 @@ func graphQLBlockValue(raw string) string {
 			lines[i] = lines[i][min(common, len(lines[i])):]
 		}
 	}
-	blank := func(line string) bool { return strings.Trim(line, " \t") == "" }
+	blank := func(line string) bool { return strings.Trim(line, " \t\r\v\f") == "" }
 	for len(lines) > 0 && blank(lines[0]) {
 		lines = lines[1:]
 	}

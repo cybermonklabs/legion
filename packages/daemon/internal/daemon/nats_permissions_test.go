@@ -494,7 +494,7 @@ func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intak
 	go func() { done <- w.consumers.Run(ctx, handlers...) }()
 	return func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon consumers to stop", done); err != nil {
 			t.Fatalf("run the daemon consumers: %v", err)
 		}
 	}
@@ -604,6 +604,12 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 
 func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ContainerServer, string) {
 	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		binary := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
+		if os.Getenv(binary) == "" {
+			t.Fatalf("Bazel grant tests need the declared nats_servers tool to set %s", binary)
+		}
+	}
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
 	// The server's configuration reads JSON, but not Go's HTML escaping of '>' as \u003e.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // repositoryGitHub is GitHub's REST API answering GET /repos/acme/widgets with defaultBranch, or
@@ -181,7 +182,7 @@ func TestDefaultBranchesSharesOneReadInFlight(t *testing.T) {
 		}
 	}
 	close(github.release)
-	wg.Wait()
+	testwait.Returns(t, "the overlapping reads to return", wg.Wait)
 	close(answers)
 	for got := range answers {
 		if got != "develop" {

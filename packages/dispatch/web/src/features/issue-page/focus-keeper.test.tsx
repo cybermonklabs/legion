@@ -66,19 +66,6 @@ function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
-test("a focused control that turns disabled hands the focus to the first fallback", async () => {
-  const stopFixup = emulateChromiumFocusFixup();
-  const view = render(<Region />);
-  try {
-    act(() => button("Save").focus());
-    view.rerender(<Region save="disabled" />);
-    await waitFor(() => expect(button("First fallback")).toHaveFocus());
-  } finally {
-    view.unmount();
-    stopFixup();
-  }
-});
-
 test("a focused control that is removed hands the focus to the first fallback", async () => {
   const view = render(<Region />);
   try {

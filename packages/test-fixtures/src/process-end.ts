@@ -10,6 +10,16 @@ import { until } from "./wait";
 
 const PROC = existsSync("/proc/self/stat");
 
+/** The state (`S`, `R`, `Z`...) and the start time, in clock ticks since boot, that a
+ *  /proc/<pid>/stat line holds: the one parse of that file, which each reader shares while it
+ *  reads the file and answers a failed read as it needs. */
+export function parseProcStat(stat: string): { readonly state: string; readonly start: string } {
+  // "pid (comm) state ppid ...": comm can hold spaces and parentheses, so the fields are read after
+  // its last ")". The start time is field 22, the 20th after comm.
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { state: fields[0] ?? "", start: fields[19] ?? "" };
+}
+
 /** The state (`S`, `R`, `Z`...) and the start time, in clock ticks since boot, of the process with
  *  this pid, from /proc/<pid>/stat; undefined once it is gone. */
 function procStat(pid: number): { readonly state: string; readonly start: string } | undefined {
@@ -19,10 +29,7 @@ function procStat(pid: number): { readonly state: string; readonly start: string
   } catch {
     return undefined;
   }
-  // "pid (comm) state ppid ...": comm can hold spaces and parentheses, so the fields are read after
-  // its last ")". The start time is field 22, the 20th after comm.
-  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  return { state: fields[0] ?? "", start: fields[19] ?? "" };
+  return parseProcStat(stat);
 }
 
 /** Throws unless `pid` names one process: a positive integer. `kill(0, 0)` and `kill(-n, 0)`

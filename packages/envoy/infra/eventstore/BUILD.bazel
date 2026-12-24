@@ -1,0 +1,65 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags clickhouselive
+
+go_library(
+    name = "eventstore",
+    srcs = [
+        "backup.go",
+        "ensemble.go",
+        "eventstore.go",
+        "reader.go",
+        "scripts.go",
+        "server.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/eventstore",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/dispatch/telemetry",
+    ],
+)
+
+go_test(
+    name = "eventstore_test",
+    srcs = [
+        "backup_live_test.go",
+        "backup_test.go",
+        "bucket_live_test.go",
+        "ensemble_test.go",
+        "eventstore_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":eventstore",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The backup and restore test starts ClickHouse on the rendered deployment configuration
+# and runs the backup script with GNU wget. Both binaries are declared inputs.
+# keep
+go_tagged_test(
+    name = "eventstore_clickhouselive_test",
+    of = "eventstore_test",
+    data = glob(["testdata/**"]) + [
+        "//bazel/clickhouse",
+        "//bazel/clickhouse:wget",
+        "//packages/envoy/internal/dispatch/telemetry:testdata",
+    ],
+    deadline = 180,
+    env = {
+        "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
+        "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
+    },
+    size = "medium",
+    tag = "clickhouselive",
+    timeout = "moderate",
+)

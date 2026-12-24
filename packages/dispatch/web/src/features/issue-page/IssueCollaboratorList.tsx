@@ -159,7 +159,7 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_legion}</SectionHeading>
           {groupsDrawn(sections.legion, ({ agents }) => agents, legionPages.drawn).map(
             ({ entries, group: { role } }) => {
-              // A role the deployment defines has no word of the page's, so its list is titled
+              // A role the issue's plan defines has no word of the page's, so its list is titled
               // with its own name, as the collaborators tab titles it.
               const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
               return (

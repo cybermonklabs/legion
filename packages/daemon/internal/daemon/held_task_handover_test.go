@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -393,7 +394,7 @@ func (r *heldTaskRig) bootArchitect(machine *supervise.Machine, who string) {
 			r.t.Fatalf("handle %T for %s: %v", ev, who, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(r.t, who+"'s machine's decisions in flight to end", machine.Wait)
 }
 
 // decide is a person deciding on an ask of issue while nobody in the root's tree hears it, kept
@@ -496,7 +497,7 @@ func (r *heldTaskRig) runRow(id int64) {
 		r.t.Fatalf("finish outbox row %d: %v", row.ID, err)
 	}
 	if machine, found := r.sup.Machine(r.token); found {
-		machine.Wait()
+		testwait.Returns(r.t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
 }
 

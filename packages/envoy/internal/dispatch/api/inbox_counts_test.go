@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -467,8 +468,41 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 				t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
 					open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(tc.ids))
 			}
+			checkConversationAskInUnifiedInbox(t, handler, tc.login, tc.ids, tc.waiting)
 		})
 	}
+}
+
+func checkConversationAskInUnifiedInbox(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
+	t.Helper()
+	list := readUnifiedInboxAs(t, handler, login, "?waiting_on=anyone")
+	var ids []string
+	for _, entry := range list.Items {
+		if entry.Ask != nil {
+			ids = append(ids, entry.Ask.ID)
+		}
+	}
+	want := slices.Clone(wantIDs)
+	slices.Sort(want)
+	slices.Sort(ids)
+	if !slices.Equal(ids, want) || list.Counts.AsksWaiting != wantCount {
+		t.Errorf("unified Inbox as %s: asks %v, waiting count %d; want asks %v and count %d",
+			login, ids, list.Counts.AsksWaiting, want, wantCount)
+	}
+	counts := readUnifiedInboxAs(t, handler, login, "?shape=counts")
+	if counts.Counts.AsksWaiting != wantCount {
+		t.Errorf("unified Inbox counts as %s: %d waiting asks, want %d", login, counts.Counts.AsksWaiting, wantCount)
+	}
+}
+
+func readUnifiedInboxAs(t *testing.T, handler http.Handler, login, query string) meInbox {
+	t.Helper()
+	target := "/api/v2/me/inbox" + query
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+	}
+	return decodeBody[meInbox](t, response)
 }
 
 func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
@@ -497,8 +531,13 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	checkUnread(public, true)
 	checkUnread(private, true)
 	seedMember(t, database, deps, "bob", "restricted", "")
-	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 0 || len(page.Rows) != 0 {
-		t.Errorf("a restricted member with no project access saw %d rows and a reply count of %d", len(page.Rows), page.Total)
+	// The sight gate holds GET /api/v1/me/replies by no statement yet (sightUntilPrivate), so it
+	// refuses a restricted member before the read holds the rows to the projects that member sees;
+	// INFRA-7414's Wave E, which moves the route to its class, restores the empty page here.
+	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?limit=1", nil, "bob"); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), apicode.RestrictedMember.Name()) {
+		t.Errorf("a restricted member's read of its replies answered %d %s, want the gate's 403 %s",
+			response.Code, response.Body.String(), apicode.RestrictedMember.Name())
 	}
 	seedMember(t, database, deps, "bob", "full", "")
 	held := beginGateHold(t, database, "Bob's Inbox marks")
@@ -515,6 +554,14 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 		if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ThreadID != public {
 			t.Errorf("GET /api/v1/me/replies%s returned rows %+v and total %d; want only %s and total 1", query, page.Rows, page.Total, public)
 		}
+	}
+	unified := readUnifiedInboxAs(t, handler, "bob", "")
+	if len(unified.Items) != 1 || unified.Items[0].Thread == nil || unified.Items[0].Thread.ThreadID != public ||
+		unified.Counts.ThreadsUnread != 1 {
+		t.Errorf("unified Inbox returned %d items and %d unread threads; want only the public thread", len(unified.Items), unified.Counts.ThreadsUnread)
+	}
+	if got := readUnifiedInboxAs(t, handler, "bob", "?shape=counts").Counts.ThreadsUnread; got != 1 {
+		t.Errorf("unified Inbox counts returned %d unread threads; want one public thread", got)
 	}
 	held.commit(t)
 	marked := testwait.Receive(t, "the bulk mark to answer", answer)
@@ -576,8 +623,11 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 
 			var askID string
 			commits.Arm(func() {
-				makeInboxFixtureProjectPrivate(t, database, deps)
+				// The session's shared agent token sees the public projects alone (access.Resolve), and
+				// the sight gate holds the ask create to that, so the ask is opened while the project
+				// is still public. Both writes commit after the read of Bob's access, as the test needs.
 				askID = openAskAs(t, writer, issue.Key, "session-snapshot-ask", "Is the checklist ready?")
+				makeInboxFixtureProjectPrivate(t, database, deps)
 			})
 			response := dispatchRequest(t, handler, http.MethodGet, tc.path, nil, "bob")
 			if !commits.Fired() || askID == "" {
