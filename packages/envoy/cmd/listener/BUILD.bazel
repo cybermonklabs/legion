@@ -73,6 +73,7 @@ go_library(
         "relay_receipt.go",
         "relay_socket.go",
         "relay_socket_caller.go",
+        "relay_socket_control_wrongsub.go",
         "relay_socket_notice.go",
         "relay_socket_queue.go",
         "relay_too_large.go",
