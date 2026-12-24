@@ -783,7 +783,7 @@ tests:
     alert_rule_test:
       - {eval_time: 0s, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
       - {eval_time: 30s, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
-      - {eval_time: 1m, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: [{exp_annotations: {owner: catchup, summary: A registration wrote back a moved session's activation latch that a restore of envoy_context_records took.}}]}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: [{exp_annotations: {owner: catchup, summary: A registration wrote back a moved session's activation latch that a restore took.}}]}
 
   - name: transfer_latch_threshold
     interval: 30s

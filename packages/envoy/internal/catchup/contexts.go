@@ -728,7 +728,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		}
 		if writeBack {
 			s.transferLatchWrittenBack.Inc()
-			s.logger.Error("catch-up wrote back a moved session's activation latch, which a restore of envoy_context_records took from its slot record",
+			s.logger.Error("catch-up wrote back a moved session's activation latch, which a restore took from its slot record",
 				"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place)
 		}
 		committed := h

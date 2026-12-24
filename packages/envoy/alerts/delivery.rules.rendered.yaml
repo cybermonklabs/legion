@@ -115,4 +115,4 @@ groups:
         for: 0s
         annotations:
           owner: catchup
-          summary: A registration wrote back a moved session's activation latch that a restore of envoy_context_records took.
+          summary: A registration wrote back a moved session's activation latch that a restore took.

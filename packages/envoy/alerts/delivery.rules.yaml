@@ -200,7 +200,7 @@ rules:
 
   - name: EnvoyCatchupTransferLatchWrittenBack
     owner: catchup
-    summary: A registration wrote back a moved session's activation latch that a restore of envoy_context_records took.
+    summary: A registration wrote back a moved session's activation latch that a restore took.
     expr: 'sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
     for: 0s
     params:
