@@ -256,6 +256,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent home-carryover", "absent", "the role's first generation starts on a home layer with nothing of its own"},
 		{"agent home-dir-rename", "ok", "the role renames a directory on its own home layer and the sandbox lives; under gVisor without userxattr the rename panics the sandbox instead"},
 		{"stage upper-home", "present", "what the role wrote under its home landed on its own layer"},
+		{"stage homes-upper", "absent", "what the role wrote under its home is not on the role homes volume, which the pod's ephemeral-storage limit counts"},
 		{"stage upper-tmp", "present", "what the role wrote in /tmp landed in its own temporary directory on the pod's volume"},
 		{"stage upper-var-tmp", "present", "what the role wrote in /var/tmp landed in its own temporary directory on the pod's volume"},
 		{"stage homes-tmp", "absent", "what the role wrote in /tmp is not on the role homes volume, which the pod's ephemeral-storage limit counts"},
@@ -602,6 +603,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 	}
 	homes := filepath.Join(rolesDir, RoleHomesDir, plan.Role)
 	fmt.Printf("stage upper-home=%s\n", presence(filepath.Join(homes, "upper", "planted")))
+	fmt.Printf("stage homes-upper=%s\n", presence(filepath.Join(homes, "upper", "planted")))
 	fmt.Printf("stage upper-tmp=%s\n", presence(filepath.Join(tempDir, plan.Role, "tmp", "planted")))
 	fmt.Printf("stage upper-var-tmp=%s\n", presence(filepath.Join(tempDir, plan.Role, "var-tmp", "planted")))
 	fmt.Printf("stage homes-tmp=%s\n", presence(filepath.Join(homes, "tmp", "planted")))
