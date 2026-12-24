@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":test_groups.bzl", "GROUPS")
 
 # The spike's slow subscriber is a program spike.sh builds by its file name, outside every package.
 # gazelle:exclude spike/slow.go
@@ -79,9 +80,8 @@ go_library(
 
 go_test(
     name = "envoyload_test",
-    # A whole run of the package took 75 s on a builds Job with a warm go cache; the listener and
-    # probe builds the tests make with the host go take longer on a cold one.
-    timeout = "long",  # keep
+    size = "small",
+    timeout = "short",
     srcs = [
         "api_audit_test.go",
         "auth_test.go",
@@ -122,6 +122,10 @@ go_test(
         "storage_test.go",
         "workload_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4]),
+    ],  # keep
     # go_test's test_files holds only the package's Go files and testdata/, so the files the tests
     # read beside them are named here: the run files and controls of each check, the profiles and
     # README.md, whose catalogue and checks tables the tests read.
@@ -141,11 +145,13 @@ go_test(
         "//packages/envoy/internal/webhook:slack_fixtures",
         "//packages/envoy/scripts:files_fixtures_github_any",
     ],
+    deadline = 60,  # keep
     embed = [":envoyload"],
     embedsrcs = [
         "spike/observe.py",
         "spike/check.py",
     ],
+    shared_inner = True,  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -184,6 +190,20 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = "envoyload_group%d_test" % (index + 1),
+        of = "envoyload_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        shared = True,
+    )
+    for index, cases in enumerate(GROUPS)
+]
 
 # The commands these tests build with the host go (cmd/envoy-probe and cmd/listener, through
 # cmdtest.BuildCommand) are source inputs (bazel/go:srcs.bzl), not binaries Bazel builds for the test.

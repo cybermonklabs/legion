@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "stallrelay_test",
+    size = "small",
     srcs = ["stallrelay_test.go"],
     embed = [":stallrelay"],
     deps = select({
