@@ -24,16 +24,9 @@ func TestTheCheckOfTheReleaseBeforeReadsWithGenerationZeroAndNoTask(t *testing.T
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, checkOfEachMergeVersion-1)
-	execAll(t, st, checkEachMergeIssue, checkEachMergeRow)
-	bound, err := record.NewOutboxRow("LEGION-208", record.CheckBound{}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().Enqueue(ctx, tx, bound)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	execAll(t, st, checkEachMergeIssue, checkEachMergeRow,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		 values ('check_bound', 'LEGION-208', '{}', 0, now(), '')`)
 	if got := rowsAsText(t, st, `select generation::text from production_checks`); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("release-before generation = %v, want zero", got)
 	}
@@ -78,16 +71,10 @@ func TestTheWayBackOfTheCheckOfEachMergeRestoresTheKeyByIssue(t *testing.T) {
 	execAll(t, st, checkEachMergeIssue, checkEachMergeRow,
 		`update production_checks set generation = 4, task = 'first'`,
 		`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, generation, task)
-		 values ('LEGION-208', 'LEGION', 'LEGION-208', 'acme/widgets', 43, 'new', '2026-11-28 09:00:00Z', '2026-12-12 09:00:00Z', 4, 'second')`)
-	for _, at := range []string{"2026-11-28T08:00:00Z", "2026-11-28T09:00:00Z"} {
-		row, err := record.NewOutboxRow("LEGION-208", record.CheckBound{OpenedAt: mustCheckOpening(t, at)}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().Enqueue(ctx, tx, row) }); err != nil {
-			t.Fatal(err)
-		}
-	}
+		 values ('LEGION-208', 'LEGION', 'LEGION-208', 'acme/widgets', 43, 'new', '2026-11-28 09:00:00Z', '2026-12-12 09:00:00Z', 4, 'second')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		 ('check_bound', 'LEGION-208', '{"openedAt":"2026-11-28T08:00:00Z"}', 0, now(), ''),
+		 ('check_bound', 'LEGION-208', '{"openedAt":"2026-11-28T09:00:00Z"}', 0, now(), '')`)
 	block := wayBackOf(t, checkOfEachMergeVersion, "production check of each merge")
 	const list = "select issue, generation, count(*) from production_checks group by issue, generation having count(*) > 1"
 	if !strings.HasPrefix(block, "begin;\n"+list+";") {
@@ -112,13 +99,4 @@ func TestTheWayBackOfTheCheckOfEachMergeRestoresTheKeyByIssue(t *testing.T) {
 	if _, err := st.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade again after rollback: %v", err)
 	}
-}
-
-func mustCheckOpening(t *testing.T, at string) time.Time {
-	t.Helper()
-	opened, err := time.Parse(time.RFC3339, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return opened
 }

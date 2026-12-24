@@ -141,25 +141,24 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload, run_epoch, run_generation, run_claim, run_revision),
+			returning attempts, next_at, last_error, created_at, payload, run_epoch, run_claim),
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until, run_scoped, run_epoch, run_generation, run_claim, run_revision)
 			select 'supervise', $1,
 					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
-						'generation', case
-							when owed.payload->>'role' = $9 and issues.key = issues.tree and issues.tree_generation <> 0
-								then issues.tree_generation
-							else issues.generation end,
-						'ruleResume', true)
+						'generation', resume.generation, 'ruleResume', true)
 						|| case when owed.payload ? 'claim' then jsonb_build_object('claim', owed.payload->'claim') else '{}'::jsonb end,
-					0, $3, '', '', null, true, owed.run_epoch, owed.run_generation, owed.run_claim, owed.run_revision
+					0, $3, '', '', null, true, issues.run_epoch, resume.generation, owed.run_claim, issues.last_dispatch_seq
 			from owed join issues on issues.key = $1
+			join claims held on held.token = owed.run_claim and held.issue = issues.key
+			cross join lateral (select case
+				when owed.payload->>'role' = $9 and issues.key = issues.tree and issues.tree_generation <> 0
+					then issues.tree_generation else issues.generation end as generation) resume
 			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
 					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
-				and exists (select 1 from claims where claims.issue = $1
-					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
-						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
-					and claims.state = $7 and claims.suspended_by = $8))
+				and held.state = $7 and held.suspended_by = $8
+				and held.run_epoch is not distinct from issues.run_epoch
+				and held.epoch_stop_generation < held.generation)
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 			run_scoped, run_epoch, run_generation, run_claim, retro_start, run_revision)
 		select 'supervise', $1,
@@ -178,10 +177,12 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null, true,
-			coalesce(nullif($10::bigint, 0), (select daemon_legacy_run_epoch($1, coalesce(nullif($11::bigint, 0), generation)) from issues where key = $1)),
-			coalesce(nullif($11::bigint, 0), (select generation from issues where key = $1)), $12, $13,
-			(select last_dispatch_seq from issues where key = $1)
-		from (values (1)) as caller(one) left join owed on true`,
+			binding.run_epoch, binding.generation, $12, $13, binding.revision
+		from (select
+			coalesce(nullif($10::bigint, 0), (select daemon_legacy_run_epoch($1, coalesce(nullif($11::bigint, 0), generation)) from issues where key = $1)) as run_epoch,
+			coalesce(nullif($11::bigint, 0), (select generation from issues where key = $1)) as generation,
+			(select last_dispatch_seq from issues where key = $1) as revision) binding
+		left join owed on owed.run_epoch is not distinct from binding.run_epoch`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
 		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect),
 		row.runEpoch, row.runGeneration, row.runClaim, row.retroStart); err != nil {

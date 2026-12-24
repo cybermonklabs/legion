@@ -46,7 +46,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 		held[project+"-3"] = record.PullRequest{MergeForward: &ask}
 	}
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]
 			pr.Number = 42 + at
@@ -92,7 +91,8 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			if err != nil {
 				return err
 			}
-			if err := records.Enqueue(ctx, tx, row); err != nil {
+			if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ($1, $2, $3, 0, $4, '')`, string(row.Kind), row.Issue, row.Payload, row.NextAt); err != nil {
 				return err
 			}
 		}

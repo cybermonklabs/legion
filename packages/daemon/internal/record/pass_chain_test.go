@@ -57,8 +57,8 @@ func allocated(do func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
+//nolint:paralleltest // runtime.ReadMemStats counts allocations from the whole test process.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
-	t.Parallel()
 	const (
 		started      = "LEGION-960"
 		held         = "LEGION-961"
@@ -90,7 +90,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
-			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry[[]string](nil)},
+			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry([]string{started})},
 			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(held), Blockers: Carry[[]string](nil)},
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
@@ -121,6 +121,9 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and the holds %+v of %s, and its line and held list place %d of its %d issues; want %d, %s and %s open, and every issue placed: without the pass's walks this test proves nothing",
 				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.RetroHolds[held], held, len(line)+len(heldRows), len(issues),
 				aboveRecords, startedChild, heldChild)
+		}
+		if open := facts.StartedParentWaits[started].Open[0]; open.Key != startedChild || open.Cycle != started {
+			t.Fatalf("the open child of %s is %+v, want %s with a cycle through %s", started, open, startedChild, started)
 		}
 		if !inLine(line, readyChild) || slices.ContainsFunc(heldRows, func(row HeldIssue) bool { return row.Issue == readyChild }) {
 			t.Fatalf("%s is not offered a slot under the merging ancestor: line %+v, held rows %+v", readyChild, line, heldRows)

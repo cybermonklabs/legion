@@ -27,6 +27,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 		generation uint64
 		by         supervise.SuspendSource
 		started    bool
+		staleEpoch bool
 		why        string
 	}{
 		{name: "a tester's start an implementer's takes out", key: "LEGION-301", role: claim.RoleTester, stands: phase.Testing,
@@ -41,20 +42,47 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 		{name: "a tester's start of an earlier generation", key: "LEGION-304", role: claim.RoleTester, stands: phase.Testing,
 			generation: 2, by: supervise.SuspendedByProjectRelease, started: true,
 			why: "a next change left the tester's start of generation 2 its claim's one start, which the outbox's generation fence would have run as a start with no task at generation 3"},
+		{name: "a tester's start from a stopped Dispatch run", key: "LEGION-305", role: claim.RoleTester, stands: phase.Testing,
+			generation: 3, by: supervise.SuspendedByProjectRelease, staleEpoch: true,
+			why: "a later start cannot revive a release-stopped claim from another Dispatch run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing,
 				Task: "Merge main into the branch and resolve the conflict.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
+				if tc.staleEpoch {
+					_, err := tx.Exec(ctx, `update issues set run_epoch = 1 where key = $1`, tc.key)
+					must(t, err)
+				}
 				putSuspendedClaim(t, tx, tc.key, tc.role, tc.by)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.role, Generation: tc.generation,
 					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)
+				if tc.staleEpoch {
+					held.Attempts, held.LastError = 3, "the old run's runtime had not answered"
+				}
 				must(t, records.Enqueue(ctx, tx, held))
+				if tc.staleEpoch {
+					_, err := PutEngineIssue(ctx, tx, EngineIssue{IssueKey: tc.key, Project: "LEGION",
+						Status: "in_progress", RunEpoch: 2, Revision: 2, Mode: "a1", ModeEpoch: 1, AppliedEventSeq: 2})
+					must(t, err)
+					_, err = tx.Exec(ctx, `update issues set run_epoch = 2 where key = $1`, tc.key)
+					must(t, err)
+				}
 				row, err := NewOutboxRow(tc.key, later, at)
 				must(t, err)
 				must(t, records.EnqueueStart(ctx, tx, row))
+
+				if tc.staleEpoch {
+					var attempts int
+					var lastError string
+					must(t, tx.QueryRow(ctx, `select attempts, last_error from outbox
+						where issue = $1 and kind = 'supervise' and payload->>'role' = 'implementer'`, tc.key).Scan(&attempts, &lastError))
+					if attempts != 0 || lastError != "" {
+						t.Errorf("the new run inherits %d attempts and %q from the old run", attempts, lastError)
+					}
+				}
 
 				var others []startRow
 				for _, start := range startRows(t, tx, tc.key) {
