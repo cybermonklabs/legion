@@ -127,7 +127,7 @@ func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
 				}
 				for offset, check := range issue.checks {
 					seq := cursor + int64(offset) + 1
-					client.logs[key] = append(client.logs[key], scaleEvent{seq: seq, raw: passedAt(t, key, seq, issue.head, check, issue.checks...)})
+					client.logs[key] = append(client.logs[key], scaleEvent{seq: seq, raw: passedAt(t, key, seq, int64(offset)+1, issue.head, check, issue.checks...)})
 				}
 			} else {
 				seq := cursor + 1

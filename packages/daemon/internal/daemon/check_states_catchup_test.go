@@ -85,7 +85,7 @@ func (d *stateLogs) readsOf(key string) []string {
 	return reads
 }
 
-func passedAt(t *testing.T, issue string, seq int64, head, check string, checks ...string) json.RawMessage {
+func passedAt(t *testing.T, issue string, seq, serial int64, head, check string, checks ...string) json.RawMessage {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json"))
 	if err != nil {
@@ -102,6 +102,7 @@ func passedAt(t *testing.T, issue string, seq int64, head, check string, checks 
 	payload := fixture.CheckForm
 	payload["issue"], payload["repo"], payload["head"], payload["checks"] = issue, "acme/widgets", head, checks
 	payload["check"], payload["state"], payload["reason"], payload["roles"], payload["ci_case"] = check, "yes", "", []string{"tester"}, ""
+	payload["serial"] = serial
 	event, err := json.Marshal(map[string]any{
 		"id": 5000 + seq, "issue_key": issue, "seq": seq, "type": fixture.Type, "notify": false,
 		"created_at": "2026-11-21T06:00:00Z", "actor": fixture.Actor, "payload": payload,
@@ -212,11 +213,11 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 		}
 		return records.SetCheckStatesSeq(ctx, tx, "ACME-4", 41)
 	})
-	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
+	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
 		issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-1"}))
-	board.logEvents("ACME-2", passedAt(t, "ACME-2", 20, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, statesHeadTwo, "k2", "k1", "k2"))
-	board.logEvents("ACME-3", passedAt(t, "ACME-3", 30, statesHeadThree, "k1", "k1"))
-	board.logEvents("ACME-4", passedAt(t, "ACME-4", 40, statesHeadThree, "k1", "k1"), issueEvent("ACME-4", 41, "comment.created", alice, map[string]any{"id": "comment-41"}))
+	board.logEvents("ACME-2", passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, 2, statesHeadTwo, "k2", "k1", "k2"))
+	board.logEvents("ACME-3", passedAt(t, "ACME-3", 30, 1, statesHeadThree, "k1", "k1"))
+	board.logEvents("ACME-4", passedAt(t, "ACME-4", 40, 1, statesHeadThree, "k1", "k1"), issueEvent("ACME-4", 41, "comment.created", alice, map[string]any{"id": "comment-41"}))
 
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -267,8 +268,8 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
-		passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2", "k3"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2", "k3"),
-		passedAt(t, "ACME-1", 12, statesHeadOne, "k3", "k1", "k2", "k3"),
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2", "k3"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2", "k3"),
+		passedAt(t, "ACME-1", 12, 3, statesHeadOne, "k3", "k1", "k2", "k3"),
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -301,11 +302,55 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 }
 
+func TestALiveStateEventRaisesTheCursorFromWhereTheBootCatchUpLeftIt(t *testing.T) {
+	t.Parallel()
+	checks := []string{"k1", "k2", "k3"}
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		issueEvent("ACME-1", 41, "comment.created", alice, map[string]any{"id": "comment-41"}),
+		passedAt(t, "ACME-1", 42, 5, statesHeadOne, "k1", checks...),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
+			return err
+		}
+		return records.SetCheckStatesSeq(ctx, tx, "ACME-1", 41)
+	})
+	live := func(seq, serial int64, check string) {
+		t.Helper()
+		event := passedAt(t, "ACME-1", seq, serial, statesHeadOne, check, checks...)
+		client.logs["ACME-1"] = append(client.logs["ACME-1"], event)
+		fact, unread, err := intake.DecodeDispatchEvent("ACME", "ACME-1", event)
+		if err != nil || len(unread) != 0 {
+			t.Fatalf("decode the state event at %d: %v, unread %q", seq, err, unread)
+		}
+		applyFact(t, pool, "dispatch", fmt.Sprintf("dispatch-%d", 5000+seq), fact, w.handlers...)
+	}
+
+	live(43, 6, "k2")
+	if got := statesCursor(t, pool, "ACME-1"); got != 41 {
+		t.Fatalf("the cursor after the live state event of serial 6 at 43, with serial 5 at 42 unapplied = %d, want 41: it never passes a state event nobody applied", got)
+	}
+	if err := w.catchUpCheckStates(context.Background()); err != nil {
+		t.Fatalf("the boot's catch-up: %v", err)
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 43 {
+		t.Fatalf("the cursor after the boot's catch-up = %d, want 43, the end of the log", got)
+	}
+	live(44, 7, "k3")
+	if got := statesCursor(t, pool, "ACME-1"); got != 44 {
+		t.Fatalf("the cursor after the live state event of serial 7 at 44 = %d, want 44: the boot's catch-up applied serials 5 and 6, so the live consumer raises the cursor from there", got)
+	}
+	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes"}; !slices.Equal(got, want) {
+		t.Fatalf("ACME-1 holds %v, want %v", got, want)
+	}
+}
+
 func TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
-		passedAt(t, "ACME-1", 10, statesHeadSHA256, "k1", "k1"), passedAt(t, "ACME-1", 11, statesHeadOne, "k1", "k1"),
+		passedAt(t, "ACME-1", 10, 1, statesHeadSHA256, "k1", "k1"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k1", "k1"),
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -357,7 +402,7 @@ func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing
 	checks := []string{"k1", "k2", "k3", "k4"}
 	log := make([]json.RawMessage, 0, len(checks))
 	for i, check := range checks {
-		log = append(log, passedAt(t, "ACME-1", int64(10+i), statesHeadOne, check, checks...))
+		log = append(log, passedAt(t, "ACME-1", int64(10+i), int64(i+1), statesHeadOne, check, checks...))
 	}
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": log}}
 	pool, w := checkStatesRig(t, client)
@@ -400,8 +445,8 @@ func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
-		passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"),
-		passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"),
+		passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
 		issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-12"}),
 	}}}
 	pool, w := checkStatesRig(t, client)
@@ -461,7 +506,7 @@ func pagedStatesLog(t *testing.T) []json.RawMessage {
 	for seq := int64(statesLogFirst); seq <= statesLogFirst+2*statesPage; seq++ {
 		page, at := (seq-statesLogFirst)/statesPage, (seq-statesLogFirst)%statesPage
 		if at < 2 {
-			log = append(log, passedAt(t, "ACME-1", seq, statesHeadOne, checks[2*page+at], checks...))
+			log = append(log, passedAt(t, "ACME-1", seq, int64(2*page+at+1), statesHeadOne, checks[2*page+at], checks...))
 			continue
 		}
 		log = append(log, issueEvent("ACME-1", seq, "comment.created", alice, map[string]any{"id": fmt.Sprintf("comment-%d", seq)}))
@@ -721,7 +766,7 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			client := &stateLogs{refused: map[string]int{"ACME-1": tc.status},
-				logs: map[string][]json.RawMessage{"ACME-2": {passedAt(t, "ACME-2", 20, statesHeadTwo, "k1", "k1")}}}
+				logs: map[string][]json.RawMessage{"ACME-2": {passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1")}}}
 			pool, w := checkStatesRig(t, client)
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 				if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
@@ -749,7 +794,7 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	t.Parallel()
 	ctx := context.Background()
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
-		passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
