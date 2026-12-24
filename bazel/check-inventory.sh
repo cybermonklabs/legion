@@ -13,6 +13,7 @@ if [[ $bazel == */* && $bazel != /* ]]; then
 fi
 export BAZEL=$bazel
 scratch=$(mktemp -d)
+candidate_scratch=
 own_trees=()
 cleanup() {
   local tree
@@ -21,6 +22,7 @@ cleanup() {
     git worktree remove --force "$tree" > /dev/null 2>&1 || true
   done
   rm -rf -- "$scratch"
+  [[ -z $candidate_scratch ]] || rm -rf -- "$candidate_scratch"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -102,9 +104,9 @@ PY
 }
 
 run_inventory() {
-  local tree=$1 where=$2 name=$3 format=$4 status=0
-  local log=$scratch/$name.log records=$scratch/$name.jsonl
-  (cd "$tree" && LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
+  local tree=$1 where=$2 name=$3 format=$4 result_dir=$5 status=0
+  local log=$result_dir/$name.log records=$result_dir/$name.jsonl
+  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
     timeout --kill-after=10s 360 bash bazel/test-inventory.sh) > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s\n' "$where" "$status"
   if [[ $name == head ]]; then
@@ -117,7 +119,7 @@ run_inventory() {
     printf '::error::Inventory on %s is UNKNOWN: expected "%s" and exit 0 or 1, got exit %s.\n' "$where" "$COMPLETE" "$status" >&2
     exit 1
   fi
-  if ! inventory_findings "$format" "$status" "$log" "$records" > "$scratch/$name-errors"; then
+  if ! inventory_findings "$format" "$status" "$log" "$records" > "$result_dir/$name-errors"; then
     printf '::error::Inventory on %s is UNKNOWN: invalid completed result (exit %s).\n' "$where" "$status" >&2
     exit 1
   fi
@@ -190,16 +192,21 @@ if [[ -s $scratch/changed ]]; then
 fi
 readonly checker_changed
 
-run_inventory "$PWD" 'the candidate tree' head json
+new_findings=
+if [[ $checker_changed == true ]]; then
+  run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch"
+  run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch"
+  new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
+fi
+readonly new_findings
+candidate_scratch=$(mktemp -d)
+run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch"
 head_status=$inventory_status
 if [[ $checker_changed == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
   exit "$head_status"
 fi
 
-run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format"
-run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format"
-new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 if [[ -n $new_findings ]]; then
   jq -r --arg base "$base" '
     "The checker of the change base (\($base)) finds in this tree: "
