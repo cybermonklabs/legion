@@ -215,6 +215,7 @@ const (
 	WriteSuccessionEnd        WriteKind = "succession_end"
 	WriteSuccessionDelete     WriteKind = "succession_link_delete"
 	WriteSuccessionCheckpoint WriteKind = "succession_checkpoint"
+	WriteLegacyBoundary       WriteKind = "legacy_boundary"
 )
 
 var writeClasses = [...]struct {
@@ -260,6 +261,7 @@ var writeClasses = [...]struct {
 	{WriteSuccessionEnd, Settling},
 	{WriteSuccessionDelete, Settling},
 	{WriteSuccessionCheckpoint, Settling},
+	{WriteLegacyBoundary, Ordinary},
 }
 
 // WriteKinds returns every write kind of the role-lease core.
