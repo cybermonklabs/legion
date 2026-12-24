@@ -127,7 +127,6 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = [
         "AGENTS.md",
-        "ARCHITECTURE.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
         "docs/testing.md",
@@ -160,6 +159,11 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "architecture_tree",
+    kind = "architecture",
+)
 
 workspace_sources(
     name = "go_sleeps_tree",
