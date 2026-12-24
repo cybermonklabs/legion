@@ -64,8 +64,8 @@
 ["TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion"]	300
 ["TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody"]	300
 ["TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork"]	300
-["TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel"]	300
-["TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits"]	300
+["TestADeclineWritesItsRowAndItsMessageOnce"]	300
+["TestADeclinesNoticeIsLoggedOnlyOnceItsTransactionCommits"]	300
 ["TestADeletedClaimTakesItsCapabilityReportWithIt"]	300
 ["TestADeliveryCarriesTheFactThatItNamesItsReviewRound"]	300
 ["TestADeliveryCarriesTheLookIDItsTaskGives"]	300
@@ -130,7 +130,7 @@
 ["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]	300
 ["TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows"]	300
 ["TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved"]	300
-["TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges"]	300
+["TestAPodsHoldStreakEndsWhenItsPodClosesOrItsReasonChanges"]	300
 ["TestAProjectIsFreeOnceItsHolderLetsGo"]	300
 ["TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted"]	300
 ["TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted"]	300
@@ -165,7 +165,6 @@
 ["TestAReleaseMarkNotesItsTeardownWith20261124143026"]	300
 ["TestAReleaseReadsTheViewAgainUnderTheFactLock"]	300
 ["TestAReleaseRefusesACallerThatHoldsATransaction"]	300
-["TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole"]	300
 ["TestAReleaseThatWritesNothingNeverWaitsForTheFactLock"]	300
 ["TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot"]	300
 ["TestAReleaseWhoseClaimWriteIsRefusedFreesNoName"]	300
@@ -218,7 +217,6 @@
 ["TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"]	300
 ["TestAWorkerStartedInsideABodyJoinsNothing"]	300
 ["TestAWorkflowCloseOfATreeNeverOpenedReservesNothing"]	300
-["TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled"]	300
 ["TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack"]	300
 ["TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt"]	300
 ["TestAnActivityReportKeepsOnlyTheKnownKinds"]	300
@@ -293,7 +291,6 @@
 ["TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime"]	300
 ["TestInFlightRegistriesKeepOperationsIndependent"]	300
 ["TestIssuePodLocatorsStoredBefore0054NameTheRolesContainer"]	300
-["TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles"]	300
 ["TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess"]	300
 ["TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto"]	300
 ["TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue"]	300
@@ -369,7 +366,7 @@
 ["TestRecordedNamesOmitsEndedTrees"]	300
 ["TestRefusalsThroughAForwarderTheCompilerKeepsWholeLogOneLineEach"]	300
 ["TestReleaseHoldsFreesOnlyItsOwnClaimsNames"]	300
-["TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether"]	300
+["TestReleaseIdleIssueWritesTheRowsItsDecisionNames"]	300
 ["TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt"]	300
 ["TestRestartRetainsTreeCleanupReservation"]	300
 ["TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold"]	300
@@ -420,7 +417,6 @@
 ["TestTheBootsDatabaseReadsAreOneStatementEach"]	300
 ["TestTheBranchStartMarkLeavesTheIssues"]	300
 ["TestTheBranchStartMarkWayBackRestoresTheReleaseBefore"]	300
-["TestTheCandidateAnswerForIssuesWithNoLiveClaim"]	300
 ["TestTheCapPromptMigrationAddsItsKindAndItsWayBackTakesItOut"]	300
 ["TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain"]	300
 ["TestTheCatchUpCursorIsNullForIssuesRecordedBeforeIt"]	300
@@ -646,8 +642,6 @@
 ["TestTheTakenBackMarkArrivesWith0053"]	300
 ["TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain"]	300
 ["TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker"]	300
-["TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartOfNewsAlone"]	300
-["TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod"]	300
 ["TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue"]	300
 ["TestTheToldParentIsAddedAt20261029120900"]	300
 ["TestTheTreeARootLeftIsBackfilledBy0059"]	300

@@ -27,7 +27,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **a launch replaces the pod**, because it cannot run the launching role as a pod created now would and no worker in it can be asked to push first:
   it runs the layout before one container, or its launchers dial a worker stream a pod created now is not handed and never redial it.
   A pod the launch finds suspended, ended, with a failed init container, or with a role's launcher Secret that no longer binds it is replaced too ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
-  A live pod built without the launching claim's slot, such as the slot of an agent the issue's plan named since, is the exception: the launch writes nothing and replaces nothing, and only the pod's update round, or the release of a pod no claim owns once no claim of the issue is live, replaces that pod; the launch answers a wait that names the pod (`runtime.AwaitsPodUpdate`), which the supervisor charges nothing for and tries again every minute.
+  A live pod built without the launching claim's slot, such as the slot of an agent the issue's plan named since, is the exception: the launch writes nothing and replaces nothing, and only the pod's update round replaces that pod; the launch answers a wait that names the pod (`runtime.AwaitsPodUpdate`), which the supervisor charges nothing for and tries again every minute.
   A Sandbox of another disk shape than the one the launch renders replaces a working pod only at the cutover from the release before the pod-owned disk, where the pod's shape record does not drift ([Cutting over to the pod-owned disk](cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk)).
   Every other disk-shape difference is drift that drains: a launch into the working pod keeps that pod and its volume until the pod ends, and only the launch that starts the issue's next pod replaces the Sandbox, whose new pod takes the configured shape (the disk-shape end below).
   The account the pod runs as is not one of those, though it is fixed for the pod's life: a round covers every issue pod, so a change of `runtime.kubernetes.pod.service_account` is answered by each pod's own update round, the end below, which asks the issue's roles to push their work, let their subagents and background jobs finish or stop them and push what they made, and replaces the pod once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
@@ -43,7 +43,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   issue's Sandbox and the role Secrets it owned`.
   The pod's disk went with the pod before the Sandbox did;
 
-- **the pod is released or closed**: the release of a pod no claim owns, once every claim of the issue has stopped, or the close of the pod of a child that left the workflow while its tree runs on, each after the pod has stood quiet for 10 minutes and a read of the workspace found nothing that no branch or tag on origin holds ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+- **the pod is closed**: the close of the pod of a child that left the workflow while its tree runs on, once a read of the workspace found nothing that no branch or tag on origin holds ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
 - **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
@@ -276,7 +276,7 @@ When such a reader answers clean, the daemon asks that pod's launcher for the al
 A launcher that cannot affirm that scope makes the read fail.
 A nonbreaking round keeps the pod for a failed read; breaking drift follows the replacement rule below.
 The all-head read also counts commits a fetch left visible, so it can keep a pod for those commits.
-The read is sent the same merged heads as the reads of the release of a pod no claim owns and of the close of a left pod, and leaves each and its ancestors out ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+The read is sent the same merged heads as the read of the close of a left pod, and leaves each and its ancestors out ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 Which commits a branch or tag reaches is Git's answer, not jj's alone:
 jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.
@@ -296,7 +296,7 @@ If a bulk tag fetch keeps a pod past that limit, verify that origin still holds 
 If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
 It weighs only the commits each read lists, the first 20, so a commit held only through a ref that names a commit no read lists, such as a descendant past the list or a commit the clone does not hold, stays work.
 A read of `origin` that fails, or a read again that fails, leaves the read as the last read that succeeded made it.
-The daemon reads `origin` once for each workspace read that lists work: before a replacement, the release of a pod no claim owns, or the close of a left pod.
+The daemon reads `origin` once for each workspace read that lists work: before a replacement or the close of a left pod.
 A read that lists none reads nothing of `origin`.
 The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
 A read that runs out of its bound has failed; the daemon never treats it as a clean read.
@@ -314,9 +314,9 @@ So a claim that answered while its machine was deciding is named on neither the 
 A read that finds nothing lets the replacement go on.
 A read that finds work, or that fails, keeps the pod where the round does not break it (`roundKeeps`): the round ends with no replacement, each claim that answered gets the task the round held, and the pod and its roles keep working on the old image and settings.
 The sweep opens a round over a drift that breaks the pod, over a start or claim that waits on the pod, and over a slot the issue's plan names that the pod lacks, so the rounds that keep a pod are the one the controller's `replace_pod` opens (`requestPodUpdate`) and each `roles` round, and each one's own read before its replacement keeps the pod again where it still finds work or fails.
-The keep is recorded as the pod's decline, the row the release of a pod no claim owns reads too (`idle_release_declines`: the pod, the work, the moment), and the open phase's worker, where it runs in the pod and the read could be made, or else the issue's architect (`workspace-kept`) is told once.
+The keep is recorded as the pod's decline, the row the close of a left pod reads too (`idle_release_declines`: the pod, the work, the moment), and the open phase's worker, where it runs in the pod and the read could be made, or else the issue's architect (`workspace-kept`) is told once.
 The keep's line, `supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made`, names the work commits the read found, the first 20 (`workspaceCommits`) and how many there are in all (`workspaceCommitCount`), the merged heads the read was sent (`workspaceMergedHeads`), and the commits the daemon left out because `origin`'s branches or tags hold them (`workspaceOriginHeld`).
-The sweep makes no read of a kept pod of its own: the release of a pod no claim owns and the close of a left pod read the same row as their own decline, and read the workspace again before they take the pod ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+The sweep makes no read of a kept pod of its own: the close of a left pod reads the same row as its own decline, and reads the workspace again before it takes the pod ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 For a read that finds no reader, including the round's notices, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A round is over a drift that breaks the pod where its recorded reasons open on `[breaks the pod] ` (`runtime.Breaks`): the round sets that mark on the reason of each kind that breaks (`DriftReasons.String`), whatever the reason's text, and records its marked reasons first.
 The daemon decides two such kinds itself: a repository correction (`repository`), and a pod made below the contract entry `20261206024004_workspace-merged-heads`, or recording no maker, whose issue's record names a merged head (`merged_heads`).
@@ -474,7 +474,7 @@ First, each claim's machine keeps, in the daemon's memory, the pods in which an 
 So a role that registered in the round's pod and lost its session since, as a launch that forgets the role's lost session does, is named, with no session or with a new one.
 Second, the round's pod mounts a kept volume that an earlier pod of the issue mounted.
 An eviction, a launch's replacement or an update round's replacement can leave unpushed work on a kept volume for the next pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-The release of a pod no claim owns keeps the volume too, and reads nothing before it takes the pod, so it can leave such work there as well ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+A release that an earlier daemon made of a pod no claim owns kept the volume too, and read nothing before it took the pod, so such a volume can hold such work as well ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 At each role start on a kept volume, the store records the pod and its volume in `issue_pod_disks` (`store.StartKeptPod`) and marks the pod if it already recorded another pod of the issue on that volume.
 A Sandbox runs one pod at a time, so that other pod came before it.
 The first pod of a volume is never marked, and no later write clears a mark.
@@ -546,7 +546,7 @@ In an issue's ordinary run that is every role but the first: the first launch cr
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
 it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](selecting-the-store.md#selecting-the-store)).
 An agent's unpushed work is lost with the pod at every end above but one, and never at a role start into a live pod, which is why a phase pushes what it has done.
-The one is the release of a pod no claim owns, or the close of a left pod, which takes no pod whose workspace holds such work ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+The one is the close of a left pod, which takes no pod whose workspace holds such work ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 On a kept volume, a new pod finds the workspace as the last pod left it, unpushed work included, and its agents are told `LEGION_WORKSPACE_RECREATED=false` ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 
 A near-full disk slows jj's working-copy snapshot before a push, which is why `legion push`'s grant lives `credential.pushTTL` (5 minutes) in place of the usual 60 seconds (`internal/credential/grants.go`;

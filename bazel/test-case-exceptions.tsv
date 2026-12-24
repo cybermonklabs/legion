@@ -3374,7 +3374,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_67","go",["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADeclineInAReplacedPodEndsWithThePod"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_102","go",["TestADeclineInAReplacedPodEndsWithThePod"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_19","go",["TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_79","go",["TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]]
+//packages/daemon/internal/daemon:daemon_test	go	["TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_79","go",["TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_96","go",["TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_93","go",["TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart"]]
@@ -3649,7 +3649,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_48","go",["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_42","go",["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_47","go",["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_92","go",["TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_80","go",["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_80","go",["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]]
@@ -3733,7 +3732,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_13","go",["TestAReleaseIsRefusedWhileItsProjectIsPaused"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_17","go",["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_102","go",["TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]]
+//packages/daemon/internal/daemon:daemon_test	go	["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_102","go",["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_60","go",["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_102","go",["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]]
@@ -3780,7 +3779,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedAgentCarriesItsNews"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestARetriedAgentCarriesItsNews"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_41","go",["TestARetriedReviewerOfANextChangeFailsAsOnMain"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120	-
-//packages/daemon/internal/daemon:daemon_test	go	["TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_86","go",["TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetroAfterTheLingerReopensAndClosesTheTree"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_100","go",["TestARetroAfterTheLingerReopensAndClosesTheTree"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetroStartReachesTheImplementerWhileTheIssueVerifies"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_96","go",["TestARetroStartReachesTheImplementerWhileTheIssueVerifies"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession"]]
@@ -3914,9 +3912,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestATaskConfirmationOwesItsPass"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_19","go",["TestATaskConfirmationOwesItsPass"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_98","go",["TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_5","go",["TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestATeardownWaitsForTheReleasesWorkspaceCheck"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_92","go",["TestATeardownWaitsForTheReleasesWorkspaceCheck"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestATeardownWhoseRuntimeFailsAfterItTookThePodFinishesOnItsNextAttempt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_7","go",["TestATeardownWhoseRuntimeFailsAfterItTookThePodFinishesOnItsNextAttempt"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_53","go",["TestATerminalAttemptEndedByCtrlCIsInterrupted"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]]
@@ -4034,8 +4029,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_49","go",["TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnOwnersLaunchReadsThePlanGuidanceCopy"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_104","go",["TestAnOwnersLaunchReadsThePlanGuidanceCopy"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_90","go",["TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_80","go",["TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_93","go",["TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_60","go",["TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnUnreadablePodIsToldOncePastItsBound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_40","go",["TestAnUnreadablePodIsToldOncePastItsBound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_46","go",["TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile"]]
@@ -4587,7 +4580,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOwnersAcceptanceUpgradeGoesOn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestTheOwnersAcceptanceUpgradeGoesOn"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePaneUserProbeChecksPaneEnvVariablesSudoDrops"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestThePaneUserProbeChecksPaneEnvVariablesSudoDrops"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePendingBasisSeedLogsTheNonPersonsApprovalItRefuses"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_31","go",["TestThePendingBasisSeedLogsTheNonPersonsApprovalItRefuses"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_23","go",["TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_30","go",["TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry"]]
@@ -4619,7 +4611,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheRefresherCountsUnderItsOwnKind"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestTheRefresherCountsUnderItsOwnKind"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheReleaseAsksAndWaitsForEachAgentOfOneRole"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_112","go",["TestTheReleaseAsksAndWaitsForEachAgentOfOneRole"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_95","go",["TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_110","go",["TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_111","go",["TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_11","go",["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]]
@@ -4679,7 +4670,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheTurnReadsABlockerOutsideTheProject"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_21","go",["TestTheTurnReadsABlockerOutsideTheProject"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheTwoBootRecordersOfAPullRequest"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_108","go",["TestTheTwoBootRecordersOfAPullRequest"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheTwoReadsHoldEachStepAndEachGivenRating"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_69","go",["TestTheTwoReadsHoldEachStepAndEachGivenRating"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_10","go",["TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_14","go",["TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_103","go",["TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThreeTasksOfOneRoleRunAtOneTime"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestThreeTasksOfOneRoleRunAtOneTime"]]
@@ -7031,7 +7021,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAStartWaitsForItsIssuesReleaseTeardown"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStartWithNoClaimIsRefused"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish"]	300	-
@@ -7883,8 +7872,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox"]	300	-
-//packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestAReleaseEndsAPodWhoseInitFailedOnItsKeptVolumeAsTheDaemonsOwn"]	300	-
-//packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestAReleaseWhoseWritingCallbackFailsWritesNothing"]	300	-
+//packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestACloseWhoseSettleHookFailsWritesNothing"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestAReplacementThatDropsASlotForgetsItsLaunchFence"]	300	-
@@ -8891,8 +8879,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion"]]
 //packages/daemon/internal/store:store_test	go	["TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody"]	300	["//packages/daemon/internal/store:store_test_shard_11","go",["TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody"]]
 //packages/daemon/internal/store:store_test	go	["TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork"]	300	-
-//packages/daemon/internal/store:store_test	go	["TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel"]	300	["//packages/daemon/internal/store:store_test_shard_10","go",["TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel"]]
-//packages/daemon/internal/store:store_test	go	["TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits"]	300	["//packages/daemon/internal/store:store_test_shard_11","go",["TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits"]]
+//packages/daemon/internal/store:store_test	go	["TestADeclineWritesItsRowAndItsMessageOnce"]	300	["//packages/daemon/internal/store:store_test_shard_10","go",["TestADeclineWritesItsRowAndItsMessageOnce"]]
+//packages/daemon/internal/store:store_test	go	["TestADeclinesNoticeIsLoggedOnlyOnceItsTransactionCommits"]	300	["//packages/daemon/internal/store:store_test_shard_11","go",["TestADeclinesNoticeIsLoggedOnlyOnceItsTransactionCommits"]]
 //packages/daemon/internal/store:store_test	go	["TestADeletedClaimTakesItsCapabilityReportWithIt"]	300	["//packages/daemon/internal/store:store_test_shard_9","go",["TestADeletedClaimTakesItsCapabilityReportWithIt"]]
 //packages/daemon/internal/store:store_test	go	["TestADeliveryCarriesTheFactThatItNamesItsReviewRound"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestADeliveryCarriesTheFactThatItNamesItsReviewRound"]]
 //packages/daemon/internal/store:store_test	go	["TestADeliveryCarriesTheLookIDItsTaskGives"]	300	["//packages/daemon/internal/store:store_test_shard_6","go",["TestADeliveryCarriesTheLookIDItsTaskGives"]]
@@ -8957,7 +8945,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]	300	["//packages/daemon/internal/store:store_test_shard_3","go",["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]]
 //packages/daemon/internal/store:store_test	go	["TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows"]]
 //packages/daemon/internal/store:store_test	go	["TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved"]	300	["//packages/daemon/internal/store:store_test_shard_2","go",["TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved"]]
-//packages/daemon/internal/store:store_test	go	["TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges"]	300	-
+//packages/daemon/internal/store:store_test	go	["TestAPodsHoldStreakEndsWhenItsPodClosesOrItsReasonChanges"]	300	-
 //packages/daemon/internal/store:store_test	go	["TestAProjectIsFreeOnceItsHolderLetsGo"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestAProjectIsFreeOnceItsHolderLetsGo"]]
 //packages/daemon/internal/store:store_test	go	["TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted"]	300	["//packages/daemon/internal/store:store_test_shard_9","go",["TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted"]]
 //packages/daemon/internal/store:store_test	go	["TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted"]	300	["//packages/daemon/internal/store:store_test_shard_8","go",["TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted"]]
@@ -8992,7 +8980,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestAReleaseMarkNotesItsTeardownWith20261124143026"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestAReleaseMarkNotesItsTeardownWith20261124143026"]]
 //packages/daemon/internal/store:store_test	go	["TestAReleaseReadsTheViewAgainUnderTheFactLock"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestAReleaseReadsTheViewAgainUnderTheFactLock"]]
 //packages/daemon/internal/store:store_test	go	["TestAReleaseRefusesACallerThatHoldsATransaction"]	300	["//packages/daemon/internal/store:store_test_shard_2","go",["TestAReleaseRefusesACallerThatHoldsATransaction"]]
-//packages/daemon/internal/store:store_test	go	["TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole"]	300	["//packages/daemon/internal/store:store_test_shard_11","go",["TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole"]]
 //packages/daemon/internal/store:store_test	go	["TestAReleaseThatWritesNothingNeverWaitsForTheFactLock"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestAReleaseThatWritesNothingNeverWaitsForTheFactLock"]]
 //packages/daemon/internal/store:store_test	go	["TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot"]	300	-
 //packages/daemon/internal/store:store_test	go	["TestAReleaseWhoseClaimWriteIsRefusedFreesNoName"]	300	["//packages/daemon/internal/store:store_test_shard_9","go",["TestAReleaseWhoseClaimWriteIsRefusedFreesNoName"]]
@@ -9045,7 +9032,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"]]
 //packages/daemon/internal/store:store_test	go	["TestAWorkerStartedInsideABodyJoinsNothing"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestAWorkerStartedInsideABodyJoinsNothing"]]
 //packages/daemon/internal/store:store_test	go	["TestAWorkflowCloseOfATreeNeverOpenedReservesNothing"]	300	-
-//packages/daemon/internal/store:store_test	go	["TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled"]	300	["//packages/daemon/internal/store:store_test_shard_8","go",["TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled"]]
 //packages/daemon/internal/store:store_test	go	["TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack"]]
 //packages/daemon/internal/store:store_test	go	["TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt"]	300	["//packages/daemon/internal/store:store_test_shard_7","go",["TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt"]]
 //packages/daemon/internal/store:store_test	go	["TestAnActivityReportKeepsOnlyTheKnownKinds"]	300	["//packages/daemon/internal/store:store_test_shard_11","go",["TestAnActivityReportKeepsOnlyTheKnownKinds"]]
@@ -9120,7 +9106,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime"]]
 //packages/daemon/internal/store:store_test	go	["TestInFlightRegistriesKeepOperationsIndependent"]	300	["//packages/daemon/internal/store:store_test_shard_7","go",["TestInFlightRegistriesKeepOperationsIndependent"]]
 //packages/daemon/internal/store:store_test	go	["TestIssuePodLocatorsStoredBefore0054NameTheRolesContainer"]	300	["//packages/daemon/internal/store:store_test_shard_5","go",["TestIssuePodLocatorsStoredBefore0054NameTheRolesContainer"]]
-//packages/daemon/internal/store:store_test	go	["TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles"]	300	-
 //packages/daemon/internal/store:store_test	go	["TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess"]]
 //packages/daemon/internal/store:store_test	go	["TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto"]	300	["//packages/daemon/internal/store:store_test_shard_11","go",["TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto"]]
 //packages/daemon/internal/store:store_test	go	["TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue"]]
@@ -9196,7 +9181,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestRecordedNamesOmitsEndedTrees"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestRecordedNamesOmitsEndedTrees"]]
 //packages/daemon/internal/store:store_test	go	["TestRefusalsThroughAForwarderTheCompilerKeepsWholeLogOneLineEach"]	300	["//packages/daemon/internal/store:store_test_shard_2","go",["TestRefusalsThroughAForwarderTheCompilerKeepsWholeLogOneLineEach"]]
 //packages/daemon/internal/store:store_test	go	["TestReleaseHoldsFreesOnlyItsOwnClaimsNames"]	300	["//packages/daemon/internal/store:store_test_shard_8","go",["TestReleaseHoldsFreesOnlyItsOwnClaimsNames"]]
-//packages/daemon/internal/store:store_test	go	["TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether"]	300	["//packages/daemon/internal/store:store_test_shard_9","go",["TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether"]]
+//packages/daemon/internal/store:store_test	go	["TestReleaseIdleIssueWritesTheRowsItsDecisionNames"]	300	["//packages/daemon/internal/store:store_test_shard_9","go",["TestReleaseIdleIssueWritesTheRowsItsDecisionNames"]]
 //packages/daemon/internal/store:store_test	go	["TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt"]	300	["//packages/daemon/internal/store:store_test_shard_8","go",["TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt"]]
 //packages/daemon/internal/store:store_test	go	["TestRestartRetainsTreeCleanupReservation"]	300	["//packages/daemon/internal/store:store_test_shard_7","go",["TestRestartRetainsTreeCleanupReservation"]]
 //packages/daemon/internal/store:store_test	go	["TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold"]	300	["//packages/daemon/internal/store:store_test_shard_6","go",["TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold"]]
@@ -9247,7 +9232,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestTheBootsDatabaseReadsAreOneStatementEach"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestTheBootsDatabaseReadsAreOneStatementEach"]]
 //packages/daemon/internal/store:store_test	go	["TestTheBranchStartMarkLeavesTheIssues"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestTheBranchStartMarkLeavesTheIssues"]]
 //packages/daemon/internal/store:store_test	go	["TestTheBranchStartMarkWayBackRestoresTheReleaseBefore"]	300	["//packages/daemon/internal/store:store_test_shard_5","go",["TestTheBranchStartMarkWayBackRestoresTheReleaseBefore"]]
-//packages/daemon/internal/store:store_test	go	["TestTheCandidateAnswerForIssuesWithNoLiveClaim"]	300	-
 //packages/daemon/internal/store:store_test	go	["TestTheCapPromptMigrationAddsItsKindAndItsWayBackTakesItOut"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestTheCapPromptMigrationAddsItsKindAndItsWayBackTakesItOut"]]
 //packages/daemon/internal/store:store_test	go	["TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain"]]
 //packages/daemon/internal/store:store_test	go	["TestTheCatchUpCursorIsNullForIssuesRecordedBeforeIt"]	300	["//packages/daemon/internal/store:store_test_shard_9","go",["TestTheCatchUpCursorIsNullForIssuesRecordedBeforeIt"]]
@@ -9473,8 +9457,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestTheTakenBackMarkArrivesWith0053"]	300	["//packages/daemon/internal/store:store_test_shard_4","go",["TestTheTakenBackMarkArrivesWith0053"]]
 //packages/daemon/internal/store:store_test	go	["TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain"]	300	["//packages/daemon/internal/store:store_test_shard_2","go",["TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain"]]
 //packages/daemon/internal/store:store_test	go	["TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker"]	300	["//packages/daemon/internal/store:store_test_shard_5","go",["TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker"]]
-//packages/daemon/internal/store:store_test	go	["TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartOfNewsAlone"]	300	["//packages/daemon/internal/store:store_test_shard_2","go",["TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartOfNewsAlone"]]
-//packages/daemon/internal/store:store_test	go	["TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod"]	300	["//packages/daemon/internal/store:store_test_shard_3","go",["TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod"]]
 //packages/daemon/internal/store:store_test	go	["TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue"]	300	["//packages/daemon/internal/store:store_test_shard_8","go",["TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue"]]
 //packages/daemon/internal/store:store_test	go	["TestTheToldParentIsAddedAt20261029120900"]	300	["//packages/daemon/internal/store:store_test_shard_10","go",["TestTheToldParentIsAddedAt20261029120900"]]
 //packages/daemon/internal/store:store_test	go	["TestTheTreeARootLeftIsBackfilledBy0059"]	300	["//packages/daemon/internal/store:store_test_shard_10","go",["TestTheTreeARootLeftIsBackfilledBy0059"]]
@@ -12078,7 +12060,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRoundRecordsTheHeadTheReviewsRecordNames"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheRoundRecordsTheHeadTheReviewsRecordNames"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheRuleForAnIssueWithNoLiveClaim"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheRuleForAnIssueWithNoLiveClaim"]]
+//packages/daemon/internal/workflow:workflow_test	go	["TestTheDiskHoldOfAPodNoRoleRuns"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheDiskHoldOfAPodNoRoleRuns"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheSecondStepOfStepWritesItsOwnAgentsRecord"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheSecondStepOfStepWritesItsOwnAgentsRecord"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly"]]

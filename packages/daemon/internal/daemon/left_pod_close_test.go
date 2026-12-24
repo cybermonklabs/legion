@@ -162,7 +162,7 @@ func leftPodGone(rig *idleRig) {
 }
 
 func idlePasses(rig *idleRig) {
-	rig.w.releaseUnownedPods(context.Background())
+	rig.w.closeLeftPods(context.Background())
 }
 
 func holdsOf(t *testing.T, rig *idleRig, reason workflow.IdleHold) []store.PodHold {
@@ -248,9 +248,6 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 	if left := rig.rows(t); len(left) != 0 {
 		t.Fatalf("rows left after the idle pass's close = %v, want none", left)
 	}
-	if rig.marked(t) {
-		t.Fatal("the close left a release mark: a close is no release")
-	}
 
 	leftPodGone(rig)
 	for range 3 {
@@ -295,9 +292,6 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 	}
 	if left := rig.rows(t); len(left) != 0 {
 		t.Fatalf("rows left after the close = %v, want none", left)
-	}
-	if rig.marked(t) {
-		t.Fatal("the close left a release mark: a close is no release")
 	}
 
 	leftPodGone(rig)
@@ -369,9 +363,6 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 		if left == "issue_suspend" || left == "supervise:end_session" {
 			t.Fatalf("rows left after the check = %v, want no stop and no Sandbox suspension queued", rig.rows(t))
 		}
-	}
-	if rig.marked(t) {
-		t.Fatal("the close's check left a release mark: a close is no release")
 	}
 	if !rig.declined(t) {
 		t.Fatal("the check that found the commit recorded no decline")
@@ -804,4 +795,19 @@ func TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork(t *testing.T) {
 			t.Fatalf("the passes queued %v, want the close's workspace check alone, read by the pod's launcher", queued)
 		}
 	})
+}
+
+type releasedBetweenReads struct {
+	issuePods
+	finish func()
+	read   bool
+}
+
+func (s *releasedBetweenReads) IssueSandbox(issue string) (string, bool) {
+	name, present := s.issuePods.IssueSandbox(issue)
+	if !s.read {
+		s.read = true
+		s.finish()
+	}
+	return name, present
 }

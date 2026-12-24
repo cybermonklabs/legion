@@ -48,36 +48,28 @@ func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, iss
 
 func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	t.Parallel()
-	for _, read := range []struct {
-		name  string
-		leave func(t *testing.T, rig *idleRig)
+	for _, named := range []struct {
+		name string
+		want []string
 	}{
-		{name: "a pod no claim owns", leave: func(t *testing.T, rig *idleRig) { rig.stoppedImplementer(t, false) }},
+		{name: "a merge snapshot", want: []string{snapshotHead}},
+		{name: "no merged head"},
 	} {
-		for _, named := range []struct {
-			name string
-			want []string
-		}{
-			{name: "a merge snapshot", want: []string{snapshotHead}},
-			{name: "no merged head"},
-		} {
-			t.Run(read.name+"/"+named.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newIdleRig(t)
-				if named.want != nil {
-					recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
-				}
-				read.leave(t, rig)
+		t.Run("the close of a left pod no role runs in/"+named.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := noRoleRig(t, true)
+			if named.want != nil {
+				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
+			}
 
-				rig.w.releaseUnownedPods(context.Background())
-				rig.drain(t)
+			idlePasses(rig)
+			rig.drain(t)
 
-				calls := rig.rt.CallsOf("PodWorkspaceWork")
-				if len(calls) != 1 || !slices.Equal(calls[0].MergedHeads, named.want) {
-					t.Fatalf("the launcher's reads = %+v, want one read sent the merged heads %q", calls, named.want)
-				}
-			})
-		}
+			calls := rig.rt.CallsOf("PodWorkspaceWork")
+			if len(calls) != 1 || !slices.Equal(calls[0].MergedHeads, named.want) {
+				t.Fatalf("the launcher's reads = %+v, want one read sent the merged heads %q", calls, named.want)
+			}
+		})
 	}
 }
 
@@ -92,11 +84,10 @@ func (mergedHeadsRefused) MergedHeads(context.Context, string, string) ([]string
 func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
+	rig, _ := noRoleRig(t, true)
 	rig.runner.trees = mergedHeadsRefused{outboxTrees: rig.st}
 
-	rig.w.releaseUnownedPods(ctx)
+	idlePasses(rig)
 	rig.drain(t)
 
 	if read, suspended := rig.rt.CallsOf("PodWorkspaceWork"), suspendedPods(rig); len(read) != 0 || suspended != 0 {
@@ -114,7 +105,7 @@ func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	}
 }
 
-func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testing.T) {
+func TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testing.T) {
 	t.Parallel()
 	first, second, head := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	for _, tc := range []struct {
@@ -127,8 +118,7 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIdleRig(t)
-			rig.stoppedImplementer(t, false)
+			rig, _ := noRoleRig(t, true)
 			var logs syncBuffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.merged {
@@ -136,12 +126,12 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 			}
 			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head, Commits: []string{first, second}, Count: 25})
 
-			rig.w.releaseUnownedPods(context.Background())
+			idlePasses(rig)
 			rig.drain(t)
 
 			want := fmt.Sprintf("25 commit(s) not on origin, working-copy change false, head %s, commits [%s %s], merged heads sent %s",
 				head, first, second, tc.heads)
-			lines := loggedMessages(t, logs.String(), "outbox: the release of an issue's pod is declined")
+			lines := loggedMessages(t, logs.String(), "outbox: the close of the pod of an issue that left the workflow is declined, and the pod stays with its workspace")
 			if len(lines) != 1 || lines[0]["reason"] != want {
 				t.Fatalf("the decline's lines = %v, want one whose reason is %q", lines, want)
 			}

@@ -80,19 +80,6 @@ func suspendedPods(rig *idleRig) int {
 	return suspended
 }
 
-func unownedReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
-	t.Helper()
-	rig, _ := noRoleRig(t, false)
-	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseUnownedPods(context.Background())
-	rig.drain(t)
-	if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
-		t.Fatalf("the release read %d times through the launcher and %d through a role, want once through the launcher", launcher, role)
-	}
-	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
-}
-
 func leftPodCloseRig(t *testing.T) *idleRig {
 	t.Helper()
 	rig := newLeftPodRig(t, false)
@@ -117,7 +104,7 @@ func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcom
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > parked)
 }
 
-func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
+func launcherCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
 	t.Helper()
 	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
@@ -127,7 +114,7 @@ func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
 	if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
 		t.Fatalf("the close read %d times through the launcher and %d through a role, want once through the launcher", launcher, role)
 	}
-	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
+	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
 func roundActed(rig *podUpdateRig) bool {
@@ -210,14 +197,13 @@ func TestWorkspaceReaderLifecycleInventory(t *testing.T) {
 		breaking bool
 		run      func(t *testing.T, read readerRead) readerOutcome
 	}{
-		{name: "unowned_release_through_a_launcher", act: store.PodReleaseIdleRelease, pod: readerPod,
-			run: func(t *testing.T, read readerRead) readerOutcome {
-				_, out := unownedReleaseOverRead(t, read)
-				return out
-			}},
 		{name: "left_pod_close_through_a_role", act: store.PodReleaseLeftPodClose, pod: readerPod,
 			run: func(t *testing.T, read readerRead) readerOutcome { _, out := leftPodCloseOverRead(t, read); return out }},
-		{name: "left_pod_close_through_a_launcher", act: store.PodReleaseLeftPodClose, pod: readerPod, run: launcherCloseOverRead},
+		{name: "left_pod_close_through_a_launcher", act: store.PodReleaseLeftPodClose, pod: readerPod,
+			run: func(t *testing.T, read readerRead) readerOutcome {
+				_, out := launcherCloseOverRead(t, read)
+				return out
+			}},
 		{name: "nonbreaking_controller_round_through_a_role", act: store.PodReleaseUpdateRound, pod: podUpdatePod,
 			run: func(t *testing.T, read readerRead) readerOutcome {
 				_, out := controllersRoundOverRead(t, read)

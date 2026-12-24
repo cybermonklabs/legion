@@ -833,11 +833,6 @@ func sandboxTrackerWatch(g *rig, a k8stesting.Action) (watch.Interface, error) {
 
 func heldDeletion(event watch.Event) bool { return event.Type == watch.Deleted }
 
-func heldReleaseRecord(event watch.Event) bool {
-	u, ok := event.Object.(*unstructured.Unstructured)
-	return ok && event.Type == watch.Modified && recordsRelease(u, u.GetUID())
-}
-
 func withHeldPodEvents(release <-chan struct{}, hold func(watch.Event) bool) rigOption {
 	return func(g *rig, _ *Options) {
 		g.kube.PrependWatchReactor("pods", func(a k8stesting.Action) (bool, watch.Interface, error) {

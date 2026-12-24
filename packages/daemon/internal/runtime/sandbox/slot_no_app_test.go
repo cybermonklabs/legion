@@ -242,40 +242,6 @@ func TestTheLauncherCredentialOfARoleTheTemplateNamesIsForgottenWithItsSandbox(t
 	}
 }
 
-func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
-	t.Parallel()
-	planned := func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
-		if issue == childIssue && role == "coder" {
-			return appauth.Planned{Defines: true, Type: plan.TypeImplementation}, nil
-		}
-		return appauth.Planned{}, nil
-	}
-	g := newRig(t, nil,
-		withOptions(keptVolumes(SandboxMicroVM)),
-		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planned),
-		func(_ *rig, o *Options) {
-			o.Store.(*fakeStore).plan(childIssue, map[claim.Agent]claim.Role{"coder": "coder"})
-		})
-	g.spawn(childSpec(t))
-	name := SandboxName(childToken)
-	coder := roleSecretName(name, "coder")
-	if g.secret(coder) == nil {
-		t.Fatalf("the running pod's Sandbox has no Secret %s", coder)
-	}
-	g.store.plan(childIssue, nil)
-
-	if released, err := g.r.ReleaseIssue(g.ctx, childIssue, testTree, authorized, nil); err != nil || !released {
-		t.Fatalf("ReleaseIssue = %t, %v; want the running kept Sandbox released", released, err)
-	}
-
-	if s := g.sandbox(name); s == nil || !ownsKeptVolume(s) {
-		t.Fatalf("after the release the issue's Sandbox is %+v, want it kept with its volume", s)
-	}
-	if g.secret(coder) != nil {
-		t.Errorf("the release left the Secret %s of the coder, a slot the pod was built with, want it deleted", coder)
-	}
-}
-
 func TestAReplacementDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
 	t.Parallel()
 	g := planRig(t, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder"}))

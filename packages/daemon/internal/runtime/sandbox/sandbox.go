@@ -592,7 +592,7 @@ func (r *Runtime) notify(obj any, gone bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
-		r.dropCaughtUp(name, event)
+		r.dropCaughtUp(name)
 	}
 	close(r.changed)
 	r.changed = make(chan struct{})

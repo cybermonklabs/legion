@@ -70,7 +70,7 @@ const projectReleaseErrorInFull = "project release: an error in full; the result
 
 type projectReleaseStore interface {
 	PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error
-	StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error)
+	StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error)
 	RecordProjectRelease(ctx context.Context, id int64, result json.RawMessage) error
 	FinishProjectRelease(ctx context.Context, id int64, result json.RawMessage, at time.Time) error
 	ReadProjectRelease(ctx context.Context, project string) (store.ProjectRelease, bool, error)
@@ -255,7 +255,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
-	release, takenOver, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
+	release, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
 	cancel()
 	if err != nil {
 		r.mark.unmark()
@@ -272,7 +272,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	r.run = run
 	r.log.Info("project release: recorded; the daemon starts nothing of the project until its next boot",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
-		"claims", len(stop), "takenOver", len(takenOver))
+		"claims", len(stop))
 	go r.release(run)
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err

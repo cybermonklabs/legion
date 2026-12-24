@@ -237,7 +237,7 @@ The daemon is one pipeline, and each stage has one home:
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
 
 - An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon releases a pod no claim owns, and closes the pod of a child that left the workflow while its tree runs on, after a quiet period and only once a read of the workspace finds no unpushed work; each deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
+  The daemon closes the pod of a child that left the workflow while its tree runs on only once a read of the workspace finds no unpushed work; the close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.

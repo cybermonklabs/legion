@@ -65,20 +65,15 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 }
 
 type IdleReleaseRow struct {
-	Kind     string
-	Payload  []byte
-	Boundary bool
+	Kind    string
+	Payload []byte
 }
 
 type IdleReleaseMark struct {
-	Generation uint64
-	Close      bool
-	Rows       []IdleReleaseRow
+	Rows []IdleReleaseRow
 }
 
 type IdleReleaseDecide = func(pods.IdleView) (IdleReleaseMark, error)
-
-const releaseKindUnowned = "unowned"
 
 func issueKeys(rows pgx.Rows) ([]string, error) {
 	defer rows.Close()
@@ -95,47 +90,6 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 	}
 	return issues, nil
 }
-
-func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
-	what := "list the pods of " + project + " no claim owns"
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
-			where i.project = $1
-			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
-			and `+unownedClaims+`
-			union
-			select i.key from run_retros rr
-			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
-			join issues root on root.key = i.tree
-			where rr.opened_at is not null and i.project = $1
-			and `+string(retroHoldsPod)+`
-			and `+unownedClaims+`
-			union
-			select i.key from production_checks pc join issues i on i.key = pc.issue
-			where pc.closed_at is null and i.project = $1
-			and (i.phase in ('verifying', 'done') or i.status = any($2))
-			and `+unownedClaims+`
-			order by key`, project, outOfWorkflow, claimProject)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
-
-const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and c.project = $3)
-	and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-		and c.state not in ('queued', 'failed'))`
 
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
@@ -202,7 +156,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 }
 
 func idleMarkWrites(view pods.IdleView, mark IdleReleaseMark) bool {
-	return len(mark.Rows) != 0 && !view.Releasing && !view.Paused
+	return len(mark.Rows) != 0 && !view.Paused
 }
 
 func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
@@ -234,45 +188,10 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, d
 	if !idleMarkWrites(view, mark) {
 		return false, nil
 	}
-	if mark.Close {
-		for _, row := range mark.Rows {
-			if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
-				return false, err
-			}
-		}
-		return true, nil
-	}
-	var first, boundary, last int64
 	for _, row := range mark.Rows {
-		id, err := insertOutboxRow(ctx, tx, project, issue, row)
-		if err != nil {
+		if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
 			return false, err
 		}
-		if first == 0 {
-			first = id
-		}
-		last = id
-		if row.Boundary {
-			boundary = id
-		}
-	}
-	if boundary == 0 {
-		return false, fmt.Errorf("the release of %s named no boundary row", issue)
-	}
-	var started int64
-	for _, c := range view.Claims {
-		started = max(started, c.LastStartRow)
-	}
-	var turned *time.Time
-	if newest := view.NewestTurnStart(); !newest.IsZero() {
-		turned = &newest
-	}
-	if _, err := tx.Exec(ctx, `insert into issue_releases
-			(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, marked_at, turn_start, teardown)
-			values ($1, $2, $3, $4, $5, $6, $7, '', $8, now(), $9, $10)`,
-		project, issue, int64(mark.Generation), first, boundary, last, started, releaseKindUnowned, turned,
-		string(TeardownNotReached)); err != nil {
-		return false, fmt.Errorf("mark the release of %s: %w", issue, err)
 	}
 	return true, nil
 }
@@ -427,7 +346,14 @@ func (s *Store) LeftPodTurned(ctx context.Context, project, issue string, turnSt
 }
 
 var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where project = $1 and issue = $2
-	and ` + claimWorkedSince(`$3`) + `)`)
+	and (last_turn_start > $3 or ` + claimInTurn + `))`)
+
+const claimInTurn = `state not in ('queued', 'ready', 'idle', 'failed')`
+
+type ReleasedClaim struct {
+	Token claim.Token
+	Role  claim.Role
+}
 
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	var named claim.Token
@@ -583,31 +509,6 @@ func (s *Store) ForgetIdleDecline(ctx context.Context, project, issue string) er
 	return nil
 }
 
-func (s *Store) ClearIssueRelease(ctx context.Context, project, issue string) error {
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return deleteIssueRelease(ctx, tx, project, issue)
-	}); err != nil {
-		return fmt.Errorf("clear the release mark of %s: %w", issue, err)
-	}
-	return nil
-}
-
-func (s *Store) NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown ReleaseTeardown) error {
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update issue_releases set teardown = $4 where project = $1 and issue = $2 and id = $3`,
-			project, issue, release, string(teardown))
-		return err
-	}); err != nil {
-		return fmt.Errorf("note the teardown of the release of %s: %w", issue, err)
-	}
-	return nil
-}
-
-func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) error {
-	_, err := tx.Exec(ctx, `delete from issue_releases where project = $1 and issue = $2`, project, issue)
-	return err
-}
-
 var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
@@ -639,7 +540,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds,
-		c.updated_at, c.locator is not null,
+		c.locator is not null,
 		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
@@ -652,7 +553,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 		var token, role, state, kinds string
 		var activityAt, lastTurn, lastTurnStart *time.Time
 		if err := claims.Scan(&token, &role, &state, &c.LastStartRow,
-			&activityAt, &c.ActivityBackground, &kinds, &c.UpdatedAt,
+			&activityAt, &c.ActivityBackground, &kinds,
 			&c.HasProcess, &lastTurn, &lastTurnStart); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
@@ -678,10 +579,6 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 		issue, idleWaitingKinds).Scan(&view.Waiting, &view.RoleStopQueued,
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
-	}
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
-		project, issue).Scan(&view.Releasing); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read whether %s is being released: %w", issue, err)
 	}
 	view.Declined, err = readIdleDecline(ctx, tx, project, issue)
 	if err != nil {

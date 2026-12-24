@@ -65,8 +65,8 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	held, quiet := cfg.Project+"-1", cfg.Project+"-2"
-	released, ended, moved := cfg.Project+"-3", cfg.Project+"-4", cfg.Project+"-5"
-	keys := []string{held, quiet, released, ended, moved}
+	ended, moved := cfg.Project+"-4", cfg.Project+"-5"
+	keys := []string{held, quiet, ended, moved}
 	run := previousRun{}
 	for _, key := range keys {
 		run.issues = append(run.issues, runningRoot(key, phase.Implementing))
@@ -132,17 +132,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		}
 		if holds[quiet] != nil {
 			t.Fatalf("the state names a hold %+v for %s, whose pod has no hold row", *holds[quiet], quiet)
-		}
-	})
-
-	t.Run("released", func(t *testing.T) {
-		hold(t, released, workflow.IdleHoldUnownedUnpushedWork, "", first)
-		shown(t, released, workflow.IdleHoldUnownedUnpushedWork)
-		if _, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: project, Issue: released, At: first.Add(time.Minute)}); err != nil {
-			t.Fatalf("record the release of %s: %v", released, err)
-		}
-		if got := servedHolds(t, server, released)[released]; got != nil {
-			t.Fatalf("the state names a hold %+v for %s after its pod's release", *got, released)
 		}
 	})
 

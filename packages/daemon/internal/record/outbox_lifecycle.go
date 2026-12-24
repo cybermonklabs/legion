@@ -118,18 +118,7 @@ type IssueWorkspaceCheck struct {
 	PodUID         string       `json:"podUid,omitempty"`
 }
 
-func (c IssueWorkspaceCheck) LeftPodClose() bool { return len(c.CloseRoles) > 0 || c.Close }
-
 func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
-
-type IssueRelease struct {
-	Tree           string `json:"tree"`
-	Generation     uint64 `json:"generation"`
-	TreeGeneration uint64 `json:"treeGeneration"`
-	PodUID         string `json:"podUid,omitempty"`
-}
-
-func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`

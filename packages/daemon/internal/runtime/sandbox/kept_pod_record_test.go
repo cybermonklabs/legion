@@ -74,12 +74,12 @@ func TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume(t *testing.T) 
 		t.Fatalf("the issue's Sandbox = %+v, want one that owns the kept volume, or this case proves nothing", s)
 	}
 
-	if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
-		t.Fatalf("ReleaseIssue = %v, %v; want the issue's pod released", released, err)
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &first}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
 	}
 	next := g.relaunchOnNewPod(first, &spec)
 	if kept := g.sandbox(next.Sandbox.Name); kept == nil || kept.UID != s.UID {
-		t.Fatalf("after the release the issue's Sandbox is %+v, want %s kept", kept, s.UID)
+		t.Fatalf("after the replacement the issue's Sandbox is %+v, want %s kept", kept, s.UID)
 	}
 
 	for _, pod := range []struct {

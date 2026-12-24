@@ -295,8 +295,7 @@
 ["TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise"]	300
 ["TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds"]	300
 ["TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox"]	300
-["TestAReleaseEndsAPodWhoseInitFailedOnItsKeptVolumeAsTheDaemonsOwn"]	300
-["TestAReleaseWhoseWritingCallbackFailsWritesNothing"]	300
+["TestACloseWhoseSettleHookFailsWritesNothing"]	300
 ["TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState"]	300
 ["TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus"]	300
 ["TestAReplacementThatDropsASlotForgetsItsLaunchFence"]	300

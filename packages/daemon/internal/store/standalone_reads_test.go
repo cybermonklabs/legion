@@ -80,10 +80,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}},
-		{name: "IssueReleaseCheck", run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueReleaseCheck(ctx, "legion", "LEGION-208", 1)
-			return err
-		}},
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
 			return err
@@ -124,10 +120,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}},
-		{name: "OpenPodHold", run: func(ctx context.Context, s *Store) error {
-			_, err := s.OpenPodHold(ctx, "legion", "LEGION-208")
-			return err
-		}},
 		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
 			return err
@@ -142,10 +134,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 		}},
 		{name: "PodReleaseConfirmationNow", locks: 1, run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.PodReleaseConfirmationNow(ctx, "legion", "LEGION-1", "pod-1")
-			return err
-		}},
-		{name: "IssueRelease", locks: 1, run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
 			return err
 		}},
 		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {

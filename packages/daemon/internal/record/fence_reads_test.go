@@ -132,10 +132,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.HoldSessions(ctx, "TEST", "legion-test-test-1-implementer", []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "session-1"}})
 			return err
 		},
-		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
-			return err
-		},
 		"store Store.Pause": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.Pause(ctx, store.PauseRequest{Project: "TEST", By: store.PauseActor{Kind: store.PauseByOperator},
 				Reason: "the read fence's test", At: time.Now(),
@@ -277,10 +273,7 @@ var silentRefusals = []string{
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
-	"store Store.CancelIssueRelease",
-	"store Store.CommitIssueRelease",
 	"store Store.ConfirmPodRelease",
-	"store Store.DeclineIssueRelease",
 	"store Store.DeclineLeftPodClose",
 	"store Store.DeclinePodReplacement",
 	"store Store.EndLivePausePodHold",
@@ -288,9 +281,6 @@ var silentRefusals = []string{
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
 	"store Store.FinishProjectRelease",
-	"store Store.IssueRelease",
-	"store Store.IssueReleaseCheck",
-	"store Store.IssueReleaseStop",
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
 	"store Store.PauseRefusesProjectRelease",

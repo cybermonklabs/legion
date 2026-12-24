@@ -25,17 +25,8 @@ const (
 	IdleHoldReleasing
 	IdleHoldUnpushedWork
 	IdleHoldWorkspaceUnread
-	IdleHoldOvertaken
-	IdleHoldUnauthorized
 
-	IdleHoldUnownedClaimLive
-	IdleHoldUnownedNoClaim
-	IdleHoldUnownedSandboxGone
 	IdleHoldUnownedClaimProcess
-	IdleHoldUnownedDelivery
-	IdleHoldUnownedTreeNotLive
-	IdleHoldUnownedReleasing
-	IdleHoldUnownedNotIdle
 
 	IdleHoldPaused
 
@@ -44,8 +35,6 @@ const (
 
 	IdleHoldWorkspaceNoReader
 	IdleHoldUnownedWorkspaceNoReader
-
-	IdleHoldVerifying
 )
 
 var idleHoldNames = map[IdleHold]string{
@@ -60,23 +49,13 @@ var idleHoldNames = map[IdleHold]string{
 	IdleHoldReleasing:       "releasing",
 	IdleHoldUnpushedWork:    pods.DeclineUnpushedWork,
 	IdleHoldWorkspaceUnread: pods.DeclineWorkspaceUnread,
-	IdleHoldOvertaken:       "overtaken",
-	IdleHoldUnauthorized:    "unauthorized",
 
-	IdleHoldUnownedClaimLive:    "unowned_claim_live",
-	IdleHoldUnownedNoClaim:      "unowned_no_claim",
-	IdleHoldUnownedSandboxGone:  "unowned_sandbox_gone",
 	IdleHoldUnownedClaimProcess: "unowned_claim_process",
-	IdleHoldUnownedDelivery:     "unowned_delivery_waiting",
-	IdleHoldUnownedTreeNotLive:  "unowned_tree_not_live",
-	IdleHoldUnownedReleasing:    "unowned_releasing",
-	IdleHoldUnownedNotIdle:      "unowned_not_idle",
 
 	IdleHoldPaused: "paused",
 
 	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
 	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
-	IdleHoldVerifying:              "verifying",
 
 	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
 	IdleHoldUnownedWorkspaceNoReader: "unowned_workspace_no_reader",
@@ -90,7 +69,6 @@ func (h IdleHold) String() string {
 }
 
 type IdleDecision struct {
-	Release   bool
 	Close     bool
 	Hold      IdleHold
 	Claims    []store.ReleasedClaim
@@ -107,19 +85,16 @@ func (d IdleDecision) Roles() []claim.Role {
 }
 
 func (d IdleDecision) TurnsOnKeptVolume() bool {
-	return d.Read || d.Hold == IdleHoldUnownedWorkspaceUnread || d.Hold == IdleHoldUnownedWorkspaceNoReader
+	return d.Hold == IdleHoldUnownedWorkspaceUnread || d.Hold == IdleHoldUnownedWorkspaceNoReader
 }
 
-func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDecision {
+func LeftPodClose(view pods.IdleView, now time.Time) IdleDecision {
 	if view.Found && view.WorkspaceCheckQueued {
 		return IdleDecision{Hold: IdleHoldReleasing}
 	}
 	decision := leftPodStops(view)
 	if !decision.Close {
 		return decision
-	}
-	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
-		return IdleDecision{Hold: IdleHoldNotIdle}
 	}
 	if len(decision.Claims) > 0 {
 		if view.Declined.Stands(view, now) {
@@ -175,9 +150,6 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}
 	}
-	if view.Releasing {
-		return IdleDecision{Hold: IdleHoldReleasing}
-	}
 	if !leftUnderRunningTree(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
@@ -229,47 +201,6 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
 		view.LingerUntil == nil && view.Root.LingerUntil == nil &&
 		view.RootStanding().InWorkflow(record.OutOfWorkflow)
-}
-
-func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sandboxPresent bool) IdleDecision {
-	if !view.Found || len(view.Claims) == 0 {
-		return IdleDecision{Hold: IdleHoldUnownedNoClaim}
-	}
-	for _, c := range view.Claims {
-		if c.Live() {
-			return IdleDecision{Hold: IdleHoldUnownedClaimLive}
-		}
-	}
-	if view.Releasing {
-		return IdleDecision{Hold: IdleHoldUnownedReleasing}
-	}
-	if !pods.InWorkflowNotLingering(view.Standing(), view.RootStanding(), record.OutOfWorkflow) {
-		return IdleDecision{Hold: IdleHoldUnownedTreeNotLive}
-	}
-	if !sandboxPresent {
-		return IdleDecision{Hold: IdleHoldUnownedSandboxGone}
-	}
-	for _, c := range view.Claims {
-		if c.HasProcess {
-			return IdleDecision{Hold: IdleHoldUnownedClaimProcess}
-		}
-	}
-	if view.Waiting {
-		return IdleDecision{Hold: IdleHoldUnownedDelivery}
-	}
-	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
-		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
-	}
-	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
-		return IdleDecision{Hold: hold}
-	}
-	if view.Paused {
-		return IdleDecision{Hold: IdleHoldPaused}
-	}
-	if view.Phase == phase.Verifying {
-		return IdleDecision{Hold: IdleHoldVerifying}
-	}
-	return IdleDecision{Release: true, Read: !view.KeptVolume}
 }
 
 func idleStateReleasable(c pods.IdleClaim) bool {

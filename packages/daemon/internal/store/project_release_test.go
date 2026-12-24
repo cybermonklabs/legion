@@ -64,15 +64,6 @@ func queueReleaseRow(t *testing.T, st *Store, issue, kind, payload string) int64
 	return id
 }
 
-func markPodRelease(t *testing.T, st *Store, project, issue string, first, last int64) {
-	t.Helper()
-	if _, err := st.Pool().Exec(context.Background(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, marked_at)
-		values ($1, $2, 3, $3, $3, $4, 0, '', $5, now())`, project, issue, first, last, releaseKindUnowned); err != nil {
-		t.Fatalf("mark the release of %s: %v", issue, err)
-	}
-}
-
 func outboxIDs(t *testing.T, st *Store) []int64 {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select id from outbox order by id`)
@@ -106,7 +97,7 @@ func faultedStore(t *testing.T, st *Store) (*Store, *testdb.CommitFault) {
 	return faulted, fault
 }
 
-func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testing.T) {
+func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -140,24 +131,15 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 	seedProjectClaim(t, st, "legion", "LEGION-211", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "other", "OTHER-1", claim.RoleImplementer, supervise.StateWorking)
 
-	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester"}`)
+	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
-	teardown := queueReleaseRow(t, st, "LEGION-209", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
-	markPodRelease(t, st, "legion", "LEGION-209", check, teardown)
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
-	unowned := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
-	markPodRelease(t, st, "legion", "LEGION-210", unowned, unowned)
-	otherCheck := queueReleaseRow(t, st, "OTHER-2", "issue_bundle", `{"tree":"OTHER-2","generation":3,"treeGeneration":1,"role":"architect"}`)
-	otherTeardown := queueReleaseRow(t, st, "OTHER-2", "issue_release", `{"tree":"OTHER-2","generation":3,"treeGeneration":1}`)
-	markPodRelease(t, st, "legion", "OTHER-2", otherCheck, otherTeardown)
-	otherRow := queueReleaseRow(t, st, "OTHER-1", "issue_release", `{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
-	markPodRelease(t, st, "other", "OTHER-1", otherRow, otherRow)
 	closeCheck := queueReleaseRow(t, st, "LEGION-211", "issue_bundle",
 		`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
 	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
 		`{"tree":"OTHER-1","generation":1,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
 
-	release, takenOver, stop, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	release, stop, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
 		t.Fatalf("StartProjectRelease: %v", err)
 	}
@@ -175,29 +157,10 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 		}
 	})
 
-	t.Run("the take-over of the pod releases in flight", func(t *testing.T) {
-		if wantTaken := []TakenOverIdleRelease{{Issue: "LEGION-209"}, {Issue: "LEGION-210"}, {Issue: "OTHER-2"}}; !slices.Equal(takenOver, wantTaken) {
-			t.Fatalf("taken over %+v, want %+v", takenOver, wantTaken)
-		}
-		var marks []string
-		rows, err := st.Pool().Query(ctx, `select project || '/' || issue from issue_releases order by project, issue`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for rows.Next() {
-			var mark string
-			if err := rows.Scan(&mark); err != nil {
-				t.Fatal(err)
-			}
-			marks = append(marks, mark)
-		}
-		rows.Close()
-		if !slices.Equal(marks, []string{"other/OTHER-1"}) {
-			t.Fatalf("marks after the take-over = %v, want the other project's alone", marks)
-		}
-		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherRow, otherClose}; !slices.Equal(got, wantIDs) {
-			t.Fatalf("outbox rows after the take-over = %v, want the notice %d, the later start %d and the other project's rows %d and %d (the releases' rows %d, %d and %d, OTHER-2's check %d and teardown %d and the close check %d gone)",
-				got, notice, start, otherRow, otherClose, check, teardown, unowned, otherCheck, otherTeardown, closeCheck)
+	t.Run("the queued close checks", func(t *testing.T) {
+		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherClose}; !slices.Equal(got, wantIDs) {
+			t.Fatalf("outbox rows after the start = %v, want the notice %d, the later start %d and the other project's close check %d (the project's close checks %d and %d gone)",
+				got, notice, start, otherClose, check, closeCheck)
 		}
 	})
 
@@ -220,16 +183,16 @@ func TestStartProjectReleaseRefusesAReleaseItCouldNotCarryOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	if _, _, _, err := st.StartProjectRelease(ctx, "", atReleaseStart, releaseLength); err == nil {
+	if _, _, err := st.StartProjectRelease(ctx, "", atReleaseStart, releaseLength); err == nil {
 		t.Fatal("a release with no Dispatch key was recorded")
 	}
 	if err := st.PauseRefusesProjectRelease(ctx, ""); err == nil {
 		t.Fatal("the pause's read of a release with no Dispatch key answered no refusal")
 	}
-	if _, _, _, err := st.StartProjectRelease(ctx, "LEGION", nil, releaseLength); err == nil {
+	if _, _, err := st.StartProjectRelease(ctx, "LEGION", nil, releaseLength); err == nil {
 		t.Fatal("a release with no clock was recorded")
 	}
-	if _, _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, -time.Second); err == nil {
+	if _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, -time.Second); err == nil {
 		t.Fatal("a release bound before its start was recorded")
 	}
 	if _, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
@@ -241,15 +204,13 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 	t.Parallel()
 	st := migratedStore(t)
 	token := seedProjectClaim(t, st, "legion", "LEGION-208", claim.RoleImplementer, supervise.StateWorking)
-	teardown := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
-	markPodRelease(t, st, "legion", "LEGION-210", teardown, teardown)
 	faulted, fault := faultedStore(t, st)
 
 	fired := fault.Cut("insert into project_releases", testdb.CutAfterCommitRefusing)
 	fault.PassAgainAfter(fired)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	release, takenOver, stop, err := faulted.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	release, stop, err := faulted.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	testdb.Met(t, fired)
 	if err != nil {
 		t.Fatalf("the start whose commit landed and whose reply was lost = %v, want nil", err)
@@ -261,9 +222,6 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 	var records int
 	if err := st.Pool().QueryRow(context.Background(), `select count(*) from project_releases where project = 'legion'`).Scan(&records); err != nil || records != 1 {
 		t.Fatalf("the project holds %d release records (%v), want the one of the run that committed", records, err)
-	}
-	if !slices.Equal(takenOver, []TakenOverIdleRelease{{Issue: "LEGION-210"}}) {
-		t.Fatalf("taken over %+v, want the release of LEGION-210's pod", takenOver)
 	}
 	want := ProjectReleaseClaim{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 		Session: "ses-" + string(token), State: supervise.StateWorking}
@@ -286,7 +244,7 @@ func TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted(t *te
 	fired := fault.Cut("insert into project_releases", testdb.CutBeforeCommit)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	release, _, _, err := faulted.StartProjectRelease(ctx, "LEGION", clock, releaseLength)
+	release, _, err := faulted.StartProjectRelease(ctx, "LEGION", clock, releaseLength)
 	testdb.Met(t, fired)
 	if err != nil {
 		t.Fatalf("the start whose first run's commit never reached the server = %v, want nil", err)
@@ -321,15 +279,15 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	if _, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
 		t.Fatalf("ReadProjectRelease of a project that never released = %t, %v; want none", found, err)
 	}
-	earlier, _, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength)
+	earlier, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, _, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength)
+	other, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +352,7 @@ func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
 	paused, _ := pauseLegion(t, st, pausedAt)
-	markPodRelease(t, st, "legion", "LEGION-210", 1, 1)
+	queueReleaseRow(t, st, "LEGION-210", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
 
 	for name, refused := range releaseRefusedBy(t, st, "LEGION") {
 		if refused.Project != "legion" || refused.Pause.ID != paused.ID {
@@ -404,8 +362,8 @@ func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	if n := pauseCount(t, st, `select count(*) from project_releases`); n != 0 {
 		t.Fatalf("the refused release left %d records, want none", n)
 	}
-	if n := pauseCount(t, st, `select count(*) from issue_releases where issue = 'LEGION-210'`); n != 1 {
-		t.Fatalf("the refused release took over the release in flight (%d marks left), want it untouched", n)
+	if n := pauseCount(t, st, `select count(*) from outbox where issue = 'LEGION-210' and kind = 'issue_bundle'`); n != 1 {
+		t.Fatalf("the refused release finished the queued close check (%d left), want it untouched", n)
 	}
 
 	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: pausedAt.Add(time.Minute)}); err != nil {
@@ -414,7 +372,7 @@ func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	if err := st.PauseRefusesProjectRelease(ctx, "LEGION"); err != nil {
 		t.Fatalf("the read once the resume ended the pause = %v, want no refusal", err)
 	}
-	release, _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil || release.ID == 0 {
 		t.Fatalf("the release once the resume ended the pause = %+v, %v; want it recorded", release, err)
 	}
@@ -427,7 +385,7 @@ func releaseRefusedBy(t *testing.T, st *Store, dispatchProject string) map[strin
 	for name, read := range map[string]func() error{
 		"the read on the pool": func() error { return st.PauseRefusesProjectRelease(ctx, dispatchProject) },
 		"the release's transaction": func() error {
-			_, _, _, err := st.StartProjectRelease(ctx, dispatchProject, atReleaseStart, releaseLength)
+			_, _, err := st.StartProjectRelease(ctx, dispatchProject, atReleaseStart, releaseLength)
 			return err
 		},
 	} {
@@ -458,7 +416,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 		t.Run(end.name, func(t *testing.T) {
 			st := migratedStore(t)
 			seedPauseClaims(t, st)
-			release, _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+			release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 			if err != nil {
 				t.Fatalf("record the release: %v", err)
 			}

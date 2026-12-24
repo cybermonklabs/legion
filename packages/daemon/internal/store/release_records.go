@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-type PodRelease struct {
-	ID         int64
-	Project    string
-	Issue      string
-	Generation uint64
-	At         time.Time
-	Release    int64
-}
-
 type PodHold struct {
 	ID      int64
 	Project string
@@ -28,41 +19,6 @@ type PodHold struct {
 	FirstAt time.Time
 	At      time.Time
 	Passes  int64
-}
-
-func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64, wrote bool, err error) {
-	if rel.Project == "" || rel.Issue == "" {
-		return 0, false, errors.New("a pod release record needs its project and issue")
-	}
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		id, wrote = 0, false
-		var mark int64
-		err := tx.QueryRow(ctx, `select id from issue_releases where project = $1 and issue = $2 for update`,
-			rel.Project, rel.Issue).Scan(&mark)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("lock the release mark: %w", err)
-		}
-		named := rel.Release
-		if named == 0 {
-			named = mark
-		}
-		err = tx.QueryRow(ctx, `insert into pod_releases (project, issue, generation, at, issue_release_id)
-			values ($1, $2, $3, $4, nullif($5::bigint, 0))
-			on conflict (issue_release_id) where issue_release_id is not null do nothing returning id`,
-			rel.Project, rel.Issue, int64(rel.Generation), rel.At, named).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return tx.QueryRow(ctx, `select id from pod_releases where issue_release_id = $1`, named).Scan(&id)
-		}
-		if err != nil {
-			return err
-		}
-		wrote = true
-		return endPodHoldStreaks(ctx, tx, rel.Project, rel.Issue, "")
-	})
-	if err != nil {
-		return 0, false, fmt.Errorf("record the release of %s: %w", rel.Issue, err)
-	}
-	return id, wrote, nil
 }
 
 func (s *Store) RecordPodHold(ctx context.Context, hold PodHold) error {
@@ -99,12 +55,6 @@ func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) er
 		return fmt.Errorf("end the hold streaks of %s: %w", issue, err)
 	}
 	return nil
-}
-
-func (s *Store) OpenPodHold(ctx context.Context, project, issue string) (bool, error) {
-	return ReadOnly(ctx, s.pool, "read whether a hold streak of "+issue+" is running", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return openPodHold(ctx, tx, project, issue)
-	})
 }
 
 func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
