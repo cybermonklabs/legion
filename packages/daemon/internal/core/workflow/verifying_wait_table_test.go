@@ -19,16 +19,16 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 			got, effects := Step(verifyingWaitState(tc.x), NewSettle(400))
 			task, m := got.Tasks[1], got.Tasks[2]
 			if task.State != TaskPassed || task.Wait != "verifying" || m.State != TaskVerifying ||
-				slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin }) {
+				slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectStartCarriedTask }) {
 				t.Fatalf("while m verifies t = %+v, m = %+v, effects %v; want t passed, not rejoined, waiting for m's verifying",
 					task, m, kindsOf(effects))
 			}
 
 			got.Tasks[2].State = TaskDone
 			after, effects := Step(got, NewSettle(500))
-			if task := after.Tasks[1]; task.State != TaskRunning || task.Wait != WaitJoin ||
-				!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" }) {
-				t.Errorf("after m's verifying ended t = %+v, effects %v; want t rejoined, waiting for its join", task, kindsOf(effects))
+			if task := after.Tasks[1]; task.State != TaskRunning || task.Wait != "" ||
+				!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectStartCarriedTask && e.CarriedTask == "t" }) {
+				t.Errorf("after m's verifying ended t = %+v, effects %v; want t restarted without waiting", task, kindsOf(effects))
 			}
 		})
 	}
@@ -69,7 +69,7 @@ func verifyingWaitState(x Task) State {
 func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItEnds(t *testing.T) {
 	t.Parallel()
 	joins := func(effects []Effect) bool {
-		return slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "r" })
+		return slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectStartCarriedTask && e.CarriedTask == "r" })
 	}
 	held, effects := Step(verifyingRunningState(TaskVerifying), NewSettle(400))
 	if r := held.Tasks[1]; r.State != TaskRunning || r.Wait != WaitVerifying || joins(effects) {
@@ -78,12 +78,12 @@ func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItE
 
 	held.Tasks[2].State = TaskDone
 	after, effects := Step(held, NewSettle(500))
-	if r := after.Tasks[1]; r.State != TaskRunning || r.Wait != WaitJoin || r.At != 1 || !joins(effects) {
-		t.Errorf("after m's verifying ended r = %+v, effects %v; want r rejoined at its step, waiting for its join", r, kindsOf(effects))
+	if r := after.Tasks[1]; r.State != TaskRunning || r.Wait != "" || r.At != 1 || !joins(effects) {
+		t.Errorf("after m's verifying ended r = %+v, effects %v; want r restarted at its step without waiting", r, kindsOf(effects))
 	}
 
 	control, effects := Step(verifyingRunningState(TaskDone), NewSettle(400))
-	if r := control.Tasks[1]; r.Wait != WaitJoin || !joins(effects) {
+	if r := control.Tasks[1]; r.Wait != "" || !joins(effects) {
 		t.Errorf("control, m done: r = %+v, effects %v; want r rejoined by the first settle", r, kindsOf(effects))
 	}
 }

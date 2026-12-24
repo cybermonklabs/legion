@@ -252,7 +252,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true}
 		var halfDrops []StagingDrop
 		if hasHalf {
 			staging.HalfOf = split.ID
@@ -324,6 +324,9 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
+	if errors.Is(err, errPeerReadPending) {
+		return false, nil
+	}
 	if moved {
 		return moved, err
 	}
@@ -488,7 +491,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged := b.notReadyAtConclusion(ctx, s, push.Run)
+		notReady, ready, judged, peerWait := b.notReadyAtConclusion(ctx, s, push.Run)
+		if peerWait {
+			return false, errPeerReadPending
+		}
 		if !judged {
 			return false, nil
 		}
