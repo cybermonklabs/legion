@@ -14,7 +14,7 @@ const (
 )
 
 func credentialRefusal(err error) bool {
-	return authorizationRefusal(err) || errors.Is(err, ErrPublishDenied)
+	return AuthorizationRefused(err) || errors.Is(err, ErrPublishDenied)
 }
 
 type endsStart struct{ err error }

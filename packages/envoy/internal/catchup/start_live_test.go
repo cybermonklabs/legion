@@ -88,19 +88,19 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
 }
 
-// The endpoints live on the answering connection Start added them on. Once that connection closes
-// and the answering client connects a replacement, all three clients read connected while no
-// endpoint takes a request, so the service is degraded, naming the endpoints' connection: /healthz
-// answers 200 and /readyz 503.
+// The endpoints live on the answering connection the replica added them on once it served. Once
+// that connection closes and the answering client connects a replacement, all three clients read
+// connected while no endpoint takes a request, so the service is degraded, naming the endpoints'
+// connection: /healthz answers 200 and /readyz 503.
 func TestTheServiceIsDegradedOnceItsEndpointsConnectionCloses(t *testing.T) {
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	service := catchuptest.New(t, cluster)
-	if err := service.Start(testnats.Context(t)); err != nil {
-		t.Fatalf("start the service: %v", err)
-	}
+	// Start returns before the replica serves, which waits for its first sending connection's
+	// witness, so until then no connection holds the endpoints.
+	catchuptest.StartService(t, cluster, service)
 	if health := service.Health(); health.Status != listenerwire.HealthHealthy {
-		t.Fatalf("the started service reports %+v, want healthy", health)
+		t.Fatalf("the serving service reports %+v, want healthy", health)
 	}
 	answer := catchup.AnswerClientForTest(service)
 	endpoints := answer.Connection()
@@ -405,8 +405,9 @@ func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 		Settings: catchup.Values{
 			NATSURLs: []string{"nats://127.0.0.1:4222"}, Identity: "catchup-test", NATSTokenFile: "token",
 			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
-			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
+			ResponseThreshold: time.Hour, DrainLimit: 45 * time.Second, LandingWait: time.Second,
 			FollowsRate: 40,
+			RequestTime: 40 * time.Second,
 		},
 		ProfileHistory: catchuptest.NewHistories(),
 		HubGate:        catchuptest.HubGate(t),

@@ -1,5 +1,17 @@
 # The listener's test data
 
+## Served metrics
+
+`served-series.txt` lists the metrics the listener serves on `/metrics`.
+`TestTheListenerServesEverySeriesOfItsList` compares the running listener with that list.
+From `packages/envoy`, update it with:
+
+```sh
+go test -run '^TestTheListenerServesEverySeriesOfItsList$' ./cmd/listener/ -update
+```
+
+The package's one `-update` flag lives in `relay_too_large_fixture_test.go`; each named test writes its own fixture.
+
 ## The recipient count's cost
 
 `BenchmarkRecipientCountsOnBroadTopics` (`recipients_bench_test.go`) times `recipientCounts` on the topics of `broadTopics`, which 50 live sessions follow, beside 20,000 or 200,000 remembered sessions that stopped a day ago and follow neither topic, with the interest rows on 1 or 50 machines.

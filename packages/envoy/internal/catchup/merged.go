@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// mergedView is what a merged read of a context N admits from the other mailboxes of N's session,
-// by the merged-view rule of the parent design ("Context admission and eligibility"): a copy of
-// another mailbox X is in the view only when its mailbox sequence is above X's floor (floor), N's
-// scope permits it (native.ScopePermits, given its origin project's visibility), and it is direct
-// mail of N's session, or its source is before the cut of N's registration in force with its topic
-// in that registration's accepted set, or its Envoy-Session-Contexts stamp names N. The cut is the
-// registration's resolved pair, its sequence under the ENVOY_NOTIFICATIONS identity its stream
-// names, so a source compares with it only under that identity or along a recorded restore that
-// kept the source (beforeCut). N's own items are always in the view. No eligibility interval and no
-// follow history enters it, so a follow or an unfollow after the registration moves no copy into or
-// out of it.
 type mergedView struct {
 	// sid is N's session, ctx N and mailbox N's own mailbox subject.
 	sid, ctx, mailbox string
@@ -93,24 +82,25 @@ func viewOf(sid, cid, identity string, reg registration, conn *bus.Client) (*mer
 	}, nil
 }
 
-// admits reports whether frame, the frame built of an item of a session mailbox of v's session, is
-// in v's view. An item of N's own mailbox is. An item of another mailbox X is only when it is a
-// data copy above X's floor (floor) that N's scope permits by its origin project, that
-// project's visibility and its subject (permitted), and one of three
-// holds: it is direct mail of N's session (directTo), a copy of the daemon's agent-input family
-// addressed to N's session among them; its origin subject matches a topic N's registration in force
-// accepted and its source is before N's cut (beforeCut), for which only such a copy whose source
-// sequence is below the cut by number reads ENVOY_NOTIFICATIONS' chain of restores; or its
-// Envoy-Session-Contexts stamp names N. A family copy addressed to another session is in no view,
-// and a family copy never matches a topic. Every other item of X, a marker or gap of X's among
-// them, is excluded.
-func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame) (bool, error) {
+func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame, data []byte) (bool, error) {
+	return s.admitsAt(ctx, v, frame, data, nil)
+}
+
+func (s *Service) admitsAt(ctx context.Context, v *mergedView, frame native.Frame, data []byte, applied *passView) (bool, error) {
 	owner, ok := strings.CutPrefix(frame.Subject, native.SessionMailboxPrefix+v.sid+".")
 	if !ok {
 		return false, fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, frame.Subject)
 	}
 	if owner == v.ctx {
-		return true, nil
+		if frame.Item.Type != native.ItemTypeCopy {
+			return true, nil
+		}
+		view, err := s.decisionView(ctx, v.conn, applied)
+		if err != nil {
+			return false, err
+		}
+		verdict, err := s.ownCopyVerdict(ctx, v.conn, view, v.scope, frame, data)
+		return verdict == copySend, err
 	}
 	item := frame.Item.Copy
 	if frame.Item.Type != native.ItemTypeCopy || item == nil {
@@ -123,7 +113,18 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 	if frame.Sequence <= floor {
 		return false, nil
 	}
-	permitted, err := s.permitted(ctx, v.conn, &v.visibilities, v.scope, item.OriginProject, item.OriginSubject)
+	if session, lane := laneSession(item.OriginSubject); lane && session != v.sid {
+		return false, nil
+	}
+	if _, _, _, _, mergeState := native.ParseMergeStateSubject(item.OriginSubject); mergeState {
+		view, err := s.decisionView(ctx, v.conn, applied)
+		if err != nil {
+			return false, err
+		}
+		verdict, err := s.githubCopyVerdict(ctx, v.conn, view, v.scope, frame, data)
+		return verdict == copySend, err
+	}
+	permitted, err := s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
 	if err != nil || !permitted {
 		return false, err
 	}
@@ -230,11 +231,10 @@ func (s *Service) floor(ctx context.Context, v *mergedView, owner string) (uint6
 	return floor, nil
 }
 
-// directTo reports whether subject is a direct message of session sid: the session's agent subject
-// in one of its forms (contracts.TopicForms), under a project key or NoProject
-// (contracts.AgentSubject), or in the old form, which names no project
-// (contracts.LegacyAgentSubject).
 func directTo(subject, sid string) bool {
+	if session, lane := laneSession(subject); lane {
+		return session == sid
+	}
 	return slices.Contains(contracts.TopicForms(subject), contracts.LegacyAgentSubject(sid))
 }
 

@@ -1,0 +1,24 @@
+# nats-verify-reader-pattern-unchecked: reader-account takes a reader's service import of any JetStream API pattern from its store account, outside the read patterns and, in the notification stream's reader, outside the step-down patterns too.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/reader-import-outside-patterns
+# must fail: TestTheVerifierRefuses/reader-purge-import
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -367,7 +367,7 @@
+ 			j.refuse(RuleReaderAccount, o.account, occupantName(o.Occupant), "a diagnostic reader sits in a store account")
+ 		}
+ 	}
+-	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
++	stepDowns := natsgrant.StepDown().Publish
+ 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
+ 	readers := j.readerAccounts()
+ 	names := make([]string, 0, len(readers))
+@@ -384,8 +384,6 @@
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a reader imports it under %s: no reader import carries a mapping", i.Alias)
+ 			case slices.Contains(stepDowns, i.Subject) && name != notificationsReader:
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a step-down pattern in a reader other than %s", notificationsReader)
+-			case !slices.Contains(reads, i.Subject) && !slices.Contains(stepDowns, i.Subject):
+-				j.refuse(RuleReaderAccount, name, i.Subject, "a pattern outside the reader's read and step-down patterns")
+ 			}
+ 			if i.From != store {
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a reader takes it from %s, not its store account %s", i.From, store)

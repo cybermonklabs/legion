@@ -1,0 +1,15 @@
+# nats-role-lease-hold-barrier-exempt-every-phase: operatorGrant takes the held-row exception for the hold-barrier key in every phase, so a released or prepared operator grant with a row inside that key has no deny of it.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-released
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-prepare
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1574,7 +1574,7 @@
+ 	if phase == OperatorPhaseHeld {
+ 		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
+ 	}
+-	return WithRoleLeaseKeyDeny(grant)
++	return withRoleLeaseKeyDeny(grant, []string{bus.RoleLeaseHoldBarrierKey})
+ }
+ 
+ const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"

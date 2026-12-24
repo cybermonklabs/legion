@@ -1,0 +1,14 @@
+# nats-listener-catchup-session: the listener grant publishes every catch-up session's subjects.
+# package: ./natsgrant/
+# must fail: TestNoClientPublishesACatchupSessionButItsOwnSession
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -59,7 +59,7 @@
+ 		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
+ 		jsAck + bus.Stream + "." + durable + ".>",
+ 		jsAPI + "INFO",
+-		jsAPI + "STREAM.NAMES",
++		jsAPI + "STREAM.NAMES", bus.CatchupSessionSubjects,
+ 	}
+ 	for _, bucket := range bus.ListenerBuckets() {
+ 		publish = append(publish, KVWrite(bucket)...)

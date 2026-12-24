@@ -1,0 +1,15 @@
+# nats-census-skips-account-check: a listed account that is not declared is read as any other.
+# package: ./natscensus/
+# must fail: TestAnUndeclaredAccountRefuses
+# must fail: TestAnExtraAccountOnOneServerRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -324,7 +324,7 @@
+ // server_id the pass began with. An account the census does not declare refuses it.
+ func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
+ 	for _, account := range p.accounts {
+-		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
++		if false && account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
+ 			return nil, fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
+ 		}
+ 	}

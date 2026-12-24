@@ -1,0 +1,18 @@
+# nats-render-check-form-placement-unchecked: the render's check passes a listed pair whose flow-control form lies under both of its imports or under neither.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/form-under-both
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/form-under-neither
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -454,11 +454,6 @@
+ 		if natsgrant.SubjectsOverlap(d.FirstForm, d.SecondForm) {
+ 			refuse(clauseFormsOverlap, d.Second, "its forms %s and %s share a subject", d.FirstForm, d.SecondForm)
+ 		}
+-		for _, form := range []string{d.FirstForm, d.SecondForm} {
+-			if server.SubjectMatchesFilter(form, d.First) == server.SubjectMatchesFilter(form, d.Second) {
+-				refuse(clauseFormPlacement, form, "the form lies under both or neither of the imports %s and %s", d.First, d.Second)
+-			}
+-		}
+ 		meet, ok := natsgrant.SubjectsMeet(d.First, d.Second)
+ 		if !ok {
+ 			continue

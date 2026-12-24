@@ -1,0 +1,14 @@
+# nats-role-lease-held-skip-whole-key: under a hold a key is skipped whole when one entry lies inside it, so a broad entry beside a held row on that key selects no deny of it.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-held
+--- a/packages/envoy/natsgrant/role_leases.go
++++ b/packages/envoy/natsgrant/role_leases.go
+@@ -46,7 +46,7 @@
+ 			}
+ 			return !excepted || !insideKey(entry, key)
+ 		}
+-		if slices.Contains(p.PublishDeny, key) {
++		if slices.Contains(p.PublishDeny, key) || excepted && slices.ContainsFunc(p.Publish, func(entry string) bool { return insideKey(entry, key) }) {
+ 			continue
+ 		}
+ 		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, selects) {

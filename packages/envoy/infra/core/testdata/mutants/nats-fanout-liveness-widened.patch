@@ -1,0 +1,13 @@
+# nats-fanout-liveness-widened: fan-out's liveness crossing also crosses the stored-message get of presence's stream.
+# package: ./infra/core/
+# must fail: TestTheFanoutLivenessGetCrossesAlone/other-stream
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -280,6 +280,7 @@
+ 	}
+ 	liveness := kvStream + topology.FanoutLivenessBucket
+ 	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
++	b.service(holder(kvStream+native.PresenceBucket), FanoutAccount, jsAPI+"STREAM.MSG.GET."+kvStream+native.PresenceBucket, Response{})
+ 	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
+ 	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})

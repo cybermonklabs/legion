@@ -229,6 +229,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 		listenerwire.CatchupVerbReserve:    encode(t, listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}),
 		listenerwire.CatchupVerbSettle:     encode(t, listenerwire.CatchupSettleRequest{RequestID: newRequestID(), PublicationID: id.New(), Instance: id.New(), Outcome: listenerwire.CatchupSettleStored}),
 		listenerwire.CatchupVerbRead:       encode(t, readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10)),
+		listenerwire.CatchupVerbTexts:      encode(t, listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: topicDigests(t, []string{alphaTopic})}),
 	}
 	for _, verb := range listenerwire.AllCatchupVerbs {
 		body, ok := bodies[verb]

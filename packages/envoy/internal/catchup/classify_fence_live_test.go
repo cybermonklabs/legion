@@ -18,16 +18,17 @@ import (
 
 // staleHead serves a replica, on its pinned connection, one context's head from before a later
 // write of it, as a leader that lost its quorum holding that head would, from the reader's from-th
-// read of the head key on until the replica is about to send a read fence of the context's session
-// (catchup.Hooks.BucketWriting). Until the fence it answers every read of the head key with that
-// head, and every read of the head subject's newest record in ENVOY_NOTIFICATIONS, the landing
-// check's read, with the newest record at or below that head's revision: the head's own record
-// where the stream still holds it, so the landing check finds that head landed and never reads a
-// later one. Its subject index lists neither the head subject's later records nor, after a head read
-// that answered no message, the head key. From the fence on every read goes to the leader. It counts
-// the head key's reads, and records each class a reader decides of the context
-// (catchup.Hooks.Classified) and each read fence the guard writes over its head key
-// (catchup.Hooks.GuardWriting).
+// read of the head key on until the replica's read fence of the context: until the replica is about
+// to send a read fence of the context's session (catchup.Hooks.BucketWriting) or, over a head read
+// as no message, to write the fence through the guard on the head key (catchup.Hooks.GuardWriting).
+// Until the fence it answers every read of the head key with that head, and every read of the head
+// subject's newest record in ENVOY_NOTIFICATIONS, the landing check's read, with the newest record
+// at or below that head's revision: the head's own record where the stream still holds it, so the
+// landing check finds that head landed and never reads a later one. Its subject index lists neither
+// the head subject's later records nor, after a head read that answered no message, the head key.
+// From the fence on every read goes to the leader. It counts the head key's reads, and records each
+// class a reader decides of the context (catchup.Hooks.Classified) and each read fence the guard
+// writes over its head key.
 type staleHead struct {
 	mu             sync.Mutex
 	sid, cid       string
@@ -125,12 +126,18 @@ func (s *staleHead) classified(_ context.Context, sid, cid string, revision uint
 	}
 }
 
-// guarding is the replica's GuardWriting hook.
+// guarding is the replica's GuardWriting hook: a read fence through the guard on the armed head key
+// is the fence over a head read as no message, and it ends the stale answers here, since where the
+// guard's reads that follow find the leader's head they refuse the fence before any send, which
+// BucketWriting never sees.
 func (s *staleHead) guarding(_ context.Context, kind, subject string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.answer != nil && kind == "read-fence" && subject == s.headKey {
 		s.guarded = true
+		if !s.fenced {
+			s.fenced, s.fencedAt = true, s.reads
+		}
 	}
 }
 
@@ -253,8 +260,8 @@ func staleRecord(t *testing.T, r *rig, c *contextClient, head func() (bus.Subjec
 	return staleMessage(held)
 }
 
-// fencedThenReadAgain fails t unless a fence was sent over the stale head and the head key was read
-// again after it.
+// fencedThenReadAgain fails t unless the reader fenced the stale head and read the head key again
+// after the fence.
 func (s *staleHead) fencedThenReadAgain(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()

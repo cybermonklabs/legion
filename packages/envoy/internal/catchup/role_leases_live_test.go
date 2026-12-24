@@ -47,7 +47,7 @@ func TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket(t *testing.T) {
 	}
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	if h := r.writer.Head(c.sid, c.ctx); !h.Marker {
 		t.Fatalf("the collection pass left the retired context's head %+v, want it deleted", h)
 	}

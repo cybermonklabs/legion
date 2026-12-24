@@ -1,0 +1,14 @@
+# nats-snapshot-unknown-nkey-passed: the snapshot comparison refuses no entry whose nkey no input names.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/unknown-nkey-refused
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -216,7 +216,7 @@
+ 		return []snapshotFinding{{Stack: index, Fault: snapshotUnparsed, Reason: err.Error()}}, nil
+ 	}
+ 	for k, u := range users {
+-		if u.NKey != "" && !known[u.NKey] {
++		if u.NKey != "" && !known[u.NKey] && false {
+ 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
+ 		}
+ 		publish := u.Publish

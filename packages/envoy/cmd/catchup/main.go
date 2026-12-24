@@ -112,6 +112,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	if err := serviceboot.Run(ctx, values.DrainLimit, func(ctx context.Context) error {
 		return errors.Join(service.Stop(ctx), health.Shutdown(ctx))
 	}); err != nil {
+		service.DiscardPendingRefunds()
 		logger.Error("catch-up stop failed", "setting", catchup.DrainLimitSetting, "drain_limit", values.DrainLimit.String(), "error", err)
 		return 1
 	}

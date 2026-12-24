@@ -1,0 +1,14 @@
+# nats-tokens-literal-prefix: tokensOverlap takes two literal tokens as one when either begins the other.
+# package: ./natsgrant/
+# must fail: TestSubjectsOverlapIsTheServersRelation/overlap
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1351,7 +1351,7 @@
+ 		if aToken == ">" || bToken == ">" {
+ 			return true
+ 		}
+-		if aToken != "*" && bToken != "*" && aToken != bToken {
++		if aToken != "*" && bToken != "*" && !strings.HasPrefix(aToken, bToken) && !strings.HasPrefix(bToken, aToken) {
+ 			return false
+ 		}
+ 	}

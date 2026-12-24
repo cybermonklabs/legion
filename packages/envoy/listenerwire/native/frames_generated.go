@@ -96,6 +96,12 @@ const (
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
 
+// The fan-out series that catch-up's alert rules read.
+const (
+	FanoutHoldSecondsSeries   = "envoy_fanout_hold_seconds"
+	FanoutHoldOldestAgeSeries = "envoy_fanout_hold_oldest_age_seconds"
+)
+
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ","
@@ -226,6 +232,7 @@ const (
 	ContextRefusalAuthorityMismatch = "authority_mismatch"
 	ContextRefusalRetired           = "retired"
 	ContextRefusalUnknown           = "unknown"
+	ContextRefusalRegistrationMoved = "registration_moved"
 	ContextChallengeRetired         = "retired"
 	ContextChallengeUnknown         = "unknown"
 	ContextPartTopicText            = "topic_text"
@@ -234,7 +241,7 @@ const (
 
 var (
 	contextChangeKinds      = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
-	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
+	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown, ContextRefusalRegistrationMoved}
 	contextChallengeReasons = []string{ContextChallengeRetired, ContextChallengeUnknown}
 	contextPartKinds        = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
 )
@@ -246,7 +253,7 @@ const (
 	ContextBindingMaxBytes      = 517
 	ContextChallengeMaxBytes    = 632
 	ContextPartRequestMaxBytes  = 524288
-	ContextManifestMaxBytes     = 43144
+	ContextManifestMaxBytes     = 43196
 	ContextManifestMaxTopics    = 512
 	ContextPartAnswerMaxBytes   = 81
 	ContextRefusalMaxBytes      = 120

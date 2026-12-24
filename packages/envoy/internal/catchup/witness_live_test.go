@@ -83,13 +83,17 @@ func answersPair(t *testing.T, what string, result listenerwire.CatchupRegisterR
 }
 
 // The first reader after a restore writes the witness of the fourth row ((24d) first run): on
-// (24d)'s state, whose registration's record landed at old35, ENVOY_NOTIFICATIONS was restored
-// through 33 and the new epoch landed the head again at new40, a follow's step 2 resolves new40 and
-// writes it as the witness record before its commit, which keeps it. After every record above 33
-// has expired, fresh replicas resolve new40 from the witness: the registration's retry answers it and
-// commits nothing, and the registration again commits nothing and answers new40 with the change id
-// in force. With the head retired, and with the head lost, the follow is refused and the
-// registration challenged, and no reader writes a confirmation or a witness record.
+// (24d)'s state, whose registration accepts and follows betaTopic and whose record landed at old35,
+// ENVOY_NOTIFICATIONS was restored through 33 and the new epoch landed the head again at new40, a
+// follow of betaTopic's step 2 resolves new40 and writes it as the witness record before its
+// commit, which keeps it. After every record above 33 has expired, fresh replicas resolve new40 from
+// the witness: the registration's retry answers it and commits nothing, and the registration again
+// with the same accepted set commits nothing and answers new40 with the change id in force. The
+// follow names a topic the registration accepts, so the head still follows exactly the accepted set
+// and the registration again equals the registration in force (R7); after a follow of any other
+// topic it would commit and reset the follows. With the head retired, and with the head lost, the
+// follow is refused and the registration challenged, and no reader writes a confirmation or a
+// witness record.
 func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -107,9 +111,9 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
-			state := testWrittenResolution(t, r, "24d")
+			state := testWrittenResolution(t, r, "24d", betaTopic)
 			c := state.c
-			registration := registrationOf(t, r, c)
+			registration := state.registration
 			new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 			if row.state != nil {
 				h := r.writer.Head(c.sid, c.ctx)
@@ -123,7 +127,7 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 				fences := publishesOn(t, r, fenceSubject(t, c.sid))
 				result, refusal := c.followAs(newChangeID(), betaTopic)
 				contextRefusedAs(t, "the follow of the "+row.name+" head", row.refuse, result, refusal)
-				challenge := challenged(t, "the registration again of the "+row.name+" head", c.registerWith(c.registerRequest()))
+				challenge := challenged(t, "the registration again of the "+row.name+" head", c.registerWith(c.registerRequest(registration.Topics...)))
 				if challenge.Challenge.Reason != row.refuse {
 					t.Errorf("the registration again of the %s head was challenged %+v, want reason %s", row.name, challenge.Challenge, row.refuse)
 				}
@@ -154,7 +158,7 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 			}
 			r.start("c", 2, replicaConfig{})
 			revision, before = r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			again := admitted(t, "the registration again", c.registerWith(c.registerRequest()))
+			again := admitted(t, "the registration again", c.registerWith(c.registerRequest(registration.Topics...)))
 			answersPair(t, "the registration again", again, registration.Change, new40)
 			committedNothing(t, r, c, "the registration again", revision, before)
 		})
@@ -230,7 +234,7 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 	follow, refusal := c.followAs(newChangeID(), betaTopic)
 	followSeq := stored(t, "the follow after the restore", follow, refusal)
 	orphan := orphanText(t, r, c.ctx, "notifications.test.witness.collected")
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: time.Nanosecond, Delete: time.Nanosecond}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{Refresh: time.Nanosecond, Delete: time.Nanosecond}))
 	collectionDeleted(t, r, orphan, "72h")
 	retirement, refusal := c.retireAs(newChangeID())
 	retirementSeq := stored(t, "the retirement", retirement, refusal)

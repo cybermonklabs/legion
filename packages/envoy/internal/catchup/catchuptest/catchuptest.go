@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,11 +36,6 @@ import (
 
 // ContextCap is the context cap of the program's environment Environ writes.
 const ContextCap = 4
-
-// controlSubjects is what ENVOY_CONTROL captures: every subject under notifications.envoy.control.,
-// native.ControlPassSubject, native.CatchupVisibilitySubject and native.CatchupWitnessSubject among
-// them.
-const controlSubjects = "notifications.envoy.control.>"
 
 // Stores are the declarations of every store the catch-up service reads at start, in the order it
 // reads them, as fresh values a test may change before it makes them (Create):
@@ -114,7 +110,7 @@ func Stores() []topology.Store {
 		{
 			Stream: &natsgo.StreamConfig{
 				Name:       native.ControlStream,
-				Subjects:   []string{controlSubjects},
+				Subjects:   slices.Clone(topology.ControlSubjects),
 				Retention:  natsgo.LimitsPolicy,
 				MaxAge:     48 * time.Hour,
 				Discard:    natsgo.DiscardNew,
@@ -147,7 +143,7 @@ func Stores() []topology.Store {
 				Metadata:          map[string]string{consumernames.StreamIdentityMetadataKey: id.New()},
 			},
 			Owner:  "test fixture",
-			Source: "the parent design's envoy_context_records: one version for each key, no age expiry and message TTLs for its deletion markers, in the form nats.go makes a bucket's stream, and the stream's identity",
+			Source: "the parent design's envoy_context_records: one version for each key, no age expiry, message TTLs for deletion markers, 30-second holds and six-hour context byte budgets, and the stream's identity",
 		},
 		topology.CatchupRequestsFixedSettings(2),
 		{
@@ -359,41 +355,9 @@ func HubGateWith(t testing.TB, rule natsversion.HubRule) bus.HubGateMaker {
 	}
 }
 
-// Start is a service of New started on cluster, whose stores the test has made: it returns once
-// the service serves its endpoints and every member of cluster holds the interest of each, so a
-// request through any member reaches it. A stored read reaches it only once it covers a rate slot,
-// which the process's monotonic clock lets it take some 40 seconds after it serves.
-func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
-	t.Helper()
-	return StartWith(t, cluster, nil, extra...)
-}
-
-// StartWith is Start of a service of NewWith.
-func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
-	t.Helper()
-	service := NewWith(t, cluster, configure, extra...)
-	StartService(t, cluster, service)
-	return service
-}
-
-// StartService starts service, one NewWith made, and returns once it serves its endpoints and every
-// member of cluster holds the interest of each.
-func StartService(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service) {
-	t.Helper()
-	if err := service.Start(testnats.Context(t)); err != nil {
-		t.Fatalf("start the catch-up service: %v", err)
-	}
-	for _, subject := range EndpointSubjects() {
-		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
-	}
-}
-
-// Cover steps run, the slot clock a test gave service (catchup.SetSlotHooks), a second at a time
-// until service covers a rate slot, as its envoy_catchup_slots_held reads, and returns once every
-// member of cluster holds the interest of each stored-read subject (StoredReadSubjects): a stored
-// read reaches only a replica that covers a slot. A replica writes its share of the slots at once,
-// so it covers all of it then, and run stands still after, so it keeps covering them and renews
-// none.
+// Cover advances the replica's rate-slot clock until it covers slots, then gives its initially
+// empty read buckets one second to refill. It also waits for every member to hold the stored-read
+// interest, so the test's first read reaches a holder rather than racing route propagation.
 func Cover(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service, run *RunClock) {
 	t.Helper()
 	const bound = 3 * time.Minute
@@ -404,6 +368,7 @@ func Cover(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Serv
 		}
 		run.Step(t, time.Second)
 	}
+	run.Step(t, time.Second)
 	interest := strings.NewReplacer("*", "interest", ">", "interest")
 	for _, subject := range StoredReadSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, interest.Replace(subject))

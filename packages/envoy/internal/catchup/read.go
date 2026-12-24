@@ -100,23 +100,22 @@ func badRequest() *listenerwire.CatchupRefusal {
 // read back to read the head and decide its scope, the subject's visibility and the page again,
 // and a fence with no acknowledgement answers unavailable. Its bounds hold from the moment it takes
 // the request (readBounds), the reads that decide its scope and visibility and every read again
-// included. A store read that fails is answered unavailable. A stop ends the read's wait, and the
-// read, admitted before it, still writes its fence and answers its page within the drain
-// (finishingPinned). A read that reached the replica while it covers no rate slot, which only its
-// draining subscription or a server that has not yet learnt of the drain hands it, is refused
-// unavailable for reason rate (uncovered) and reads nothing.
+// included, and end at its request_time at the latest. A store read that fails is answered
+// unavailable. A stop ends the read's wait, and the read, admitted before it, still reads, writes
+// its fence and answers within its request_time, which the drain limit outlasts (finishingPinned).
+// A read that reached the replica while it covers no rate slot, which only its draining
+// subscription or a server that has not yet learnt of the drain hands it, is refused unavailable
+// for reason rate and reads nothing.
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
+	ctx = s.headWriteBound(storedReadCaller(ctx))
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
 		return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
+	// The caller's context, not the stop's: a stop ends the read's wait (readPage) and the read,
+	// admitted before it, still finishes within the drain, bounded by readBounds.
 	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
 	defer cancel()
-	// A stop ends ctx, and with it the read's wait; the fence that finishes the read keeps the
-	// read's own bound alone, and Stop's close of its connections at the drain limit ends it there.
-	deadline, _ := ctx.Deadline()
-	finish, cancelFinish := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-	defer cancelFinish()
-	kind, _, _ := strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix), ".")
+	kind, caller, _ := strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix), ".")
 	var sid, cid string
 	switch listenerwire.CatchupStoredReadKind(kind) {
 	case listenerwire.CatchupStoredReadSession:
@@ -127,14 +126,27 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	default:
 		return refuse(badRequest())
 	}
-	if refusal := s.uncovered(listenerwire.CatchupStoredReadSession); refusal != nil {
+	release, refusal := s.admission.admit(listenerwire.CatchupStoredReadSession, caller)
+	if refusal != nil {
 		return refuse(refusal)
 	}
+	defer release()
 	if restrictedLane(request.Subject) {
 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
 	}
+	holdConn, err := s.finishingPinned()
+	if err == nil {
+		err = s.refuseContextHold(ctx, holdConn, sid, cid)
+	}
+	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
 	for {
-		h, scope, err := s.scopeOf(ctx, sid, cid)
+		conn, err := s.finishingPinned()
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		h, scope, err := s.scopeOn(ctx, conn, sid, cid)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
@@ -156,14 +168,20 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		conn, err := s.finishingPinned()
+		conn, err = s.finishingPinned()
 		if err == nil {
-			err = s.readFence(finish, conn, h, readFenceStoredRead)
+			err = s.readFence(ctx, conn, h, readFenceStoredRead)
 		}
 		switch {
 		case err == nil:
-			return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Result: &page}, true
+			if err := s.sendStoredPage(ctx, req, request, sid, scope, page); err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+			return listenerwire.CatchupStoredReadAnswer{}, false
 		case !errors.Is(err, errHeadMoved):
+			if errors.Is(err, context.DeadlineExceeded) && headWriteError(ctx) != nil {
+				err = fmt.Errorf("%w: %w", errRequestTimePassed, err)
+			}
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 	}
@@ -192,20 +210,22 @@ func (s *Service) finishingPinned() (*bus.Client, error) {
 // whose token is no project token is refused bad_request; a store read that fails is answered
 // unavailable. Its bounds hold from the moment it takes the request (readBounds). A read that
 // reached the replica while it covers no rate slot is refused unavailable for reason rate
-// (uncovered) and reads nothing.
+// and reads nothing.
 func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDaemonReadRequest) (listenerwire.CatchupDaemonReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDaemonReadAnswer, bool) {
 		return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
-	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
+	ctx, cancel, waitEnds := readBounds(storedReadCaller(ctx), time.Duration(request.WaitMs)*time.Millisecond)
 	defer cancel()
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
 		return refuse(badRequest())
 	}
-	if refusal := s.uncovered(storedReadDaemon); refusal != nil {
+	release, refusal := s.admission.admit(storedReadDaemon, "")
+	if refusal != nil {
 		return refuse(refusal)
 	}
+	defer release()
 	read := pageRead{
 		stream:   native.MailboxStream,
 		start:    readStart{since: request.Since, streamID: request.StreamID, afterSeq: request.AfterSeq},
@@ -232,14 +252,29 @@ func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, 
 	if err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 	}
-	return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupDaemonReadResult{Page: page, HeldBack: heldBack}}, true
+	if err := s.sendDaemonPage(ctx, req, request, read, page, heldBack); err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
+	return listenerwire.CatchupDaemonReadAnswer{}, false
 }
 
+// errRequestTimePassed is a stored read whose read fence met its request_time deadline
+// (headWriteBound): it answers unavailable, and its log names that deadline, not a failed read.
+var errRequestTimePassed = errors.New("its read fence reached request_time")
+
 // readRefusal is the refusal a read that failed with err answers: the refusal of a refusedError,
-// or unavailable, logged, for a read of a store that failed.
+// or unavailable, logged, for a read fence that request_time ended or a read of a store that failed.
 func (s *Service) readRefusal(err error, subject, requestID string) *listenerwire.CatchupRefusal {
+	var unavailable *unavailableError
+	if errors.As(err, &unavailable) {
+		return s.unavailableAnswer(err)
+	}
 	if refused := (*refusedError)(nil); errors.As(err, &refused) {
 		return refused.refusal
+	}
+	if errors.Is(err, errRequestTimePassed) {
+		s.logger.Warn("catch-up answered a read unavailable: its read fence reached request_time", "subject", subject, "request_id", requestID, "request_time", s.settings.RequestTime, "error", err)
+		return unavailableRefusal()
 	}
 	s.logger.Warn("catch-up answered a read unavailable: its read of a store failed", "subject", subject, "request_id", requestID, "error", err)
 	return unavailableRefusal()
@@ -262,6 +297,10 @@ func (s *Service) scopeOf(ctx context.Context, sid, cid string) (head, contextSc
 	if err != nil {
 		return head{}, contextScope{}, err
 	}
+	return s.scopeOn(ctx, conn, sid, cid)
+}
+
+func (s *Service) scopeOn(ctx context.Context, conn *bus.Client, sid, cid string) (head, contextScope, error) {
 	c, err := s.inForce(ctx, conn, sid, cid)
 	if err != nil {
 		return head{}, contextScope{}, err
@@ -280,6 +319,9 @@ func (s *Service) scopeOf(ctx context.Context, sid, cid string) (head, contextSc
 // (repositoryVisible). Every other subject is visible when the scope permits its project
 // (contracts.SubjectProject), none for a subject of no project, with that project's visibility.
 func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, sid, subject string) (bool, func(bus.SubjectMessage) bool, error) {
+	if _, _, _, session, lane := native.ParseMergeStateSubject(subject); lane && session != sid {
+		return false, nil, nil
+	}
 	if bus.ReachesPrivateStreamSubject(sid, subject, nil) {
 		return false, nil, nil
 	}
@@ -314,10 +356,8 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 // read names as its last success. A key with no set, or whose set lists no repository, sees none,
 // and its subjects are refused alike whether or not a message is stored on them.
 func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
-	owner, rest, _ := strings.Cut(strings.TrimPrefix(subject, contracts.GithubTopicPrefix), ".")
-	repo, _, _ := strings.Cut(rest, ".")
-	key, err := native.RepositoryAuthoritySubject(owner, repo)
-	if err != nil {
+	key, err := githubKey(subject)
+	if err != nil || key == "" {
 		return nil, nil
 	}
 	if _, err := s.newestPass(ctx, conn, v); err != nil {
@@ -328,10 +368,13 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 		return nil, err
 	}
 	pass, now := s.applied(), s.now()
+	if v.view != nil {
+		pass = *v.view
+	}
 	if decides, _ := pass.decides(notifications.stream.identity, now, passFreshness); !decides {
 		return nil, nil
 	}
-	set, err := s.authoritySet(ctx, conn, pass, notifications, key)
+	set, _, err := s.authoritySet(ctx, conn, pass, notifications, key)
 	if err != nil {
 		return nil, err
 	}
@@ -359,63 +402,51 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 	return repositories, nil
 }
 
-// authoritySet is the set in force of the repository key whose authority subject is key under
-// pass, a replica's applied copy of the pass record, for a request that read notifications of
-// ENVOY_NOTIFICATIONS (newestStored): while the copy decides against that read (passView.decides,
-// within visibilityFreshness of the stream's newest message), the authority index stored at the
-// copy's authority_index_seq, then the record that the index lists for the key, to which a
-// validation record there passes over (readChained), each read by its sequence at the leader of
-// ENVOY_NOTIFICATIONS on conn. A record found by its sequence was committed, so neither read needs
-// a proof of currency. A copy that decides nothing, as with no copy or one that names an earlier
-// identity of either store, reads no index, and a key the index does not list has no set, nor does
-// one whose record resolves at or below the stream's floor, the restored_through of its newest
-// recovery record, which decides no authority: each is the empty record. A read by sequence that
-// finds no message, a message on another subject than the index's or the key's, an index that does
-// not decode and a listed sequence that resolves to no record, as a validation record whose named
-// record the stream no longer holds does, are errors, which the read answers unavailable: never no
-// set, and never the key's newest record.
-func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, notifications notificationsState, key string) (listenerwire.CatchupRepositoryAuthorityRecord, error) {
+func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, notifications notificationsState, key string) (listenerwire.CatchupRepositoryAuthorityRecord, bool, error) {
 	var none listenerwire.CatchupRepositoryAuthorityRecord
 	if decides, _ := pass.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
-		return none, nil
+		return none, false, nil
 	}
 	at := pass.Record.AuthorityIndexSeq
 	msg, err := conn.MessageAt(ctx, bus.Stream, at)
 	if err != nil {
-		return none, fmt.Errorf("read the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
+		return none, false, fmt.Errorf("read the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
 	}
 	if msg.Subject != authorityIndexSubject {
-		return none, fmt.Errorf("the pass record %d names the authority index at %d, a message on %s", pass.Seq, at, msg.Subject)
+		return none, false, fmt.Errorf("the pass record %d names the authority index at %d, a message on %s", pass.Seq, at, msg.Subject)
 	}
 	index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](msg.Data)
 	if err != nil {
-		return none, fmt.Errorf("decode the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
+		return none, false, fmt.Errorf("decode the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
 	}
 	i, listed := slices.BinarySearchFunc(index.Keys, strings.TrimPrefix(key, native.AuthorityRecordPrefix), func(entry listenerwire.CatchupAuthorityIndexKey, name string) int {
 		return strings.Compare(entry.Key, name)
 	})
 	if !listed {
-		return none, nil
+		return none, false, nil
 	}
 	seq := index.Keys[i].Seq
 	msg, err = conn.MessageAt(ctx, bus.Stream, seq)
 	if err != nil {
-		return none, fmt.Errorf("read the authority record of %s at %d that the authority index at %d names: %w", key, seq, at, err)
+		return none, false, fmt.Errorf("read the authority record of %s at %d that the authority index at %d names: %w", key, seq, at, err)
 	}
 	if msg.Subject != key {
-		return none, fmt.Errorf("the authority index at %d names %d for %s, a message on %s", at, seq, key, msg.Subject)
+		return none, false, fmt.Errorf("the authority index at %d names %d for %s, a message on %s", at, seq, key, msg.Subject)
+	}
+	if seq <= notifications.stream.floor {
+		return none, true, nil
 	}
 	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, key, msg)
 	if err != nil {
-		return none, err
+		return none, false, err
 	}
 	switch {
 	case set.Seq == 0:
-		return none, fmt.Errorf("the authority index at %d names %d for %s, which resolves to no authority record", at, seq, key)
+		return none, false, fmt.Errorf("the authority index at %d names %d for %s, which resolves to no authority record", at, seq, key)
 	case set.Seq <= notifications.stream.floor:
-		return none, nil
+		return none, true, nil
 	}
-	return set.Record, nil
+	return set.Record, false, nil
 }
 
 // GitHubWithheldSeries counts the GitHub copies a stored read holds back, by reason.
@@ -461,12 +492,32 @@ type readStart struct {
 
 // readBounds bounds a read from the moment its endpoint takes the request: its wait ends at
 // waitEnds, within wait and never past waitBound, and the ctx it answers ends readsBound after that,
-// so every read the request makes, those that decide its scope and visibility among them, ends
-// within the read's service bound.
+// or at a stored read's request_time (headWriteBound) where that comes first, so every read the
+// request makes, those that decide its scope and visibility among them, ends within the read's
+// service bound, and a stored read still reading at its request_time answers unavailable then (R7).
+// The start rule on request_time (Values.check) leaves a stored read at least landing_wait past
+// its whole wait for the read made as the wait ends and its read fence after it.
 func readBounds(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc, time.Time) {
 	waitEnds := time.Now().Add(min(wait, waitBound))
-	ctx, cancel := context.WithDeadline(ctx, waitEnds.Add(readsBound))
+	deadline := waitEnds.Add(readsBound)
+	if requestTime, ok := ctx.Value(headWriteDeadlineKey{}).(time.Time); ok && requestTime.Before(deadline) {
+		deadline = requestTime
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	return ctx, cancel, waitEnds
+}
+
+// storedReadCallerContext holds, in a stored read's context, the context serve took the request
+// under before the stop was joined to it (serviceboot.FromStop), and storedReadCaller reads it
+// back: an admitted read keeps its caller's cancellation and deadline, while a stop ends only its
+// wait.
+type storedReadCallerContext struct{}
+
+func storedReadCaller(ctx context.Context) context.Context {
+	if caller, ok := ctx.Value(storedReadCallerContext{}).(context.Context); ok {
+		return caller
+	}
+	return ctx
 }
 
 // pageRead is one read of one subject of a stream into a page.
@@ -516,13 +567,16 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 		reading := time.Now()
 		page, heldBack, err := s.readOnce(ctx, r, budget)
 		if err != nil {
-			if waited != nil && s.stopped() {
+			if waited != nil && s.stopped() && ctx.Err() == nil {
 				return *waited, 0, nil
 			}
 			return native.StoredReadPage{}, 0, err
 		}
 		progressed := len(page.Messages) > 0 || heldBack > 0 || page.Gap != nil
 		now := time.Now()
+		if s.stopped() {
+			waitEnds = now
+		}
 		if progressed || !now.Before(waitEnds) {
 			page.BoundEnded = !progressed
 			return page, heldBack, nil
@@ -535,7 +589,7 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 		case !wait.armed():
 			s.hooks.readWaiting(ctx, r.subject)
 			if err := wait.arm(ctx, s.store, r.subject); err != nil {
-				if s.stopped() {
+				if s.stopped() && ctx.Err() == nil {
 					return page, 0, nil
 				}
 				return native.StoredReadPage{}, 0, err
@@ -558,7 +612,7 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 			wake = recheck
 		}
 		followsEvent, err = s.await(ctx, wake, &wait, r.subject)
-		if s.stopped() {
+		if s.stopped() && ctx.Err() == nil {
 			return page, 0, nil
 		}
 		if err != nil {
@@ -592,6 +646,8 @@ func (s *Service) await(ctx context.Context, wake time.Time, wait *publicationWa
 				return true, nil
 			}
 		case <-timer.C:
+			return false, nil
+		case <-s.stop:
 			return false, nil
 		case <-ctx.Done():
 			return false, nil
@@ -900,11 +956,17 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 }
 
 // cursorSince halves the subject's sequences, since the stream stores messages in stored-time
-// order. A missing answer proves neither the first matching item nor a safe cursor.
+// order. Its newest item is read as readKey reads a key: "no message" on a subject the leader's
+// index then lists no message under starts the read after the stream's last sequence, and one the
+// index lists is read once more and answers unavailable while it still misses, so a miss alone
+// proves neither the first matching item nor a safe cursor.
 func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
-	newest, err := s.store.LastBySubject(ctx, r.stream, r.subject)
+	newest, read, err := s.readKey(ctx, s.store, r.stream, r.subject, ReadMissPage)
 	if err != nil {
 		return 0, err
+	}
+	if read == keyUnlisted {
+		return state.last, nil
 	}
 	if newest.Time.Before(r.start.since) {
 		return max(state.last, newest.Sequence), nil

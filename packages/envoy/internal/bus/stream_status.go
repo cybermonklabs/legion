@@ -25,10 +25,12 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 
 // StreamStatus is one stream's state as its leader answers it: its identity (ID, the
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
-// created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
+// created, the first and last sequences it holds, its stored bytes (Bytes), how many sequences its
+// leader reports lost (LostMessages, the length of state.lost.msgs), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
 // max payload), whether it allows a per-message TTL (Nats-TTL), whether it denies the delete of a
-// message (DeniesDeletes), the streams it sources (Sources), the answering server's clock as it
+// message (DeniesDeletes), the streams it sources (Sources), its other replicas as the leader
+// reports them (Peers), the answering server's clock as it
 // gathered the answer (ServerTime, the reply's ts), and, for a read under a filter, the count of
 // messages it holds on each subject under that filter. A bucket's status is its stream's,
 // KV_<bucket>.
@@ -38,13 +40,22 @@ type StreamStatus struct {
 	FirstSequence    uint64
 	LastSequence     uint64
 	Bytes            uint64
+	LostMessages     uint64
 	Metadata         map[string]string
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
 	DeniesDeletes    bool
 	Sources          []StreamSource
+	Peers            []PeerActivity
 	ServerTime       time.Time
 	Subjects         map[string]uint64
+}
+
+// PeerActivity is one replica of a stream other than its leader: its server name and how long ago
+// the leader last heard from it (cluster.replicas[].active).
+type PeerActivity struct {
+	Name   string
+	Active time.Duration
 }
 
 // StreamSource is one stream a stream sources, the durable consumer it sources through, "" for a
@@ -206,17 +217,30 @@ func (page *subjectsPage) status() StreamStatus {
 		}
 		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix})
 	}
+	var peers []PeerActivity
+	if page.Cluster != nil {
+		peers = make([]PeerActivity, len(page.Cluster.Replicas))
+		for i, peer := range page.Cluster.Replicas {
+			peers[i] = PeerActivity{Name: peer.Name, Active: peer.Active}
+		}
+	}
+	var lost uint64
+	if page.State.Lost != nil {
+		lost = uint64(len(page.State.Lost.Msgs))
+	}
 	return StreamStatus{
 		ID:               page.id(),
 		Created:          page.Created,
 		FirstSequence:    page.State.FirstSeq,
 		LastSequence:     page.State.LastSeq,
 		Bytes:            page.State.Bytes,
+		LostMessages:     lost,
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
 		DeniesDeletes:    page.Config.DenyDelete,
 		Sources:          sources,
+		Peers:            peers,
 		ServerTime:       page.TimeStamp,
 	}
 }

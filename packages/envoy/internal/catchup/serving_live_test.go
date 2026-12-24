@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,17 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // A replica whose registration of its endpoints fails serves nothing, and still serves nothing once
 // a cause of its serving turns false. Under a hold that names catch-up, a replica whose connections
-// all reach the listed build passes its start check and its hub check, and the flush of its
+// all reach the listed build passes its start check and its hub check, gains its first sending
+// connection, whose witness it stores before it registers its endpoints, and the flush of its
 // endpoints' subscriptions fails once every endpoint is subscribed. Then, and again once a new dial
 // of its pinned connection reaches a server whose build the hub check cannot read: member 0 lists
 // no subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup has no responder; its
-// connections published no write but the store of its served marker, so no pull of the queue or
-// of the owner retirements and no slot write; the collection pass that falls due is one it logs it
-// does not start, since it serves nothing; and its health is unhealthy, naming the failed flush.
+// connections published no write but the store of its served marker and, up to the first of these
+// moments, that witness, so no pull of the queue or of the owner retirements and no slot write; the
+// collection pass that falls due is one it logs it does not start, since it serves nothing; and its
+// health is unhealthy, naming the failed flush.
 func TestAReplicaWhoseEndpointRegistrationFailsServesNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	failure := errors.New("the test fails the flush of the endpoints' subscriptions")
@@ -59,7 +63,10 @@ func TestAReplicaWhoseEndpointRegistrationFailsServesNothing(t *testing.T) {
 	if strings.Count(h.logs.String(), catchup.PassSkippedLine) == 0 {
 		t.Errorf("once its registration failed, the replica started a collection pass, which asked for its hour mark (%s):\n%s", wait.d, h.logs.String())
 	}
-	h.requireServesNothingAfterAFailedRegistration(t, r, failure, "once its registration failed")
+	// A replica that serves nothing may store a witness to gain its first sending connection once its
+	// start wait ends, and it registers its endpoints only once that witness stands, so the first
+	// read past its launch holds one.
+	h.requireServesNothingAfterAFailedRegistration(t, r, failure, "once its registration failed", native.CatchupWitnessSubject)
 
 	after := len(h.hubChecks(t))
 	replaced(h.pinned, unread)
@@ -78,8 +85,9 @@ func TestAReplicaWhoseEndpointRegistrationFailsServesNothing(t *testing.T) {
 // its endpoints failed with failure, serves nothing, when names the moment: member 0 lists no
 // subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup has no responder; its
 // connections published no write since the test last read them (since) but the store of its
-// served marker; and its health is unhealthy, naming failure.
-func (h *hubReplica) requireServesNothingAfterAFailedRegistration(t *testing.T, r *rig, failure error, when string) {
+// served marker and the writes on the subjects of allowed; and its health is unhealthy, naming
+// failure.
+func (h *hubReplica) requireServesNothingAfterAFailedRegistration(t *testing.T, r *rig, failure error, when string, allowed ...string) {
 	t.Helper()
 	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
 		t.Errorf("%s, member %s lists the replica's subscriptions %v, want none of catch-up's", when, r.cluster.Name(0), subs)
@@ -89,12 +97,12 @@ func (h *hubReplica) requireServesNothingAfterAFailedRegistration(t *testing.T, 
 	}
 	var writes []string
 	for _, subject := range startWrites(h.since(t)) {
-		if subject != servedKeySubject {
+		if subject != servedKeySubject && !slices.Contains(allowed, subject) {
 			writes = append(writes, subject)
 		}
 	}
 	if len(writes) > 0 {
-		t.Errorf("%s, the replica's connections published %v, want no write but its served marker's", when, writes)
+		t.Errorf("%s, the replica's connections published %v, want no write but its served marker's and those on %v", when, writes, allowed)
 	}
 	if health := h.service.Health(); health.Status != listenerwire.HealthUnhealthy || !strings.Contains(health.Error, failure.Error()) {
 		t.Errorf("%s, the replica's health is %+v, want unhealthy naming %q", when, health, failure)

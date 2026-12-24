@@ -1,0 +1,14 @@
+# nats-read-skips-auth-floor: the barrier read waits for the auth service's rollout but skips the floor, so an auth service whose release predates the deny passes.
+# package: ./infra/barrierread/
+# must fail: TestTheReadRefusesAReleaseBeforeTheDeny
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -204,7 +204,7 @@
+ 		if err != nil {
+ 			return Result{}, err
+ 		}
+-		if rolloutEnded, err = checkFloor(ctx, rel, in.AuthFloor, auth); err != nil {
++		if rolloutEnded, err = rolloutEnd(auth); err != nil {
+ 			return Result{}, err
+ 		}
+ 	}

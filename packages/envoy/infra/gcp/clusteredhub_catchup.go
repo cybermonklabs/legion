@@ -66,10 +66,15 @@ const (
 	clusteredHubCatchupMemory = "1Gi"
 
 	// clusteredHubCatchupDrainLimitSeconds is the ENVOY_CATCHUP_DRAIN_LIMIT the component renders:
-	// the program's own default, the stored read's longest wait, which a drain ends at once, and
-	// the time to answer the requests in flight. The program's drain returns at this limit
-	// (serviceboot.Run) and the process exits, so the pod's grace holds it.
-	clusteredHubCatchupDrainLimitSeconds = 30
+	// the program's own default, request_time's default and the 5 seconds past it the program
+	// requires, so a stored read admitted before a stop is answered within the drain. The
+	// program's drain returns at this limit (serviceboot.Run) and the process exits, so the pod's
+	// grace holds it.
+	clusteredHubCatchupDrainLimitSeconds = 45
+	// clusteredHubCatchupLandingWaitMax is the largest catchup.landingWait the component renders:
+	// request_time's 40 s default, which the component leaves in force, less the stored read's 30 s
+	// wait bound, since envoy-catchup refuses a request_time below their sum.
+	clusteredHubCatchupLandingWaitMax = 10 * time.Second
 	// clusteredHubCatchupGraceMarginSeconds is the grace the pod keeps past the drain limit: the
 	// kubelet's own latency in sending SIGTERM, the process's exit and the container's teardown
 	// after the limit, and a late tick on a loaded node. It does not cover a program that runs
@@ -131,8 +136,10 @@ type ClusteredHubCatchupArgs struct {
 	// 2000, since envoy-catchup refuses to start above it.
 	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
-	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration of at least 1ms. Unset, the variable is
-	// unset and the program takes its default.
+	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration from 1ms to 10s: the component renders
+	// no request_time, and envoy-catchup refuses a landing_wait that, beside the stored read's 30 s
+	// wait, passes request_time's 40 s default. Unset, the variable is unset and the program takes
+	// its default.
 	LandingWait *string `pulumi:"landingWait,optional"`
 	// The /healthz of the stack's Dispatch, ENVOY_CATCHUP_DISPATCH_HEALTH_URL, whose report of the
 	// native removal step the program reads before it serves: an absolute http or https URL with a
@@ -292,6 +299,9 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 		if parsed, err := time.ParseDuration(*c.LandingWait); err != nil || parsed < time.Millisecond {
 			return nil, core.InputErrorf("catchup.landingWait", "catchup.landingWait %q must be a Go duration of at least 1ms: envoy-catchup reads it as %s and refuses to start on any other",
 				*c.LandingWait, catchupLandingWaitSetting)
+		} else if parsed > clusteredHubCatchupLandingWaitMax {
+			return nil, core.InputErrorf("catchup.landingWait", "catchup.landingWait %q must be at most %s: the component renders no request_time, and envoy-catchup refuses a landing wait that, beside the stored read's 30s wait, passes request_time's 40s default",
+				*c.LandingWait, clusteredHubCatchupLandingWaitMax)
 		}
 		env = append(env, catchupLandingWaitSetting+"="+*c.LandingWait)
 	}

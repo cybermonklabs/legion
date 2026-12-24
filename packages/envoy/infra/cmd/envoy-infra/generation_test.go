@@ -31,7 +31,7 @@ const (
 func runRoles(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(testwait.Context(t), args, &stdout, &stderr, noStore(t), noHub(t))
+	code := run(testwait.Context(t), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t))
 	return stdout.String(), stderr.String(), code
 }
 

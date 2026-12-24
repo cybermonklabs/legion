@@ -241,7 +241,7 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 		}, run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
 			// A pass whose wait for its record passes landing_wait ends with that wait's error; the
 			// row reads the wait's count.
-			_ = catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
+			_ = catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Pass(testnats.Context(t))
 		}},
 	} {
 		t.Run(row.path, func(t *testing.T) {
@@ -643,6 +643,12 @@ func TestAStreamRestoredTwiceHoldsBothRecordsInItsConfigurationMetadata(t *testi
 
 func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch uint64) {
 	t.Helper()
+	writeBucketRecoveryRecord(t, r, previous, boundary, epoch, true)
+}
+
+// writeBucketRecoveryRecord is writeBucketRecovery with the record's sync_completed set to synced.
+func writeBucketRecoveryRecord(t *testing.T, r *rig, previous string, boundary, epoch uint64, synced bool) {
+	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
@@ -650,7 +656,7 @@ func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch 
 	identity := fmt.Sprintf("test-written-bucket-epoch-%d", epoch)
 	config.Metadata[bus.StreamIDMetadataKey] = identity
 	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(encode(t, listenerwire.CatchupBucketRecoveryRecord{
-		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: epoch, SyncCompleted: true,
+		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
 	}))
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
@@ -963,8 +969,8 @@ func followRefusedOverTheLostHead(t *testing.T, r *rig, c *contextClient, lost c
 // replica's sync and answers unavailable at once, and its retry answers unavailable while the
 // source stays paused; a follow's step 2 waiting for that confirmation's landing syncs, its sync
 // wait does not end on the earlier epoch's sync record, and it answers unavailable once landing_wait
-// passes, having written nothing but the landing wait's sync; once the source resumes, the follow
-// commits.
+// passes, having written nothing but its step 1's text and index key, their charge of the byte
+// budget and the landing wait's sync; once the source resumes, the follow commits.
 func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 	t.Run("the restore's loss mark", func(t *testing.T) {
 		r, c := restoredHeadHistory(t, true)
@@ -1046,7 +1052,7 @@ func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 			t.Errorf("the follow whose landing wait passed landing_wait moved the head from the confirmation at %d to %+v", confirmed, now)
 		}
 		follower, _ := indexKeysOf(t, c, alphaTopic, false)
-		onlyLandingSyncs(t, r, "the follow whose landing wait syncs", before, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, alphaTopic), "$KV."+native.ContextRecordsBucket+"."+follower)
+		onlyLandingSyncs(t, r, "the follow whose landing wait syncs", before, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, alphaTopic), "$KV."+native.ContextRecordsBucket+"."+follower, "$KV."+native.ContextRecordsBucket+"."+budgetKey(t, c))
 		if earlier, last := sourcedSync(t, r), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; earlier <= last {
 			t.Fatalf("the newest sync record names %d, not above the bucket's last write %d: no earlier epoch's sync record could have ended the wait", earlier, last)
 		}

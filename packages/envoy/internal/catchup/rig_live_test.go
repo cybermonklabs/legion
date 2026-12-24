@@ -242,6 +242,9 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	answer := testnats.StartProxy(r.t, proxy.URL())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	config.hooks.AnswerURLs = []string{answer.URL()}
+	if config.hooks.SendingURLs == nil {
+		config.hooks.SendingURLs = []string{answer.URL()}
+	}
 	var slotRun *catchuptest.RunClock
 	if config.slots.Clock == nil {
 		slotRun = catchuptest.NewRunClock()
@@ -387,6 +390,19 @@ func (r *rig) registerContext(sid string, topics ...string) (string, uint64) {
 		r.t.Fatal(err)
 	}
 	return cid, r.register(sid, cid, topics...)
+}
+
+func (r *rig) ownContext() string {
+	r.t.Helper()
+	project := "Z" + strings.ToUpper(newRequestID()[:8])
+	projects := []string{catchuptest.CopyProject, project}
+	cid := catchuptest.ContextID(r.t, rigSession, projects...)
+	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+		SessionID: rigSession, ContextID: cid, Kind: listenerwire.CatchupContextRegistration,
+		Change: newChangeID(), Scope: native.ProjectScopePerson, Projects: projects, Topics: []string{},
+		MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
+	})
+	return cid
 }
 
 // queuedAnswerOf waits for the answer to the queued request requestID.

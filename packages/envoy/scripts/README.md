@@ -1045,7 +1045,8 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
-hooks, which read that version's own fields). It then runs
+hooks, which read that version's own fields, and the last-sequence reads and block helpers that
+`internal/lastseqfault` calls). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
@@ -1075,6 +1076,12 @@ hook releases every hold on that server at the first and parks none of its gorou
 second, so a `Stop` or a `LameDuck` with an operation held returns, and the held operation lands
 or fails. 2.15.4's lame duck closes its clients first and leaves JetStream to `Shutdown`, and the
 report comes as the lame duck begins, before it moves its Raft leaders.
+On 2.15.4, `lastseq.check` and `lastseq.read` are a read of a subject's last sequence that has
+loaded one block's per-subject state: the read of a publish's expected-last-subject-sequence
+check (`LoadLastSeq`) and the read of a message get by subject (`LoadLastMsg`).
+`testnats.Hooks.Fail` makes one such load fail, which is how `internal/lastseqfault` puts its
+transient fault on the check alone; `-drop` takes neither, since neither has a hook call that names
+it.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
@@ -1089,21 +1096,46 @@ that version reports is refused before anything is built, so a mistyped point ca
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
+`-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
+with the same checks; the prefix is `Test` and letters, digits or underscores, and any other value
+is refused.
+`-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
+Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
+`-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
+Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
+The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links.
+Each test runs in its own process.
+Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), `forced-order.sh` caps each test binary's timeout when it starts, leaving 60 seconds for a hung test's goroutine dump before the target sends TERM.
+A timeout of 0 takes that cap too; a binary with 60 seconds or less left fails before it runs.
+The timeout must use whole hours, minutes and seconds.
+`forced_order_test` runs `forced-order.test.sh` against temporary modules to check refusal, test selection, race-build selection, linked-version reporting, deadline caps, live output and verdict handling in both compiled and prebuilt modes.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The linked target's listener row holds `dedupe.reset`.
+The rows of nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), which run Envoy's
+own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault…`, so no target's
+`TestForcedOrder` run selects them.
+Each case states what each of its controls must show (`lastseqfault.Case.Expect`), and a trial fails where its outcome differs, either way.
+Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a package with no build tag, so a service's check reads it at release time without the fault build: `asks.Declared` lists each trial whose harm a case declares, by row, owner, shape, fault and placement, with the link of the record it rests on; a trial that varies inside nats-server names, in `SeenIn`, a file under `internal/lastseqfault/asks/testdata/seen` holding the report lines of two recorded runs at one head, one with the harm and one without, which `asks`'s unit test, run by every pull request that reaches it, holds it to.
+`asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
+`lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
+Two targets run them, `lastseqfault_test` (`./internal/lastseqfault/`) and `lastseqfault_listener_test` (`./cmd/listener/`), each through `forced-order.sh -binaries` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches; they are tagged `merge-group-placement`, which no route's selection reads: their `long` timeout and the `external` tag that `no-sandbox` adds keep them off a pull request's run, and, as Bazel caches no external test, every merge group runs them side by side.
+They run in the checkout, where the report reads `HEAD`.
+The merge group requires them from the merge that adds them on.
+The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel the report goes to the test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
+Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
-Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
+The linked, intake, v2.10.29 and control-walk targets run race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 `controlwalk_seam_test` prebuilds `internal/catchup` against the hooked linked server and selects only `TestForcedOrderControlWalk` through `FORCED_ORDER_PREFIX`.
 The runner defaults that prefix to `TestForcedOrder`, so the other targets keep their full case lists.
@@ -1189,8 +1221,9 @@ from that wheel's own requirements.
 
 ## airlock-mutants.sh
 
-Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests and
-the policy's and the request state machine's tests catch a defect. Each file of
+Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests,
+the policy's and the request state machine's tests, and the NATS grant and layout tests catch a
+defect. Each file of
 `internal/cipher/proxyrules/testdata/mutants`, `internal/cipher/proxy/testdata/mutants`,
 `internal/cipher/policy/testdata/mutants` and `internal/cipher/requests/testdata/mutants` is one
 defect as a unified diff; for each, the script copies `packages/envoy` to a fresh directory under
@@ -1232,6 +1265,58 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
+A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
+script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
+`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
+must fail, each followed by its tests:
+
+```text
+# nats-<defect>: what the patch breaks, and why each named test sees it.
+# package: ./natsgrant/
+# must fail: TestOneGrant
+# must fail: TestTheGrantTable/held/narrow
+# package: ./infra/core/
+# must fail: TestTheRender
+```
+
+A package is a directory of `packages/envoy`, written `./<dir>/`. A test may be a subtest, of
+one level or more, each level only letters, digits, `_` and `-`; the script runs it with each
+level anchored (`-test.run '^TestTheGrantTable$/^held$/^narrow$'`) and reads the `--- FAIL:` line
+of its full name at any indent. Every line of the header, the lines before the unified diff, is a
+`# package:` or `# must fail:` line, but the first, which may be the patch's own
+`# <name>: <the defect>`. A header that names no package, a package that names no test, a name
+two patches share or a line of another form is refused, and the run exits 2.
+
+The mutant is caught only when every named test fails. Each named test first runs on the
+original, one unpatched copy of `packages/envoy` per run of the script at
+`$TMPDIR/airlock-mutants/original`, under `AIRLOCK_MUTANT_BASELINE_TIMEOUT` (whole seconds or
+minutes above `30s`, `30m` by default). Each (package, test) runs there once per run of the script,
+however many mutants name it, and a pass prints `BASELINE: <package> <test> <seconds>`, the
+seconds the test's own verdict line gives. A baseline that fails, skips or gives no verdict leaves
+the mutant `UNKNOWN:`. The patched copy is one more copy at `$TMPDIR/airlock-mutants/copy`, made
+again from the original for each mutant; both paths stay the same from one mutant and one run to
+the next, so Go's build cache, which keys a compile by its package's directory, serves every
+package the patch does not touch. There the script applies the patch, builds each named package,
+and runs each named test under twice its baseline plus testwait's 30 s, or under
+`AIRLOCK_MUTANT_RUN_TIMEOUT` where that is longer, printed as
+`DEADLINE: <package> <test> <seconds>s`. A named test that passes, skips or does not run there is
+a hole and fails the run; one that gives no verdict, or a package or `calloutd` that does not
+build, leaves the mutant `UNKNOWN:`, never caught. The script then reverses the patch with the
+tool that applied it, and a copy that is not the original again fails the mutant, whatever its
+tests said. Two runs would share those two copies, and each run's exit removes them, so a run
+with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
+exit; while another process holds it, the run exits 2 naming the lock, having built and removed
+nothing.
+
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
+`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
+`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
+from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
+the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
+the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
+an unpatched `calloutd`.
+
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
@@ -1241,12 +1326,16 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
+`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant, beside a
+NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
-`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
+`lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
+`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
+header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
+runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+this repository.
 
 ## listener-deploy-probe.sh
 
@@ -1427,6 +1516,14 @@ GitHub's archive does not hold, a local `replace` or `use` of `envoy/go.mod` or 
 leaves it, and an `envoy/` with no Go file or no `go.mod` print `UNKNOWN`, so a missing pin never
 reads as a hub that is gone. A stack pin that is no plain image reference prints `UNKNOWN` and is
 never read.
+
+`--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
+`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`): the writer
+hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so
+(a3) maps the operator's entry to this key. The version is judged as a client's is, by the commit
+its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`;
+a `Pulumi.yaml` it cannot read, one that pins no envoy-infra plugin, a pin of another source and a
+version no release tag names print `UNKNOWN`.
 
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
@@ -1612,12 +1709,14 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
   and a session's token; natscallout's
   `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
+  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
+  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
+  reads links a user to the stack that runs it, so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
+  `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
+  operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
+  runs as the operator. An edge listener's entry
   (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
   replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
   `--listeners` reads, the mapping is the operator's claim. It is true when every such user is

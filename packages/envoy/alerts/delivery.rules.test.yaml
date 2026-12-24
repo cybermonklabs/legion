@@ -9,7 +9,7 @@
 # The input series carry the scrape's target labels (pod, instance), which every rule aggregates
 # away.
 rule_files:
-  - delivery.rules.rendered.yaml
+  - delivery.rules.test-stack.yaml
 
 evaluation_interval: 30s
 
@@ -636,3 +636,861 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  - name: catchup_read_refusals_above_one_percent
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_stored_read_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind="session",reason="rate",pod="a",instance="a"}'
+        values: '0x19 2'
+      - series: 'envoy_catchup_stored_reads_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind="session",pod="a",instance="a"}'
+        values: '0x19 100'
+    promql_expr_test:
+      - expr: &refusal_ratio 'max by (kind) (sum by (kind) (increase(envoy_catchup_stored_read_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m])) / sum by (kind) (increase(envoy_catchup_stored_reads_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m])))'
+        eval_time: 10m
+        exp_samples: [{labels: '{kind="session"}', value: 0.02}]
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - eval_time: 10m
+        alertname: envoy_catchup_read_refusals
+        exp_alerts: [{exp_labels: {kind: session}, exp_annotations: {owner: catchup, summary: Stored-read refusals of one caller kind exceeded one percent of admitted reads over ten minutes.}}]
+
+  - name: catchup_read_refusals_at_one_percent
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_stored_read_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind="session",reason="rate",pod="a",instance="a"}'
+        values: '0x19 1'
+      - series: 'envoy_catchup_stored_reads_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind="session",pod="a",instance="a"}'
+        values: '0x19 100'
+    promql_expr_test:
+      - {expr: *refusal_ratio, eval_time: 10m, exp_samples: [{labels: '{kind="session"}', value: 0.01}]}
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+
+  - name: no_slot_every_replica_stopped
+    interval: 30s
+    input_series: &no_slots_stopped
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x4'
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x4'
+    promql_expr_test:
+      - {expr: &slots_max 'max(envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})', eval_time: 2m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: &waiting_min 'min(envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})', eval_time: 2m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test: &no_slot_fires
+      - {eval_time: 0s, alertname: envoy_catchup_no_slot, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_no_slot, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_no_slot, exp_alerts: [{exp_annotations: {owner: catchup, summary: No replica has held a read slot for one minute and not every replica is waiting at its start.}}]}
+      - {eval_time: 2m, alertname: envoy_catchup_no_slot, exp_alerts: [{exp_annotations: {owner: catchup, summary: No replica has held a read slot for one minute and not every replica is waiting at its start.}}]}
+
+  - name: no_slot_every_hub_check_refusing
+    interval: 30s
+    input_series: *no_slots_stopped
+    alert_rule_test: *no_slot_fires
+
+  - name: no_slot_every_replica_waiting
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x4'
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '1x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '1x4'
+    promql_expr_test:
+      - {expr: *waiting_min, eval_time: 2m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_catchup_no_slot, exp_alerts: []}
+
+  - name: no_slot_one_waiting_others_refusing
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x4'
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '1x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x4'
+    alert_rule_test: *no_slot_fires
+
+  - name: no_slot_one_slot_is_enough
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '1x4'
+      - series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x4'
+    promql_expr_test:
+      - {expr: *slots_max, eval_time: 2m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_catchup_no_slot, exp_alerts: []}
+
+  - name: collection_pass_unfinished
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_collection_passes_unfinished_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &unfinished 'sum(increase(envoy_catchup_collection_passes_unfinished_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupCollectionPassUnfinished, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupCollectionPassUnfinished, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupCollectionPassUnfinished, exp_alerts: [{exp_annotations: {owner: catchup, summary: A collection pass reached its hour unfinished.}}]}
+
+  - name: collection_pass_threshold
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_collection_passes_unfinished_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: *unfinished, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupCollectionPassUnfinished, exp_alerts: []}
+
+  - name: session_hold_901_without_catchup_deployment
+    interval: 30s
+    input_series:
+      - series: &hold_a 'envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '900 900 901'
+      - series: &hold_b 'envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: 'envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}', eval_time: 1m, exp_samples: [{labels: '{__name__="envoy_fanout_hold_seconds",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', value: 901}, {labels: '{__name__="envoy_fanout_hold_seconds",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: [{exp_labels: {project_id: test-project, cluster: test-cluster, namespace: test-namespace, pod: a, instance: a}, exp_annotations: {owner: catchup, summary: A session hold has lasted more than fifteen minutes.}}]}
+
+  - name: session_hold_900
+    interval: 30s
+    input_series:
+      - {series: *hold_a, values: '900x2'}
+    promql_expr_test:
+      - {expr: &hold_selector 'envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}', eval_time: 1m, exp_samples: [{labels: '{__name__="envoy_fanout_hold_seconds",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', value: 900}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+
+  - name: session_hold_two_replicas_500
+    interval: 30s
+    input_series:
+      - {series: *hold_a, values: '500x2'}
+      - {series: *hold_b, values: '500x2'}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+
+  - name: context_hold_overdue_read
+    interval: 30s
+    input_series:
+      - series: &overdue_counter 'envoy_catchup_context_hold_overdue_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1'
+      - series: &hold_count 'envoy_catchup_context_hold_seconds_count{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x2'
+      - series: &hold_bucket 'envoy_catchup_context_hold_seconds_bucket{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",le="150"}'
+        values: '0x2'
+      - series: &landed_counter 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="landed"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: &overdue_increase 'sum(increase(envoy_catchup_context_hold_overdue_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test: &context_hold_fires
+      - {eval_time: 0s, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: [{exp_annotations: {owner: catchup, summary: A context hold exceeded its bound or its attempt ended with a fault.}}]}
+
+  - name: context_hold_above_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0x2'}
+      - {series: *landed_counter, values: '0 0 1'}
+    promql_expr_test:
+      - {expr: &long_hold_increase 'sum(increase(envoy_catchup_context_hold_seconds_count{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]) - ignoring (le) increase(envoy_catchup_context_hold_seconds_bucket{project_id="test-project",cluster="test-cluster",namespace="test-namespace",le="150"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test: *context_hold_fires
+
+  - name: context_hold_timed_out_within_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0 0 1'}
+      - series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="timed_out"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &fault_hold_increase 'sum(increase(envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",outcome!~"landed|cancelled"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test: *context_hold_fires
+
+  - name: context_hold_connection_ended_within_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0 0 1'}
+      - series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="connection_ended"}'
+        values: '0 0 1'
+    alert_rule_test: *context_hold_fires
+
+  - name: context_hold_lost_within_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0 0 1'}
+      - series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="hold_lost"}'
+        values: '0 0 1'
+    alert_rule_test: *context_hold_fires
+
+  - name: context_hold_failed_within_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0 0 1'}
+      - series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="failed"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: *fault_hold_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test: *context_hold_fires
+
+  - name: context_hold_cancelled_within_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0 0 1'}
+      - series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="cancelled"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: *fault_hold_increase, eval_time: 1m, exp_samples: []}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
+
+  - name: context_hold_landed_at_150_seconds
+    interval: 30s
+    input_series:
+      - {series: *overdue_counter, values: '0x2'}
+      - {series: *hold_count, values: '0 0 1'}
+      - {series: *hold_bucket, values: '0 0 1'}
+      - {series: *landed_counter, values: '0 0 1'}
+      - series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="timed_out"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: *overdue_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *long_hold_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *fault_hold_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
+
+  - name: budget_refund_unknown
+    interval: 30s
+    input_series:
+      - {series: &budget_unknown 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="refund_unknown"}', values: '0 0 1'}
+      - {series: &budget_dropped 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="refund_dropped"}', values: '0x2'}
+      - {series: &budget_unanswered 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="unanswered_counted"}', values: '0x2'}
+      - {series: &budget_store 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="store_unanswered"}', values: '0x2'}
+      - {series: &budget_late 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="refund_late"}', values: '0x2'}
+      - {series: &budget_refunded 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="refunded"}', values: '0x2'}
+    promql_expr_test:
+      - {expr: &budget_increase 'sum(increase(envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind=~"refund_unknown|refund_dropped"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test: &budget_fires
+      - {eval_time: 0s, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: [{exp_annotations: {owner: catchup, summary: A context byte-budget refund was left unknown or dropped.}}]}
+
+  - name: budget_refund_dropped
+    interval: 30s
+    input_series:
+      - {series: *budget_unknown, values: '0x2'}
+      - {series: *budget_dropped, values: '0 0 1'}
+      - {series: *budget_unanswered, values: '0x2'}
+      - {series: *budget_store, values: '0x2'}
+      - {series: *budget_late, values: '0x2'}
+      - {series: *budget_refunded, values: '0x2'}
+    alert_rule_test: *budget_fires
+
+  - name: budget_other_four_kinds_do_not_overcharge
+    interval: 30s
+    input_series:
+      - {series: *budget_unknown, values: '0x2'}
+      - {series: *budget_dropped, values: '0x2'}
+      - {series: *budget_unanswered, values: '0 0 1'}
+      - {series: *budget_store, values: '0 0 1'}
+      - {series: *budget_late, values: '0 0 1'}
+      - {series: *budget_refunded, values: '0 0 1'}
+    promql_expr_test:
+      - {expr: *budget_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
+
+  - name: budget_first_sample_at_one_is_not_an_increase
+    interval: 30s
+    input_series:
+      - {series: *budget_unknown, values: '_ _ 1'}
+      - {series: *budget_dropped, values: '_ _ 1'}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
+
+  - name: lease_store_refused
+    interval: 30s
+    input_series:
+      - {series: &lease_refused 'envoy_catchup_lease_events_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",event="store_refused"}', values: '0 0 1'}
+    promql_expr_test:
+      - {expr: &lease_increase 'sum(increase(envoy_catchup_lease_events_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",event="store_refused"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_lease_store_refused, exp_alerts: [{exp_annotations: {owner: catchup, summary: A sending lease store was refused.}}]}
+
+  - name: lease_store_threshold_and_other_event
+    interval: 30s
+    input_series:
+      - {series: *lease_refused, values: '0x2'}
+      - {series: 'envoy_catchup_lease_events_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",event="renewal"}', values: '0 0 10'}
+    promql_expr_test:
+      - {expr: *lease_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
+
+  - name: peer_inactive_61
+    interval: 30s
+    input_series:
+      - {series: &peer 'envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '61x2'}
+      - {series: &deployment 'kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"}', values: '2x2'}
+    promql_expr_test:
+      - {expr: &peer_max 'max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s]))', eval_time: 0s, exp_samples: [{labels: '{}', value: 61}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: &peer_alert [{exp_annotations: {owner: catchup, summary: A notification peer has been inactive for more than sixty seconds or its gauge has no fresh sample.}}]}
+
+  - name: peer_inactive_at_60
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '60x2'}
+      - {series: *deployment, values: '2x2'}
+    promql_expr_test:
+      - {expr: *peer_max, eval_time: 1m, exp_samples: [{labels: '{}', value: 60}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+
+  - name: peer_stale_at_60_seconds
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '0 stale'}
+      - {series: *deployment, values: '2x2'}
+    alert_rule_test: &peer_stale_fires
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+
+  - name: peer_no_new_sample_at_60_seconds
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '0'}
+      - {series: *deployment, values: '2x2'}
+    alert_rule_test: *peer_stale_fires
+
+  - name: clock_offset_positive_two
+    interval: 30s
+    input_series:
+      - {series: &clock 'envoy_catchup_clock_offset_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '2'}
+      - {series: &round_trip 'envoy_catchup_witness_round_trip_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '1'}
+    promql_expr_test:
+      - {expr: &clock_max 'max(abs(envoy_catchup_clock_offset_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) - envoy_catchup_witness_round_trip_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"} / 2)', eval_time: 0s, exp_samples: [{labels: '{}', value: 1.5}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_clock_offset, exp_alerts: &clock_alert [{exp_annotations: {owner: catchup, summary: "A catch-up replica's absolute clock offset less half its witness round trip exceeded half a second."}}]}
+
+  - name: clock_offset_negative_two
+    interval: 30s
+    input_series:
+      - {series: *clock, values: '-2'}
+      - {series: *round_trip, values: '1'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_clock_offset, exp_alerts: *clock_alert}
+
+  - name: clock_offset_less_half_round_trip_at_half_second
+    interval: 30s
+    input_series:
+      - {series: *clock, values: '1'}
+      - {series: *round_trip, values: '1'}
+    promql_expr_test:
+      - {expr: *clock_max, eval_time: 0s, exp_samples: [{labels: '{}', value: 0.5}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_clock_offset, exp_alerts: []}
+
+  - name: context_cap_refused
+    interval: 30s
+    input_series:
+      - {series: &cap_counter 'envoy_catchup_context_cap_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1'}
+    promql_expr_test:
+      - {expr: &cap_increase 'sum(increase(envoy_catchup_context_cap_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_context_cap_refusal, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_context_cap_refusal, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_context_cap_refusal, exp_alerts: [{exp_annotations: {owner: catchup, summary: "A registration was refused at the session's context cap."}}]}
+
+  - name: context_cap_threshold
+    interval: 30s
+    input_series:
+      - {series: *cap_counter, values: '0x2'}
+    promql_expr_test:
+      - {expr: *cap_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_catchup_context_cap_refusal, exp_alerts: []}
+
+  - name: read_miss_persisting
+    interval: 30s
+    input_series:
+      - {series: &miss_counter 'envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",reader="mailbox",outcome="persisting"}', values: '0 0 1'}
+    promql_expr_test:
+      - {expr: &miss_increase 'sum(increase(envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",outcome="persisting"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_read_miss_persisting, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_read_miss_persisting, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_read_miss_persisting, exp_alerts: [{exp_annotations: {owner: catchup, summary: A read miss persisted after its second read or the frame builder refused a stored item.}}]}
+
+  - name: read_miss_healed_and_told
+    interval: 30s
+    input_series:
+      - {series: *miss_counter, values: '0x2'}
+      - {series: 'envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",reader="mailbox",outcome="healed"}', values: '0 0 1'}
+      - {series: 'envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",reader="mailbox",outcome="told"}', values: '0 0 1'}
+    promql_expr_test:
+      - {expr: *miss_increase, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_catchup_read_miss_persisting, exp_alerts: []}
+
+  - name: stream_notifications_lost
+    interval: 30s
+    input_series:
+      - {series: &lost_notifications 'envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",stream="ENVOY_NOTIFICATIONS"}', values: '1'}
+    promql_expr_test:
+      - {expr: &lost_max 'max(envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="test-namespace",stream=~"ENVOY_NOTIFICATIONS|ENVOY_MAILBOXES"})', eval_time: 0s, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_stream_lost_messages, exp_alerts: &lost_alert [{exp_annotations: {owner: catchup, summary: A notification or mailbox stream reports lost messages.}}]}
+
+  - name: stream_mailboxes_lost
+    interval: 30s
+    input_series:
+      - {series: 'envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_stream_lost_messages, exp_alerts: *lost_alert}
+
+  - name: stream_loss_threshold_and_other_stream
+    interval: 30s
+    input_series:
+      - {series: *lost_notifications, values: '0'}
+      - {series: 'envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",stream="ENVOY_CONTROL"}', values: '100'}
+    promql_expr_test:
+      - {expr: *lost_max, eval_time: 0s, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_stream_lost_messages, exp_alerts: []}
+
+  - name: undecided_merged_721
+    interval: 30s
+    input_series:
+      - {series: &wait_merged 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",read="merged",cause="no_line"}', values: '721'}
+    promql_expr_test:
+      - {expr: &wait_max 'max(envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",read=~"merged|inherited"})', eval_time: 0s, exp_samples: [{labels: '{}', value: 721}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: &wait_alert [{exp_annotations: {owner: catchup, summary: A merged or inherited read has waited more than twelve minutes before one undecided GitHub copy.}}]}
+
+  - name: undecided_inherited_721
+    interval: 30s
+    input_series:
+      - {series: 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",read="inherited",cause="identity"}', values: '721'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: *wait_alert}
+
+  - name: undecided_merged_720
+    interval: 30s
+    input_series:
+      - {series: *wait_merged, values: '720'}
+    promql_expr_test:
+      - {expr: *wait_max, eval_time: 0s, exp_samples: [{labels: '{}', value: 720}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: []}
+
+  - name: undecided_own_721
+    interval: 30s
+    input_series:
+      - {series: &wait_own 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",read="own",cause="stale"}', values: '721'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: []}
+
+  - name: undecided_own_100000
+    interval: 30s
+    input_series:
+      - {series: *wait_own, values: '100000'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: []}
+
+  - name: undecided_two_replicas_721_and_zero
+    interval: 30s
+    input_series:
+      - {series: *wait_merged, values: '721'}
+      - {series: &wait_merged_b 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b",read="merged",cause="no_line"}', values: '0'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: *wait_alert}
+
+  - name: undecided_two_replicas_400_each
+    interval: 30s
+    input_series:
+      - {series: *wait_merged, values: '400'}
+      - {series: *wait_merged_b, values: '400'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: []}
+
+  - name: iat_count_after_ten_minutes
+    interval: 30s
+    input_series:
+      - {series: &iat_a 'cipher_callout_iat_offset_exceeded_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0x21 1'}
+    promql_expr_test:
+      - {expr: &iat_increase 'sum(increase(cipher_callout_iat_offset_exceeded_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[120s]))', eval_time: 11m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: &iat_rise_alert [{exp_annotations: {owner: catchup, summary: A broker rejected a catch-up answer token for its issued-at offset or exported no counter sample for ten minutes.}}]}
+
+  - name: iat_zero_every_scrape
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x40'}
+    promql_expr_test:
+      - {expr: *iat_increase, eval_time: 11m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+
+  - name: iat_no_counter_no_catchup_deployment
+    interval: 30s
+    input_series: []
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_iat_offset, exp_alerts: &iat_absence_alert [{exp_labels: {project_id: test-project, cluster: test-cluster, namespace: test-namespace}, exp_annotations: {owner: catchup, summary: A broker rejected a catch-up answer token for its issued-at offset or exported no counter sample for ten minutes.}}]}
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: *iat_absence_alert}
+
+  - name: iat_stops_at_ten_minutes_without_catchup_deployment
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x20'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_iat_offset, exp_alerts: *iat_absence_alert}
+
+  - name: iat_one_missed_scrape
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x20 _ 0x19'}
+    alert_rule_test:
+      - {eval_time: 10m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+
+  - name: iat_new_process_first_sample_at_one
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '_ _ 1'}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+
+  - name: iat_rollout_handover
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x22 stale'}
+      - {series: &iat_b 'cipher_callout_iat_offset_exceeded_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}', values: '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 0x20'}
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+
+  - name: iat_limit_pairs_every_600_seconds
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0 0 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 2 2'}
+    alert_rule_test:
+      - {eval_time: 9m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+
+  - name: iat_limit_interleaved_sparse_processes
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0 _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ 2 _ _ _ _ _ _ _ _ _ 3'}
+      - {series: *iat_b, values: '_ _ _ _ _ 0 _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ 2 _ _ _ _ _ _ _ _ _ 3'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+
+  - name: stack_listener_deployment_only
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x4'}
+      - {series: 'kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-listener"}', values: '2x4'}
+    alert_rule_test: &all_catchup_quiet
+      - {eval_time: 2m, alertname: envoy_catchup_read_refusals, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_no_slot, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupCollectionPassUnfinished, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_clock_offset, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_context_cap_refusal, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_read_miss_persisting, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_stream_lost_messages, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: []}
+
+  - name: stack_catchup_series_only_in_another_namespace
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x4'}
+      - {series: 'kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="other-namespace",deployment="test-catchup"}', values: '2x4'}
+      - {series: 'envoy_catchup_stored_read_refusals_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",kind="session",reason="rate",pod="a",instance="a"}', values: '0 0 10 10 10'}
+      - {series: 'envoy_catchup_stored_reads_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",kind="session",pod="a",instance="a"}', values: '0 0 100 100 100'}
+      - {series: 'envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0x4'}
+      - {series: 'envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0x4'}
+      - {series: 'envoy_catchup_collection_passes_unfinished_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '901x4'}
+      - {series: 'envoy_catchup_context_hold_overdue_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_context_hold_seconds_count{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_context_hold_seconds_bucket{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",le="150"}', values: '0x4'}
+      - {series: 'envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",outcome="timed_out"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",kind="refund_unknown"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_lease_events_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",event="store_refused"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '61x4'}
+      - {series: 'envoy_catchup_clock_offset_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '2x4'}
+      - {series: 'envoy_catchup_context_cap_refusals_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",outcome="persisting",reader="mailbox"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1x4'}
+      - {series: 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",read="merged",cause="no_line"}', values: '721x4'}
+    alert_rule_test: *all_catchup_quiet
+
+  - name: stack_catchup_series_and_deployment_in_another_project
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x4'}
+      - {series: 'kube_deployment_spec_replicas{project_id="other-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"}', values: '2x4'}
+      - {series: 'envoy_catchup_stored_read_refusals_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",kind="session",reason="rate",pod="a",instance="a"}', values: '0 0 10 10 10'}
+      - {series: 'envoy_catchup_stored_reads_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",kind="session",pod="a",instance="a"}', values: '0 0 100 100 100'}
+      - {series: 'envoy_catchup_slots_held{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0x4'}
+      - {series: 'envoy_catchup_start_waiting{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0x4'}
+      - {series: 'envoy_catchup_collection_passes_unfinished_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_fanout_hold_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '901x4'}
+      - {series: 'envoy_catchup_context_hold_overdue_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_context_hold_seconds_count{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_context_hold_seconds_bucket{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",le="150"}', values: '0x4'}
+      - {series: 'envoy_catchup_context_holds_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="timed_out"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_budget_faults_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="refund_unknown"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_lease_events_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",event="store_refused"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_notifications_peer_inactive_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '61x4'}
+      - {series: 'envoy_catchup_clock_offset_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '2x4'}
+      - {series: 'envoy_catchup_context_cap_refusals_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_read_misses_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="persisting",reader="mailbox"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_stream_lost_messages{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1x4'}
+      - {series: 'envoy_catchup_visibility_wait_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",read="inherited",cause="identity"}', values: '721x4'}
+    alert_rule_test: *all_catchup_quiet
+
+  - name: session_hold_other_namespace
+    interval: 30s
+    input_series:
+      - {series: *hold_a, values: '600'}
+      - {series: 'envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="b",instance="b"}', values: '901'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+
+  - name: session_hold_other_cluster
+    interval: 30s
+    input_series:
+      - {series: *hold_a, values: '600'}
+      - {series: 'envoy_fanout_hold_seconds{project_id="test-project",cluster="other-cluster",namespace="test-namespace",pod="b",instance="b"}', values: '901'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+
+  - name: session_hold_other_project
+    interval: 30s
+    input_series:
+      - {series: *hold_a, values: '600'}
+      - {series: 'envoy_fanout_hold_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}', values: '901'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
+
+  - name: peer_deployment_present_gauge_absent
+    interval: 30s
+    input_series:
+      - {series: *deployment, values: '2'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+
+  - name: peer_deployment_present_gauge_in_other_namespace
+    interval: 30s
+    input_series:
+      - {series: *deployment, values: '2'}
+      - {series: 'envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+
+  - name: peer_deployment_present_gauge_in_other_project
+    interval: 30s
+    input_series:
+      - {series: *deployment, values: '2'}
+      - {series: 'envoy_catchup_notifications_peer_inactive_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+
+  - name: peer_deployment_only_in_other_namespace
+    interval: 30s
+    input_series:
+      - {series: 'kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="other-namespace",deployment="test-catchup"}', values: '2'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+
+  - name: peer_deployment_zero_replicas_gauge_absent
+    interval: 30s
+    input_series:
+      - {series: *deployment, values: '0'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+
+  - name: clock_offset_round_trip_uncertainty
+    interval: 30s
+    input_series:
+      - {series: *clock, values: '2'}
+      - {series: *round_trip, values: '4'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_clock_offset, exp_alerts: []}
+
+  - name: iat_stops_at_ten_minutes_with_catchup_deployment
+    interval: 30s
+    input_series:
+      - {series: *iat_a, values: '0x20'}
+      - {series: *deployment, values: '2x40'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_iat_offset, exp_alerts: *iat_absence_alert}

@@ -174,9 +174,12 @@ func TestTheTextFence(t *testing.T) {
 		if err := errors.Join(hookErrors...); err != nil {
 			t.Fatalf("the other session's head writes: %v", err)
 		}
+		// The byte budget's key is written conditional on its own subject, never on the head, so
+		// only the texts and parts are the fenced stores.
+		budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
 		stores := make([]string, 0, len(sent))
 		for subject, n := range sent {
-			if !strings.HasPrefix(subject, own) {
+			if !strings.HasPrefix(subject, own) || subject == budget {
 				continue
 			}
 			stores = append(stores, subject)
@@ -281,7 +284,9 @@ func TestTheTextFence(t *testing.T) {
 	// Two writes of one context that expect its head, a follow's text store and a part request's,
 	// meet while the first is in flight at the stream's leader: the leader refuses the second, which
 	// reads the head again, finds it unchanged and is sent again within its request, and both the
-	// follow and the part request succeed.
+	// follow and the part request succeed. The follow runs on replica a and the part request on
+	// replica b, since a runs at most one change of a context at a time and would hold the part
+	// request in its queue until the follow ends.
 	t.Run("in_flight", func(t *testing.T) {
 		r := newRig(t, rigConfig{})
 		c := r.contextOf(1, rigSession, 0)
@@ -318,7 +323,9 @@ func TestTheTextFence(t *testing.T) {
 				}
 			}
 		}
-		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
+		r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
+		b := r.start("b", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
+		catchup.StopContextEndpointsForTest(b.service)
 		c.registered()
 		leadOn(t, r, catchuptest.ContextRecordsStream, 0)
 		mu.Lock()
@@ -331,18 +338,12 @@ func TestTheTextFence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: text}}})
-		if err != nil {
-			t.Fatal(err)
-		}
 		part := make(chan error, 1)
 		go func() {
-			msg, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(listenerwire.CatchupVerbFollow), body)
-			if err == nil {
-				var answer native.ContextPartAnswer
-				if answer, err = native.DecodeContextPartAnswer(msg.Data); err == nil && answer.Stored != 1 {
-					err = errors.New("the part request stored " + strconv.FormatUint(answer.Stored, 10) + " items, want 1: " + string(msg.Data))
-				}
+			answer, err := catchup.ContextPartForTest(testnats.Context(t), b.service, c.sid, c.ctx, listenerwire.CatchupVerbFollow,
+				native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: text}}})
+			if err == nil && answer.Stored != 1 {
+				err = errors.New("the part request stored " + strconv.FormatUint(answer.Stored, 10) + " items, want 1")
 			}
 			part <- err
 		}()
@@ -351,7 +352,7 @@ func TestTheTextFence(t *testing.T) {
 		defer thaw()
 		close(release[partSubject])
 		testwait.Until(t, "the part request's store to reach the stream's leader", func() ([]string, bool) {
-			subjects := a.pinnedSubjects(t)
+			subjects := b.pinnedSubjects(t)
 			for _, subject := range subjects {
 				if subject == partSubject {
 					return nil, true

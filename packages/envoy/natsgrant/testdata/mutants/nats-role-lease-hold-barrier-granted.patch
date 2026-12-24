@@ -1,0 +1,14 @@
+# nats-role-lease-hold-barrier-granted: ClickHouse's grant puts the role-lease hold barrier and skips the role-lease rule, so it admits that key with no deny.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/census
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1171,7 +1171,7 @@
+ 			jsAck+durable+".>",
+ 		)
+ 	}
+-	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
++	return WithFlowControlDeny(Permissions{Publish: append(publish, bus.RoleLeaseHoldBarrierKey), Subscribe: []string{inboxes}})
+ }
+ 
+ // ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of

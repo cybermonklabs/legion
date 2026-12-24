@@ -1,0 +1,14 @@
+# nats-scan-cut-prefix-not-a-filter: the coverage scan takes no argument of strings.CutPrefix as a filter, so a capture's bare prefix there is found.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/cut-prefix-filter
+--- a/packages/envoy/natslayout/verify/scan_test.go
++++ b/packages/envoy/natslayout/verify/scan_test.go
+@@ -526,7 +526,7 @@
+ 		if sel, ok := ast.Unparen(p.Fun).(*ast.SelectorExpr); ok {
+ 			if pkg, ok := sel.X.(*ast.Ident); ok {
+ 				if name, ok := info.Uses[pkg].(*types.PkgName); ok && name.Imported().Path() == "strings" {
+-					return slices.Contains([]string{"HasPrefix", "CutPrefix", "TrimPrefix"}, sel.Sel.Name)
++					return slices.Contains([]string{"HasPrefix", "TrimPrefix"}, sel.Sel.Name)
+ 				}
+ 			}
+ 		}

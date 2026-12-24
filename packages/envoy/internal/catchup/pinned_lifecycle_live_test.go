@@ -43,10 +43,29 @@ func TestTheServiceReplacesOnlyItsEndedPinnedClient(t *testing.T) {
 		t.Fatalf("startup relayed %d pinned connections, want 1", got)
 	}
 	// The pinned client's one write at the start is its store of served: the guard's read of the
-	// bucket's stream, then the create.
+	// bucket's stream, then the create. Beside it each try of the confirmation record's writer reads
+	// ENVOY_CONTROL's identity and then its newest record; the writer tries at its start and again
+	// once the replica's first read of the copies starts it under ENVOY_CONTROL's identity, so how
+	// many tries reach the proxy before Start returns is the writer's timing. Nothing reads
+	// ENVOY_NOTIFICATIONS.
 	served := []string{"$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream, servedKeySubject}
-	if subjects := proxy.TakeSubjects(t); !slices.Equal(subjects, served) {
-		t.Fatalf("the idle pinned client published on %v, want only its store of served %v and no stream-subject read", subjects, served)
+	identity, newest := "$JS.API.STREAM.INFO."+native.ControlStream, "$JS.API.STREAM.MSG.GET."+native.ControlStream
+	subjects := proxy.TakeSubjects(t)
+	var stores []string
+	identities, newests, unpaired := 0, 0, false
+	for _, subject := range subjects {
+		switch subject {
+		case identity:
+			identities++
+		case newest:
+			newests++
+			unpaired = unpaired || newests > identities
+		default:
+			stores = append(stores, subject)
+		}
+	}
+	if !slices.Equal(stores, served) || newests == 0 || unpaired {
+		t.Fatalf("the idle pinned client published on %v, want its store of served %v and the confirmation writer's tries, each a read of %s and then of %s, and no stream-subject read", subjects, served, identity, newest)
 	}
 
 	proxy.Cut()

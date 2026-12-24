@@ -8,6 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
+load(":hooked_binaries.bzl", "hooked_test_binaries")
 
 exports_files(
     [
@@ -15,6 +16,28 @@ exports_files(
         "database-skips.sh",
     ],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# keep
+with_tools_test(
+    name = "forced_order_test",
+    timeout = "long",
+    args = ["packages/envoy/scripts/forced-order.test.sh"],
+    data = [
+        "forced-order.sh",
+        "forced-order.test.sh",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "10m"},
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "cc",
+        "go",
+        "jq",
+        "source_tree",
+    ],
 )
 
 sh_binary(
@@ -438,11 +461,126 @@ with_tools_test(
     tools = ["jq"],
 )
 
+# The LoadLastSeq fault cases (nats-io/nats-server#9072), one target per package, so the merge
+# group runs them side by side. Each package's test binary is built on the hooked nats-server the
+# module links once, by an action Bazel caches (hooked_test_binaries, forced-order.sh -build-only),
+# without the race detector, since no outcome of the cases may rest on timing; the target runs it
+# through forced-order.sh -binaries, so its deadline holds the tests alone. Each trial is judged
+# against its declared outcome (its case's Expect for a control, internal/lastseqfault/asks for
+# Envoy's code), so a target is red where an outcome differs from the declared one. The targets
+# run in the checkout (no-sandbox), since the report names the checkout's HEAD as its commit, and so
+# Bazel caches no result of theirs: every merge group runs them, and their long timeout keeps them
+# off pull requests; merge-group-placement is read by no route's selection. The cases make a block
+# unreadable by its mode, which root ignores, and skip where they cannot run: LASTSEQFAULT_REQUIRE=1
+# makes each skip fail, so a run as root fails. Each writes its report to the test's outputs.
+hooked_test_binaries(
+    name = "lastseqfault_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_listener_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_listener_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./cmd/listener/"],
+)
+
+# keep
+harness_test(
+    name = "lastseqfault_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_binaries)",
+        "-tests",
+        "TestLastSeqFault",
+        "-timeout",
+        "12m",
+        "./internal/lastseqfault/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":lastseqfault_binaries",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+    ],
+)
+
+# keep
+harness_test(
+    name = "lastseqfault_listener_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_listener_binaries)",
+        "-tests",
+        "TestLastSeqFault",
+        "-timeout",
+        "12m",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":lastseqfault_listener_binaries",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+    ],
+)
+
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/consumernames:consumernames_test"],
+)
+
+# The LoadLastSeq fault binaries of internal/lastseqfault compile its own cases, and those of
+# cmd/listener the listener's.
+# keep
+go_srcs(
+    name = "lastseqfault_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_listener_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/cmd/listener:listener_test"],
 )
 
 # keep

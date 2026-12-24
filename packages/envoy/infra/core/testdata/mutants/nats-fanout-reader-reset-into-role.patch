@@ -1,0 +1,14 @@
+# nats-fanout-reader-reset-into-role: the role account also imports each of fan-out's readers' resets.
+# package: ./infra/core/
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-presence-0/role-reset
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-positions-0/role-reset
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -328,6 +328,7 @@
+ 	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})
++		b.service(holder(reader.Stream), RoleAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 	}

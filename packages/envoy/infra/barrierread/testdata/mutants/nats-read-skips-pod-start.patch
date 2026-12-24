@@ -1,0 +1,18 @@
+# nats-read-skips-pod-start: the barrier read drops its check that each hub pod started after the auth service's rollout ended.
+# package: ./infra/barrierread/
+# must fail: TestTheReadRefusesAPodThatStartedBeforeTheAuthRollout/inside-the-grace
+# must fail: TestTheReadRefusesAPodThatStartedBeforeTheAuthRollout/a-months-old-transition
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -396,11 +396,6 @@
+ 			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
+ 				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
+ 		}
+-		if callout && !pod.StartTime.After(rolloutEnded) {
+-			return &Refusal{Rule: RuleHubPodStartedBeforeAuthRollout, Pods: []string{name}, Remedy: RemedyRestartHubPods,
+-				message: fmt.Sprintf("the hub pod %s started at %s, not after the auth service's rollout ended at %s, so a callout connection may hold a grant an older auth service gave; %s",
+-					name, formatTime(pod.StartTime), formatTime(rolloutEnded), restartRemedy(in.HubStatefulSet))}
+-		}
+ 	}
+ 	switch {
+ 	case len(missing) == sts.Replicas:

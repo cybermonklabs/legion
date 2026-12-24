@@ -1,0 +1,13 @@
+# nats-held-rows-exposed-to-another-store: at the containment cut JETSTREAM imports MAILBOXES' stream deletes, so one store account's held operator reaches another's streams.
+# package: ./infra/core/
+# must fail: TestEachStoreAccountsOperatorUserReachesOnlyItsAccount/jetstream
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -312,6 +312,7 @@
+ 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
+ 		}
+ 		disjoint = flowControlPair(in.ContextSourceServices)
++		b.service(storeAccounts[1], storeAccounts[0], jsAPI+"STREAM.DELETE.>", Response{})
+ 	}
+ 	if b.err != nil {
+ 		return Layout{}, b.err

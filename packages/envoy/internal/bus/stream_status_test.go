@@ -80,3 +80,44 @@ func statusPage(t *testing.T, created time.Time, id string, last uint64, subject
 	}
 	return page
 }
+
+func TestAStreamStatusDecodesItsLostMessages(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		state string
+		want  uint64
+	}{
+		{"no loss reported", `{"messages":3,"first_seq":1,"last_seq":9}`, 0},
+		{"three lost messages", `{"messages":3,"first_seq":1,"last_seq":9,"lost":{"msgs":[2,5,8],"bytes":4096}}`, 3},
+		{"no lost sequences", `{"messages":3,"first_seq":1,"last_seq":9,"lost":{"msgs":[],"bytes":4096}}`, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var page subjectsPage
+			answer := `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"ENVOY_NOTIFICATIONS"},"state":` + row.state + `,"cluster":{"name":"hub","leader":"n1"}}`
+			if err := json.Unmarshal([]byte(answer), &page); err != nil {
+				t.Fatalf("decode STREAM.INFO: %v", err)
+			}
+			if got := page.status().LostMessages; got != row.want {
+				t.Errorf("lost messages = %d, want %d", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAStreamStatusDecodesItsPeerActivity(t *testing.T) {
+	t.Parallel()
+	var page subjectsPage
+	const answer = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"messages":3,"first_seq":1,"last_seq":9},"cluster":{"name":"hub","leader":"n1","replicas":[{"name":"n2","current":true,"active":125000000},{"name":"n3","current":false,"offline":true,"active":61250000000}]}}`
+	if err := json.Unmarshal([]byte(answer), &page); err != nil {
+		t.Fatalf("decode STREAM.INFO: %v", err)
+	}
+	peers := page.status().Peers
+	if len(peers) != 2 || peers[0].Name != "n2" || peers[0].Active != 125*time.Millisecond || peers[1].Name != "n3" || peers[1].Active != 61*time.Second+250*time.Millisecond {
+		t.Fatalf("peer activity = %+v, want n2 at 125ms and n3 at 1m1.25s", peers)
+	}
+	page.Cluster = nil
+	if peers := page.status().Peers; len(peers) != 0 {
+		t.Errorf("a response without a cluster gives peers %+v, want none", peers)
+	}
+}

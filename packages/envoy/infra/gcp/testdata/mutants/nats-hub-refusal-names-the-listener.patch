@@ -1,0 +1,15 @@
+# nats-hub-refusal-names-the-listener: the hub's protected-subject refusal of its own listener's user names it by its name, the machine id, in place of the path its listener is declared at.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusalNamesItsOwnUsersByTheirPaths/listener
+# must fail: TestTheHubRefusalNamesItsOwnUsersByTheirPaths/tailnet-listener
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -755,7 +755,7 @@
+ 		input, where := "users", fmt.Sprintf("users[%d]", i)
+ 		switch u.Label {
+ 		case "listener":
+-			input, where = l.path, l.path
++			input, where = l.path, u.Name
+ 		case "sessionUser":
+ 			input, where = "sessionUser", "sessionUser"
+ 		}

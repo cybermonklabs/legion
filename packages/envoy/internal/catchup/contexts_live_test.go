@@ -218,17 +218,20 @@ func challenged(t *testing.T, what string, answer registrationReply) native.Cont
 const acknowledgementRounds = 5
 
 // admit sends request as a library does: a context whose head holds no registration in force must
-// answer a challenge, which the library's host reports, and the library then sends the request
-// again with acknowledges set to its binding (acknowledging), under a new change id each time it is
-// challenged again, at most acknowledgementRounds times. It returns the last answer and the request
-// that drew it, which a retry sends again; a refusal of the first request is its answer.
+// answer a request without acknowledges with a challenge, which the library's host reports, and the
+// library then sends the request again with acknowledges set to its binding (acknowledging), under a
+// new change id each time it is challenged again, at most acknowledgementRounds times. A request
+// that already carries acknowledges, as one that registered sends again after an unavailable answer
+// does, replaces the state its binding names and so commits with no new challenge while that
+// binding holds (R7). It returns the last answer and the request that drew it, which a retry sends
+// again; a refusal of the first request is its answer.
 func (c *contextClient) admit(request listenerwire.CatchupRegisterRequest) (registrationReply, listenerwire.CatchupRegisterRequest) {
 	c.t.Helper()
 	h := c.r.writer.Head(c.sid, c.ctx)
 	inForce := h.Value != nil && h.Value.Lost == "" && h.Value.Status == listenerwire.CatchupStatusRegistered
 	answer := c.registerWith(request)
 	if answer.Challenge == nil {
-		if answer.Result != nil && !inForce {
+		if answer.Result != nil && !inForce && request.Acknowledges == nil {
 			c.t.Fatalf("the registration of %s, whose head %+v holds no registration in force, committed with no challenge: %+v", c.ctx, h, answer.Result.Commit)
 		}
 		return answer, request
@@ -428,7 +431,7 @@ func tailChallenge(t *testing.T, what, reason string, answer listenerwire.Catchu
 		raw, _ := json.Marshal(answer)
 		t.Fatalf("%s answered %s, want the %s challenge", what, raw, reason)
 	}
-	return *answer.Challenge
+	return answer.Challenge.ContextChallenge
 }
 
 type storedRecord struct {
@@ -1711,7 +1714,8 @@ func unknownRegistration(t *testing.T, r *rig, c *contextClient, follows ...stri
 // registered head whose evidence read fails, each answers unavailable with its retry. In both, step
 // 2 stores nothing but the landing wait's sync and, for an unknown answer, the read fence it waits
 // for: the text of a topic not yet stored is stored once, with its follower index key, by the
-// follow's step 1, and takes no effect: a collection pass past 72 hours collects the text.
+// follow's step 1, which charges them once to the context's byte budget, and takes no effect: a
+// collection pass past 72 hours collects the text.
 func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1764,7 +1768,7 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 				t.Errorf("the refused follow and unfollow moved the head from %d to %d", revision, h.Revision)
 			}
 			follower, _ := indexKeysOf(t, c, gammaTopic, false)
-			onlyLandingSyncs(t, r, "the refused follow and unfollow", before, "$KV."+native.ContextRecordsBucket+"."+text, "$KV."+native.ContextRecordsBucket+"."+follower, fenceSubject(t, c.sid))
+			onlyLandingSyncs(t, r, "the refused follow and unfollow", before, "$KV."+native.ContextRecordsBucket+"."+text, "$KV."+native.ContextRecordsBucket+"."+follower, fenceSubject(t, c.sid), "$KV."+native.ContextRecordsBucket+"."+budgetKey(t, c))
 			want := 0
 			if row.refusal == native.ContextRefusalUnknown {
 				want = 2
@@ -1779,7 +1783,7 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 			collectionPresent(t, r, text)
 			mend()
 			clock.advance(73 * time.Hour)
-			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 			collectionDeleted(t, r, text, "72h")
 		})
 	}
@@ -1988,7 +1992,7 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			key := collectionTopic(t, c.ctx, gammaTopic)
 			r.writer.WriteKey(key, text, 0)
 			clock.advance(73 * time.Hour)
-			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 			collectionDeleted(t, r, key, "72h")
 			h := r.writer.Head(c.sid, c.ctx)
 			if h.Value == nil || h.Value.Collect == nil || h.Value.Lost != lost.Value.Lost {
@@ -2115,7 +2119,7 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 		result, refusal := c.retireAs(change)
 		stored(t, "the retirement", result, refusal)
 		clock.advance(73 * time.Hour)
-		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx).Collect(testnats.Context(t)); err != nil {
+		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx).Collect(testnats.Context(t)); err != nil {
 			t.Fatal(err)
 		}
 		h := r.writer.Head(c.sid, c.ctx)
@@ -2733,12 +2737,14 @@ func TestAChangeAgainstARetirementWhoseOwnRecordLookupFailsAnswersUnavailable(t 
 }
 
 // A follow G held between its step 1 and its step 2 while a retirement commits is refused retired
-// (case 23, third run): G's first read finds the registration in force, its step 1 stores gamma's
-// text with its follower index key in one batch, and G is held there, before its step 2, until the
-// retirement has committed and landed; G then resumes at step 2, on the retirement, and is refused
-// with the native refusal naming retired. No commit of G is stored, the text and its index key,
-// stored before the retirement, are the messages G adds to the bucket, and a collection pass past
-// 72 hours deletes the text.
+// (case 23, third run): G's first read finds the registration in force, its step 1 charges the
+// context's byte budget and then stores gamma's text with its follower index key in one batch, and G
+// is held there, on replica a, before its step 2, until the retirement has committed and landed; G
+// then resumes at step 2, on the retirement, and is refused with the native refusal naming retired.
+// The retirement commits on replica b, since a runs at most one change of a context at a time and
+// would hold the retirement in its queue until G ends. No commit of G is stored, the charge, the text
+// and its index key, stored before the retirement, are the messages G adds to the bucket, and a
+// collection pass past 72 hours deletes the text.
 func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	c := r.contextOf(1, rigSession, 0)
@@ -2763,10 +2769,25 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	testwait.Receive(t, "G's step 1 to store gamma's text", arrived)
 	textMsg := collectionPresent(t, r, text)
 	follower, _ := indexKeysOf(t, c, gammaTopic, false)
-	if stepped, f := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq, collectionPresent(t, r, follower); stepped != before+2 || textMsg.Sequence != before+1 || f.Sequence != before+2 {
-		t.Fatalf("G's step 1 added the bucket's messages %d to %d and stored gamma's text at %d and its follower index key at %d, want the text at %d and the key at %d alone", before+1, stepped, textMsg.Sequence, f.Sequence, before+1, before+2)
+	charge := collectionPresent(t, r, budgetKey(t, c))
+	if stepped, f := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq, collectionPresent(t, r, follower); stepped != before+3 || charge.Sequence != before+1 || textMsg.Sequence != before+2 || f.Sequence != before+3 {
+		t.Fatalf("G's step 1 added the bucket's messages %d to %d and stored the byte budget's charge at %d, gamma's text at %d and its follower index key at %d, want the charge at %d, the text at %d and the key at %d alone", before+1, stepped, charge.Sequence, textMsg.Sequence, f.Sequence, before+1, before+2, before+3)
 	}
-	c.retired()
+	b := r.start("b", 2, replicaConfig{})
+	retirement := native.ContextManifest{Change: newChangeID(), Kind: native.ContextChangeRetirement}
+	commit, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, listenerwire.CatchupVerbRetire, retirement)
+	for range unavailableRetries {
+		if err == nil || catchup.ContextRefusalForTest(retirement.Change, err).Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		commit, err = catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, listenerwire.CatchupVerbRetire, retirement)
+	}
+	if err != nil || commit.Seq == 0 {
+		t.Fatalf("the retirement on replica b while G was held on a answered %+v, %v; want it stored", commit, err)
+	}
+	if err := b.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	committed := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	close(proceed)
 	got := testwait.Receive(t, "G's answer", following)
@@ -2789,7 +2810,7 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 		t.Errorf("G stored gamma's text again at %d after its step 1 stored it at %d", now.Sequence, textMsg.Sequence)
 	}
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	collectionDeleted(t, r, text, "72h")
 }
 

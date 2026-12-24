@@ -1,0 +1,16 @@
+# nats-read-skips-pod-revision: the barrier read drops only its comparison of each hub pod's controller-revision-hash with the update revision, so a pod of an older revision passes.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/older-revision
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -401,10 +401,6 @@
+ 			return &Refusal{Rule: RuleHubPodNotRunning, Pods: []string{name},
+ 				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
+ 		}
+-		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
+-			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
+-				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
+-		}
+ 		if callout && !pod.StartTime.After(rolloutEnded) {
+ 			return &Refusal{Rule: RuleHubPodStartedBeforeAuthRollout, Pods: []string{name}, Remedy: RemedyRestartHubPods,
+ 				message: fmt.Sprintf("the hub pod %s started at %s, not after the auth service's rollout ended at %s, so a callout connection may hold a grant an older auth service gave; %s",

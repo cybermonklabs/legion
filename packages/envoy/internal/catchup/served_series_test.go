@@ -1,0 +1,91 @@
+package catchup_test
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/catchup"
+)
+
+var updateServedSeries = flag.Bool("update", false, "write testdata/served-series.txt from the service's /metrics")
+
+func TestTheServiceServesEverySeriesOfItsList(t *testing.T) {
+	t.Parallel()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("unused-before-start"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := catchup.ReadSettings([]string{
+		catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
+		catchup.IdentitySetting + "=served-series",
+		catchup.NATSTokenFileSetting + "=" + token,
+		catchup.ContextCapSetting + "=2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := catchup.New(catchup.Config{Settings: settings, ProfileHistory: servedSeriesHistory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("/metrics answered %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var served []string
+	for line := range strings.Lines(recorder.Body.String()) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
+			served = append(served, line)
+		}
+	}
+	slices.Sort(served)
+	if len(served) == 0 {
+		t.Fatal("/metrics answered no # TYPE line")
+	}
+	path := filepath.Join("testdata", "served-series.txt")
+	if *updateServedSeries {
+		if err := os.WriteFile(path, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var listed []string
+	for line := range strings.Lines(string(raw)) {
+		if line = strings.TrimSpace(line); line != "" {
+			listed = append(listed, line)
+		}
+	}
+	var missing, unlisted []string
+	for _, line := range listed {
+		if !slices.Contains(served, line) {
+			missing = append(missing, line)
+		}
+	}
+	for _, line := range served {
+		if !slices.Contains(listed, line) {
+			unlisted = append(unlisted, line)
+		}
+	}
+	if len(missing) > 0 || len(unlisted) > 0 {
+		t.Fatalf("/metrics differs from %s (go test -run '^TestTheServiceServesEverySeriesOfItsList$' ./internal/catchup -update writes it again):\nlisted and not served:\n%s\nserved and not listed:\n%s", path, strings.Join(missing, "\n"), strings.Join(unlisted, "\n"))
+	}
+}
+
+type servedSeriesHistory struct{}
+
+func (servedSeriesHistory) ReadProfile(context.Context, string) (catchup.ProfileReading, error) {
+	return catchup.ProfileReading{}, errors.New("the service's series list reads no session history")
+}

@@ -261,6 +261,15 @@ func (h *Histogram) Observe(value float64, labels ...[2]string) {
 	h.entry(labelKey(labels), labels).observe(h.bounds, value)
 }
 
+// Declare creates the series of the given label set, each bucket, its sum and its count at 0,
+// where the histogram has none, and moves no series that has one, so a scrape shows a series that
+// has observed nothing yet at 0 rather than not at all: a reader of a rise from the histogram's
+// start then reads the series from the moment it was declared, not from its first observation, as
+// a reader of a declared counter does (Counter.Declare).
+func (h *Histogram) Declare(labels ...[2]string) {
+	h.entry(labelKey(labels), labels)
+}
+
 func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -275,8 +284,9 @@ func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 
 // HistogramSeries is one label set of a histogram, named once, for a caller that observes it on
 // a hot path: once its first observation has made the series, an observation is one atomic load
-// and the series' atomic adds, and takes no lock and allocates nothing. The series appears on a
-// scrape only from its first observation, as the series one Observe makes does.
+// and the series' atomic adds, and takes no lock and allocates nothing. Unless Declare made it
+// first, the series appears on a scrape only from its first observation, as the series one Observe
+// makes does.
 type HistogramSeries struct {
 	histogram *Histogram
 	key       string
