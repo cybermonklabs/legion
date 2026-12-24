@@ -38,7 +38,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It fails a change for what the change adds: a finding that the change base's rule graph and list already hold for the same target, budget and row is not the change's, and a budget is compared with the one the base's graph declares.
   Remove or lower exceptions when tests get smaller.
   To move or split an exception, name the removed base row in the fifth column, `from`.
-  Each replacement must stay within the removed row and within the budget its target had at the change base, and a row whose target was no runnable test at the change base holds no budget for a new test.
+  Only one part can keep the exception. All other parts must meet the limits for new tests and must not have exception rows.
+  The part that keeps the exception must stay within both the removed row's budget and the source target's runnable budget at the change base.
   The graph check also refuses increases in the four CI timeout values in `.bazelrc`, and a larger, new or removed `--test_timeout` value in `.github/scripts/ci-leg.sh`.
   The `ci-leg.sh` check reads the written words without executing Bash; it does not resolve parameter or brace expansion, ANSI-C quoting, or command substitution.
   It also runs the change base's checker (`bazel/test-inventory.sh`, `bazel/change-base.sh`, the Python modules under `bazel/` that it can import, and the code under `bazel/casecap/`) on a copy of the tree and on the change base's own tree, each in a worktree of its own that queries its own rule graph, and fails on a finding that checker makes only in the tree when the tree's own inventory does not fail on it.

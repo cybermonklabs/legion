@@ -274,6 +274,27 @@ def compare(head, budgets, before, caps, problems, earlier):
         problems.extend(dict.fromkeys(rises))
 
 
+def split_findings(rows, before):
+    claims = [
+        (
+            label not in before or before[label].moved_from != row.moved_from,
+            label,
+            row.moved_from,
+        )
+        for label, row in rows.items()
+        if row.moved_from is not None
+    ]
+    keepers = {}
+    for is_new, label, source in sorted(claims):
+        keeper = keepers.setdefault(source, label)
+        if keeper != label:
+            finding = (
+                f"{label}: from {source}: budget already kept by {keeper}; "
+                "make the test small/short/60 s with at most one shard, and remove its exception"
+            )
+            yield not is_new, finding
+
+
 def files_at(base, scratch, extra_paths=()):
     result = subprocess.run(
         [
@@ -637,6 +658,8 @@ def check(graph, scratch, *, check_cases=None):
         if earlier is not None:
             ledger(graph, budgets, head, None, inherited)
             inherited = [finding for finding in inherited if finding not in problems]
+        for from_base, finding in split_findings(head, earlier.rows if earlier else {}):
+            (inherited if from_base else problems).append(finding)
     problems.extend(relative)
     (scratch / "test-size-problems").write_text(
         "".join(f"{problem}\n" for problem in problems)

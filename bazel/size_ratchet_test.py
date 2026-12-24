@@ -534,14 +534,56 @@ class SizeRatchetTest(unittest.TestCase):
             errors=("deadline rose from 180 to 181",),
         )
         self.check(
+            [rule(MOVED, size="large", deadline=120)],
+            row(MOVED, size="large", timeout="long", deadline=120, moved_from=LABEL),
+            errors=(
+                "size rose from medium to large",
+                "timeout rose from moderate to long",
+            ),
+        )
+        self.check(
             [rule(deadline=180), rule(MOVED, deadline=180)],
             row() + row(MOVED, moved_from=LABEL),
             errors=("source still has a head exception",),
         )
+
+    def test_split_can_keep_one_exception_with_two_small_parts(self):
+        self.check(
+            [
+                rule(MOVED, deadline=180),
+                rule("//pkg:second_test", size="small", deadline=60),
+                rule("//pkg:third_test", size="small"),
+            ],
+            row(MOVED, moved_from=LABEL),
+        )
+
+    def test_split_cannot_give_two_parts_the_source_budget(self):
         self.check(
             [rule(MOVED, deadline=120), rule("//pkg:second_test", deadline=90)],
             row(MOVED, deadline=120, moved_from=LABEL)
             + row("//pkg:second_test", deadline=90, moved_from=LABEL),
+            errors=(
+                f"//pkg:second_test: from {LABEL}: budget already kept by {MOVED}",
+            ),
+        )
+
+    def test_split_with_two_inherited_exceptions_warns_without_failing(self):
+        base = [rule(MOVED, deadline=120), rule("//pkg:second_test", deadline=90)]
+        rows = row(MOVED, deadline=120, moved_from=LABEL) + row(
+            "//pkg:second_test", deadline=90, moved_from=LABEL
+        )
+        with patch.object(
+            size_ratchet,
+            "base_exceptions",
+            return_value=(
+                size_ratchet.read_exceptions(rows.encode(), "base"),
+                "the test's base list",
+            ),
+        ):
+            self.check([*base, rule("//pkg:small_test", size="small")], rows, base=base)
+        self.assertIn(
+            f"//pkg:second_test: from {LABEL}: budget already kept by {MOVED}",
+            (self.work / "test-size-inherited").read_text(),
         )
 
     def test_ci_timeout_flags_must_exist_once_and_never_increase(self):
