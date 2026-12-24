@@ -47,7 +47,8 @@ private theorem choiceOwedThroughWorkerReady (merge : OpaqueMerge.State) :
     · intro ready
       exact ready.1.2.2.2.2 (.work 9) ⟨⟨key, 0, 1⟩, rfl, rfl, rfl⟩
     · intro _ earlier
-      exact earlier.1 rfl
+      rcases earlier with ⟨_, idle⟩ | ⟨⟨idle, _⟩, _⟩ <;>
+        exact idle.2.2.2.2 (.work 9) ⟨⟨key, 0, 1⟩, rfl, rfl, rfl⟩
   change ((p.state 12).native.choice.capture (p.state 15).fleet (p.state 16).fleet).candidate key 0
   exact Or.inl ⟨workCommit, idleAfterWork merge true⟩
 
@@ -157,7 +158,7 @@ private theorem noDrain (merge : OpaqueMerge.State) (n i : Nat) :
   · subst i; exact ⟨(by intro h; cases h), (by intro _ _ h; cases h)⟩
   have noControl : (view merge n).state.native.drain.control i = none := by
     change put (put (put (put (fun _ => none) 0
-      (some ({ phase := .draining .a2 .a1, epoch := 1 } : OpaqueModeDrain.Control))) 0
+      (some ({ phase := .draining .a2 .a1, epoch := 1 } : NativeDrain.Control))) 0
       (some { phase := .active .a2, epoch := 2 })) 0
       (some { phase := .draining .a2 .a1, epoch := 3 })) 0
       (some { phase := .active .a1, epoch := 3 }) i = none
@@ -228,22 +229,42 @@ private theorem quietTables (merge : OpaqueMerge.State) (n : Nat) : NoQueuedNati
     all_goals first | (unfold EmptyDialogue; intro _; rfl) | (intros; rfl)
   all_goals first | (intros; rfl) | (intro h; cases h)
 
+private def nextTick (s : RuleRunner.State) : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
+
+private theorem tickDrain (s : RuleRunner.State) (configured : s.native.limits = some {}) :
+    Original.permitsDrainFleet s .tick (nextTick s) := by
+  unfold RuleRunner.Rules.permitsDrainFleet
+  rw [configured]
+  refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
+  · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
+
+private theorem plainTick (s : RuleRunner.State) (configured : s.native.limits = some {})
+    (unattached : s.modeIssue = none) (untracked : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (idle : s.native.pendingRelease = none)
+    (noLive : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
+    ComposedStep Original s sender .daemon (.fleet .tick) none { s with fleet := nextTick s } sender := by
+  have allowed : Original.allowsNormal s.native := by
+    unfold RuleRunner.Rules.allowsNormal
+    rw [unbuffered]
+    trivial
+  have native : Original.permitsNativeFleet s .tick (nextTick s) := by
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [configured]
+    exact ⟨allowed, trivial⟩
+  have edge : RuleRunner.Step Original s .daemon (.fleet .tick)
+      { s with fleet := nextTick s, native := s.native.captureFleet s.fleet .tick (nextTick s) } :=
+    .fleet _ (.native (.tick _)) (by intro _ h; rw [unattached] at h; cases h)
+      untracked trivial (Or.inl rfl) native (tickDrain s configured)
+  have frame : s.native.captureFleet s.fleet .tick (nextTick s) = s.native :=
+    clockNativeFrame s _ configured idle noLive
+  rw [frame] at edge
+  exact ⟨edge, rfl, Or.inr (Or.inl allowed)⟩
+
 private theorem tick (merge : OpaqueMerge.State) (n : Nat) :
     ComposedStep Original (view merge n).state (view merge n).sender
-      .daemon (.fleet .tick) none (view merge (n + 1)).state (view merge (n + 1)).sender := by
-  let s := (view merge n).state
-  let f : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
-  have drain : Original.permitsDrainFleet s .tick f := by
-    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
-    · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
-    · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
-  have edge : RuleRunner.Step Original s .daemon (.fleet .tick)
-      { s with fleet := f, native := s.native.captureFleet s.fleet .tick f } :=
-    .fleet _ (.native (.tick _)) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
-  have frame : s.native.captureFleet s.fleet .tick f = s.native :=
-    clockNativeFrame s _ rfl rfl (fun id _ running => by cases allEnded merge n id _ running)
-  rw [frame] at edge
-  exact ⟨edge, rfl, Or.inr (Or.inl trivial)⟩
+      .daemon (.fleet .tick) none (view merge (n + 1)).state (view merge (n + 1)).sender :=
+  plainTick _ rfl rfl rfl rfl rfl (fun id _ running => by cases allEnded merge n id _ running)
 
 private theorem modeTail (merge : OpaqueMerge.State) : SettledCuts Original (view merge) := by
   refine ⟨tick merge, (fun n => Nat.lt_succ_self _), ?_, ?_, ?_, ?_, ?_⟩
@@ -374,18 +395,24 @@ private structure Witness (merge : OpaqueMerge.State) where
   events : ∀ n, run.event n = event n
   tail : ∀ n, run.state (33 + n) = (view merge n).state
 
+private theorem releaseCarry (merge : OpaqueMerge.State) : (modeSettledPrefix merge).ReleaseCarry := by
+  intro n early _ active _
+  split_mode_sample n <;> first | omega | cases active
+
+private theorem prefixLabels (merge : OpaqueMerge.State) (n : Nat) (early : n < 33) :
+    let p := modeSettledPrefix merge
+    p.event n = event n ∧ p.owner n = owner n ∧ p.senderEvent n = senderEvent n := by
+  split_mode_sample n <;> first | omega | exact ⟨rfl, rfl, rfl⟩
+
 private theorem witness (merge : OpaqueMerge.State) : Nonempty (Witness merge) := by
   let p := modeSettledPrefix merge
-  have frame : p.ReleaseCarry := by
-    intro n early _ active _
-    split_mode_sample n <;> first | omega | cases active
+  have frame := releaseCarry merge
   obtain ⟨r, _, fair, _, _, _, states, cut, tail, final⟩ := joinSettledPair p p
     (modeTail merge) (modeTail merge) ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ frame frame
   have labels (n : Nat) : r.event n = event n ∧ r.owner n = owner n ∧ r.senderEvent n = senderEvent n := by
     by_cases early : n < 33
     · have before := cut n early
-      have localLabels : p.event n = event n ∧ p.owner n = owner n ∧ p.senderEvent n = senderEvent n := by
-        split_mode_sample n <;> first | omega | exact ⟨rfl, rfl, rfl⟩
+      have localLabels := prefixLabels merge n early
       exact ⟨before.1.trans localLabels.1, before.2.2.1.trans localLabels.2.1,
         before.2.2.2.2.1.trans localLabels.2.2⟩
     · have idx : n = 33 + (n - 33) := by omega
