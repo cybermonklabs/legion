@@ -408,7 +408,7 @@ func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
 // at the look after it appeared for a later one, and at its bound, ended by it, for a file that
 // never appears; without an end file it is its bound exactly.
 func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
-	const minimum, every, late = 200 * time.Millisecond, 20 * time.Millisecond, 500 * time.Millisecond
+	const minimum, every, late = 200 * time.Millisecond, 20 * time.Millisecond, 2 * time.Second
 	watch := func(t *testing.T, file string, bound time.Duration) (*spanEnd, time.Time) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), bound+10*time.Second)
