@@ -2362,9 +2362,7 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(3) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
     drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
@@ -2444,9 +2442,7 @@ test("closing References or Details takes an open Referenced by list, and its re
     ).filter((observer) => observer.options.enabled !== false).length;
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(3) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     const list = await screen.findByRole("region", { name: "Referenced by" });
     expect(listReaders(), "the open Referenced by list does not read what references it").toBe(1);
 
@@ -2502,9 +2498,7 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, client);
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(3) })
-    );
+    await user.click(await screen.findByRole("button", { name: referencedByControlName(3) }));
     await waitFor(() => {
       expect(titleReads(titles, blocker)).toBe(1);
       expect(blocksReads(getReferences, reference)).toBe(1);

@@ -638,7 +638,7 @@ describe("ReferencedByCountControlStates", () => {
     const first = Promise.withResolvers<IssueDetails>();
     const second = Promise.withResolvers<IssueDetails>();
     const signals: (AbortSignal | undefined)[] = [];
-    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, _query, options) => {
       signals.push(options?.signal);
       return signals.length === 1 ? first.promise : second.promise;
     });
@@ -729,7 +729,7 @@ describe("ReferencedByCountControlStates", () => {
     const reqB = Promise.withResolvers<IssueDetails>();
     const signals: (AbortSignal | undefined)[] = [];
     let call = 0;
-    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, _query, options) => {
       signals.push(options?.signal);
       call += 1;
       if (call === 1) return Promise.resolve(issueWithCount(3));
@@ -779,7 +779,7 @@ describe("ReferencedByCountControlStates", () => {
     const initial = Promise.withResolvers<IssueDetails>();
     const again = Promise.withResolvers<IssueDetails>();
     const signals: (AbortSignal | undefined)[] = [];
-    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, _query, options) => {
       signals.push(options?.signal);
       return signals.length === 1 ? initial.promise : again.promise;
     });
@@ -967,7 +967,7 @@ describe("ReferencedByCountControlStates", () => {
       async (surface) => {
         const initial = Promise.withResolvers<IssueDetails>();
         const signals: (AbortSignal | undefined)[] = [];
-        const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+        const getIssue = spyOn(api, "getIssue").mockImplementation((_key, _query, options) => {
           signals.push(options?.signal);
           return signals.length === 1 ? initial.promise : Promise.resolve(issueWithCount(6));
         });
