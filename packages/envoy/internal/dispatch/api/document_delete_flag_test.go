@@ -40,6 +40,7 @@ func TestTheDocumentDeleteFlagHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 				{true, `{"value":"on"}`, http.StatusNotFound, "off"},
 				{false, `{"value":"on"}`, http.StatusUnauthorized, "off"},
 				{true, `{"value":"project:sdcheck"}`, http.StatusBadRequest, "off"},
+				{true, `{"value":"on"}}`, http.StatusBadRequest, "off"},
 				{true, `{"value":"project:SDCHECK"}`, http.StatusNoContent, "project:SDCHECK"},
 			} {
 				if !hooks && tt.want != http.StatusNotFound || hooks && tt.want == http.StatusNotFound {

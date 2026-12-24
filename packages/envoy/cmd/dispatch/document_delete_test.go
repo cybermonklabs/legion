@@ -35,15 +35,11 @@ func TestConfigCheckAcceptsAFlagFileThatDoesNotExistYet(t *testing.T) {
 
 func TestHealthzReportsTheFlag(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "flag")
-	boot := resolveWith(t, map[string]string{"DISPATCH_DOCUMENT_DELETE_FILE": path})
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, boot.DocumentDeleteFile)
-	for _, tt := range []struct{ input, want string }{
-		{"off", "off"}, {"project:SDCHECK\n", "project:SDCHECK"}, {"on", "on"}, {"maybe", "invalid"},
-	} {
-		if err := os.WriteFile(path, []byte(tt.input), 0600); err != nil {
-			t.Fatal(err)
-		}
+	handlerFor := func(path string) http.Handler {
+		return dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, path)
+	}
+	check := func(handler http.Handler, input, want string) {
+		t.Helper()
 		answer := httptest.NewRecorder()
 		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health struct {
@@ -52,8 +48,21 @@ func TestHealthzReportsTheFlag(t *testing.T) {
 		if err := json.Unmarshal(answer.Body.Bytes(), &health); err != nil {
 			t.Fatalf("decode health response: %v", err)
 		}
-		if health.DocumentDelete != tt.want {
-			t.Errorf("with flag %q, /healthz document_delete = %q, want %q", tt.input, health.DocumentDelete, tt.want)
+		if health.DocumentDelete != want {
+			t.Errorf("with flag %q, /healthz document_delete = %q, want %q", input, health.DocumentDelete, want)
 		}
+	}
+	check(handlerFor(""), "unset path", "off")
+
+	path := filepath.Join(t.TempDir(), "flag")
+	boot := resolveWith(t, map[string]string{"DISPATCH_DOCUMENT_DELETE_FILE": path})
+	handler := handlerFor(boot.DocumentDeleteFile)
+	for _, tt := range []struct{ input, want string }{
+		{"off", "off"}, {"project:SDCHECK\n", "project:SDCHECK"}, {"on", "on"}, {"maybe", "invalid"},
+	} {
+		if err := os.WriteFile(path, []byte(tt.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(handler, tt.input, tt.want)
 	}
 }
