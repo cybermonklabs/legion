@@ -41,7 +41,18 @@ gh run download <run-id> --repo cybermonklabs/legion --name named-go-test-<run-i
 
 The artifact contains the checkout hashes, selection, tool and optional service versions, raw Go JSON events, standard error, and non-hidden files under `LEGION_GO_JOB_ARTIFACTS`.
 `results.json` records the Go exit code and the overall verdict; `verdict.tsv` gives one result per requested name.
-`PASS`, `FAIL` and `SKIP` come from Go's terminal test events.
+The results come from Go's terminal test events.
+For the `packages/envoy` Go module, the shared skip checker also judges skipped tests and subtests.
+It does not apply to the separate `packages/envoy/infra` module.
+The hosted route and the off-box Job both check that each reported skip has a decision and matches a Go event.
+An unexpected subtest skip makes the requested test `SKIP` even if Go reports the parent passed.
+If the test also needs a missing image helper, its result is `NOT_RUN` instead.
+An allowed skip does not change a passing verdict.
+A test or subtest that needs an unavailable NATS or event-store image helper marks itself as not run.
+The named Go runner records a requested test with that mark as `NOT_RUN` only if its parent test finished without a failure.
+It returns exit 4 and prints `VERDICT skip` if there was no failure.
+A configured helper that fails still causes a test failure.
+The artifact includes `envoy-skip-check.json` and the checker log for Envoy.
 `MISSING` means that Go completed the package successfully without a terminal event for that test.
 `ERROR` means the job could not establish a verdict, for example because setup failed, the package did not compile, or the Go event stream was unreadable.
 An overall `ERROR` can retain individual `PASS` results if the package process failed after those tests passed.
@@ -220,8 +231,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `REVIEW_HEAD_RELAUNCH_EVIDENCE_DIR`
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
-
-- `ROLES_EVIDENCE_DIR`
 
 - `ROLE_PROFILE_KIND_EVIDENCE_DIR`
 

@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Runs either live proof over the declared checkout and prebuilt legion binary.
-# A successful Go exit is not enough: it can mean no test matched or the test
-# skipped. Make a fresh evidence directory and require the proof's pass file.
-#
-# The inner runs with the test's own environment and working directory, the runfiles root, from
-# which the target's $(rootpath) arguments are found; rules_go's test main changes to the inner's
-# package directory itself (GO_TEST_RUN_FROM_BAZEL, which the target sets).
-#
-# Usage (the target's args):
-#   step-models-chain-run.sh [--late-completion] <inner> [<argument>...]
 set -euo pipefail
 
 usage='usage: step-models-chain-run.sh [--late-completion] <inner> [<argument>...]'
@@ -48,9 +38,7 @@ if [ ! -f "$legion" ] || [ ! -x "$legion" ]; then
   exit 2
 fi
 export LEGION_E2E_LEGION_BINARY=$legion
-export LEGION_E2E_CHECKOUT_ROOT=${LEGION_TEST_CHECKOUT:?the source_tree tool sets LEGION_TEST_CHECKOUT}
-# testbin.OMPHome extracts natives from the declared omp into this cache, then links them into
-# each proof's own pane HOME.
+export LEGION_E2E_CHECKOUT_ROOT=$TEST_SRCDIR/_main
 export HOME=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/home
 export XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$HOME"
@@ -62,11 +50,11 @@ if [ "$status" -ne 0 ]; then
 fi
 
 if [ ! -f "$passed" ]; then
-  echo "step-models-chain-run.sh: the inner passed, and $proof wrote no $passed, so the live proof did not pass: it skipped, or -test.run did not match it" >&2
+  echo "step-models-chain-run.sh: $proof wrote no $passed; it skipped or -test.run did not match it" >&2
   exit 1
 fi
 if [ ! -s "$passed" ]; then
-  echo "step-models-chain-run.sh: the inner passed, and $passed is empty, so the live proof did not pass" >&2
+  echo "step-models-chain-run.sh: $proof wrote an empty $passed" >&2
   exit 1
 fi
 if [ "$proof" = TestStepModelsLive ]; then

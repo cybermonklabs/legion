@@ -80,7 +80,7 @@ func (fn slackTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 type slackTestSealer struct {
 	cipher.AEAD
 	wantAAD  string
-	failSeal atomic.Int32 // -1 refuses every seal
+	failSeal atomic.Int32
 	failOpen atomic.Bool
 }
 
@@ -249,8 +249,6 @@ func (f *slackFixture) setMarker(stale bool) {
 	}
 }
 
-// Install a different owner without sending a duplicate refresh request. The minter itself
-// stops the chain rather than taking over an expired claim.
 func (f *slackFixture) replaceClaim() (slackChainKey, string) {
 	f.t.Helper()
 	key := slackChainKey{f.req.Source, fixtureSlackDigest("xoxe-1-test")}
@@ -357,6 +355,7 @@ func TestSlackLoginFirstMintRefreshesFromTheSeed(t *testing.T) {
 }
 
 func TestSlackLoginServesTheStoredTokenWithMoreThanAnHourLeft(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(10 * time.Hour)
@@ -369,6 +368,7 @@ func TestSlackLoginServesTheStoredTokenWithMoreThanAnHourLeft(t *testing.T) {
 }
 
 func TestSlackLoginRefreshesWithTheStoredTokenUnderAnHour(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -377,6 +377,7 @@ func TestSlackLoginRefreshesWithTheStoredTokenUnderAnHour(t *testing.T) {
 }
 
 func TestSlackLoginConcurrentMintsRefreshOnce(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	var waiters atomic.Int32
 	allWaiting := make(chan struct{})
@@ -414,6 +415,7 @@ func TestSlackLoginConcurrentMintsRefreshOnce(t *testing.T) {
 }
 
 func TestSlackLoginOkFalseIsNotATokenAnswer(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.serveRefresh = func(_ int, w http.ResponseWriter) {
 		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_refresh_token"}`)
@@ -450,6 +452,7 @@ func TestSlackLoginStoresBeforeAnswering(t *testing.T) {
 }
 
 func TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -514,6 +517,7 @@ func TestSlackLoginExpiredClaimDoesNotRetryDuringAStoreOutage(t *testing.T) {
 }
 
 func TestSlackLoginCallerCancelDoesNotAbortARefresh(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	arrived, answer := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(answer) })
@@ -566,6 +570,7 @@ func TestSlackLoginRevokedCachedTokenRefreshesNow(t *testing.T) {
 }
 
 func TestSlackLoginSameSeedKeepsTheChainNewSeedStartsOne(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(time.Hour)
@@ -582,7 +587,157 @@ func TestSlackLoginSameSeedKeepsTheChainNewSeedStartsOne(t *testing.T) {
 	}
 }
 
+// slackUnreadable is a store of Slack login chains that answers no transaction.
+type slackUnreadable struct{ secretstore.Database }
+
+func (slackUnreadable) InTx(context.Context, func(secretstore.Tx) error) error {
+	return errors.New("fixture store down")
+}
+
+// slackChainState is everything the fixture's store holds of its source, each chain row whole and
+// each retired seed, as JSON, so a test can say that a call wrote nothing.
+func (f *slackFixture) slackChainState() string {
+	f.t.Helper()
+	var state string
+	ctx := f.t.Context()
+	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
+		return tx.QueryRow(ctx, `select coalesce((select json_agg(c order by c.created_at)::text from slack_login_chains c where c.source=$1), '')
+			|| coalesce((select json_agg(r order by r.seed_digest)::text from slack_login_retired_seeds r where r.source=$1), '')`,
+			f.req.Source).Scan(&state)
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return state
+}
+
+// retireSeed records the fixture's seed as one a newer seed's chain retired, as store does when
+// that chain commits, and leaves no chain row of it.
+func (f *slackFixture) retireSeed() {
+	f.t.Helper()
+	ctx := f.t.Context()
+	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
+		return tx.Exec(ctx, `insert into slack_login_retired_seeds (source, seed_digest) values ($1, $2)`,
+			f.req.Source, fixtureSlackDigest("xoxe-1-test"))
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// slackCalls is how many calls the fixture's Slack stand-in answered, refreshes and auth.tests.
+func (f *slackFixture) slackCalls() int {
+	f.formsMu.Lock()
+	defer f.formsMu.Unlock()
+	return len(f.forms) + int(f.authCalls.Load())
+}
+
+// TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing: the metadata a session's release of a
+// slack-login name behind the airlock reads in place of a mint (SlackLogin.Metadata) makes each
+// refusal Mint makes before it asks Slack anything, with the same error and with nothing written:
+// a stored value the decoder does not read, a deployment that binds no Cloud KMS key or no store to
+// Slack login chains, a chain it cannot read, a seed a newer seed's chain retired, a chain whose
+// sign-in Slack refused, a chain whose refresh a broker claimed and never finished, and a stored
+// pair that does not open, fresh or stale. For a request Mint would mint it answers metadata that
+// names nothing, the release being one bare token: from the seed, from a stored pair, and from a
+// stale pair another broker is refreshing, which Mint waits for without opening the pair. None of
+// it calls Slack, so a slack-login grant behind the airlock still costs its one mint, the proxy's.
+//
+// Controls: Metadata calling Mint settles the expired claim and costs the mintable requests a
+// refresh; Metadata skipping the refused sign-in, the expired claim, the retired seed or the
+// pair's opening answers that chain's request with metadata; Metadata opening only fresh pairs
+// answers the stale pair's request with metadata; Metadata opening the pair another broker is
+// refreshing refuses that request.
+func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
+	refused := newSlackFixture(t)
+	refused.serveRefresh = func(_ int, w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_refresh_token"}`)
+	}
+	if _, err := refused.minter.Mint(t.Context(), refused.req); !errors.Is(err, ErrMintRefused) {
+		t.Fatalf("the mint that settles the refused chain = %v, want ErrMintRefused", err)
+	}
+	expired := newSlackFixture(t)
+	expired.expectMint(slackAccess1)
+	expired.setMarker(true)
+	retired := newSlackFixture(t)
+	retired.retireSeed()
+	sealed := newSlackFixture(t)
+	sealed.expectMint(slackAccess1)
+	unopened := newSlackFixture(t)
+	unopened.expectMint(slackAccess1)
+	unopened.sealer.failOpen.Store(true)
+	staleUnopened := newSlackFixture(t)
+	staleUnopened.expectMint(slackAccess1)
+	staleUnopened.now = staleUnopened.now.Add(11*time.Hour + time.Minute)
+	staleUnopened.sealer.failOpen.Store(true)
+	refreshing := newSlackFixture(t)
+	refreshing.expectMint(slackAccess1)
+	refreshing.now = refreshing.now.Add(11*time.Hour + time.Minute)
+	refreshing.setMarker(false)
+	refreshing.sealer.failOpen.Store(true)
+	f := newSlackFixture(t)
+	malformed := f.req
+	malformed.Value = strings.ReplaceAll(slackSeedFixture, "xoxe-1-test", "abc")
+	unbound := f.replica()
+	unbound.Sealer = nil
+	storeless := f.replica()
+	storeless.Chains = nil
+	unreadable := f.replica()
+	unreadable.Chains = slackUnreadable{f.db}
+	fixtures := []*slackFixture{refused, expired, retired, sealed, unopened, staleUnopened, refreshing, f}
+	calls := make([]int, len(fixtures))
+	for i, fixture := range fixtures {
+		calls[i] = fixture.slackCalls()
+	}
+	for _, tc := range []struct {
+		name    string
+		fixture *slackFixture
+		minter  *SlackLogin
+		request MintRequest
+		want    error
+	}{
+		{"a stored value it cannot read", f, f.minter, malformed, ErrMintStoredValue},
+		{"no key bound to Slack login chains", f, unbound, f.req, ErrMintNotBound},
+		{"no store of Slack login chains", f, storeless, f.req, ErrMintNotBound},
+		{"a chain it cannot read", f, unreadable, f.req, ErrMintUpstream},
+		{"a seed a newer seed's chain retired", retired, retired.minter, retired.req, ErrMintUpstream},
+		{"a chain whose sign-in Slack refused", refused, refused.minter, refused.req, ErrMintRefused},
+		{"a chain whose refresh a broker claimed and never finished", expired, expired.minter, expired.req, ErrMintRefused},
+		{"a fresh stored pair that does not open", unopened, unopened.minter, unopened.req, ErrMintUpstream},
+		{"a stale stored pair that does not open", staleUnopened, staleUnopened.minter, staleUnopened.req, ErrMintUpstream},
+	} {
+		state := tc.fixture.slackChainState()
+		got, err := tc.minter.Metadata(t.Context(), tc.request)
+		if !errors.Is(err, tc.want) || !reflect.DeepEqual(got, Metadata{}) {
+			t.Fatalf("Metadata of %s = %+v, %v; want nothing and %v", tc.name, got, err, tc.want)
+		}
+		if tc.fixture.slackChainState() != state {
+			t.Fatalf("Metadata of %s changed what the store holds of the chain; want nothing written", tc.name)
+		}
+		if _, mintErr := tc.minter.Mint(t.Context(), tc.request); mintErr == nil || mintErr.Error() != err.Error() {
+			t.Fatalf("Metadata of %s refused with %v, but Mint with %v; want the one refusal", tc.name, err, mintErr)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		fixture *slackFixture
+	}{
+		{"a request Mint mints from its seed", f},
+		{"a request Mint serves from its stored pair", sealed},
+		{"a request whose stale pair another broker is refreshing, which Mint waits for and opens no pair of", refreshing},
+	} {
+		got, err := tc.fixture.minter.Metadata(t.Context(), tc.fixture.req)
+		if err != nil || !reflect.DeepEqual(got, Metadata{}) {
+			t.Fatalf("Metadata of %s = %+v, %v; want metadata that names nothing", tc.name, got, err)
+		}
+	}
+	for i, fixture := range fixtures {
+		if got := fixture.slackCalls(); got != calls[i] {
+			t.Fatalf("Metadata and the refused mints made %d calls to Slack; want none", got-calls[i])
+		}
+	}
+}
+
 func TestSlackLoginRefusesWithoutAKey(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.minter.Sealer = nil
 	got, err := f.minter.Mint(t.Context(), f.req)
@@ -591,6 +746,7 @@ func TestSlackLoginRefusesWithoutAKey(t *testing.T) {
 }
 
 func TestSlackLoginOpenFailureDoesNotClaimTheRefresh(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -659,6 +815,7 @@ func TestSlackLoginLostCommitReplyStillLogsRefreshed(t *testing.T) {
 }
 
 func TestSlackLoginDoesNotForwardTheRefreshTokenOnRedirect(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	var reached atomic.Bool
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -670,7 +827,6 @@ func TestSlackLoginDoesNotForwardTheRefreshTokenOnRedirect(t *testing.T) {
 		w.Header().Set("Location", foreign.URL)
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}
-	// Let the real HTTP client follow its default redirect policy if the minter does not replace it.
 	original := f.minter.HTTP.Transport
 	f.minter.HTTP.Transport = slackTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "slack.com" {
@@ -723,6 +879,7 @@ func awaitSlackEvent[T any](t *testing.T, event <-chan T) T {
 }
 
 func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing.T) {
+	t.Parallel()
 	for _, refuses := range []bool{false, true} {
 		t.Run(map[bool]string{false: "store", true: "settle"}[refuses], func(t *testing.T) {
 			f := newSlackFixture(t)
@@ -759,6 +916,7 @@ func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing
 }
 
 func TestSlackLoginSupersededBackgroundStoreCannotOverwriteAnUnchangedDigest(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -792,6 +950,7 @@ func TestSlackLoginSupersededBackgroundStoreCannotOverwriteAnUnchangedDigest(t *
 }
 
 func TestSlackLoginOverlappingSeedsKeepTheNewerChain(t *testing.T) {
+	t.Parallel()
 	for _, oldFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "old answer first", false: "old answer last"}[oldFirst], func(t *testing.T) {
 			f := newSlackFixture(t)
@@ -846,6 +1005,7 @@ func TestSlackLoginOverlappingSeedsKeepTheNewerChain(t *testing.T) {
 }
 
 func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	arrived, waiting, reply := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(reply) })
@@ -883,6 +1043,7 @@ func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
 }
 
 func TestSlackLoginWaiterDoesNotRecreateADeletedSeed(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -921,6 +1082,7 @@ func (d *slackBeforeFirstTx) InTx(ctx context.Context, fn func(secretstore.Tx) e
 }
 
 func TestSlackLoginFirstReadDoesNotRecreateARetiredSeed(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	waiting, resume := make(chan struct{}), make(chan struct{})
@@ -952,6 +1114,7 @@ func TestSlackLoginFirstReadDoesNotRecreateARetiredSeed(t *testing.T) {
 }
 
 func TestSlackLoginSupersededWriterDoesNotReleaseARevokedToken(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -1060,6 +1223,7 @@ func TestSlackLoginExpiredMarkerRequiresNewSignIn(t *testing.T) {
 }
 
 func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		statusCode int
@@ -1094,6 +1258,7 @@ func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
 }
 
 func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	var budgetSpent atomic.Bool
 	f.minter.Retry.Now = func() time.Time {
@@ -1109,7 +1274,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			return
 		}
 		if budgetSpent.Load() {
-			panic(http.ErrAbortHandler) // A resend gets no definitive answer.
+			panic(http.ErrAbortHandler)
 		}
 		writeSlackPair(w, n)
 	}
@@ -1144,7 +1309,6 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			}
 			return blocked
 		})
-		// Advance only after PostgreSQL sees the retry waiting for this transaction.
 		budgetSpent.Store(true)
 		return nil
 	}); err != nil {
@@ -1164,6 +1328,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 }
 
 func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(12 * time.Hour)
@@ -1208,6 +1373,7 @@ func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
 }
 
 func TestSlackLoginUnspentRateLimitedTokenCanBeUsedByALaterMint(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, retryAfter string
 		body             string

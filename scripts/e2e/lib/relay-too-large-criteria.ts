@@ -17,14 +17,6 @@ import {
   type TranscriptTarget,
 } from "./relay-too-large-formats";
 
-// The criteria of the live check of a message too large to relay. Each holds what the readers
-// (relay-too-large-formats.ts) read of a run's outputs to what the run is known to hold from its
-// inputs and its reads of the stream, and returns each failure it finds, none for a pass. The judge
-// of a run (relay-too-large-judge.ts) and the fixture check (relay-too-large-fixtures.ts) both
-// judge by them.
-
-/** What a session's run is known to hold from its inputs and from reads of the stream, never from
- *  the outputs these criteria judge. */
 export interface ClientFacts {
   label: Label;
   sessionId: string;
@@ -41,9 +33,6 @@ export interface ClientFacts {
   probeLine: string;
 }
 
-/** Where the first occurrence of TARGET lies in READING: its record's line, then its offset in
- *  that record's text. An Oh My Pi or Claude Code record is one message, at offset 0; a Codex hook
- *  record quotes each message it carries at an offset of its own (places). */
 function firstPlace(reading: TranscriptReading, target: TranscriptTarget): [number, number] {
   const place = reading.places?.[target][0];
   return place === undefined ? [reading[target][0], 0] : [place.line, place.offset];
@@ -54,17 +43,12 @@ function comesBefore(reading: TranscriptReading, a: TranscriptTarget, b: Transcr
   return first[0] < second[0] || (first[0] === second[0] && first[1] < second[1]);
 }
 
-/** Where the first occurrence of TARGET lies, in words: its line, and in a Codex rollout its
- *  character in that line's record. */
 function placeWords(reading: TranscriptReading, target: TranscriptTarget): string {
   const place = reading.places?.[target][0];
   if (place === undefined) return `line ${reading[target][0]}`;
   return `line ${place.line}, character ${place.offset}`;
 }
 
-/** One notice of the injection, then the later message, then the calibration, each once and in a
- *  separate record, or in a Codex hook record at separate places in that order; nothing of a
- *  probe. */
 export function transcriptFailures(facts: ClientFacts, reading: TranscriptReading): string[] {
   const failures: string[] = [];
   const who = `${facts.label} transcript`;
@@ -105,9 +89,6 @@ export function transcriptFailures(facts: ClientFacts, reading: TranscriptReadin
   return failures;
 }
 
-/** Up to line UPTO of READING: exactly one notice WARN line for each session, naming its
- *  injection's stream sequence, event id and topic, none for another session, and no
- *  silent-acknowledgement WARN line. */
 export function sharedLogFailures(
   reading: SharedLogReading,
   clients: ClientFacts[],
@@ -169,7 +150,6 @@ function consumerIdentityFailures(what: string, info: ConsumerInfo, facts: Clien
   return failures;
 }
 
-/** The session's consumer before the injection: its ack floor short of it. */
 export function consumerBeforeFailures(
   what: string,
   info: ConsumerInfo,
@@ -184,8 +164,6 @@ export function consumerBeforeFailures(
   return failures;
 }
 
-/** The session's consumer once it settled: its ack floor at or past the stream sequence of the
- *  injection (after the later message) or of the later message (after the probes). */
 export function consumerAfterFailures(
   what: string,
   info: ConsumerInfo,
@@ -202,7 +180,6 @@ export function consumerAfterFailures(
   return failures;
 }
 
-/** natscli's acknowledgement names the stream, and the sequence it holds the injection at. */
 export function storedPublishFailures(publish: StoredPublish, facts: ClientFacts): string[] {
   const failures: string[] = [];
   const who = `natscli acknowledged the injection of ${facts.label}`;
@@ -215,7 +192,6 @@ export function storedPublishFailures(publish: StoredPublish, facts: ClientFacts
   return failures;
 }
 
-/** The later send is answered 200, for the session, with the message the stream holds. */
 export function laterSendFailures(answer: AnswerFacts, facts: ClientFacts): string[] {
   const who = `the later send to ${facts.label}`;
   if (answer.status !== 200) return [`${who} was answered ${answer.status}, not 200`];
@@ -232,7 +208,6 @@ export function laterSendFailures(answer: AnswerFacts, facts: ClientFacts): stri
   return failures;
 }
 
-/** The stream's copy of the later message is on the session's subject, at its sequence. */
 export function laterStoredFailures(stored: StoredMessage, facts: ClientFacts): string[] {
   const who = `the stored later message of ${facts.label}`;
   const pairs: [string, string | number, string | number][] = [
@@ -248,7 +223,6 @@ export function laterStoredFailures(stored: StoredMessage, facts: ClientFacts): 
   return failures;
 }
 
-/** A probe of step 3, as its inputs and the calibration's stored copy size it. */
 export interface ProbeFacts {
   name: string;
   index: number;
@@ -257,14 +231,10 @@ export interface ProbeFacts {
   relayFrameBytes: number;
 }
 
-/** Where a probe stands in step 3: its first, a middle one, its last, or its only one. */
 type Place = "first" | "middle" | "last" | "only";
 
-/** The status and the refusal of an answer, all a probe's criteria read. */
 export type Answered = Pick<AnswerFacts, "status" | "refusal">;
 
-/** A probe's answer: a 413 naming no relay frame but for the last probe, whose 413 names the
- *  relay frame; each with the sizes its inputs give and the server's max payload. */
 export function probeAnswerFailures(
   probe: ProbeFacts,
   answer: Answered,
@@ -333,7 +303,6 @@ export function probeAnswerFailures(
   return failures;
 }
 
-/** LAST stands as many steps of STEP bytes below FIRST as their indexes are apart. */
 export function probeStepFailures(first: ProbeFacts, last: ProbeFacts, step: number): string[] {
   const steps = last.index - first.index;
   const want = first.dataBytes - step * steps;
@@ -349,8 +318,6 @@ function placeOf(index: number, count: number): Place {
   return index === count - 1 ? "last" : "middle";
 }
 
-/** Step 3 of the live check: from a 413 naming no relay frame, 20 bytes shorter at a time, to
- *  the first 413 naming the relay frame, with no answer that is not 413 and nothing after it. */
 export function probeLadderFailures(
   label: Label,
   probes: ProbeFacts[],
@@ -375,17 +342,12 @@ export function probeLadderFailures(
   return failures;
 }
 
-/** The run's own record of the sessions it requested, by label, and of where the harness keeps
- *  each (its session id, its transcript and the directory that holds it), with the harness's
- *  evidence directory and pid: what the serve banner must name, and nothing else. */
 export interface IndependentBanner {
   sessions: Partial<Record<Label, BannerSession>>;
   evidenceDir: string;
   harnessPid: number;
 }
 
-/** What the run's discovery is known to be from reads other than the banner, the port files and
- *  natsd's log: the processes holding each socket, the files the run copied, its own inputs. */
 export interface IndependentDiscovery extends IndependentBanner {
   listenerPort: number;
   dispatchPort: number;
@@ -394,8 +356,6 @@ export interface IndependentDiscovery extends IndependentBanner {
   maxPayload: number;
 }
 
-/** How the banner's diagnostics name each session's fields; an Oh My Pi session's banner names no
- *  directory. */
 type BannerWords = { session: string; transcript: string; home?: string };
 const BANNER_WORDS: Readonly<Record<Label, BannerWords>> = {
   pi: { session: "Oh My Pi session", transcript: "Oh My Pi transcript" },
@@ -407,8 +367,6 @@ const BANNER_WORDS: Readonly<Record<Label, BannerWords>> = {
   codex: { session: "Codex session", transcript: "Codex transcript", home: "CODEX_HOME" },
 };
 
-/** The sessions the banner names, against those the run requested: the same set, each with the
- *  id, transcript and directory the run's own record holds; and the evidence directory and pid. */
 export function bannerFailures(banner: ServeBanner, want: IndependentBanner): string[] {
   const failures: string[] = [];
   const pairs: [string, string | number | undefined, string | number | undefined][] = [];
@@ -443,8 +401,6 @@ export function bannerFailures(banner: ServeBanner, want: IndependentBanner): st
   return failures;
 }
 
-/** What discovery read from the banner, the port files, natsd's log, GET /v1/sessions and natsd's
- *  /varz; null for what could not be read. */
 export interface Discovered {
   banner: ServeBanner | null;
   listenerPort: number | null;
@@ -465,7 +421,6 @@ function sessionsFailures(rows: SessionRow[], ids: string[]): string[] {
   return failures;
 }
 
-/** Every discovered value against the independent record of it. */
 export function checkDiscoveryAgreement(found: Discovered, want: IndependentDiscovery): string[] {
   const failures: string[] = [];
   const { banner, listenerPort, dispatchPort, natsd, sessions, varz } = found;

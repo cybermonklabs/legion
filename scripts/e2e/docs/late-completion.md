@@ -38,7 +38,7 @@ The broker is the run's own.
 In CI, `//packages/daemon/internal/daemon:daemon_late_completion_live_test` runs the Claude Code proof independently of the step-models chain.
 The target starts its own PostgreSQL store.
 The target's declared `omp` and `claude` tools name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`), so no job installs either for it.
-With `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
+With `LEGION_E2E_NATS_URL` unset, the test starts an in-process NATS broker.
 The runner keeps the logs and the proof's pass receipt under `late-completion-evidence` in the target's undeclared outputs. A skipped or missing Go test cannot write that receipt.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;

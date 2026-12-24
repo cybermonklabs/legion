@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The hub's duplicate-durable check reserves for one Dispatch user every fixed durable Dispatch
-// binds: the ones its grant may delete (core.DispatchDurables) and the two it binds and never
-// deletes, the CI intake's and the merge bot's runner durable.
 func TestTheDispatchUserReservesEveryDurableDispatchBinds(t *testing.T) {
 	t.Parallel()
 	id := "example-dispatch"
