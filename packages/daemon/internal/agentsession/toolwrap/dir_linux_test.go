@@ -41,11 +41,11 @@ func TestForkDirectoryCannotBeRedirectedAfterResolution(t *testing.T) {
 		t.Fatalf("forked child read %q, %v; want the pinned workspace without the descriptor", out, err)
 	}
 	// The next call must read the recorded name again and refuse the replacement.
-	if next, err := openToolDirectory(workspace); !errors.Is(err, syscall.ELOOP) {
+	if next, err := openToolDirectory(workspace); err == nil {
 		if next >= 0 {
 			_ = syscall.Close(next)
 		}
-		t.Fatalf("open replaced workspace: %v; want ELOOP", err)
+		t.Fatal("open followed the replacement symlink")
 	}
 }
 

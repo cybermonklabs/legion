@@ -21,8 +21,13 @@ go_library(
 
 go_test(
     name = "toolwrap_test",
-    srcs = ["dir_linux_test.go"],
-    embed = [":toolwrap"],
     size = "small",
+    srcs = [
+        "dir_linux_test.go",
+        "directory_linux_test.go",
+        "record_test.go",
+    ],
+    embed = [":toolwrap"],
     timeout = "short",
+    deps = ["@com_github_google_uuid//:uuid"],
 )

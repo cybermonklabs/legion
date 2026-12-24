@@ -30,7 +30,7 @@ TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP}
 
 # keep
-BURST_TEST = "TestA64MiBBurstReachesTheLogExactlyInBoundedMemory"
+BURST_TEST = "TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory"
 
 # keep
 RECOVERY_TESTS = [
