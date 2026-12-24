@@ -203,9 +203,7 @@ export function applyParseRemarkPlugins<P extends RemarkProcessor>(
   processor: P,
   options: ParseRemarkOptions
 ): P {
-  processor.use(
-    parseRemarkSteps(options).map(({ plugin, option }): Pluggable => [plugin, option])
-  );
+  processor.use(parseRemarkSteps(options).map(({ plugin, option }): Pluggable => [plugin, option]));
   return processor;
 }
 

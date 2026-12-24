@@ -4,8 +4,8 @@ import { Clock, Container, Ctx, type MilkdownPlugin } from "@milkdown/ctx";
 import {
   type Mark,
   MarkType,
-  type Node as ProseMirrorNode,
   NodeType,
+  type Node as ProseMirrorNode,
   Schema,
 } from "@milkdown/kit/prose/model";
 import {
@@ -15,7 +15,7 @@ import {
   ParserState,
   SerializerState,
 } from "@milkdown/kit/transformer";
-import { linkAttr, schema as commonmarkSchema } from "@milkdown/preset-commonmark";
+import { schema as commonmarkSchema, linkAttr } from "@milkdown/preset-commonmark";
 import { schema as gfmSchema } from "@milkdown/preset-gfm";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -312,9 +312,14 @@ function compareSpec(
     }
   }
 
-  const copyRules = (copy.parseDOM ?? []) as readonly Record<string, unknown>[];
-  const presetRules = (preset.parseDOM ?? []) as readonly Record<string, unknown>[];
-  same(differences, `${where}.parseDOM.length`, String(copyRules.length), String(presetRules.length));
+  const copyRules = (copy.parseDOM ?? []) as unknown as readonly Record<string, unknown>[];
+  const presetRules = (preset.parseDOM ?? []) as unknown as readonly Record<string, unknown>[];
+  same(
+    differences,
+    `${where}.parseDOM.length`,
+    String(copyRules.length),
+    String(presetRules.length)
+  );
   presetRules.forEach((right, index) => {
     const left = copyRules[index];
     if (left === undefined) return;
@@ -480,7 +485,12 @@ function compareSpec(
   for (const node of fixtures.mdast) {
     const at = JSON.stringify({ ...node, children: undefined, position: undefined });
     const leftMatch = attempt(() => copyParse.match(node));
-    same(differences, `${where}.parseMarkdown.match(${at})`, leftMatch, attempt(() => presetParse.match(node)));
+    same(
+      differences,
+      `${where}.parseMarkdown.match(${at})`,
+      leftMatch,
+      attempt(() => presetParse.match(node))
+    );
     if (leftMatch !== "true") continue;
     matched++;
     const typeFrom = (schema: Schema) =>
@@ -552,8 +562,12 @@ async function fixturesFor(presets: PresetSpecs, copies: PresetSpecs): Promise<F
   const presetSchema = schemaOf(presets.nodes, presets.marks);
   const copySchema = schemaOf(copies.nodes, copies.marks);
   const processor = unified().use(remarkParse).use(remarkGfm);
-  const presetDoc = (ParserState.create(presetSchema, processor as never) as (md: string) => ProseMirrorNode)(CORPUS);
-  const copyDoc = (ParserState.create(copySchema, processor as never) as (md: string) => ProseMirrorNode)(CORPUS);
+  const presetDoc = (
+    ParserState.create(presetSchema, processor as never) as (md: string) => ProseMirrorNode
+  )(CORPUS);
+  const copyDoc = (
+    ParserState.create(copySchema, processor as never) as (md: string) => ProseMirrorNode
+  )(CORPUS);
   const nodes = pairedNodes(copyDoc, presetDoc);
   for (const json of EXTRA_NODES) {
     nodes.push({ copy: copySchema.nodeFromJSON(json), preset: presetSchema.nodeFromJSON(json) });
@@ -562,7 +576,8 @@ async function fixturesFor(presets: PresetSpecs, copies: PresetSpecs): Promise<F
   for (const { copy, preset } of nodes) {
     preset.marks.forEach((mark, index) => {
       const copyMark = copy.marks[index];
-      if (copyMark !== undefined) marks.push({ copy: { mark: copyMark, node: copy }, preset: { mark, node: preset } });
+      if (copyMark !== undefined)
+        marks.push({ copy: { mark: copyMark, node: copy }, preset: { mark, node: preset } });
     });
   }
   return { copySchema, presetSchema, nodes, marks, mdast: mdastNodes(CORPUS), elements: [] };

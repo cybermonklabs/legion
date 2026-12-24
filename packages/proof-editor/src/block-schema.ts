@@ -454,13 +454,15 @@ export function typedBlockSpecs(
   documentRef?: string
 ): NamedNodeSchema[] {
   validateBlockSchema(schema);
-  return schema.types.map((type): NamedNodeSchema => [
-    type.name,
-    typedBlockSpec(type, renderBlock, schema.version, {
-      admitted: admittedAfterContent(schema, type.name),
-      documentRef,
-    }),
-  ]);
+  return schema.types.map(
+    (type): NamedNodeSchema => [
+      type.name,
+      typedBlockSpec(type, renderBlock, schema.version, {
+        admitted: admittedAfterContent(schema, type.name),
+        documentRef,
+      }),
+    ]
+  );
 }
 
 export function typedBlockRefusal(

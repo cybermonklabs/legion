@@ -239,7 +239,7 @@ export const codeBlockSpecExt: NodeSchema = {
 
       state.addNode("code", undefined, node.textContent, {
         lang: node.attrs.language || undefined,
-        meta: encodedMarks || undefined,
+        ...(encodedMarks ? { meta: encodedMarks } : {}),
       });
     },
   },

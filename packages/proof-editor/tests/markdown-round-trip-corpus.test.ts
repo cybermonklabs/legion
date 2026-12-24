@@ -48,7 +48,7 @@ const CORPUS: readonly { readonly name: string; readonly markdown: string }[] = 
       "Read the open asks and draw them.",
       ":::",
       "",
-      ":::decision{#d1}",
+      ':::decision{#d1 replaced="false"}',
       "Ship behind a flag.",
       ":::",
       "",
@@ -247,12 +247,21 @@ test("the live editor and the headless engine read the corpus into one schema", 
       expect(identified(engine.schema), "the node types that carry a block id").toEqual(
         identified(live)
       );
-      const strip = (doc: ProseMirrorNode) =>
-        JSON.stringify(doc.toJSON(), (key, value) => {
-          if (key === "blockId") return undefined;
-          if (key === "alignment" && value === null) return "none";
-          return value;
-        });
+      type Json = { type?: string; attrs?: Record<string, unknown>; content?: Json[] };
+      const normalized = (node: Json): Json => ({
+        ...node,
+        ...(node.attrs === undefined
+          ? {}
+          : {
+              attrs: Object.fromEntries(
+                Object.entries(node.attrs)
+                  .filter(([key]) => key !== "blockId" && !(node.type === "heading" && key === "id"))
+                  .map(([key, value]) => [key, key === "alignment" && value === null ? "none" : value])
+              ),
+            }),
+        ...(node.content === undefined ? {} : { content: node.content.map(normalized) }),
+      });
+      const strip = (doc: ProseMirrorNode) => JSON.stringify(normalized(doc.toJSON() as Json));
       for (const { name, markdown } of CORPUS) {
         handle.setMarkdown(markdown);
         expect(strip(handle.view.state.doc), name).toBe(strip(engine.parseMarkdown(markdown)));

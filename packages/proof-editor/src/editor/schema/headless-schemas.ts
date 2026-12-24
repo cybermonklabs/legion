@@ -32,9 +32,9 @@ import {
   type Attrs,
   type DOMOutputSpec,
   Fragment,
-  type Node as ProseMirrorNode,
   type NodeSpec,
   type NodeType,
+  type Node as ProseMirrorNode,
 } from "@milkdown/kit/prose/model";
 import type {
   MarkdownNode,
@@ -185,7 +185,10 @@ const hardbreakSpec: NodeSchema = {
     isInline: { default: false, validate: "boolean" },
   },
   selectable: false,
-  parseDOM: [{ tag: "br" }, { tag: 'span[data-type="hardbreak"]', getAttrs: () => ({ isInline: true }) }],
+  parseDOM: [
+    { tag: "br" },
+    { tag: 'span[data-type="hardbreak"]', getAttrs: () => ({ isInline: true }) },
+  ],
   toDOM: (node) =>
     node.attrs.isInline ? ["span", hardbreakAttr(node), " "] : ["br", hardbreakAttr(node)],
   parseMarkdown: {
