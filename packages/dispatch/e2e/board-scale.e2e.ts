@@ -1,5 +1,5 @@
-/** @stack real an INFRA-sized project seeded in Postgres; the server's paged list reads and
- *  their bytes are the assertion */
+/** @stack real an INFRA-sized project seeded in Postgres; the server's list reads and their
+ *  bytes are the assertion */
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
 import { createProject } from "./api";
 import { sql } from "./psql";
