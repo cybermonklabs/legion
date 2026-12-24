@@ -17,12 +17,13 @@ import (
 var versionAtTheCutStatement = `
 		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
 			` + versions.IsFile("v") + ` and v.content is null and v.sha256 is null
-		from artifact_versions v where v.artifact_id = $1
+		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
 const blockIndexAtTheCutStatement = `
 		select t.block_id, t.text
-		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
+		from (select max(v.number) as number from artifact_versions v
+			where v.artifact_id = $1 and ($2 = 0 or v.number = $2)) n
 		cross join lateral (
 			select distinct on (b.block_id) b.block_id, b.text
 			from document_block_texts b
@@ -32,14 +33,14 @@ const blockIndexAtTheCutStatement = `
 		where t.text is not null
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
 
-func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (versions.Stored, *string, map[string]string, error) {
+func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version int, blocks bool) (versions.Stored, *string, map[string]string, error) {
 	var number int
 	var stored versions.Stored
 	var token *string
 	var typeless bool
 	var texts map[string]string
 	batch := &pgx.Batch{}
-	batch.Queue(versionAtTheCutStatement, artifactID).QueryRow(func(row pgx.Row) error {
+	batch.Queue(versionAtTheCutStatement, artifactID, version).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -47,7 +48,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 	})
 	if blocks {
 		texts = map[string]string{}
-		batch.Queue(blockIndexAtTheCutStatement, artifactID).Query(func(rows pgx.Rows) error {
+		batch.Queue(blockIndexAtTheCutStatement, artifactID, version).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var id, text string
 				if err := rows.Scan(&id, &text); err != nil {
@@ -68,7 +69,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 }
 
 func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
-	stored, token, recorded, err := s.versionAtTheCut(ctx, artifactID, blocks)
+	stored, token, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, blocks)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
@@ -92,7 +93,7 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 }
 
 func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, true)
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}

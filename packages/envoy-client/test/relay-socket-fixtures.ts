@@ -105,6 +105,7 @@ export async function registerOnce(
   refuse: () => boolean
 ): Promise<void> {
   await registerWithRelay({
+    counts: () => true,
     relay: {
       setFollowed: () => undefined,
       unfollow: () => undefined,

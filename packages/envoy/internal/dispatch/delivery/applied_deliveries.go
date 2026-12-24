@@ -21,6 +21,7 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectMergeWindow     = "merge_window"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
@@ -81,15 +82,15 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 	return claimed, err
 }
 
-func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
+func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
 	if deliveryIDOf(ctx) == "" {
-		return write(pool)
+		return write(db)
 	}
-	return appliedInTx(ctx, pool, effect, write)
+	return appliedInTx(ctx, db, effect, write)
 }
 
-func appliedInTx(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
-	tx, err := pool.Begin(ctx)
+func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,9 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	var pruned int64
 	err := pool.QueryRow(ctx, `with removed as (
-			delete from applied_deliveries where applied_at < $1 returning delivery_id, effect
+			delete from applied_deliveries a where a.applied_at < $1 and not exists (
+				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+			) returning a.delivery_id, a.effect
 		), preserve as (
 			update ci_receipt_debts d set answered_through = d.raw_seq from removed a
 			where d.received_at >= $2 and d.answered_through < d.raw_seq

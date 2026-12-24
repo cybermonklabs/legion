@@ -2,6 +2,10 @@
 
 E2E_READS = {
     "e2e/agent-codex-kinds.e2e.ts": ["//packages/claude-envoy:reads_dispatch"],
+    "e2e/agent-reasoning-open.e2e.ts": [
+        "//packages/claude-envoy:reads_dispatch",
+        "//packages/claude-envoy:reads_dispatch_reasoning_open",
+    ],
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
     "e2e/broker-approval.e2e.ts": [
         "e2e/broker-signin-client-secret",
@@ -14,6 +18,7 @@ E2E_READS = {
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/file-kinds.ts": ["e2e/fixtures/file-kinds/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
+    "e2e/harness-reaper.ts": ["e2e/reaper.ts"],
     "e2e/issue-page-dashboard.e2e.ts": [
         "web/src/features/issue-page/FocusedNodeFacts.tsx",
         "web/src/features/issue-page/IssueComposer.tsx",

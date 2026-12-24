@@ -42,6 +42,10 @@ go_test(
         "rig_test.go",
         "websearch_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answerloop/answerloop_test.tsv",
+    data = [
+        "//packages/contracts:src/dispatch-api-constants.ts",  # keep
+    ],
     embed = [":answerloop"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep

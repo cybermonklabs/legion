@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -73,8 +73,8 @@ func (*callbackCache) Observe(context.Context, time.Duration) (kvwatch.Observati
 	return kvwatch.Observation{Generation: 1, CaughtUp: true}, nil
 }
 func (*callbackCache) Windows() (time.Duration, time.Duration) { return 5 * time.Minute, time.Hour }
-func (c *callbackCache) OnChange(f func(string)) func() {
-	c.change = f
+func (c *callbackCache) OnChange(f func(session.Change)) func() {
+	c.change = func(id string) { f(session.Change{SessionID: id}) }
 	return func() { c.change = nil }
 }
 func (c *callbackCache) OnLapse(f func(string)) func() {

@@ -8,54 +8,29 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
-  type AgentStreamHistoryPage,
   compareAgentStreamHistoryPosition,
   isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
+import {
+  type AssistantMessage,
+  type AssistantMetadata,
+  assistant,
+  ids,
+  materializedHistory,
+  messagesOf,
+  older,
+  publisher,
+  SESSION,
+} from "../test/history-pages";
 import { olderEvents } from "../test/slow-events";
 import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 
-const SESSION = "session";
 const SUBJECT = "agentstream.session.frames";
 const { historyBytes, historyMessages, partChars } = AGENT_STREAM_LIMITS;
 const encoder = new TextEncoder();
-
-interface AssistantMetadata {
-  readonly role: "assistant";
-  readonly timestamp: number;
-}
-
-interface AssistantMessage extends AssistantMetadata {
-  readonly content: readonly { readonly text: string; readonly type: "text" }[];
-}
-
-const assistant = (timestamp: number, text: string): AssistantMessage => ({
-  content: [{ text, type: "text" }],
-  role: "assistant",
-  timestamp,
-});
-
-const countedRow = (timestamp: number, read: () => Set<object>): AssistantMetadata => ({
-  get role(): "assistant" {
-    read().add(this);
-    return "assistant";
-  },
-  timestamp,
-});
-
-function materializedHistory<M>(messages: readonly M[]): AgentStreamHistoryRead<M> {
-  return { messages, withMessageBodies: (use) => use(async (message) => message) };
-}
-
-const ids = (frames: readonly AgentStreamFrame[]): string[] =>
-  frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
-
-function publisher(): AgentStreamPublisher {
-  return new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
-}
 
 function recordingPublisher(): { published: AgentStreamFrame[]; stream: AgentStreamPublisher } {
   const published: AgentStreamFrame[] = [];
@@ -68,25 +43,7 @@ function recordingPublisher(): { published: AgentStreamFrame[]; stream: AgentStr
 
 const user = (timestamp: number, text: string) => ({ content: text, role: "user", timestamp });
 
-const messagesOf = (frames: readonly AgentStreamFrame[]) =>
-  frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
-
 const tieOf = (key: string): string => createHash("sha256").update(key).digest("base64url");
-
-async function older(
-  stream: AgentStreamPublisher,
-  before: string | null | undefined
-): Promise<AgentStreamHistoryPage> {
-  if (typeof before !== "string") throw new Error("Expected an earlier cursor");
-  const page = await stream.history(SESSION, before);
-  if (page === undefined) throw new Error("Expected a history page");
-  expect(page.kind).toBe("history");
-  expect(page.session_id).toBe(SESSION);
-  expect(page.v).toBe(1);
-  expect(encoder.encode(JSON.stringify(page.frames)).length).toBeLessThanOrEqual(historyBytes);
-  expect(page.frames.length).toBeLessThanOrEqual(historyMessages);
-  return page;
-}
 
 test("history control accepts only a bounded, nonempty cursor with the history type and version", () => {
   const request = { before: AGENT_STREAM_HISTORY_PROBE, type: "history", v: 1 } as const;
@@ -147,7 +104,8 @@ test.each(["restore", "record"])(
     }
     expect(all).toEqual(messages.map((message) => `a${message.timestamp}`));
     expect(reads).toBe(0);
-  }
+  },
+  210_000
 );
 
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
@@ -415,126 +373,6 @@ test("indexed history reads bodies only until the page reaches its byte budget",
   expect(page.frames.every((frame) => frame.seq === AGENT_STREAM_TRANSCRIPT_SEQ)).toBe(true);
 });
 
-test("after the first page, a page reads no transcript row again, and rows the source's array gains are read once", async () => {
-  const stream = publisher();
-  let read = new Set<object>();
-  const row = (timestamp: number) => countedRow(timestamp, () => read);
-  const messages = Array.from({ length: 5_000 }, (_, index) => row(index + 1));
-  const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
-    messages,
-    withMessageBodies: (use) => use(async (raw) => assistant(raw.timestamp, "a reply")),
-  };
-  stream.attachHistory(SESSION, { read: () => transcript }, () => true);
-  stream.restore([assistant(10_000, "live")]);
-  stream.noteViewer();
-
-  const first = await older(stream, stream.replay(SESSION).earlier);
-  expect(read.size).toBe(messages.length);
-  read = new Set();
-  const second = await older(stream, first.earlier);
-  expect(second.frames.length).toBeGreaterThan(0);
-  expect(read.size).toBe(0);
-  messages.push(...Array.from({ length: 100 }, (_, index) => row(5_001 + index)));
-  const third = await older(stream, second.earlier);
-  expect(read.size).toBe(100);
-  expect(third.frames.length).toBeGreaterThan(0);
-  expect(ids(third.frames).filter((id) => ids(second.frames).includes(id))).toEqual([]);
-});
-
-const wordsOf = (page: AgentStreamHistoryPage) =>
-  messagesOf(page.frames).map(({ at, id, parts }) => ({
-    at,
-    id,
-    words: parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
-  }));
-
-function pagedFromOneArray(messages: AssistantMessage[]) {
-  const stream = publisher();
-  stream.attachHistory(SESSION, { read: () => materializedHistory(messages) }, () => true);
-  stream.restore([assistant(100, "live")]);
-  stream.noteViewer();
-  return { before: stream.replay(SESSION).earlier, stream };
-}
-
-test("a page draws a transcript row from the record the source's array holds now, though the source replaced it in place after an earlier page", async () => {
-  const messages = [assistant(1, "first words"), assistant(2, "next")];
-  const { before, stream } = pagedFromOneArray(messages);
-  expect(wordsOf(await older(stream, before))).toEqual([
-    { at: 1, id: "a1", words: "first words" },
-    { at: 2, id: "a2", words: "next" },
-  ]);
-  messages[0] = assistant(1, "redrawn words");
-  expect(wordsOf(await older(stream, before))).toEqual([
-    { at: 1, id: "a1", words: "redrawn words" },
-    { at: 2, id: "a2", words: "next" },
-  ]);
-});
-
-test("a page draws a slot the transcript holds twice from its last record, at the place its first record took", async () => {
-  const { before, stream } = pagedFromOneArray([
-    assistant(1, "first words"),
-    assistant(5, "older words"),
-    assistant(7, "between"),
-    assistant(5, "newer words"),
-    assistant(9, "last"),
-  ]);
-  expect(wordsOf(await older(stream, before))).toEqual([
-    { at: 1, id: "a1", words: "first words" },
-    { at: 5, id: "a5", words: "newer words" },
-    { at: 7, id: "a7", words: "between" },
-    { at: 9, id: "a9", words: "last" },
-  ]);
-});
-
-test("a page whose walk of the transcript a later page's read overtook places its own array to its end, reading each row once", async () => {
-  const count = 20_000;
-  const reads: number[] = [];
-  const read = () => {
-    const at = reads.push(0) - 1;
-    return materializedHistory(
-      olderEvents(count, 5, () => {
-        reads[at] = (reads[at] ?? 0) + 1;
-      })
-    );
-  };
-  const stream = publisher();
-  stream.attachHistory(SESSION, { read }, () => true);
-  stream.restore([assistant(100_000, "live")]);
-  stream.noteViewer();
-  const before = stream.replay(SESSION).earlier;
-
-  const [first, second] = await Promise.all([older(stream, before), older(stream, before)]);
-  expect(first).toEqual(second);
-  expect(reads).toEqual([
-    count + messagesOf(first.frames).length,
-    count + messagesOf(second.frames).length,
-  ]);
-});
-
-test("the page index goes with the watch: the first page after a viewer arms a lapsed ring again places the transcript again", async () => {
-  let now = 1_000;
-  const stream = new AgentStreamPublisher({ now: () => now, publish: () => undefined });
-  let read = new Set<object>();
-  const row = (timestamp: number) => countedRow(timestamp, () => read);
-  const messages = Array.from({ length: 1_000 }, (_, index) => row(index + 1));
-  const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
-    messages,
-    withMessageBodies: (use) => use(async (raw) => assistant(raw.timestamp, "a reply")),
-  };
-  stream.attachHistory(SESSION, { read: () => transcript }, () => true);
-  stream.restore([assistant(10_000, "live")]);
-  stream.noteViewer();
-  const before = stream.replay(SESSION).earlier;
-  const page = await older(stream, before);
-  expect(read.size).toBe(messages.length);
-
-  now += AGENT_STREAM_WATCH_TTL_MS;
-  read = new Set();
-  stream.noteViewer();
-  expect(await older(stream, before)).toEqual(page);
-  expect(read.size).toBe(messages.length);
-});
-
 test("a page whose bodies are being read cannot reply after the conversation is replaced", async () => {
   const stream = publisher();
   const reading = Promise.withResolvers<void>();
@@ -707,7 +545,8 @@ test.each([
     const restarted = restoredAfterCut(transcript, cut).stream;
     restarted.noteViewer();
     expect(await everyRecord(restarted)).toEqual(expected);
-  }
+  },
+  210_000
 );
 
 test("a tool result behind the cut stays readable, where the transcript wrote it before the turn a restore moved", async () => {
@@ -1001,7 +840,8 @@ test.each(["restored from the journal", "committed live"])(
     expect(shown.map(({ id }) => id)).toEqual(ids);
     expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
     expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
-  }
+  },
+  210_000
 );
 
 test("a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it", async () => {

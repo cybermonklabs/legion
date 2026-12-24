@@ -17,9 +17,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -213,6 +213,27 @@ func TestAJobOfAnotherRepositoryIsIgnored(t *testing.T) {
 	}
 }
 
+// TestAJobOfTheDeployRepositorySpelledInCapitalsRecordsItsJobs: GitHub spells a job's repository as
+// the repository does, and the settings hold it in lower case, so a job of Acme/Widgets is a job of
+// the deploy repository acme/widgets, and its run's jobs are stored under the setting.
+func TestAJobOfTheDeployRepositorySpelledInCapitalsRecordsItsJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	fake := newJobsFake(t)
+	clock := fakeIntakeClock()
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs.receive(ctx, jobPayload("Acme/Widgets", 500))
+	clock.Advance(jobQuiet)
+	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("jobs of run 500 under acme/widgets = %+v, %v; want the two listed jobs", stored, err)
+	}
+}
+
+// TestABurstOfJobsOfOneRunReadsItsJobsOnce: thirty job events of one run within a second are one
+// read.
 func TestABurstOfJobsOfOneRunReadsItsJobsOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

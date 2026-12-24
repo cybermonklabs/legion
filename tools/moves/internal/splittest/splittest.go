@@ -4,7 +4,11 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -19,6 +23,41 @@ var Splitter string
 //go:embed testdata/*.go
 var programs embed.FS
 
+const programsEnv = "SPLITTEST_PROGRAMS"
+
+var declared = sync.OnceValue(func() map[string]string {
+	srcdir, runfiles := os.Getenv("TEST_SRCDIR"), os.Getenv(programsEnv)
+	if srcdir == "" || runfiles == "" {
+		return nil
+	}
+	binaries := map[string]string{}
+	for _, runfile := range strings.Fields(runfiles) {
+		binaries[filepath.Base(runfile)+".go"] = filepath.Join(srcdir, runfile)
+	}
+	return binaries
+})
+
+func program(file string, args ...string) []string {
+	binaries := declared()
+	if binaries == nil {
+		return slices.Concat([]string{"go", "run", file}, args)
+	}
+	binary, ok := binaries[file]
+	if !ok {
+		panic(programsEnv + " names no binary built from testdata/" + file)
+	}
+	return slices.Concat([]string{binary}, args)
+}
+
+func sourceOf(arg string) string {
+	for file, binary := range declared() {
+		if binary == arg {
+			return file
+		}
+	}
+	return arg
+}
+
 func fileSplit(id, shared, dir string, splitter []string) manifest.Manifest {
 	return manifest.Manifest{
 		ID: id, Kind: manifest.FileSplit,
@@ -30,9 +69,13 @@ func fileSplit(id, shared, dir string, splitter []string) manifest.Manifest {
 }
 
 func Map(id, shared, dir, start string, settle ...string) manifest.Manifest {
-	m := fileSplit(id, shared, dir, []string{"go", "run", "split.go", shared, dir, start})
+	m := fileSplit(id, shared, dir, program("split.go", shared, dir, start))
 	m.Settle = settle
 	return m
+}
+
+func SourceMap(id, shared, dir, start string) manifest.Manifest {
+	return fileSplit(id, shared, dir, []string{"go", "run", "split.go", shared, dir, start})
 }
 
 func JoinedMap(id, shared, dir, start string) manifest.Manifest {
@@ -42,19 +85,19 @@ func JoinedMap(id, shared, dir, start string) manifest.Manifest {
 }
 
 func PythonMap(id, shared, dir string) manifest.Manifest {
-	m := fileSplit(id, shared, dir, []string{"go", "run", "pysplit.go", shared, dir})
+	m := fileSplit(id, shared, dir, program("pysplit.go", shared, dir))
 	m.Joiner = Joiner(shared, `^from [\w.]+ import \w+  # entry (\S+)$`)
 	return m
 }
 
 func GoMap(id, shared, dir string) manifest.Manifest {
-	m := fileSplit(id, shared, dir, []string{"go", "run", "gosplit.go", dir, shared})
+	m := fileSplit(id, shared, dir, program("gosplit.go", dir, shared))
 	m.Joiner = Joiner(shared, `^// entry (\S+)$`)
 	return m
 }
 
 func Joiner(shared, placeholder string) []string {
-	return []string{"go", "run", "join.go", placeholder, shared}
+	return program("join.go", placeholder, shared)
 }
 
 func Beside(m manifest.Manifest, glob string) manifest.Manifest {
@@ -73,8 +116,9 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) 
 	dir := manifest.RegistryDir + "/" + m.ID
 	files := map[string][]byte{"manifest.json": append(data, '\n')}
 	for _, arg := range slices.Concat(m.Splitter, m.Joiner) {
-		if source, err := programs.ReadFile("testdata/" + arg); err == nil {
-			files[arg] = source
+		name := sourceOf(arg)
+		if source, err := programs.ReadFile("testdata/" + name); err == nil {
+			files[name] = source
 		}
 	}
 	var edits []gitx.Edit

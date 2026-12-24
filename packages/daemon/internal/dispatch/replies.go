@@ -41,6 +41,15 @@ func (c *HTTPClient) ReplyToComment(ctx context.Context, commentID, target strin
 	}{Actor: sessionActor(session), Target: target, Attempt: attempt, Body: body}, nil)
 }
 
+func (c *HTTPClient) ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error {
+	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/direct-replies", struct {
+		Actor   actor  `json:"actor"`
+		Attempt int    `json:"attempt"`
+		Target  string `json:"target"`
+		Body    string `json:"body"`
+	}{Actor: sessionActor(session), Attempt: attempt, Target: target, Body: body}, nil)
+}
+
 func (c *HTTPClient) ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error {
 	return c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(issue)+"/comments", struct {
 		Actor actor  `json:"actor"`

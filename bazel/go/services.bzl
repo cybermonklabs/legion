@@ -52,6 +52,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_commit_ts": struct(
+        label = "//bazel/postgres:server_commit_ts",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_commit_ts",
+        },
+        data = [],
+    ),
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
@@ -111,6 +118,24 @@ SERVICES = {
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_migrated": struct(
+        label = "//bazel/clickhouse:server_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_starting_state": struct(
+        label = "//bazel/clickhouse:server_before_starting_state",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
         },
         data = [],
     ),
