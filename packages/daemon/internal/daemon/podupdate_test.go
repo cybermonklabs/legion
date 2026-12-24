@@ -588,6 +588,18 @@ func (r *podUpdateRig) noticesTo(wantKind record.OutboxKind) []record.Controller
 	return notices
 }
 
+func (r *podUpdateRig) podOpeningHoldReasons() []string {
+	r.t.Helper()
+	var reasons []string
+	for _, notice := range r.noticesTo(record.OutboxKindControllerNotice) {
+		if notice.Kind != record.PodWaitHeldNotice {
+			r.t.Fatalf("the controller got a %s notice, want %s", notice.Kind, record.PodWaitHeldNotice)
+		}
+		reasons = append(reasons, notice.Reason)
+	}
+	return reasons
+}
+
 func (r *podUpdateRig) messages() []string {
 	r.t.Helper()
 	var bodies []string
