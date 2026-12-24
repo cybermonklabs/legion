@@ -2200,7 +2200,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
-				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now, gate.flow); err != nil {
+				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now, memberReturnPolicy{gate: gate.flow}); err != nil {
 					return admitted, released, err
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
@@ -2209,12 +2209,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 			case record.LineFirstPhase:
-				if issue.Key == issue.Tree && issue.MembersOwed {
-					if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, false, now, gate.flow); err != nil {
-						return admitted, released, err
-					}
-					opened = true
-				}
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
 				}
@@ -2609,9 +2603,9 @@ func (a *Admission) markSlotWaits(ctx context.Context, tx pgx.Tx, issues []recor
 }
 
 func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
-	owedRows []record.OwedStart, carriedSlot bool, now time.Time, gate *flowPassGate,
+	owedRows []record.OwedStart, carriedSlot bool, now time.Time, policy memberReturnPolicy,
 ) error {
-	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now, memberReturnPolicy{gate: gate}); err != nil {
+	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now, policy); err != nil {
 		return err
 	}
 	if err := a.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
@@ -2658,14 +2652,15 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 				"issue", root.Key, "generation", root.Generation)
 			continue
 		}
-		if gate.ranksMemberRestart(root) {
-			continue
-		}
+		now := a.now()
+		deferRoot := gate.ranksMemberRestart(root)
 		wrote = true
-		if err := a.openAdmissionFlowRun(ctx, tx, gate, root, a.now(), false); err != nil {
-			return wrote, err
+		if !deferRoot {
+			if err := a.openAdmissionFlowRun(ctx, tx, gate, root, now, false); err != nil {
+				return wrote, err
+			}
 		}
-		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, a.now(), gate); err != nil {
+		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, now, memberReturnPolicy{gate: gate, deferRoot: deferRoot}); err != nil {
 			return wrote, err
 		}
 		a.logOnCommit(ctx, "admission brings back the members of a re-admitted tree that runs before its promotion",
@@ -2781,7 +2776,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return err
 		}
 	}
-	if !policy.ranked {
+	if !policy.ranked && !policy.deferRoot {
 		if err := walk(root, carriedSlot); err != nil {
 			return err
 		}

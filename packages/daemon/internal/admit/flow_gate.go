@@ -217,8 +217,9 @@ func flowLogValue[T any](value *T) any {
 }
 
 type memberReturnPolicy struct {
-	gate   *flowPassGate
-	ranked bool
+	gate      *flowPassGate
+	ranked    bool
+	deferRoot bool
 }
 
 func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
