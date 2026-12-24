@@ -78,6 +78,9 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 }
 
 func QueueGatePublication(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, issue Issue, now time.Time) error {
+	if issue.A2() {
+		return nil
+	}
 	gates, err := store.GatesOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err

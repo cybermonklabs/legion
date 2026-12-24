@@ -156,7 +156,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 				continue
 			}
 			target, ok := recorded[parent.Tree]
-			if !ok || target.Key == issue.Key || respectHolds && (a.held(issue.Key) || a.held(target.Key)) {
+			if !ok || target.Key == issue.Key || issue.A2() || target.A2() || respectHolds && (a.held(issue.Key) || a.held(target.Key)) {
 				continue
 			}
 			if _, ok := live[target.Key]; !ok {

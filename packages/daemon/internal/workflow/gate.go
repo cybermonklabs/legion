@@ -668,6 +668,9 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 	if err != nil {
 		return handoverDecision{}, err
 	}
+	if stored != nil && stored.A2() {
+		return handoverDecision{}, nil
+	}
 	if stored != nil {
 		if live, err := record.TreeLive(ctx, e.store, tx, *stored, e.cfg.Steps); err != nil || live {
 			return handoverDecision{}, err

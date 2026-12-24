@@ -305,3 +305,27 @@ func TestAnA2ArchitectStartsWithCustodyAndNoA1Task(t *testing.T) {
 		t.Fatalf("the architect's start is %#v, want the A2 custody task and no phase", start)
 	}
 }
+
+func TestAPullRequestOnAnA2IssuesBranchIsNoA1PullRequestOfIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		owned bool
+	}{
+		{"an A2 root", dispatch.ModeA2, false},
+		{"control: an A1 root", dispatch.ModeA1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedA2Architect(t, pool, tc.mode, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+			applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("opened", intake.PullRequestOpened{
+				Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch("LEGION-208"), Base: "main", HeadSHA: "head",
+				UpdatedAt: time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)})
+			if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); (pr != nil && pr.Issue == "LEGION-208") != tc.owned {
+				t.Fatalf("the daemon's pull request #42 on %s's branch = %+v, want it the issue's own %t", tc.name, pr, tc.owned)
+			}
+		})
+	}
+}

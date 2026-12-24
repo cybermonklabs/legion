@@ -16,7 +16,7 @@ import (
 
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)
-	if err != nil || root == nil {
+	if err != nil || root == nil || root.A2() {
 		return err
 	}
 	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
@@ -231,7 +231,7 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 		if err != nil {
 			return err
 		}
-		if root == nil {
+		if root == nil || root.A2() {
 			continue
 		}
 		hears, err := ArchitectHears(ctx, tx, e.store, *root, e.cfg.Steps)

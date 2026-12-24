@@ -31,7 +31,7 @@ func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch str
 		return nil, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, repo) {
+	if err != nil || issue == nil || issue.A2() || !e.sameRepository(issue.GitHubRepo, repo) {
 		return nil, err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)

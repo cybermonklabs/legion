@@ -358,7 +358,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		return nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || recorded == nil {
+	if err != nil || recorded == nil || recorded.A2() {
 		return err
 	}
 	if recorded.Phase == phase.AwaitingChildren {

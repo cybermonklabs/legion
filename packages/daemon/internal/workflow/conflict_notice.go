@@ -56,7 +56,7 @@ func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []r
 
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
-	if !conflictNoticeOwed(s, pr) {
+	if issue.A2() || !conflictNoticeOwed(s, pr) {
 		return nil
 	}
 	state := conflictNoticeOf(pr, issue.Generation)
