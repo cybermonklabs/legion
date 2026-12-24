@@ -9,6 +9,7 @@ rpc_part_done=()
 rpc_notice_publish=()
 rpc_notice_pid=''
 rpc_wake=''
+rpc_answered=''
 
 rpc_now() {
   local t=$EPOCHREALTIME
@@ -24,13 +25,14 @@ rpc_send() {
 }
 
 rpc_answer() {
-  local i answer
-  for ((i = 0; i < 120; i++)); do
+  local answer end=$((SECONDS + 30))
+  while read -r -t 0 -u "$rpc_answered"; do read -r -N 1 -u "$rpc_answered" _; done
+  while :; do
     answer=$(jq -rs --arg id "$1" --arg field "$2" \
       '[.[] | .got | objects | select(.type == "response" and .id == $id)] | last
        | if . == null then "" else (getpath($field | split(".")) | tostring) end' "$R/rpc-events.jsonl")
-    [ -z "$answer" ] || break
-    sleep 0.25
+    [ -z "$answer" ] && [ "$SECONDS" -lt "$end" ] || break
+    read -r -t "$((end - SECONDS))" -N 1 -u "$rpc_answered" _ || :
   done
   printf '%s\n' "$answer"
 }
@@ -94,8 +96,7 @@ rpc_ready() {
     left=$((LEGION_PROOF_DEADLINE_MS - ${now#* }))
     [ "$left" -gt 0 ] ||
       fail "the session's claim was not ready by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS): $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
-    [ "$left" -lt 500 ] || left=500
-    sleep "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")"
+    read -r -t "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")" -N 1 -u "$rpc_wake" _ || :
   done
 }
 
@@ -228,18 +229,20 @@ rpc_bound() {
 }
 
 rpc_end() {
-  local i
+  local bound
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; }
-  for ((i = 0; i < 30; i++)); do
-    kill -0 "$omp_pid" 2>/dev/null || break
-    sleep 0.5
-  done
+  sleep 15 &
+  bound=$!
+  wait -n "$omp_pid" "$bound" 2>/dev/null || :
+  kill "$bound" 2>/dev/null || :
+  wait "$bound" 2>/dev/null || :
   stop_tree "$omp_pid" || true
   wait "$omp_pid" 2>/dev/null || true
   omp_pid=''
   [ -z "$rpc_notice_pid" ] || { stop_tree "$rpc_notice_pid" || true; wait "$rpc_notice_pid" 2>/dev/null || true; rpc_notice_pid=''; }
   [ -z "$rpc_wake" ] || { exec {rpc_wake}>&- && rpc_wake=''; }
-  rm -f "$R/rpc.wake"
+  [ -z "$rpc_answered" ] || { exec {rpc_answered}>&- && rpc_answered=''; }
+  rm -f "$R/rpc.wake" "$R/rpc.answer"
   jq -cs 'sort_by(.ms)[]' "$R/rpc-sent.jsonl" "$R/rpc-events.jsonl" >"$R/rpc.jsonl"
 }
 
@@ -258,15 +261,16 @@ launch_rpc() {
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
-  rm -f "$R/rpc.in" "$R/rpc.wake"
+  rm -f "$R/rpc.in" "$R/rpc.wake" "$R/rpc.answer"
   mkfifo -m 0600 "$R/rpc.in"
   exec {rpc_fd}<>"$R/rpc.in"
-  mkfifo -m 0600 "$R/rpc.wake"
+  mkfifo -m 0600 "$R/rpc.wake" "$R/rpc.answer"
   exec {rpc_wake}<>"$R/rpc.wake"
+  exec {rpc_answered}<>"$R/rpc.answer"
   cat >"$R/launch-rpc.sh" <<EOF
 #!/usr/bin/env bash
 [ "\${1:-}" = clean ] || exec env -i "\$BASH" "\$0" clean
-exec $rpc_fd>&- $rpc_wake>&-
+exec $rpc_fd>&- $rpc_wake>&- $rpc_answered>&-
 cd $(printf %q "${rpc_cwd:-$R/cwd}") || exit 1
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
@@ -280,10 +284,17 @@ for var in "\${vars[@]}"; do export "\$var"; done
       t=\$EPOCHREALTIME s=\${t%.*} u=\${t#*.}
       case \$frame in '{'*) ;; *) frame=\$(jq -Rn --arg f "\$frame" '\$f') ;; esac
       printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "\$s" "\$u" "\$s\${u:0:3}" "\$frame"
-      # A turn's end, once its line is in the file, wakes the rig's look at it (rpc_rest).
-      case \$frame in *'"type":"agent_end"'*) printf . >&3 ;; esac
+      # Once its line is in the file, a turn's end or the session's settling wakes the rig's look
+      # at the run (rpc_rest), and an answer the wait for it (rpc_answer); the output's end, at
+      # Oh My Pi's exit, wakes both.
+      case \$frame in
+      *'"type":"agent_end"'* | *'"type":"session_settled"'*) printf . >&3 ;;
+      *'"type":"response"'*) printf . >&4 ;;
+      esac
     done
-  } >>$(printf %q "$R/rpc-events.jsonl") 3>$(printf %q "$R/rpc.wake")
+    printf . >&3
+    printf . >&4
+  } >>$(printf %q "$R/rpc-events.jsonl") 3>$(printf %q "$R/rpc.wake") 4>$(printf %q "$R/rpc.answer")
 EOF
   launched=$(rpc_now)
   launched=${launched#* }

@@ -90,6 +90,7 @@ notice() {
 (sleep 0.5 &&
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
+  printf . >>"$run/rpc.wake" &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
 turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
@@ -145,6 +146,7 @@ function rpcRun(
     poll = 0.3,
     sessions,
     notice,
+    env = {},
   }: {
     thens?: string[];
     check?: string;
@@ -152,6 +154,7 @@ function rpcRun(
     poll?: number;
     sessions?: string;
     notice?: string;
+    env?: Record<string, string>;
   } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
@@ -205,6 +208,7 @@ function rpcRun(
       SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
       SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
       ...(pane.bin === undefined ? {} : { PATH: panePath }),
+      ...env,
     }
   );
   return {
@@ -501,6 +505,32 @@ describe("launch_rpc", () => {
     if (end === undefined || look === undefined)
       throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
     expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
+  });
+
+  test("launch_rpc waits on the claim's ready, each answer and Oh My Pi's exit, and polls for none", () => {
+    const bin = freshDir("rpc-no-poll-bin");
+    const sleeps = path.join(bin, "sleeps");
+    const sleep = Bun.which("sleep", { PATH: callerPath });
+    if (sleep === null) throw new Error("the sleep wrapper needs a sleep on PATH");
+    writeFileSync(
+      path.join(bin, "sleep"),
+      `#!/bin/sh\n[ -z "\${RIG_SLEEPS:-}" ] || printf '%s\\n' "$*" >>"$RIG_SLEEPS"\nexec ${JSON.stringify(sleep)} "$@"\n`,
+      { mode: 0o755 }
+    );
+    const run = rpcRun(
+      "rpc-no-poll",
+      { reports: [{ running: false }] },
+      ["Do the work.\n"],
+      { bin },
+      { env: { RIG_SLEEPS: sleeps } }
+    );
+    expect({ code: run.code, stderr: run.stderr, out: run.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    const slept = existsSync(sleeps) ? readFileSync(sleeps, "utf8").trimEnd().split("\n") : [];
+    expect(slept.filter((seconds) => Number(seconds) < 1)).toEqual([]);
   });
 
   // If this test fails because it is brittle, delete it.
