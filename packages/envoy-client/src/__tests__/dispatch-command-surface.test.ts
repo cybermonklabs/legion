@@ -203,7 +203,10 @@ function answerFor(
         watermark: 17,
         rank: { rank_revision: 0, ordered_keys: [] },
         issues: [],
+        obligations: [],
+        session_requests: [],
         plans: [],
+        architect_authority: [],
       });
     case `GET ${WORK_PATH}`:
       return response({ run_epoch: 1, mode_epoch: 1, authority_epoch: 1, record_revision: 4 });

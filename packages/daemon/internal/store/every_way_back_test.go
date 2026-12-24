@@ -181,30 +181,35 @@ func TestWaitSignalsWayBackPreservesTheSharedProjection(t *testing.T) {
 					values ('ACME','ACME-1','ask.answered','ask-1',1,1,1,31)`)
 			}
 			conn := openWayBackConn(t, st)
-			if tc.omit != evidence {
-				block, err := migrations.WayBack(evidence)
+			rollBack := func(version int) {
+				t.Helper()
+				block, err := migrations.WayBack(version)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if _, err := conn.run(t, block, ""); err != nil {
 					t.Fatal(err)
 				}
-				if got := timesRecorded(t, st, evidence); got != 0 {
-					t.Fatalf("evidence migration is still recorded after rollback: %d", got)
+				if got := timesRecorded(t, st, version); got != 0 {
+					t.Fatalf("migration %d is still recorded after rollback: %d", version, got)
 				}
-			} else {
-				for _, version := range []int{reactions, order} {
-					if _, err := migrations.WayBack(version); !errors.Is(err, migrations.ErrNoWayBack) {
-						t.Fatalf("way back of migration %d: %v, want no way back", version, err)
-					}
-				}
-				runTheWaysBack(t, conn, reactions-1, order, "ACME")
 			}
-			if tc.omit == reactions {
+			switch tc.omit {
+			case evidence:
+				rollBack(order)
+				rollBack(reactions)
+				expect(hasTable, "false")
+			case reactions:
+				rollBack(evidence)
 				expect(hasTable, "false")
 				migrate()
 				expect(hasTable, "true")
 				return
+			default:
+				rollBack(evidence)
+				expect(hasTable, "true")
+				expect(hasOrder, "1")
+				expect(signalOrder, "31")
 			}
 			migrate()
 			for _, version := range []int{reactions, order} {
@@ -213,7 +218,11 @@ func TestWaitSignalsWayBackPreservesTheSharedProjection(t *testing.T) {
 				}
 			}
 			expect(hasOrder, "1")
-			expect(signalOrder, "31")
+			if tc.omit == evidence {
+				expect(`select count(*)::text from engine_wait_signals`, "0")
+			} else {
+				expect(signalOrder, "31")
+			}
 		})
 	}
 }

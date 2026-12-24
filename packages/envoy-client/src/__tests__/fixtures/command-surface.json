@@ -599,7 +599,7 @@
       ],
       "outcome": "result",
       "text": [
-        "DSP-1: claimed by you since 2026-01-02T03:04:05Z. Its status is todo; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. A person's answers, comments and messages on DSP-1 now reach you directly."
+        "DSP-1: claimed by you since 2026-01-02T03:04:05Z. Its status is todo; the claim does not change status or start work. Release it when you stop. A person's answers, comments and messages on DSP-1 now reach you directly."
       ]
     },
     {
@@ -1506,6 +1506,41 @@
         "{",
         "  \"events\": [],",
         "  \"next_after\": 0",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_engine_snapshot",
+      "call": "valid",
+      "args": {
+        "project": "CORE"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/engine/snapshot?project=CORE",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"project\": \"CORE\",",
+        "  \"watermark\": 17,",
+        "  \"rank\": {",
+        "    \"rank_revision\": 0,",
+        "    \"ordered_keys\": []",
+        "  },",
+        "  \"issues\": [],",
+        "  \"obligations\": [],",
+        "  \"session_requests\": [],",
+        "  \"plans\": [],",
+        "  \"architect_authority\": []",
         "}"
       ]
     },
@@ -3835,7 +3870,7 @@
                 "target_issue": "CORE-1"
               }
             ],
-            "authority_epoch": 1,
+            "authority_epoch": null,
             "defer": [],
             "expected_record_revision": 4,
             "expected_revision": 4,

@@ -48,7 +48,7 @@ func TestEngineWaitOrderE5(t *testing.T) {
 				}
 			}
 			transact(func(tx pgx.Tx) error {
-				if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST", Mode: tc.mode, RunEpoch: 2, ModeEpoch: 1, Revision: 10, AppliedEventSeq: 10}); err != nil {
+				if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST", Status: "in_progress", Mode: tc.mode, RunEpoch: 2, ModeEpoch: 1, Revision: 10, AppliedEventSeq: 10}); err != nil {
 					return err
 				}
 				if _, _, err := record.WantSessionAttempt(ctx, tx, record.SessionAttempt{ID: attempt, Issue: issue, Revision: 10,

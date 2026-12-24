@@ -336,6 +336,8 @@ test("the host exposes every phase field, with typed wait fields only on A2", ()
                 "issue.status_changed",
                 "review.ready_changed",
                 "evidence.standing_changed",
+                "merge_queue.entry_changed",
+                "issue.close_basis",
                 "session.fact_recorded",
               ],
             },
