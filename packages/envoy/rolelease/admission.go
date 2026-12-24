@@ -1,0 +1,1156 @@
+package rolelease
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// SendState is the persistence state of a SEND admission record, apart from its wire answer.
+type SendState string
+
+// The states of a SEND record. An accepting record holds its message, canonical or inside its
+// legacy action; a stored or settled record holds its copy's stream identity, sequence and stored
+// time instead. An uncertain record is a legacy action whose execution may have stored a copy. A
+// refused record holds its refusal. An ended record is the old-record end, answered refused with
+// the reason lost.
+const (
+	SendAccepting SendState = "accepting"
+	SendStored    SendState = "stored"
+	SendSettled   SendState = "settled"
+	SendUncertain SendState = "uncertain"
+	SendRefused   SendState = "refused"
+	SendEnded     SendState = "ended"
+)
+
+// AdmissionPath is a SEND record's immutable admission path.
+type AdmissionPath string
+
+// A leased role's send takes the canonical mailbox; only confirmed no-lease authority takes the
+// listener action.
+const (
+	PathCanonical AdmissionPath = "canonical"
+	PathAction    AdmissionPath = "action"
+)
+
+// CallerKind is the kind of a verified caller.
+type CallerKind string
+
+// The kinds of a verified sending caller.
+const (
+	CallerSession  CallerKind = "session"
+	CallerDispatch CallerKind = "dispatch"
+	CallerDaemon   CallerKind = "daemon"
+	CallerOperator CallerKind = "operator"
+)
+
+// SenderRoute is how a send reached the role service: from its caller itself, or delegated by an
+// outer listener.
+type SenderRoute string
+
+// The routes of a verified send.
+const (
+	RouteDirect   SenderRoute = "direct"
+	RouteListener SenderRoute = "listener"
+)
+
+// SendingCaller is the verified sending caller that a SEND record and a stored-role wrapper keep:
+// the kind, identity and session of the delegated caller where a listener delegates, otherwise of
+// the caller, with no process, no listener and no credential. A session caller names its session.
+type SendingCaller struct {
+	Kind     CallerKind
+	Identity string
+	Session  string
+}
+
+// Outcome is the outcome of a role send's answer. A record holds delivered, stored or refused;
+// unavailable is never recorded.
+type Outcome string
+
+// The outcomes of a role send's answer.
+const (
+	OutcomeDelivered   Outcome = "delivered"
+	OutcomeStored      Outcome = "stored"
+	OutcomeRefused     Outcome = "refused"
+	OutcomeUnavailable Outcome = "unavailable"
+)
+
+// RefusalReason is the reason of a refused role send.
+type RefusalReason string
+
+// The reasons of a refused role send. A session_stopped or holder_lapsed refusal names the holder.
+const (
+	ReasonSessionStopped  RefusalReason = "session_stopped"
+	ReasonUnclaimed       RefusalReason = "unclaimed"
+	ReasonHolderLapsed    RefusalReason = "holder_lapsed"
+	ReasonLost            RefusalReason = "lost"
+	ReasonSenderMismatch  RefusalReason = "sender_mismatch"
+	ReasonForbiddenCaller RefusalReason = "forbidden_caller"
+	ReasonForbiddenMode   RefusalReason = "forbidden_mode"
+	ReasonNoSourceSession RefusalReason = "no_source_session"
+)
+
+var refusalReasons = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonLost, ReasonSenderMismatch, ReasonForbiddenCaller, ReasonForbiddenMode, ReasonNoSourceSession}
+
+func reasonNamesHolder(reason RefusalReason) bool {
+	return reason == ReasonSessionStopped || reason == ReasonHolderLapsed
+}
+
+// HolderState is a role holder's presence state as an answer names it.
+type HolderState string
+
+// The holder states.
+const (
+	HolderLive         HolderState = "live"
+	HolderUnresponsive HolderState = "unresponsive"
+	HolderGone         HolderState = "gone"
+	HolderStopped      HolderState = "stopped"
+)
+
+// HolderSnapshot is the holder that an answer, a binding or a legacy action names: its session, its
+// process (the client_instance_id, empty for an empty-id process) and its holder_state.
+type HolderSnapshot struct {
+	Session string
+	Process string
+	State   HolderState
+}
+
+// SelectedAnswer is a recorded answer: delivered with the holder, stored, or refused with its
+// reason and, for session_stopped and holder_lapsed, the holder.
+type SelectedAnswer struct {
+	Outcome Outcome
+	Reason  RefusalReason
+	Holder  *HolderSnapshot
+}
+
+// StoredCopy names a role copy by its stream identity, sequence and server-stored time.
+type StoredCopy struct {
+	StreamID string
+	Sequence uint64
+	StoredAt time.Time
+}
+
+// DaemonNotice holds the four fields that a daemon's expiry notice needs, kept until settlement,
+// since the daemon keeps no copy of a notice that it sent.
+type DaemonNotice struct {
+	Topic     string
+	Summary   string
+	Payload   string
+	DedupeKey string
+}
+
+// ImportAnchor is an imported copy's deadline anchor: the earliest retained source occurrence, by
+// stream identity, sequence and stored time.
+type ImportAnchor struct {
+	StreamID string
+	Sequence uint64
+	StoredAt time.Time
+}
+
+// ActionKind is the kind of a legacy action.
+type ActionKind string
+
+// The kinds of a legacy action.
+const (
+	ActionKeep    ActionKind = "keep"
+	ActionForward ActionKind = "forward"
+)
+
+// ForwardIDForm is the message id form that a legacy forward records at its creation.
+type ForwardIDForm string
+
+// Before the switch a forward takes the holder-specific ForwardMsgID; after it, role-forward:<forward
+// digest>.
+const (
+	ForwardIDLegacy   ForwardIDForm = "legacy"
+	ForwardIDPrefixed ForwardIDForm = "prefixed"
+)
+
+const prefixedForwardIDPrefix = "role-forward:"
+
+// LegacyActionWindow is W_act, the stream's 72-hour duplicate window less 1 hour: a legacy action's
+// deadline is its creation time plus this window.
+const LegacyActionWindow = 71 * time.Hour
+
+// LegacyActionDeadline is the deadline of a legacy action created at createdAt. No execution
+// request is sent and no act runs at or after it.
+func LegacyActionDeadline(createdAt time.Time) time.Time { return createdAt.Add(LegacyActionWindow) }
+
+// LegacyAction is the immutable listener action of a no-lease SEND: its exact target subject,
+// envelope and message id and the holder facts observed before execution, with a forward's id form
+// and the nonce suffix that a pre-emption records.
+type LegacyAction struct {
+	Kind        ActionKind
+	Target      string
+	Envelope    string
+	MessageID   string
+	Holder      *HolderSnapshot
+	IDForm      ForwardIDForm
+	NonceSuffix string
+}
+
+// SendRecord is the SEND arm of an admission record. Answer is set on a refused or ended record, on
+// a legacy action that a binding refused, and on a legacy action that a move converted to a
+// canonical record, whose selected answer no later write changes; a stored or settled record with
+// no Answer answers stored. Caller is absent exactly when Anchor is set, on an imported copy's
+// record. Notice is a daemon send's.
+type SendRecord struct {
+	State         SendState
+	PublicationID string
+	StatedSender  string
+	SenderKind    CallerKind
+	Route         SenderRoute
+	Caller        *SendingCaller
+	Role          string
+	Project       string
+	Path          AdmissionPath
+	Action        *LegacyAction
+	Message       string
+	Copy          *StoredCopy
+	Answer        *SelectedAnswer
+	Notice        *DaemonNotice
+	CreatedAt     time.Time
+	WakePending   bool
+	WakeID        string
+	ReadUnknown   bool
+	Anchor        *ImportAnchor
+}
+
+// Converted reports whether the record is a legacy action that a move converted to a canonical
+// record with its selected answer.
+func (r SendRecord) Converted() bool {
+	return r.Path == PathAction && r.Answer != nil && r.Answer.Outcome != OutcomeRefused
+}
+
+// ControlState is the state of a CONTROL admission record.
+type ControlState string
+
+// The states of a CONTROL record. Its dispatch claim permits one dispatch and its executor-start
+// claim one legacy act; a done record holds the known real result; an effect-unknown record is
+// frozen and never executes again; a never-executed record is a move's close of a record with no
+// won start claim.
+const (
+	ControlAdmitted      ControlState = "admitted"
+	ControlDispatched    ControlState = "dispatched"
+	ControlStarted       ControlState = "started"
+	ControlDone          ControlState = "done"
+	ControlEffectUnknown ControlState = "effect_unknown"
+	ControlNeverExecuted ControlState = "never_executed"
+)
+
+// ControlRecord is the CONTROL arm of an admission record: the canonical command, its digest, the
+// verified owner and scope, the original attempt id, the dispatch claim, the executor-start claim
+// with its executor connection, the known real result, and the activation id of a move's close.
+type ControlRecord struct {
+	State        ControlState
+	Command      string
+	Digest       string
+	Owner        SendingCaller
+	Scope        []string
+	Role         string
+	AttemptID    string
+	DispatchedAt time.Time
+	Executor     string
+	StartedAt    time.Time
+	Result       string
+	ClosedBy     string
+}
+
+// AdmissionRecord is the strict SEND/CONTROL union stored at adm.<generation>.<id-hash>: exactly
+// one arm is set, so one id never binds both kinds.
+type AdmissionRecord struct {
+	Send    *SendRecord
+	Control *ControlRecord
+}
+
+type admissionWire struct {
+	Send    *sendWire    `json:"send,omitzero"`
+	Control *controlWire `json:"control,omitzero"`
+}
+
+type sendWire struct {
+	State         *string     `json:"state,omitzero"`
+	PublicationID *string     `json:"publication_id,omitzero"`
+	StatedSender  *string     `json:"stated_sender,omitzero"`
+	Sender        *senderWire `json:"sender,omitzero"`
+	Caller        *callerWire `json:"caller,omitzero"`
+	Role          *string     `json:"role,omitzero"`
+	Project       *string     `json:"project,omitzero"`
+	Path          *string     `json:"path,omitzero"`
+	Action        *actionWire `json:"action,omitzero"`
+	Message       *string     `json:"message,omitzero"`
+	Copy          *copyWire   `json:"copy,omitzero"`
+	Answer        *answerWire `json:"answer,omitzero"`
+	Notice        *noticeWire `json:"daemon_notice,omitzero"`
+	CreatedAt     *string     `json:"created_at,omitzero"`
+	WakePending   *bool       `json:"wake_pending,omitzero"`
+	WakeID        *string     `json:"wake_id,omitzero"`
+	ReadState     *string     `json:"read_state,omitzero"`
+	Anchor        *copyWire   `json:"import_anchor,omitzero"`
+}
+
+type senderWire struct {
+	Kind  *string `json:"kind,omitzero"`
+	Route *string `json:"route,omitzero"`
+}
+
+type callerWire struct {
+	Kind     *string `json:"kind,omitzero"`
+	Identity *string `json:"identity,omitzero"`
+	Session  *string `json:"session,omitzero"`
+}
+
+type holderWire struct {
+	Session *string `json:"session,omitzero"`
+	Process *string `json:"process,omitzero"`
+	State   *string `json:"holder_state,omitzero"`
+}
+
+type answerWire struct {
+	Outcome *string     `json:"outcome,omitzero"`
+	Reason  *string     `json:"reason,omitzero"`
+	Holder  *holderWire `json:"holder,omitzero"`
+}
+
+type copyWire struct {
+	StreamID *string `json:"stream_id,omitzero"`
+	Sequence *uint64 `json:"sequence,omitzero"`
+	StoredAt *string `json:"stored_at,omitzero"`
+}
+
+type noticeWire struct {
+	Topic     *string `json:"topic,omitzero"`
+	Summary   *string `json:"summary,omitzero"`
+	Payload   *string `json:"payload,omitzero"`
+	DedupeKey *string `json:"dedupe_key,omitzero"`
+}
+
+type actionWire struct {
+	Kind        *string     `json:"kind,omitzero"`
+	Target      *string     `json:"target,omitzero"`
+	Envelope    *string     `json:"envelope,omitzero"`
+	MessageID   *string     `json:"message_id,omitzero"`
+	Holder      *holderWire `json:"holder,omitzero"`
+	IDForm      *string     `json:"forward_id_form,omitzero"`
+	NonceSuffix *string     `json:"nonce_suffix,omitzero"`
+}
+
+type controlWire struct {
+	State        *string     `json:"state,omitzero"`
+	Command      *string     `json:"command,omitzero"`
+	Digest       *string     `json:"command_digest,omitzero"`
+	Owner        *callerWire `json:"owner,omitzero"`
+	Scope        *[]string   `json:"scope,omitzero"`
+	Role         *string     `json:"role,omitzero"`
+	AttemptID    *string     `json:"attempt_id,omitzero"`
+	DispatchedAt *string     `json:"dispatched_at,omitzero"`
+	Executor     *string     `json:"executor,omitzero"`
+	StartedAt    *string     `json:"started_at,omitzero"`
+	Result       *string     `json:"result,omitzero"`
+	ClosedBy     *string     `json:"closed_by,omitzero"`
+}
+
+func admissionKey(generation uint64, idHash string) string {
+	return "adm." + generationToken(generation) + "." + idHash
+}
+
+func parseAdmissionKey(key string) (uint64, string, error) {
+	tokens := strings.Split(key, ".")
+	if len(tokens) != 3 || tokens[0] != "adm" {
+		return 0, "", malformed(KindAdmission, key, "the key is not adm.<generation>.<id-hash>")
+	}
+	generation, err := parseGenerationToken(KindAdmission, key, tokens[1])
+	if err != nil {
+		return 0, "", err
+	}
+	if !isLowerHex(tokens[2], 64) {
+		return 0, "", malformed(KindAdmission, key, "%q is not a 64-character lowercase hex id-hash", tokens[2])
+	}
+	return generation, tokens[2], nil
+}
+
+// EncodeAdmissionRecord encodes the admission record stored at key. It refuses a record that its
+// strict decoder would refuse.
+func EncodeAdmissionRecord(key string, record AdmissionRecord) ([]byte, error) {
+	var wire admissionWire
+	if record.Send != nil {
+		wire.Send = sendToWire(*record.Send)
+	}
+	if record.Control != nil {
+		wire.Control = controlToWire(*record.Control)
+	}
+	data, err := encodeCanonical(wire)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeAdmissionRecord(key, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// DecodeAdmissionRecord strictly decodes the admission record stored at key: exactly one of the
+// SEND and CONTROL arms, every required member present, every value in range.
+func DecodeAdmissionRecord(key string, data []byte) (AdmissionRecord, error) {
+	if _, _, err := parseAdmissionKey(key); err != nil {
+		return AdmissionRecord{}, err
+	}
+	var wire admissionWire
+	if err := decodeStrict(KindAdmission, key, data, &wire); err != nil {
+		return AdmissionRecord{}, err
+	}
+	c := recordCheck{kind: KindAdmission, key: key}
+	var record AdmissionRecord
+	switch {
+	case wire.Send == nil && wire.Control == nil:
+		c.fail("the record holds neither the SEND nor the CONTROL arm")
+	case wire.Send != nil && wire.Control != nil:
+		c.fail("the record holds both the SEND and the CONTROL arm, and one id binds one kind")
+	case wire.Send != nil:
+		send := sendFromWire(&c, *wire.Send)
+		checkSend(&c, send)
+		record.Send = &send
+	default:
+		control := controlFromWire(&c, *wire.Control)
+		checkControl(&c, control)
+		record.Control = &control
+	}
+	if c.err != nil {
+		return AdmissionRecord{}, c.err
+	}
+	return record, nil
+}
+
+func sendToWire(r SendRecord) *sendWire {
+	wire := &sendWire{
+		State:         new(string(r.State)),
+		PublicationID: new(r.PublicationID),
+		StatedSender:  new(r.StatedSender),
+		Sender:        &senderWire{Kind: new(string(r.SenderKind)), Route: new(string(r.Route))},
+		Caller:        callerToWire(r.Caller),
+		Role:          new(r.Role),
+		Project:       new(r.Project),
+		Path:          new(string(r.Path)),
+		Action:        actionToWire(r.Action),
+		Copy:          copyToWire(r.Copy),
+		Answer:        answerToWire(r.Answer),
+		CreatedAt:     new(formatFixedTime(r.CreatedAt)),
+	}
+	if r.Message != "" {
+		wire.Message = new(r.Message)
+	}
+	if r.Notice != nil {
+		wire.Notice = &noticeWire{Topic: new(r.Notice.Topic), Summary: new(r.Notice.Summary), Payload: new(r.Notice.Payload), DedupeKey: new(r.Notice.DedupeKey)}
+	}
+	if r.WakePending {
+		wire.WakePending = new(true)
+	}
+	if r.WakeID != "" {
+		wire.WakeID = new(r.WakeID)
+	}
+	if r.ReadUnknown {
+		wire.ReadState = new(readStateUnknown)
+	}
+	if r.Anchor != nil {
+		wire.Anchor = copyToWire(&StoredCopy{StreamID: r.Anchor.StreamID, Sequence: r.Anchor.Sequence, StoredAt: r.Anchor.StoredAt})
+	}
+	return wire
+}
+
+const readStateUnknown = "unknown"
+
+func sendFromWire(c *recordCheck, w sendWire) SendRecord {
+	r := SendRecord{
+		State:         SendState(c.text("state", w.State)),
+		PublicationID: c.text("publication_id", w.PublicationID),
+		Role:          c.text("role", w.Role),
+		Project:       c.text("project", w.Project),
+		Path:          AdmissionPath(c.text("path", w.Path)),
+		CreatedAt:     c.time("created_at", w.CreatedAt),
+	}
+	if c.present("stated_sender", w.StatedSender != nil) {
+		r.StatedSender = *w.StatedSender
+		if !validText(r.StatedSender) {
+			c.fail("member \"stated_sender\" holds a control character")
+		}
+	}
+	if c.present("sender", w.Sender != nil) {
+		r.SenderKind = CallerKind(c.text("sender.kind", w.Sender.Kind))
+		r.Route = SenderRoute(c.text("sender.route", w.Sender.Route))
+	}
+	r.Caller = callerFromWire(c, "caller", w.Caller)
+	if w.Action != nil {
+		r.Action = actionFromWire(c, *w.Action)
+	}
+	if w.Message != nil {
+		r.Message = *w.Message
+		if r.Message == "" {
+			c.fail("member \"message\" is empty")
+		}
+	}
+	if w.Copy != nil {
+		r.Copy = copyFromWire(c, "copy", *w.Copy)
+	}
+	if w.Answer != nil {
+		r.Answer = answerFromWire(c, "answer", *w.Answer)
+	}
+	if w.Notice != nil {
+		r.Notice = &DaemonNotice{
+			Topic:     c.text("daemon_notice.topic", w.Notice.Topic),
+			DedupeKey: c.text("daemon_notice.dedupe_key", w.Notice.DedupeKey),
+		}
+		if c.present("daemon_notice.summary", w.Notice.Summary != nil) && c.present("daemon_notice.payload", w.Notice.Payload != nil) {
+			r.Notice.Summary, r.Notice.Payload = *w.Notice.Summary, *w.Notice.Payload
+		}
+	}
+	r.WakePending = c.flag("wake_pending", w.WakePending)
+	if w.WakeID != nil {
+		r.WakeID = c.hex("wake_id", w.WakeID, 32)
+	}
+	if w.ReadState != nil {
+		if *w.ReadState != readStateUnknown {
+			c.fail("member \"read_state\" is %q, not %q", *w.ReadState, readStateUnknown)
+		}
+		r.ReadUnknown = true
+	}
+	if w.Anchor != nil {
+		anchor := copyFromWire(c, "import_anchor", *w.Anchor)
+		r.Anchor = &ImportAnchor{StreamID: anchor.StreamID, Sequence: anchor.Sequence, StoredAt: anchor.StoredAt}
+	}
+	return r
+}
+
+func checkSend(c *recordCheck, r SendRecord) {
+	if c.err != nil {
+		return
+	}
+	if !slices.Contains([]SendState{SendAccepting, SendStored, SendSettled, SendUncertain, SendRefused, SendEnded}, r.State) {
+		c.fail("member \"state\" is %q, no SEND state", r.State)
+	}
+	if !validPublicationID(r.PublicationID) {
+		c.fail("member \"publication_id\" is no publication id")
+	}
+	if !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, r.SenderKind) {
+		c.fail("member \"sender.kind\" is %q, no caller kind", r.SenderKind)
+	}
+	if r.Route != RouteDirect && r.Route != RouteListener {
+		c.fail("member \"sender.route\" is %q, no route", r.Route)
+	}
+	if (r.Caller == nil) == (r.Anchor == nil) {
+		c.fail("a record keeps a verified sending caller exactly when it carries no imported anchor")
+	}
+	if r.Caller != nil && r.Caller.Kind != r.SenderKind {
+		c.fail("the verified sending caller is of kind %q, and the sender of kind %q", r.Caller.Kind, r.SenderKind)
+	}
+	if !validRoleToken(r.Role) {
+		c.fail("member \"role\" is %q, no role key", r.Role)
+	}
+	if !validProjectToken(r.Project) {
+		c.fail("member \"project\" is %q, no project", r.Project)
+	}
+	switch r.Path {
+	case PathCanonical:
+		if r.Action != nil {
+			c.fail("a canonical record holds a legacy action")
+		}
+	case PathAction:
+		if r.Action == nil {
+			c.fail("member \"action\" is missing from a record of the listener-action path")
+		}
+	default:
+		c.fail("member \"path\" is %q, no admission path", r.Path)
+	}
+	checkSendState(c, r)
+	if r.Notice != nil && r.SenderKind != CallerDaemon {
+		c.fail("member \"daemon_notice\" is set on a send of kind %q", r.SenderKind)
+	}
+	if r.Notice == nil && r.SenderKind == CallerDaemon && r.State != SendSettled && r.State != SendRefused {
+		c.fail("member \"daemon_notice\" is missing from an unsettled daemon send")
+	}
+	if r.WakePending != (r.WakeID != "") {
+		c.fail("the wake-pending mark and the wake id are set only together")
+	}
+	if r.WakePending && r.State != SendStored && r.State != SendSettled && r.State != SendEnded {
+		c.fail("a wake is pending on a record in state %q", r.State)
+	}
+}
+
+func checkSendState(c *recordCheck, r SendRecord) {
+	switch r.State {
+	case SendAccepting:
+		if r.Copy != nil {
+			c.fail("an accepting record holds a copy")
+		}
+		if r.Path == PathCanonical && (r.Message == "" || r.Answer != nil) {
+			c.fail("a canonical accepting record holds its message and no selected answer")
+		}
+		if r.Path == PathAction && r.Message != "" {
+			c.fail("a legacy action holds its message in its action")
+		}
+		checkPositive(c, r)
+	case SendStored, SendSettled:
+		if r.Copy == nil || r.Message != "" {
+			c.fail("a %s record holds its copy instead of its message", r.State)
+		}
+		if r.Path == PathCanonical && r.Answer != nil {
+			c.fail("a canonical %s record holds a selected answer", r.State)
+		}
+		checkPositive(c, r)
+	case SendUncertain:
+		if r.Path != PathAction || r.Copy != nil || r.Message != "" || r.Answer != nil {
+			c.fail("an uncertain record is a legacy action with no copy and no answer")
+		}
+	case SendRefused, SendEnded:
+		if r.Copy != nil || r.Message != "" {
+			c.fail("a %s record holds no copy and no message", r.State)
+		}
+		switch {
+		case r.Answer == nil || r.Answer.Outcome != OutcomeRefused:
+			c.fail("a %s record holds a refused answer", r.State)
+		case (r.State == SendEnded) != (r.Answer.Reason == ReasonLost):
+			c.fail("the old-record end, and only it, is refused with the reason lost")
+		}
+	}
+}
+
+func checkPositive(c *recordCheck, r SendRecord) {
+	if r.Answer != nil && r.Answer.Outcome == OutcomeRefused {
+		c.fail("a %s record holds a refused answer", r.State)
+	}
+}
+
+func controlToWire(r ControlRecord) *controlWire {
+	scope := slices.Clone(r.Scope)
+	if scope == nil {
+		scope = []string{}
+	}
+	wire := &controlWire{
+		State:     new(string(r.State)),
+		Command:   new(r.Command),
+		Digest:    new(r.Digest),
+		Owner:     callerToWire(&r.Owner),
+		Scope:     &scope,
+		Role:      new(r.Role),
+		AttemptID: new(r.AttemptID),
+	}
+	if !r.DispatchedAt.IsZero() {
+		wire.DispatchedAt = new(formatFixedTime(r.DispatchedAt))
+	}
+	if r.Executor != "" {
+		wire.Executor = new(r.Executor)
+	}
+	if !r.StartedAt.IsZero() {
+		wire.StartedAt = new(formatFixedTime(r.StartedAt))
+	}
+	if r.Result != "" {
+		wire.Result = new(r.Result)
+	}
+	if r.ClosedBy != "" {
+		wire.ClosedBy = new(r.ClosedBy)
+	}
+	return wire
+}
+
+func controlFromWire(c *recordCheck, w controlWire) ControlRecord {
+	r := ControlRecord{
+		State:     ControlState(c.text("state", w.State)),
+		Command:   c.text("command", w.Command),
+		Digest:    c.hex("command_digest", w.Digest, 64),
+		Role:      c.text("role", w.Role),
+		AttemptID: c.text("attempt_id", w.AttemptID),
+	}
+	if owner := callerFromWire(c, "owner", w.Owner); c.present("owner", owner != nil) {
+		r.Owner = *owner
+	}
+	if c.present("scope", w.Scope != nil) {
+		r.Scope = *w.Scope
+	}
+	if w.DispatchedAt != nil {
+		r.DispatchedAt = c.time("dispatched_at", w.DispatchedAt)
+	}
+	if w.Executor != nil {
+		r.Executor = c.text("executor", w.Executor)
+	}
+	if w.StartedAt != nil {
+		r.StartedAt = c.time("started_at", w.StartedAt)
+	}
+	if w.Result != nil {
+		r.Result = c.text("result", w.Result)
+	}
+	if w.ClosedBy != nil {
+		r.ClosedBy = c.hex("closed_by", w.ClosedBy, 32)
+	}
+	return r
+}
+
+func checkControl(c *recordCheck, r ControlRecord) {
+	if c.err != nil {
+		return
+	}
+	if !validRoleToken(r.Role) {
+		c.fail("member \"role\" is %q, no role key", r.Role)
+	}
+	for i, project := range r.Scope {
+		if !validProjectToken(project) || (i > 0 && r.Scope[i-1] >= project) {
+			c.fail("member \"scope\" is not an ascending list of distinct projects")
+			break
+		}
+	}
+	dispatched, started := !r.DispatchedAt.IsZero(), !r.StartedAt.IsZero()
+	if started != (r.Executor != "") {
+		c.fail("the executor-start claim names its executor connection and its time together")
+	}
+	if started && !dispatched {
+		c.fail("an executor-start claim follows the dispatch claim")
+	}
+	result, closed := r.Result != "", r.ClosedBy != ""
+	var fits bool
+	switch r.State {
+	case ControlAdmitted:
+		fits = !dispatched && !started && !result && !closed
+	case ControlDispatched:
+		fits = dispatched && !started && !result && !closed
+	case ControlStarted:
+		fits = started && !result && !closed
+	case ControlDone:
+		fits = started && result && !closed
+	case ControlEffectUnknown:
+		fits = started && !result
+	case ControlNeverExecuted:
+		fits = !started && !result && closed
+	default:
+		c.fail("member \"state\" is %q, no CONTROL state", r.State)
+		return
+	}
+	if !fits {
+		c.fail("a CONTROL record in state %q holds a dispatch claim %t, an executor-start claim %t, a real result %t and a move's close %t", r.State, dispatched, started, result, closed)
+	}
+}
+
+func callerToWire(caller *SendingCaller) *callerWire {
+	if caller == nil {
+		return nil
+	}
+	wire := &callerWire{Kind: new(string(caller.Kind)), Identity: new(caller.Identity)}
+	if caller.Session != "" {
+		wire.Session = new(caller.Session)
+	}
+	return wire
+}
+
+func callerFromWire(c *recordCheck, member string, w *callerWire) *SendingCaller {
+	if w == nil {
+		return nil
+	}
+	caller := &SendingCaller{
+		Kind:     CallerKind(c.text(member+".kind", w.Kind)),
+		Identity: c.text(member+".identity", w.Identity),
+	}
+	if w.Session != nil {
+		caller.Session = *w.Session
+		if !validSessionToken(caller.Session) {
+			c.fail("member %q is no session id", member+".session")
+		}
+	}
+	if !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, caller.Kind) {
+		c.fail("member %q is %q, no caller kind", member+".kind", caller.Kind)
+	}
+	if caller.Kind == CallerSession && caller.Session == "" {
+		c.fail("member %q is missing from a session caller", member+".session")
+	}
+	return caller
+}
+
+func holderToWire(holder *HolderSnapshot) *holderWire {
+	if holder == nil {
+		return nil
+	}
+	return &holderWire{Session: new(holder.Session), Process: new(holder.Process), State: new(string(holder.State))}
+}
+
+func holderFromWire(c *recordCheck, member string, w *holderWire) *HolderSnapshot {
+	if w == nil {
+		return nil
+	}
+	holder := &HolderSnapshot{
+		Session: c.text(member+".session", w.Session),
+		State:   HolderState(c.text(member+".holder_state", w.State)),
+	}
+	if c.present(member+".process", w.Process != nil) {
+		holder.Process = *w.Process
+	}
+	if !validSessionToken(holder.Session) {
+		c.fail("member %q is no session id", member+".session")
+	}
+	if !validProcessToken(holder.Process) {
+		c.fail("member %q is no client instance id", member+".process")
+	}
+	if !slices.Contains([]HolderState{HolderLive, HolderUnresponsive, HolderGone, HolderStopped}, holder.State) {
+		c.fail("member %q is %q, no holder state", member+".holder_state", holder.State)
+	}
+	return holder
+}
+
+func answerToWire(answer *SelectedAnswer) *answerWire {
+	if answer == nil {
+		return nil
+	}
+	wire := &answerWire{Outcome: new(string(answer.Outcome)), Holder: holderToWire(answer.Holder)}
+	if answer.Reason != "" {
+		wire.Reason = new(string(answer.Reason))
+	}
+	return wire
+}
+
+func answerFromWire(c *recordCheck, member string, w answerWire) *SelectedAnswer {
+	answer := &SelectedAnswer{
+		Outcome: Outcome(c.text(member+".outcome", w.Outcome)),
+		Holder:  holderFromWire(c, member+".holder", w.Holder),
+	}
+	if w.Reason != nil {
+		answer.Reason = RefusalReason(c.text(member+".reason", w.Reason))
+	}
+	checkAnswer(c, member, *answer)
+	return answer
+}
+
+func checkAnswer(c *recordCheck, member string, answer SelectedAnswer) {
+	switch answer.Outcome {
+	case OutcomeDelivered:
+		if answer.Reason != "" || answer.Holder == nil {
+			c.fail("member %q is delivered, which names its holder and no reason", member)
+		}
+	case OutcomeStored:
+		if answer.Reason != "" || answer.Holder != nil {
+			c.fail("member %q is stored, which names no reason and no holder", member)
+		}
+	case OutcomeRefused:
+		switch {
+		case !slices.Contains(refusalReasons, answer.Reason):
+			c.fail("member %q is refused with %q, no refusal reason", member, answer.Reason)
+		case reasonNamesHolder(answer.Reason) && answer.Holder == nil:
+			c.fail("member %q is refused with %q, which names the holder", member, answer.Reason)
+		case !reasonNamesHolder(answer.Reason) && answer.Holder != nil:
+			c.fail("member %q is refused with %q, which names no holder", member, answer.Reason)
+		}
+	default:
+		c.fail("member %q has outcome %q, which no record holds", member, answer.Outcome)
+	}
+}
+
+func copyToWire(copy *StoredCopy) *copyWire {
+	if copy == nil {
+		return nil
+	}
+	return &copyWire{StreamID: new(copy.StreamID), Sequence: new(copy.Sequence), StoredAt: new(formatFixedTime(copy.StoredAt))}
+}
+
+func copyFromWire(c *recordCheck, member string, w copyWire) *StoredCopy {
+	return &StoredCopy{
+		StreamID: c.stream(member+".stream_id", w.StreamID),
+		Sequence: c.counter(member+".sequence", w.Sequence, 1),
+		StoredAt: c.time(member+".stored_at", w.StoredAt),
+	}
+}
+
+func actionToWire(action *LegacyAction) *actionWire {
+	if action == nil {
+		return nil
+	}
+	wire := &actionWire{
+		Kind:      new(string(action.Kind)),
+		Target:    new(action.Target),
+		Envelope:  new(action.Envelope),
+		MessageID: new(action.MessageID),
+		Holder:    holderToWire(action.Holder),
+	}
+	if action.IDForm != "" {
+		wire.IDForm = new(string(action.IDForm))
+	}
+	if action.NonceSuffix != "" {
+		wire.NonceSuffix = new(action.NonceSuffix)
+	}
+	return wire
+}
+
+func actionFromWire(c *recordCheck, w actionWire) *LegacyAction {
+	action := &LegacyAction{
+		Kind:      ActionKind(c.text("action.kind", w.Kind)),
+		Target:    c.text("action.target", w.Target),
+		Envelope:  c.text("action.envelope", w.Envelope),
+		MessageID: c.text("action.message_id", w.MessageID),
+		Holder:    holderFromWire(c, "action.holder", w.Holder),
+	}
+	if w.IDForm != nil {
+		action.IDForm = ForwardIDForm(c.text("action.forward_id_form", w.IDForm))
+	}
+	if w.NonceSuffix != nil {
+		action.NonceSuffix = c.hex("action.nonce_suffix", w.NonceSuffix, 32)
+	}
+	switch action.Kind {
+	case ActionKeep:
+		if action.IDForm != "" {
+			c.fail("a keep records no forward id form")
+		}
+	case ActionForward:
+		prefixed := strings.HasPrefix(action.MessageID, prefixedForwardIDPrefix)
+		switch {
+		case action.Holder == nil:
+			c.fail("a forward names the holder it observed")
+		case action.IDForm == ForwardIDPrefixed && !(prefixed && isLowerHex(action.MessageID[len(prefixedForwardIDPrefix):], 64)):
+			c.fail("a prefixed forward's message id is not role-forward:<forward digest>")
+		case action.IDForm == ForwardIDLegacy && prefixed:
+			c.fail("a legacy-form forward's message id is prefixed")
+		case action.IDForm != ForwardIDPrefixed && action.IDForm != ForwardIDLegacy:
+			c.fail("member \"action.forward_id_form\" is %q, no forward id form", action.IDForm)
+		}
+	default:
+		c.fail("member \"action.kind\" is %q, no legacy action kind", action.Kind)
+	}
+	return action
+}
+
+// MoveStored is a move's decision that settles an open SEND stored on a named copy; Forgiven is set
+// when the copy is another writer's, whose charge is forgiven.
+type MoveStored struct {
+	Copy     StoredCopy
+	Forgiven bool
+}
+
+// MoveDecision is the decision that a move records, with its import and bound to its activation
+// id, for one open legacy action: exactly one of a stored settlement, a refusal, a conversion to a
+// canonical accepting record with its selected answer, the old-record end, or a CONTROL close.
+type MoveDecision struct {
+	ActivationID string
+	Stored       *MoveStored
+	Refused      *SelectedAnswer
+	Convert      *SelectedAnswer
+	Lost         bool
+	Close        ControlState
+}
+
+type moveDecisionWire struct {
+	ActivationID *string     `json:"activation_id,omitzero"`
+	Stored       *movedWire  `json:"stored,omitzero"`
+	Refused      *answerWire `json:"refused,omitzero"`
+	Convert      *answerWire `json:"convert,omitzero"`
+	Lost         *bool       `json:"lost,omitzero"`
+	Close        *string     `json:"close,omitzero"`
+}
+
+type movedWire struct {
+	StreamID *string `json:"stream_id,omitzero"`
+	Sequence *uint64 `json:"sequence,omitzero"`
+	StoredAt *string `json:"stored_at,omitzero"`
+	Forgiven *bool   `json:"forgiven,omitzero"`
+}
+
+// EncodeMoveDecision encodes a move's decision. It refuses a decision that its strict decoder
+// would refuse for the decision's own activation id.
+func EncodeMoveDecision(decision MoveDecision) ([]byte, error) {
+	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Refused: answerToWire(decision.Refused), Convert: answerToWire(decision.Convert)}
+	if decision.Stored != nil {
+		c := decision.Stored.Copy
+		wire.Stored = &movedWire{StreamID: new(c.StreamID), Sequence: new(c.Sequence), StoredAt: new(formatFixedTime(c.StoredAt))}
+		if decision.Stored.Forgiven {
+			wire.Stored.Forgiven = new(true)
+		}
+	}
+	if decision.Lost {
+		wire.Lost = new(true)
+	}
+	if decision.Close != "" {
+		wire.Close = new(string(decision.Close))
+	}
+	data, err := encodeCanonical(wire)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeMoveDecision(decision.ActivationID, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// DecodeMoveDecision strictly decodes a move's decision and refuses one that is not bound to
+// activationID, the activation id of the move that applies it.
+func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) {
+	var wire moveDecisionWire
+	if err := decodeStrict(KindAdmission, "", data, &wire); err != nil {
+		return MoveDecision{}, err
+	}
+	c := recordCheck{kind: KindAdmission}
+	decision := MoveDecision{ActivationID: c.hex("activation_id", wire.ActivationID, 32)}
+	if c.err == nil && decision.ActivationID != activationID {
+		c.fail("the decision is bound to activation %q, not to this move's %q", decision.ActivationID, activationID)
+	}
+	outcomes := 0
+	if wire.Stored != nil {
+		outcomes++
+		stored := copyFromWire(&c, "stored", copyWire{StreamID: wire.Stored.StreamID, Sequence: wire.Stored.Sequence, StoredAt: wire.Stored.StoredAt})
+		decision.Stored = &MoveStored{Copy: *stored, Forgiven: c.flag("stored.forgiven", wire.Stored.Forgiven)}
+	}
+	if wire.Refused != nil {
+		outcomes++
+		decision.Refused = answerFromWire(&c, "refused", *wire.Refused)
+		if c.err == nil && !slices.Contains([]RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed}, decision.Refused.Reason) {
+			c.fail("member \"refused\" is not a refusal that a binding or a move selects")
+		}
+	}
+	if wire.Convert != nil {
+		outcomes++
+		decision.Convert = answerFromWire(&c, "convert", *wire.Convert)
+		if c.err == nil && decision.Convert.Outcome == OutcomeRefused {
+			c.fail("member \"convert\" selects a refusal")
+		}
+	}
+	if wire.Lost != nil {
+		outcomes++
+		decision.Lost = c.flag("lost", wire.Lost)
+	}
+	if wire.Close != nil {
+		outcomes++
+		decision.Close = ControlState(c.text("close", wire.Close))
+		if decision.Close != ControlNeverExecuted && decision.Close != ControlEffectUnknown {
+			c.fail("member \"close\" is %q, no move's close of a CONTROL", decision.Close)
+		}
+	}
+	if outcomes != 1 {
+		c.fail("the decision holds %d outcomes, not exactly one", outcomes)
+	}
+	if c.err != nil {
+		return MoveDecision{}, c.err
+	}
+	return decision, nil
+}
+
+// UnavailableReason is the reason of an unavailable role send answer.
+type UnavailableReason string
+
+// The only reasons an unavailable answer carries. The two that name a full store are given only
+// while legacyRoleRoute is false.
+const (
+	UnavailableRateLimited    UnavailableReason = "sender_rate_limited"
+	UnavailableMoveFailed     UnavailableReason = "role_move_failed"
+	UnavailableLeaseStoreFull UnavailableReason = "lease_store_full"
+	UnavailableMailboxFull    UnavailableReason = "mailbox_full"
+)
+
+// SendCondition is what the role service reached for one send, the input of
+// DecideRoleSendAnswer.
+type SendCondition string
+
+// The conditions of a send. ConditionMailboxFull and ConditionLeaseStoreFull are an accepted send's
+// write that waits at a full ENVOY_MAILBOXES or envoy_role_leases; ConditionPending is a write that
+// waits at a subject the stream does not capture, or a same-id retry over an open record;
+// ConditionUnavailable is any other unavailable answer, with the wait its caller gives.
+const (
+	ConditionDelivered      SendCondition = "delivered"
+	ConditionStored         SendCondition = "stored"
+	ConditionRefused        SendCondition = "refused"
+	ConditionRateLimited    SendCondition = "rate_limited"
+	ConditionMoveFailed     SendCondition = "move_failed"
+	ConditionMailboxFull    SendCondition = "mailbox_full"
+	ConditionLeaseStoreFull SendCondition = "lease_store_full"
+	ConditionPending        SendCondition = "pending"
+	ConditionUnavailable    SendCondition = "unavailable"
+)
+
+// PendingRetryAfterMS is the retry_after_ms of an unavailable answer whose accepted send waits for a
+// write, and of a same-id retry over an open record.
+const PendingRetryAfterMS = 1000
+
+// SendSituation is the input of DecideRoleSendAnswer: the condition, the refusal reason and the
+// holder it names, the wait in milliseconds for a rate limit, a failed move or another unavailable
+// answer, and the setting legacyRoleRoute.
+type SendSituation struct {
+	Condition       SendCondition
+	Reason          RefusalReason
+	Holder          *HolderSnapshot
+	WaitMS          uint64
+	LegacyRoleRoute bool
+}
+
+// RoleSendAnswer is the role send's answer that DecideRoleSendAnswer selects. The role service's wire
+// type carries it; Reason is a RefusalReason with refused and an UnavailableReason, or empty, with
+// unavailable, and RetryAfterMS is set only with unavailable.
+type RoleSendAnswer struct {
+	Outcome      Outcome
+	Reason       string
+	RetryAfterMS uint64
+	Holder       *HolderSnapshot
+}
+
+// ErrInvalidSendSituation marks a SendSituation that DecideRoleSendAnswer cannot answer.
+var ErrInvalidSendSituation = errors.New("rolelease: invalid send situation")
+
+// DecideRoleSendAnswer selects the role send's answer for the situation s. It sets a reason with
+// refused, and with unavailable only one of the four UnavailableReasons, the two that name a full
+// store only while legacyRoleRoute is false; it sets retry_after_ms only with unavailable.
+func DecideRoleSendAnswer(s SendSituation) (RoleSendAnswer, error) {
+	invalid := func(format string, args ...any) (RoleSendAnswer, error) {
+		return RoleSendAnswer{}, fmt.Errorf("%w: %s", ErrInvalidSendSituation, fmt.Sprintf(format, args...))
+	}
+	usesWait := s.Condition == ConditionRateLimited || s.Condition == ConditionMoveFailed || s.Condition == ConditionUnavailable
+	if usesWait && s.WaitMS == 0 {
+		return invalid("condition %q needs a wait", s.Condition)
+	}
+	if !usesWait && s.WaitMS != 0 {
+		return invalid("condition %q takes no wait", s.Condition)
+	}
+	if s.Condition != ConditionRefused && s.Reason != "" {
+		return invalid("condition %q takes no refusal reason", s.Condition)
+	}
+	if s.Condition != ConditionDelivered && s.Condition != ConditionRefused && s.Holder != nil {
+		return invalid("condition %q names no holder", s.Condition)
+	}
+	switch s.Condition {
+	case ConditionDelivered, ConditionStored, ConditionRefused:
+		answer := SelectedAnswer{Outcome: Outcome(s.Condition), Reason: s.Reason, Holder: s.Holder}
+		c := recordCheck{kind: KindAdmission}
+		checkAnswer(&c, "answer", answer)
+		if s.Holder != nil {
+			holderFromWire(&c, "answer.holder", holderToWire(s.Holder))
+		}
+		if c.err != nil {
+			return invalid("%v", c.err)
+		}
+		return RoleSendAnswer{Outcome: answer.Outcome, Reason: string(answer.Reason), Holder: answer.Holder}, nil
+	case ConditionRateLimited:
+		return unavailableAnswer(UnavailableRateLimited, s.WaitMS), nil
+	case ConditionMoveFailed:
+		return unavailableAnswer(UnavailableMoveFailed, s.WaitMS), nil
+	case ConditionMailboxFull, ConditionLeaseStoreFull:
+		if s.LegacyRoleRoute {
+			return unavailableAnswer("", PendingRetryAfterMS), nil
+		}
+		return unavailableAnswer(UnavailableReason(s.Condition), PendingRetryAfterMS), nil
+	case ConditionPending:
+		return unavailableAnswer("", PendingRetryAfterMS), nil
+	case ConditionUnavailable:
+		return unavailableAnswer("", s.WaitMS), nil
+	}
+	return invalid("%q is no send condition", s.Condition)
+}
+
+func unavailableAnswer(reason UnavailableReason, retryAfterMS uint64) RoleSendAnswer {
+	return RoleSendAnswer{Outcome: OutcomeUnavailable, Reason: string(reason), RetryAfterMS: retryAfterMS}
+}
+
+const fixedTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func formatFixedTime(t time.Time) string { return t.UTC().Format(fixedTimeLayout) }
+
+func (c *recordCheck) time(member string, value *string) time.Time {
+	if !c.present(member, value != nil) {
+		return time.Time{}
+	}
+	t, err := time.Parse(fixedTimeLayout, *value)
+	if err != nil || t.IsZero() || t.Format(fixedTimeLayout) != *value {
+		c.fail("member %q is %q, not an RFC 3339 UTC time with nine fraction digits", member, *value)
+		return time.Time{}
+	}
+	return t
+}

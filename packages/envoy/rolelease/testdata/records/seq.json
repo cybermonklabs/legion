@@ -1,0 +1,60 @@
+{
+  "kind": "seq",
+  "valid": [
+    {
+      "name": "project-role",
+      "key": "seq.3.INFRA.reviewer.INFRA.88",
+      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+    },
+    {
+      "name": "bare-role-largest",
+      "key": "seq.9007199254740991.legion-infra-reviewer._.9007199254740991",
+      "value": "{\"admission\":\"adm.9007199254740991.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "admission-of-another-generation",
+      "key": "seq.3.INFRA.reviewer.INFRA.88",
+      "value": "{\"admission\":\"adm.4.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+    },
+    {
+      "name": "no-admission-key",
+      "key": "seq.3.INFRA.reviewer.INFRA.88",
+      "value": "{\"admission\":\"lease.3.INFRA.reviewer\"}"
+    },
+    {
+      "name": "no-admission",
+      "key": "seq.3.INFRA.reviewer.INFRA.88",
+      "value": "{}"
+    },
+    {
+      "name": "sequence-zero",
+      "key": "seq.3.INFRA.reviewer.INFRA.0",
+      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+    },
+    {
+      "name": "lowercase-project",
+      "key": "seq.3.INFRA.reviewer.infra.88",
+      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+    },
+    {
+      "name": "unknown-member",
+      "key": "seq.3.INFRA.reviewer.INFRA.88",
+      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"sequence\":88}"
+    },
+    {
+      "name": "empty",
+      "key": "seq.3.INFRA.reviewer.INFRA.88",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "bare-role-largest",
+    "bytes": 101
+  },
+  "longest_key": {
+    "name": "bare-role-largest",
+    "bytes": 61
+  }
+}

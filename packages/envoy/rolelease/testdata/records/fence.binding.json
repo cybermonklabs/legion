@@ -1,0 +1,85 @@
+{
+  "kind": "fence.binding",
+  "valid": [
+    {
+      "name": "repeat",
+      "key": "",
+      "value": "{\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"repeat\",\"copy\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":77,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"keep_until\":\"2026-12-27T17:33:01.762298000Z\"}}"
+    },
+    {
+      "name": "foreign-duplicate",
+      "key": "",
+      "value": "{\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"foreign_duplicate\",\"copy\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":77,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"keep_until\":\"2026-12-27T17:33:01.762298000Z\"}}"
+    },
+    {
+      "name": "refused-unclaimed",
+      "key": "",
+      "value": "{\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\",\"answer\":{\"outcome\":\"refused\",\"reason\":\"unclaimed\"}}"
+    },
+    {
+      "name": "refused-holder-lapsed",
+      "key": "",
+      "value": "{\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\",\"answer\":{\"outcome\":\"refused\",\"reason\":\"holder_lapsed\",\"holder\":{\"session\":\"ses_01holder\",\"process\":\"proc-1\",\"holder_state\":\"live\"}}}"
+    },
+    {
+      "name": "largest",
+      "key": "",
+      "value": "{\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\",\"answer\":{\"outcome\":\"refused\",\"reason\":\"session_stopped\",\"holder\":{\"session\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"process\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"holder_state\":\"unresponsive\"}}}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "no-digest",
+      "key": "",
+      "value": "{\"copy\":{\"keep_until\":\"2026-12-27T17:33:01.762298000Z\",\"sequence\":77,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"kind\":\"repeat\"}"
+    },
+    {
+      "name": "unknown-kind",
+      "key": "",
+      "value": "{\"copy\":{\"keep_until\":\"2026-12-27T17:33:01.762298000Z\",\"sequence\":77,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"duplicate\"}"
+    },
+    {
+      "name": "repeat-without-copy",
+      "key": "",
+      "value": "{\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"repeat\"}"
+    },
+    {
+      "name": "copy-without-keep-deadline",
+      "key": "",
+      "value": "{\"copy\":{\"sequence\":77,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"repeat\"}"
+    },
+    {
+      "name": "holder-lapsed-without-holder",
+      "key": "",
+      "value": "{\"answer\":{\"outcome\":\"refused\",\"reason\":\"holder_lapsed\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\"}"
+    },
+    {
+      "name": "refusal-without-reason",
+      "key": "",
+      "value": "{\"answer\":{\"holder\":{\"holder_state\":\"live\",\"process\":\"proc-1\",\"session\":\"ses_01holder\"},\"outcome\":\"refused\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\"}"
+    },
+    {
+      "name": "refused-lost",
+      "key": "",
+      "value": "{\"answer\":{\"outcome\":\"refused\",\"reason\":\"lost\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\"}"
+    },
+    {
+      "name": "refused-with-copy",
+      "key": "",
+      "value": "{\"answer\":{\"holder\":{\"holder_state\":\"live\",\"process\":\"proc-1\",\"session\":\"ses_01holder\"},\"outcome\":\"refused\",\"reason\":\"holder_lapsed\"},\"copy\":{\"keep_until\":\"2026-12-24T17:33:01.762298000Z\",\"sequence\":1,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"kind\":\"refused\"}"
+    },
+    {
+      "name": "empty",
+      "key": "",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "largest",
+    "bytes": 2252
+  },
+  "longest_key": {
+    "name": "",
+    "bytes": 0
+  }
+}

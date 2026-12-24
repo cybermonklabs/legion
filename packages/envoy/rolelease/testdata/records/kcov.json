@@ -1,0 +1,65 @@
+{
+  "kind": "kcov",
+  "valid": [
+    {
+      "name": "held",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"first_sequence\":10,\"upper_sequence\":31}"
+    },
+    {
+      "name": "largest",
+      "key": "kcov.9007199254740991.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "value": "{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"first_sequence\":9007199254740991,\"upper_sequence\":9007199254740991}"
+    },
+    {
+      "name": "empty-subject",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"first_sequence\":1,\"upper_sequence\":0}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "no-stream",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"first_sequence\":10,\"upper_sequence\":31}"
+    },
+    {
+      "name": "malformed-stream",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"first_sequence\":10,\"stream_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"upper_sequence\":31}"
+    },
+    {
+      "name": "first-zero",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"first_sequence\":0,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"upper_sequence\":31}"
+    },
+    {
+      "name": "first-above-upper-next",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"first_sequence\":33,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"upper_sequence\":31}"
+    },
+    {
+      "name": "upper-above-2^53-1",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"first_sequence\":10,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"upper_sequence\":9007199254740992}"
+    },
+    {
+      "name": "unknown-member",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": "{\"first_sequence\":10,\"stream_created\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"upper_sequence\":31}"
+    },
+    {
+      "name": "empty",
+      "key": "kcov.3.INFRA.reviewer",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "largest",
+    "bytes": 116
+  },
+  "longest_key": {
+    "name": "largest",
+    "bytes": 97
+  }
+}

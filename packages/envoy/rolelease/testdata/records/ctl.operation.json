@@ -1,0 +1,135 @@
+{
+  "kind": "ctl.operation",
+  "valid": [
+    {
+      "name": "control",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"control\",\"executor\":\"conn-17\"}"
+    },
+    {
+      "name": "renewal",
+      "key": "ctl.3.INFRA.reviewer.11111111111111111111111111111111",
+      "value": "{\"id\":\"11111111111111111111111111111111\",\"kind\":\"renewal\",\"executor\":\"conn-17\"}"
+    },
+    {
+      "name": "reap",
+      "key": "ctl.3.INFRA.reviewer.22222222222222222222222222222222",
+      "value": "{\"id\":\"22222222222222222222222222222222\",\"kind\":\"reap\",\"executor\":\"conn-17\"}"
+    },
+    {
+      "name": "takeover",
+      "key": "ctl.3.INFRA.reviewer.33333333333333333333333333333333",
+      "value": "{\"id\":\"33333333333333333333333333333333\",\"kind\":\"takeover\",\"executor\":\"conn-17\"}"
+    },
+    {
+      "name": "clearing_reset",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\"}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "no-executor",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "no-kind",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+    },
+    {
+      "name": "no-id",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "unknown-kind",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"release\"}"
+    },
+    {
+      "name": "id-differs-from-key",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "caller-id-63",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee0\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "caller-id-65",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee000\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "caller-id-uppercase",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00C0FFEE00\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "caller-id-non-hex",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee0g\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "caller-id-32",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "reset-id-31",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababa\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "reset-id-33",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"ababababababababababababababababa\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "reset-id-uppercase",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"ABABABABABABABABABABABABABABABAB\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "reset-id-non-hex",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababaz\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "reset-id-64",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "caller-kind-under-a-random-id",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"abababababababababababababababab\",\"kind\":\"control\"}"
+    },
+    {
+      "name": "reset-kind-under-an-id-hash",
+      "key": "ctl.3.INFRA.reviewer.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"executor\":\"conn-17\",\"id\":\"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"kind\":\"clearing_reset\"}"
+    },
+    {
+      "name": "key-id-uppercase",
+      "key": "ctl.3.INFRA.reviewer.ABABABABABABABABABABABABABABABAB",
+      "value": "{\"id\":\"abababababababababababababababab\",\"kind\":\"clearing_reset\",\"executor\":\"conn-17\"}"
+    },
+    {
+      "name": "empty",
+      "key": "ctl.3.INFRA.reviewer.abababababababababababababababab",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "control",
+    "bytes": 111
+  },
+  "longest_key": {
+    "name": "control",
+    "bytes": 85
+  }
+}
