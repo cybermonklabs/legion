@@ -1,19 +1,20 @@
 Control pass-retries-on-closed-connection of fanout-v-engine: partition 0's pass that waits to be
 stored in ENVOY_NOTIFICATIONS waits again after a try on a connection Close ended, as after one on a
-connection that reconnects, so it never ends and a drain that waits for it waits out its bound,
-against writePass's rule that a pass on an ended connection ends (connectionEnded).
+connection that reconnects, so it never ends, its owner keeps its term with the pass missing, and a
+drain that waits for it waits out its bound, against writePass's rule that a pass on an ended
+connection stops its owner as an unknown outcome (connectionEnded).
 It must fail the closed-connection row of the pass-wait test:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndEndsOnAClosedConnection$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndStopsItsOwnerOnAClosedConnection$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -219,7 +219,8 @@
- 			return seq, nil
- 		case a.owner.Err() != nil:
+@@ -222,7 +222,8 @@
  			return 0, a.owner.Err()
--		case ctx.Err() != nil, connectionEnded(err):
-+		// Control pass-retries-on-closed-connection: a closed connection's error is waited out as a reconnect's.
-+		case ctx.Err() != nil:
+ 		case ctx.Err() != nil:
  			return 0, err
+-		case connectionEnded(err):
++		// Control pass-retries-on-closed-connection: a closed connection's error is waited out as a reconnect's.
++		case false && connectionEnded(err):
+ 			return 0, a.owner.stop(ErrUnanswered, err)
  		case errors.Is(err, ErrComputedUnderEarlierIdentity):
  			return 0, fmt.Errorf("%w: %w", ErrRestoredAfterCopy, err)

@@ -203,11 +203,12 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 // cause no stream decided: a send nats.go refused or no stream captured (storedNothing), a fence or
 // tip read that decided nothing, or a validation record whose claim it could not check yet. A
 // write whose connection Close ended, or a client without reconnect lost (connectionEnded), can
-// never be stored again on it, so the pass ends with that error and stores nothing; a connection
-// that reconnects is waited for. A restore that the write reads first discards the pass after its
-// copy (ErrRestoredAfterCopy). Any definite refusal stops the owner, by the copy fence
-// (ErrFenceRefused) or otherwise (ErrPassRefused), and so does a write whose outcome is unknown
-// (ErrUnanswered).
+// never be stored on it, and its copy is stored already: the owner stops as at a write whose
+// outcome is unknown (ErrUnanswered), which is no discard, and the next owner repairs the lead of
+// one. A connection that reconnects is waited for. A restore that the write reads first discards
+// the pass after its copy (ErrRestoredAfterCopy). Any definite refusal stops the owner, by the
+// copy fence (ErrFenceRefused) or otherwise (ErrPassRefused), and so does a write whose outcome is
+// unknown (ErrUnanswered).
 func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
 	for waited := false; ; waited = true {
 		seq, err := a.writeChained(ctx, native.AuthorityPassSubject, func(predecessor uint64) ([]byte, error) {
@@ -219,8 +220,10 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 			return seq, nil
 		case a.owner.Err() != nil:
 			return 0, a.owner.Err()
-		case ctx.Err() != nil, connectionEnded(err):
+		case ctx.Err() != nil:
 			return 0, err
+		case connectionEnded(err):
+			return 0, a.owner.stop(ErrUnanswered, err)
 		case errors.Is(err, ErrComputedUnderEarlierIdentity):
 			return 0, fmt.Errorf("%w: %w", ErrRestoredAfterCopy, err)
 		case refusedForRoom(err), storedNothing(err),
@@ -240,7 +243,8 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 
 // connectionEnded reports whether err comes of a connection that Close ended, or of a client
 // without reconnect whose connection was lost: no write on it is stored, however often it is
-// sent again. A connection nats.go reconnects is not ended (bus.ErrReconnecting).
+// sent again. A connection nats.go reconnects is not ended (bus.ErrReconnecting). A handle whose
+// connection the client replaced answers nats.ErrConnectionClosed too (bus's request_lost.go).
 func connectionEnded(err error) bool {
 	return errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrConnectionEnded)
 }

@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
   Partition 0's authority pass no longer waits with no end to be stored on a storage
-  connection that `Close` ended. Such a pass now ends with the closed connection's error, so
-  a drain that waits for the pass in flight no longer waits out its whole bound. A pass whose
-  connection reconnects still waits and is stored once the connection is back.
+  connection that `Close` ended. Its copy is stored already, so its owner now stops, as at a
+  write whose outcome is unknown, and counts no discard. The next owner repairs the lead of
+  one, and a drain that waits for the pass in flight no longer waits out its whole bound. A
+  pass whose connection reconnects still waits and is stored once the connection is back.
 time: 2026-12-24T06:00:00Z
 custom:
   Issue: INFRA-8633

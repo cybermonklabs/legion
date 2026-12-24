@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -364,16 +365,17 @@ func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunn
 }
 
 // A pass that waits to be stored in ENVOY_NOTIFICATIONS waits across a reconnect of its storage
-// connection, and ends once Close has ended that connection. Partition 0's owner runs on a storage
-// connection that reconnects with no reconnect buffer, as a deployment's does, and on a fake clock
-// that holds its retry interval. Pass 2's ENVOY_NOTIFICATIONS write is let go into a full stream,
-// so it is refused for room and waits.
+// connection, and stops its owner once Close has ended that connection. Partition 0's owner runs on
+// a storage connection that reconnects with no reconnect buffer, as a deployment's does, and on a
+// fake clock that holds its retry interval. Pass 2's ENVOY_NOTIFICATIONS write is let go into a
+// full stream, so it is refused for room and waits, its copy stored in ENVOY_CONTROL.
 //   - Where the proxy cuts the connection, pass 2's next try, while the connection is down, stores
-//     nothing and waits again; once there is room and the connection is back, it is stored, with
-//     the owner running.
-//   - Where Close ends the connection, pass 2's next try ends the pass with the closed connection's
-//     error and arms no other wait: no try on that connection can store it.
-func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndEndsOnAClosedConnection(t *testing.T) {
+//     nothing and waits again rather than end; once there is room and the connection is back, it
+//     is stored, with the owner running.
+//   - Where Close ends the connection, pass 2's next try arms no other wait: no try on that
+//     connection can store it, and its copy is stored already, so the owner stops as at a write
+//     whose outcome is unknown (store.ErrUnanswered), and the writer counts no discard.
+func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndStopsItsOwnerOnAClosedConnection(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		closed bool
@@ -393,7 +395,9 @@ func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndEndsOnAClosedConnection(t
 			if err != nil {
 				t.Fatalf("acquire partition 0 as %s: %v", holderA, err)
 			}
-			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+			registry := metrics.New()
+			discarded := registry.NewCounter(passesDiscarded, "partition 0's passes discarded before their copy")
+			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{Discarded: discarded}, "P01")
 			pass(t, a)
 			reconnects := conn.Stats().Reconnects
 			// A pass record's body holds "projects"; a validation record's, empty, does not.
@@ -404,8 +408,9 @@ func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndEndsOnAClosedConnection(t
 			w.fillNotifications(t)
 			withheld.Release()
 			wait := fake.AwaitArmed(t, "pass 2's wait for room in "+bus.Stream, 1)[0]
-			if row.closed {
-				conn.Close()
+			// nextTry lets pass 2's wait end and answers the wait its next try arms, or, where the
+			// pass ends instead, true and its error.
+			nextTry := func() (time.Time, bool, error) {
 				fake.Set(wait)
 				var ended error
 				armed := testwait.Until(t, "pass 2 to end, or to wait to store again", func() ([]time.Time, bool) {
@@ -417,11 +422,20 @@ func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndEndsOnAClosedConnection(t
 					armed := fake.Armed()
 					return armed, len(armed) > 0
 				})
-				if len(armed) > 0 {
-					t.Fatalf("pass 2 armed a wait at %v to store again on a connection Close ended", armed)
+				if len(armed) == 0 {
+					return time.Time{}, true, ended
 				}
-				if !errors.Is(ended, natsgo.ErrConnectionClosed) {
-					t.Fatalf("pass 2 = %v; want it ended with the closed connection's error (nats.ErrConnectionClosed)", ended)
+				return armed[0], false, nil
+			}
+			if row.closed {
+				conn.Close()
+				again, done, ended := nextTry()
+				if !done {
+					t.Fatalf("pass 2 armed a wait at %v to store again on a connection Close ended", again)
+				}
+				requireStop(t, "pass 2 on a connection Close ended", ended, store.ErrUnanswered)
+				if n := discardedCount(t, registry); n != 0 {
+					t.Fatalf("the writer counted %d discards for a pass whose copy was stored, want none", n)
 				}
 				return
 			}
@@ -430,8 +444,11 @@ func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndEndsOnAClosedConnection(t
 				status := conn.Status()
 				return status, status != natsgo.CONNECTED
 			})
-			fake.Set(wait)
-			wait = fake.AwaitArmed(t, "pass 2's wait after its try while the connection is down", 1)[0]
+			again, done, ended := nextTry()
+			if done {
+				t.Fatalf("pass 2 = %v at its try while the connection reconnects, want it to wait and store again once the connection is back", ended)
+			}
+			wait = again
 			w.makeRoom(t)
 			proxy.Restore()
 			testwait.Until(t, "the storage connection to come back", func() (uint64, bool) {
