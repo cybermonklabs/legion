@@ -373,14 +373,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
-		// The enclosing grant and its rules do not change when the App's slot changes.
-		// Reject forbidden GraphQL requests before any installation spends a lookup.
+		// The enclosing grant and its rules do not change when the App's slot changes, so what the
+		// kind's and the profile's allow refuse, and a forbidden GraphQL operation, are refused
+		// before any installation spends a lookup.
 		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
-		if graphQLPath {
-			if _, why := proxyrules.Admit(rules, grant, request); why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
-				return
-			}
+		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+			return
 		}
 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
 		if graphql.attempted {
@@ -391,7 +390,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
-		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
+		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, slots: secret.Installations, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
