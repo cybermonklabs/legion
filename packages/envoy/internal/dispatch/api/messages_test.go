@@ -1336,17 +1336,20 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 // A session reads the thread a message belongs to off the delivery frame it is woken with,
 // not off the issue event log, so the frame has to name the same conversation the stored
 // event does - on the first attempt and on a retry, which derives it from the stored row.
+// A create or a retry waits for its relay only up to relayOutcomeBound, so the test reads the
+// listener's sends once the relay has settled the post's intents.
 func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Delivery frame thread", "before")
 
-	threadTargetOfSend := func(step string, sendsBefore int) (string, bool) {
+	threadTargetOfSend := func(step, post string, sendsBefore int) (string, bool) {
 		t.Helper()
+		awaitIntentsSettled(t, database, post)
 		if len(sent) != sendsBefore+1 {
 			t.Fatalf("%s listener sends = %d, want %d", step, len(sent), sendsBefore+1)
 		}
@@ -1361,7 +1364,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	root := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	if target, named := threadTargetOfSend("root", sendsBefore); named {
+	if target, named := threadTargetOfSend("root", root.ID, sendsBefore); named {
 		t.Fatalf("root frame thread_target = %q, want none - a root message is its own thread", target)
 	}
 	midway := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -1380,7 +1383,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	followUp := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "It is green now - ship it.", "in_reply_to": midwayReply.ID,
 	}, "alice")
-	if target, named := threadTargetOfSend("follow-up", sendsBefore); !named || target != "session:s1" {
+	if target, named := threadTargetOfSend("follow-up", followUp.ID, sendsBefore); !named || target != "session:s1" {
 		t.Fatalf("follow-up frame thread_target = %q (named=%v), want session:s1", target, named)
 	}
 
@@ -1391,7 +1394,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the follow-up: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	if target, named := threadTargetOfSend("retry", sendsBefore); !named || target != "session:s1" {
+	if target, named := threadTargetOfSend("retry", followUp.ID, sendsBefore); !named || target != "session:s1" {
 		t.Fatalf("retry frame thread_target = %q (named=%v), want session:s1", target, named)
 	}
 }

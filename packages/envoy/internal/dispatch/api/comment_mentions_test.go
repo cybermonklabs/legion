@@ -890,6 +890,9 @@ func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 // attempt's comment.delivery; the settle transaction, which finds the row answered, appends none.
 // Without that receipt an answered mention carries none at all, and neither the comment's
 // delivery projection nor the issue event log describes the delivery that plainly happened.
+// The receipt commits with the reply, before the stand-in counts the reply and answers the send,
+// so the test reads what the send led to once the relay has settled the intent, which it does
+// only after the send returned.
 func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -941,7 +944,8 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	receipts := awaitCommentDeliveryReceipts(t, database, comment.ID, "session:s1", 1)
+	awaitIntentsSettled(t, database, comment.ID)
+	receipts := commentDeliveryReceipts(t, database, comment.ID, "session:s1", 1)
 	if replied != 1 {
 		t.Fatalf("the session answered %d times, want exactly one reply from inside the send", replied)
 	}

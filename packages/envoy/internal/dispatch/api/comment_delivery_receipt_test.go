@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each session a comment mentions replies to its own delivery the moment the comment has
@@ -404,16 +402,6 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 		t.Fatalf("read delivery receipts: %v", err)
 	}
 	return receipts
-}
-
-func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
-	t.Helper()
-	relayBesideOnce(t, database)
-	what := fmt.Sprintf("a comment.delivery receipt on attempt %d of %s for %s", attempt, commentID, target)
-	return testwait.Until(t, what, func() (string, bool) {
-		receipts := commentDeliveryReceipts(t, database, commentID, target, attempt)
-		return receipts, receipts != ""
-	})
 }
 
 func commentAttemptRow(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
