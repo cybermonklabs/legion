@@ -204,6 +204,9 @@ source "${script_dir}/local-stack.sh"
 # shellcheck source=packages/pi-envoy/scripts/listener-api.sh
 source "${script_dir}/listener-api.sh"
 
+# shellcheck source=scripts/e2e/lib/host-tools.sh
+source "${repo_root}/scripts/e2e/lib/host-tools.sh"
+
 base_rev=""
 listener_bin=""
 while (($# > 0)); do
@@ -271,8 +274,10 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
+# The drivers under scripts/role-takeover import nats from this workspace's own install: the root
+# manifest lists no runtime dependency, and Bun's isolated install links none into the root.
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
@@ -352,6 +357,11 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Every client, proxy and watch runs under a HOME of its own and starts bun by name (clients.sh,
+# start_kv_watch), so bun goes first on PATH by its own path (scripts/e2e/lib/host-tools.sh).
+host_bin=$(host_tools "${work}/host-bin" bun) || refuse "bun has no path of its own; host_tool said why above"
+PATH="${host_bin}:${PATH}"
 
 # wait_for SECONDS COMMAND...: polls COMMAND every 0.2 s; 1 once SECONDS have passed.
 wait_for() {

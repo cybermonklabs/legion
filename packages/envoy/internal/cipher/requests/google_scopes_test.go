@@ -54,7 +54,7 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 			source.Tags[policy.TagScopes] = c.sourceScopes
 			fixtureStore(machine).Put(source)
-			machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), policytest.ProfilesFile(c.profiles), fixtureService)
+			machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, policytest.ProfilesFile(c.profiles), fixtureService)
 			var mu sync.Mutex
 			var asked [][]string
 			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

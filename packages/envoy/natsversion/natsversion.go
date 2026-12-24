@@ -24,6 +24,9 @@
 // the bug. A connection is read for its server's version only once it reports one
 // (ConnectedRefusal), so a reconnect or a drain is waited out rather than read as an unknown server.
 //
+// It also holds the hub's nats-server builds that carry the fix of nats-server's LoadLastSeq fault,
+// and the check of a hub's build against them that each service on the hub makes (HubRefusal).
+//
 // Like subjectforms and sessiontiming, it is a door for the daemon's module, which Go's internal
 // rule keeps out of the envoy module's internal packages.
 package natsversion
@@ -166,12 +169,14 @@ const reconnectPoll = 20 * time.Millisecond
 // is connected and reports no version is answered as not connected at the deadline, which is all
 // that can be said of it. Every decision this module makes on a connection's server version is
 // made on this read, ConnectedRefusal's and the Envoy stream's consumer cap (internal/bus
-// connectedDefaultsAnUnsetCap), except two that internal/bus makes on a read of its own, each
-// waiting for nothing. The subject of a consumer's create (consumerCreateSubject) reads
+// connectedDefaultsAnUnsetCap), except three that internal/bus makes on a read of its own. Two
+// wait for nothing. The subject of a consumer's create (consumerCreateSubject) reads
 // ConnectedServerVersion as nats.go does, an empty answer included, since it must pick what
 // nats.go picks. The checks and the discard policy of a bucket's create (addBucketStream) read it
 // through bus.ServerVersion, which answers an empty version with bus.ErrNoServerVersion and sends
-// nothing more, where nats.go reads it as a server too old for a bucket.
+// nothing more, where nats.go reads it as a server too old for a bucket. The hub check
+// (bus.HubGate) reads the version and git_commit of the INFO the bus's dialer kept for the server
+// the connection reports, since nats.go keeps no git_commit.
 func ConnectedVersion(ctx context.Context, conn *nats.Conn) (string, error) {
 	return connectedVersion(ctx, conn)
 }
@@ -182,6 +187,12 @@ func ConnectedVersion(ctx context.Context, conn *nats.Conn) (string, error) {
 func ConnectedRefusal(ctx context.Context, conn *nats.Conn) error {
 	return connectedRefusal(ctx, conn)
 }
+
+// ErrNotConnected is what ConnectedVersion and ConnectedRefusal answer, wrapped, when the
+// connection reported no server version within the wait: it was cut, or is reconnecting, and was
+// not back in time. A caller may wait that out, as against a closed connection or a refused
+// version.
+var ErrNotConnected = errors.New("the NATS connection is not connected")
 
 // serverConn is what ConnectedVersion reads of a connection, the seam its tests reach a reconnect
 // between two reads through.
@@ -210,7 +221,7 @@ func connectedVersion(ctx context.Context, conn serverConn) (string, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("the NATS connection is not connected: it reported no server version within the wait (%w)", ctx.Err())
+			return "", fmt.Errorf("%w: it reported no server version within the wait (%w)", ErrNotConnected, ctx.Err())
 		case <-time.After(reconnectPoll):
 		}
 	}

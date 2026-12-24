@@ -144,7 +144,10 @@ It refuses:
 
 - `machineId`: the user of one host, whose listener and sessions all connect as it, granted
   `HostPermissions(machineId)` (see [Permission sets](../README.md#permission-sets)). Give it the
-  listener's own `machineId`: the set names that machine's durable consumer and queue group.
+  listener's own `machineId`: the set names that machine's durable consumer and queue group. The set
+  holds no stream's create or update, so that listener (`ENVOY_LISTENER_ROLE=host`) creates and
+  raises no stream or bucket: a listener of a user of its own (`listener` or `listenerMachineId`)
+  makes them first.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
   calls included, with a plain `notifications.>` subscribe nothing
@@ -212,8 +215,11 @@ replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS
 hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
+`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
+`envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
+`DispatchPermissions` alone.
+`ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
+which retires one merge-state key's old generation.
 Each is granted to every one of these users, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
@@ -228,26 +234,6 @@ probe waits only on the subject it made for that session, and the relay moves a 
 reply whose subject names the session the frame was sent to.
 It needs no rule of its own; [Permission sets](../README.md#permission-sets) names the entries
 that carry it.
-
-The sets of a user no session shares, `ListenerPermissions` and `ListenerHostPermissions`, alone
-hold the session consumers' calls on every consumer of the stream (`$JS.API.CONSUMER.CREATE`,
-`INFO`, `DELETE` and `MSG.NEXT` on `ENVOY_NOTIFICATIONS.*`, the create with a filter subject on
-`ENVOY_NOTIFICATIONS.*.>`, `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's consumer list
-`$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying every session
-at once reads instead of one info each), with which a listener keeps one pull consumer per
-session. A NATS wildcard is a whole token, so those entries reach every consumer of the stream,
-other listeners' and Dispatch's included, which is why a user any session shares holds none:
-`HostPermissions` and `DispatchPermissions` keep their per-durable scope. A listener connecting as
-a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
-every registration that asks for consumer delivery `503 no_grant`, so a session registering
-through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. The same two sets end with the session consumers' selection bucket
-`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
-(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
-the fresh consumer naming mode and never makes the bucket itself
-([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
-the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
-runs a listener.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
@@ -365,15 +351,17 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 
-**What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
+**What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
 (`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
 token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
 (nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
-the callout on gives a client that presents a token its own grant, and narrows no client that
+the callout on gives a client that presents a token its own grant, and narrows no TCP client that
 presents none. That needs the `sessionUser` removed, which refuses every client that presents no
-credential: do it only once every client presents one.
+credential: do it only once every client presents one. On a clustered hub with `websocket`, the
+server refuses the anonymous fallback and every static NKey user on that listener; authenticated
+WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service. So it is
@@ -974,6 +962,15 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that takes every stream's create and update out of `HostPermissions`, and adds a
+subscribe deny of `notifications.ci.>` to every set built on the listener grant but the edge
+listener's and Dispatch's (`ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`; `HostPermissions` had it), changes the rendered users of every
+hub with a `listener`, a `machineId` or a `listenerMachineId` user:
+upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none of them
+keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
+where the notification stream and the buckets it opens already exist.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1057,6 +1054,123 @@ user's seed for that run alone, through a pipe, and never write it to disk. It i
 it makes only an absent bucket, leaves a bucket that is there as it is, and needs no listener
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
+
+### Moving the hub's nats-server
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an
+empty subject can be stored over a live one
+([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)). Each service on
+the hub serves only while `bus.HubGate` passes the hub's build against `natsversion`'s hub rule
+(`packages/envoy/README.md`, "The hub's nats-server build"), so the pull request that moves a hub's
+`natsImage` to another nats-server carries or follows these, and its author and reviewer check
+them against this section, as for any other pinned dependency. No workflow or deploy check
+enforces the order; the services' own check does, and fails closed: a move in the wrong order
+stops the services at their next reconnect, until releases that pass the image deploy, and loses
+no write.
+
+Whether a NATS release carries the fix is decided by the test that each service's go-live read
+applies to NATS's published releases, the go-live read's test: "NATS says so of that release or
+of an earlier published release of its line, where its notes name the closing or a backport pull
+request, or its tag holds the closing pull request's merge commit". The merge group's judge reads
+no release notes and checks the records below only against each other, so each statement that
+this test decides is checked by a reviewer.
+
+- The order: each service's release whose rule passes the new image is deployed first, and the
+  hub moves after, so no service is refused by its hub mid-move.
+- The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
+  run the nats-server release that production runs, a listed patched build counting as its base
+  release, so a cybermonklabs/legion pull request moves the module to that release first, back as
+  well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
+  nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
+  `testnats.HubImage` and its row in `.github/ci-images.yaml`, which `server_version_test.go`
+  finds by the constant's digest; the `services:` NATS image of `ci.yaml`'s test legs;
+  `testnats.Image` and its row, whose version the same test holds to the module's; and the release
+  `lastseqfault.Run` requires of the server it links. It also ports the hooks to the release
+  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
+  expected outcomes, dropping the earlier declarations on the run that links the release, while
+  build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a NATS release with
+  no `replace`, the moving pull request's reviewer also checks that release by the go-live read's
+  test. The one exception to the module going first is an incident rollback to the hub's previous
+  pin, whose release's fault cases already ran: it may go first, with the module pull request
+  following, and the gap between the two is a residual risk. Where the rule holds a service on a
+  list of patched builds that names only the patched build, a rollback to a stock release fails
+  closed for that service, which refuses the hub until a release it passes runs again.
+- The regression run: the module pull request's merge-group run of `lastseqfault_test` and
+  `lastseqfault_listener_test`. The pin pull request is approved only once that pull request
+  merged with a clean run. Where the run's linked nats-server is at or above the rule's minimum,
+  or, with no minimum set, at or above a release that a shipped-fix record in
+  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one
+  and a varying trial's included, since a fixed release has none to declare. On harm there, the
+  pin does not move: the release goes on the rule's refused list instead, and that refused version
+  reaches each service's release from `main` before any later pin move, so a running check
+  refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
+  record naming a release at or below the run's, every release still has the fault, so the
+  regression judge does not apply and the person's answer governs: on "decline a patch" a pin move
+  passes, and on "patch" only a move to a listed patched build passes.
+- A move to a later cut of the same base release. The release line's pull request that moves the
+  module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
+  build stamps as the linked nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
+  `services:` NATS image. While the rule has a value, a hold or `General`, and no minimum is set,
+  that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
+  unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
+  release line writes that cut's record,
+  `packages/envoy/internal/testnats/testdata/hooked/cuts/<the cut's 7-character commit>`, with two
+  statements, both of which the cut's reviewer checks: whether the cut carries the fix's member, a
+  statement that matches the knives series' member list, and whether its base carries the fix, a
+  statement that matches the go-live read's test for the cut's `VERSION`. The record does not state
+  the base release, which is `VERSION` in nats-server's `server/const.go` at the cut's commit, in
+  the linked module's copy. A cut is listed only once it carries the fix and is confirmed: its whole
+  diff from the stock release reviewed, the fix's member under these conditions and each other
+  member cited to its own review; the fix shown on the cut's build with no test hooks, under real
+  file-system and compressed-store failures, on a lone server and a replicated stream; the guarded
+  writers themselves run against the stock and the patched server; and the original record kept, not
+  only an error or a timeout given to the second writer. The hub's pin moves to the cut only once
+  the cut is listed and each service has released with that list.
+- The record and the hold, in the pull request that first lists a cut carrying the fix: it writes
+  or completes the answered ask's record in `asks` and the rule's hold, both naming each service
+  whose declarations on build (2) the answered ask covers. A listed patched build checks no
+  service by itself (`HubRule.SetFor`), so without the hold the listing holds no service on it.
+  The hold stays until `General` or the minimum is set, and no release drops it before then; a
+  service whose rows land on `main` later declares its harm on build (2), and its declaring pull
+  request adds that service to the record and to the hold.
+- Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
+  carrying the fix's member or a NATS release at or above the first fixed release that the
+  shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
+  minimum is set. In that window the merge group runs the fault cases on two hooked builds: the
+  linked release, where no trial of Envoy's own code may show harm, and build (2), the build without
+  the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
+  cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,
+  kept beside the hooks as `v<base>/loadlastseq-fix.patch`, with its hooks; for a fixed NATS release
+  or a cut on one, NATS's last release without the fix. The pull request that first moves Envoy's
+  nats-server, or its `replace`, to a release of a line that NATS says carries the fix, or to a cut
+  on such a release's base, writes that line's shipped-fix record in `asks` where the line has none:
+  `asks.AnswerMinimum`, `Build` (the release's `version` and `git_commit`), the line (its major and
+  minor version) and `FirstFixed`, the first published release of the line that carries the fix,
+  which the record's reviewer checks by the go-live read's test.
+- Any edit to the rule: its minimum, its patched builds or its refused list. An edit that a
+  running check must hold first reaches each service's release before the pin moves. A patched
+  build leaves the list only by a reviewed pull request, because the build must not serve again,
+  and the list keeps it until then, so a rollback to that build is not refused.
+- The pinned list of fixed hub image digests that the deployment repository keeps beside each
+  stack's `natsImage`, a missing list reading as one that lists none. It stays: the deploy reads
+  it to know when every hub image digest is listed, and once every one is listed after a "patch"
+  answer, a cybermonklabs/legion pull request sets the rule's `General`. The hub's upgrade pull
+  request changes it, and that pull request's review checks the claim that the image carries the
+  fix against the release notes or the patch, with a link. The first entry, the digest of the
+  release line's first cut that carries the fix, goes in with the hub's upgrade pull request to
+  that cut, if no earlier change wrote it.
+
+A cybermonklabs/legion pull request sets the minimum, since the pin and the rule live in different
+repositories. Where the rule is unset, with no hold, `General` or minimum, it follows the pull
+request that moves every stack's hub to the NATS release that carries the fix, once every stack's
+hub runs it, so the rule never refuses the hub's current image before it has a value. Where the
+rule has a value, the minimum comes before the pin moves, by the order above. Where NATS ships the
+fix before the pull request that adds the hub check (#11358) merges, the module move has no fault
+cases to run, so its clean run is no regression run: the pin's review reads #11358's recorded
+fault run at its pushed head, rebased on the module move, with the hooks ported, and #11358 adds
+the minimum in a later push. Once the minimum is set, a hub upgrade to any later NATS release
+passes with no release of the services, and a rollback below the minimum is refused unless it is
+to a listed patched build.
 
 ## What a first Google Cloud deployment proves
 

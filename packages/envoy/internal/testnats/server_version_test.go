@@ -22,11 +22,12 @@ const (
 const natsServerModule = "github.com/nats-io/nats-server/v2"
 
 // Production's clustered hub runs HubImage. A test linking another nats-server version tests
-// behaviour production does not run. Keep both modules' requirements and the linked server at
-// the version that HubImage's upstream tag names in .github/ci-images.yaml.
+// behaviour production does not run. Keep both modules' requirements, the linked server and the
+// scratch image (Image, which ci.yaml's test legs also run as their NATS service) at the version
+// that HubImage's upstream tag names in .github/ci-images.yaml.
 func TestTheTestsRunTheClusteredHubsServerVersion(t *testing.T) {
 	t.Parallel()
-	upstream, hub := hubServerVersion(t)
+	upstream, hub := imageServerVersion(t, "HubImage", HubImage)
 	for _, file := range []string{envoyGoModFile, infraGoModFile} {
 		required, err := requiredVersion(file, natsServerModule)
 		if err != nil {
@@ -42,14 +43,19 @@ func TestTheTestsRunTheClusteredHubsServerVersion(t *testing.T) {
 		t.Errorf("this test binary links nats-server %s (%s/server.VERSION), and the clustered hub runs nats-server %s (HubImage, whose %s row is %s)",
 			natsserver.VERSION, natsServerModule, hub, repoPath(ciImagesFile), upstream)
 	}
+	if scratchUpstream, scratch := imageServerVersion(t, "Image", Image); scratch != hub {
+		t.Errorf("the scratch image runs nats-server %s (Image, whose %s row is %s), and the clustered hub runs nats-server %s (HubImage, whose row is %s)",
+			scratch, repoPath(ciImagesFile), scratchUpstream, hub, upstream)
+	}
 }
 
-// hubServerVersion reads the unique upstream row matching HubImage's digest.
-func hubServerVersion(t *testing.T) (upstream, version string) {
+// imageServerVersion reads the unique upstream row matching the digest of image, the constant
+// name declares, and the nats-server version its tag names.
+func imageServerVersion(t *testing.T, name, image string) (upstream, version string) {
 	t.Helper()
-	_, digest, ok := strings.Cut(HubImage, "@")
+	_, digest, ok := strings.Cut(image, "@")
 	if !ok {
-		t.Fatalf("HubImage %s names no digest", HubImage)
+		t.Fatalf("%s %s names no digest", name, image)
 	}
 	data, err := os.ReadFile(ciImagesFile)
 	if err != nil {
@@ -64,17 +70,17 @@ func hubServerVersion(t *testing.T) (upstream, version string) {
 		t.Fatalf("parse %s: %v", repoPath(ciImagesFile), err)
 	}
 	var rows []string
-	for _, image := range images.Images {
-		if _, rowDigest, ok := strings.Cut(image.Upstream, "@"); ok && rowDigest == digest {
-			rows = append(rows, image.Upstream)
+	for _, row := range images.Images {
+		if _, rowDigest, ok := strings.Cut(row.Upstream, "@"); ok && rowDigest == digest {
+			rows = append(rows, row.Upstream)
 		}
 	}
 	if len(rows) != 1 {
-		t.Fatalf("%s holds %d rows whose upstream digest is HubImage's %s, want exactly one: %q", repoPath(ciImagesFile), len(rows), digest, rows)
+		t.Fatalf("%s holds %d rows whose upstream digest is %s's %s, want exactly one: %q", repoPath(ciImagesFile), len(rows), name, digest, rows)
 	}
 	version, err = natsImageVersion(rows[0])
 	if err != nil {
-		t.Fatalf("the %s row of HubImage: %v", repoPath(ciImagesFile), err)
+		t.Fatalf("the %s row of %s: %v", repoPath(ciImagesFile), name, err)
 	}
 	return rows[0], version
 }

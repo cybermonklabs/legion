@@ -473,7 +473,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await expectCount(page, band.length);
     expect(await markedIds(page)).toEqual(band);
     await pickFromList(listTrigger(bar(page), "Snooze selected asks"), "Tomorrow");
-    // The asks move into the folded Later band once their writes land, and the thread, which
+    // The asks move into the folded Snoozed band once their writes land, and the thread, which
     // no snooze took, stays marked.
     for (const ask of asks) await expect(row(page, ask)).toHaveCount(0);
     await expectCount(page, 1);

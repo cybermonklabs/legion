@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: twenty-six cases for refusals, events, verdicts,
+# the race detector's build, the timeout under a deadline and the run of built test binaries.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
+# A case that sets no deadline runs with none, under the deadline of the target that runs this
+# script too.
+unset LEGION_DEADLINE_END
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 out="$(mktemp -d)"
@@ -72,9 +76,18 @@ refused server-empty "forced-order.sh: -server '' names no version" \
 # -timeout with an empty value is no duration, not go test's 10 minutes.
 refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
   '^=== RUN' -timeout '' ./internal/testnats/hooktest/
+# Under a deadline, a timeout that is not whole hours, minutes and seconds cannot be compared with
+# what the deadline leaves, and is refused before the build.
+LEGION_DEADLINE_END=$(($(date +%s) + 600)) refused timeout-not-whole \
+  "forced-order.sh: -timeout 1.5m is not whole hours, minutes and seconds" \
+  '^=== RUN|^forced-order.sh: nats-server v[0-9]' -timeout 1.5m ./internal/testnats/hooktest/
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
+# -tests is a test-name prefix, not a pattern: one that would select more than its prefix's tests
+# is refused before the build.
+refused tests-not-a-prefix "forced-order.sh: -tests 'Test.*' is no test-name prefix" \
+  '^=== RUN|^forced-order.sh: nats-server v[0-9]' -tests 'Test.*' ./internal/testnats/hooktest/
 # A module whose go.mod replaces nats-server requires one version and links another, and the
 # hooked copy would take the replacement's place: the script refuses it rather than hook the
 # version the requirement names. The fixture replaces it with a local module, so no go command
@@ -139,6 +152,341 @@ if [ "$status" -eq 1 ] && [ "${#events[@]}" -eq 1 ] && [ -s "${events[0]}" ] &&
 else
   echo "FAIL summary: exit $status"
   cat "$out/summary.log"
+  failed=$((failed + 1))
+fi
+
+# -tests selects its prefix's tests in place of TestForcedOrder's: the package's failing
+# TestForcedOrder test does not run, and a package with no test of the prefix is refused.
+mkdir -p "$fixture/prefix"
+cat >"$fixture/prefix/prefix_test.go" <<'EOF'
+package prefix
+
+import "testing"
+
+func TestForcedOrderNotPicked(t *testing.T) { t.Fatal("a TestForcedOrder test ran under -tests") }
+func TestPickedRuns(t *testing.T) {}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestPicked ./prefix \
+  >"$out/tests-prefix.log" 2>&1 || status=$?
+refusal=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestPicked ./pass \
+  >"$out/tests-prefix-none.log" 2>&1 || refusal=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestPickedRuns ' "$out/tests-prefix.log" &&
+  ! grep -q 'TestForcedOrderNotPicked' "$out/tests-prefix.log" &&
+  [ "$refusal" -ne 0 ] &&
+  grep -qxF 'forced-order.sh: no TestPicked test in: example.com/summary/pass' "$out/tests-prefix-none.log"; then
+  echo "PASS tests-prefix: -tests runs its prefix's tests alone, and refuses a package with none"
+else
+  echo "FAIL tests-prefix: exit $status, then $refusal"
+  cat "$out/tests-prefix.log" "$out/tests-prefix-none.log"
+  failed=$((failed + 1))
+fi
+
+# The tests see the nats-server version the build links in ENVOY_FORCED_ORDER_NATS_VERSION, the
+# release the module requires where nothing replaces it, since the test binary names the hooked
+# copy's directory in its place.
+mkdir -p "$fixture/linked"
+cat >"$fixture/linked/linked_test.go" <<'EOF'
+package linked
+
+import (
+	"os"
+	"testing"
+)
+
+func TestForcedOrderSeesTheLinkedVersion(t *testing.T) {
+	if got := os.Getenv("ENVOY_FORCED_ORDER_NATS_VERSION"); got != "v2.15.4" {
+		t.Fatalf("ENVOY_FORCED_ORDER_NATS_VERSION is %q, want v2.15.4", got)
+	}
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" ./linked >"$out/linked.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderSeesTheLinkedVersion ' "$out/linked.log"; then
+  echo "PASS linked: the tests see the version the build links"
+else
+  echo "FAIL linked: exit $status"
+  cat "$out/linked.log"
+  failed=$((failed + 1))
+fi
+
+# Under a deadline, each test binary's timeout is what the deadline leaves at that binary's own
+# start less 60 s. The fixture test fails where its deadline comes more than 10 s later, room for
+# the second the launcher's clock drops and the binary's start on a loaded runner.
+budget_test() {
+  cat <<EOF
+package $1
+
+import (
+	"os"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestForcedOrderEndsWithinItsBudget(t *testing.T) {
+	end, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64)
+	if err != nil {
+		t.Fatalf("LEGION_DEADLINE_END: %v", err)
+	}
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("the test has no deadline")
+	}
+	if late := deadline.Sub(time.Unix(end-60, 0)); late > 10*time.Second {
+		t.Fatalf("the test's timeout ends %s after the deadline less 60 s", late.Round(time.Second))
+	}
+	if marker := os.Getenv("FORCED_ORDER_FIRST_ENDED"); marker != "" {
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("this package started before the first one ended: %v", err)
+		}
+	}
+}
+EOF
+}
+mkdir -p "$fixture/budget" "$fixture/budgetfirst" "$fixture/budgetsecond"
+budget_test budget >"$fixture/budget/budget_test.go"
+budget_test budgetsecond >"$fixture/budgetsecond/budget_test.go"
+cat >"$fixture/budgetfirst/first_test.go" <<'EOF'
+package budgetfirst
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestForcedOrderTakesItsTime(t *testing.T) {
+	time.Sleep(20 * time.Second)
+	if err := os.WriteFile(os.Getenv("FORCED_ORDER_FIRST_ENDED"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+EOF
+status=0
+LEGION_DEADLINE_END=$(($(date +%s) + 240)) GOWORK=off "$here/forced-order.sh" -C "$fixture" -timeout 10m ./budget \
+  >"$out/deadline.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderEndsWithinItsBudget ' "$out/deadline.log" &&
+  grep -qE "^forced-order.sh: budget.test's timeout is [0-9]+s, what the deadline leaves at its start" "$out/deadline.log"; then
+  echo "PASS deadline: the test binary's timeout ends before the deadline"
+else
+  echo "FAIL deadline: exit $status"
+  cat "$out/deadline.log"
+  failed=$((failed + 1))
+fi
+
+# With one package at a time, the second starts once the first has slept 20 s, which the second
+# checks by the file the first writes as it ends: a cap taken once, at the list step or before the
+# build, gives it a timeout that ends past the deadline less 60 s.
+status=0
+LEGION_DEADLINE_END=$(($(date +%s) + 300)) FORCED_ORDER_FIRST_ENDED="$out/budget-first-ended" GOFLAGS=-p=1 GOWORK=off \
+  "$here/forced-order.sh" -C "$fixture" -timeout 10m ./budgetfirst ./budgetsecond >"$out/deadline-two-packages.log" 2>&1 ||
+  status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderTakesItsTime ' "$out/deadline-two-packages.log" &&
+  grep -q '^--- PASS: TestForcedOrderEndsWithinItsBudget ' "$out/deadline-two-packages.log"; then
+  echo "PASS deadline-two-packages: a package that starts later gets what the deadline leaves at its start"
+else
+  echo "FAIL deadline-two-packages: exit $status"
+  cat "$out/deadline-two-packages.log"
+  failed=$((failed + 1))
+fi
+
+# A timeout of 0, which go reads as none, takes what the deadline leaves, as a flag and from
+# GO_TEST_TIMEOUT.
+status=0
+LEGION_DEADLINE_END=$(($(date +%s) + 240)) GOWORK=off "$here/forced-order.sh" -C "$fixture" -timeout 0s ./budget \
+  >"$out/timeout-zero.log" 2>&1 || status=$?
+LEGION_DEADLINE_END=$(($(date +%s) + 240)) GO_TEST_TIMEOUT=0s GOWORK=off "$here/forced-order.sh" -C "$fixture" ./budget \
+  >>"$out/timeout-zero.log" 2>&1 || status=$((status + $?))
+if [ "$status" -eq 0 ] && [ "$(grep -c '^--- PASS: TestForcedOrderEndsWithinItsBudget ' "$out/timeout-zero.log")" -eq 2 ]; then
+  echo "PASS timeout-zero: a timeout of 0 under a deadline takes what the deadline leaves"
+else
+  echo "FAIL timeout-zero: exit $status"
+  cat "$out/timeout-zero.log"
+  failed=$((failed + 1))
+fi
+
+# -binaries runs the test binaries a -build-only run built, with the checks a build's run makes: a
+# package whose tests all skip is refused, -tests selects its prefix's tests and refuses a package
+# with none, Go's verdict lines are written, the tests see the version the build linked, and each
+# binary's timeout is held within the deadline at its own start. Each binary's output reaches the
+# log while the binary runs: the streams fixture waits, as it runs, for its own line in the log. A
+# binary that ends with no verdict of its package, as the hang fixture does on its timeout, gets
+# its package's FAIL line.
+mkdir -p "$fixture/streams" "$fixture/hang"
+cat >"$fixture/streams/streams_test.go" <<'EOF'
+package streams
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestForcedOrderStreams(t *testing.T) {
+	line := "forced-order.sh printed this line while its test ran"
+	fmt.Println(line)
+	log := os.Getenv("FORCED_ORDER_STREAM_LOG")
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(got, []byte(line+"\n")) {
+			return
+		}
+	}
+	t.Fatalf("%s did not show this test's line in a minute", log)
+}
+EOF
+cat >"$fixture/hang/hang_test.go" <<'EOF'
+package hang
+
+import (
+	"testing"
+	"time"
+)
+
+func TestForcedOrderHangs(t *testing.T) {
+	time.Sleep(time.Hour)
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -norace -build-only "$out/binaries" \
+  ./mixed ./pass ./prefix ./linked ./budget ./streams ./hang \
+  >"$out/build-only.log" 2>&1 || status=$?
+(cd "$envoy" && "$here/forced-order.sh" -norace -build-only "$out/skip-only-binaries" ./internal/testnats/hooktest/skiponly/) \
+  >>"$out/build-only.log" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "FAIL build-only: exit $status"
+  cat "$out/build-only.log"
+  failed=$((failed + 1))
+fi
+if why="$(judge scripts/forced-order.sh "$out/given-skip-only" \
+  'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
+  '^ok[[:space:]]' -binaries "$out/skip-only-binaries" ./internal/testnats/hooktest/skiponly/)"; then
+  echo "PASS given-skip-only: $why"
+else
+  echo "FAIL given-skip-only: $why"
+  failed=$((failed + 1))
+fi
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -binaries "$out/binaries" -tests TestPicked ./prefix \
+  >"$out/given-tests-prefix.log" 2>&1 || status=$?
+refusal=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -binaries "$out/binaries" -tests TestPicked ./pass \
+  >"$out/given-tests-prefix-none.log" 2>&1 || refusal=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestPickedRuns ' "$out/given-tests-prefix.log" &&
+  ! grep -q 'TestForcedOrderNotPicked' "$out/given-tests-prefix.log" &&
+  [ "$refusal" -ne 0 ] &&
+  grep -qxF 'forced-order.sh: no TestPicked test in: example.com/summary/pass' "$out/given-tests-prefix-none.log"; then
+  echo "PASS given-tests-prefix: -tests runs its prefix's tests alone, and refuses a package with none"
+else
+  echo "FAIL given-tests-prefix: exit $status, then $refusal"
+  cat "$out/given-tests-prefix.log" "$out/given-tests-prefix-none.log"
+  failed=$((failed + 1))
+fi
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -binaries "$out/binaries" ./mixed >"$out/given-summary.log" 2>&1 || status=$?
+if [ "$status" -eq 1 ] &&
+  [ "$(grep -cxF $'ok\tfixture-output' "$out/given-summary.log")" -eq 1 ] &&
+  grep -q '^--- PASS: TestForcedOrderPasses ' "$out/given-summary.log" &&
+  grep -q '^--- FAIL: TestForcedOrderFails ' "$out/given-summary.log" &&
+  grep -q '^--- SKIP: TestForcedOrderSkips ' "$out/given-summary.log" &&
+  grep -q '^FAIL[[:space:]]\+example.com/summary/mixed' "$out/given-summary.log"; then
+  echo "PASS given-summary: Go's verbose verdict, its package's FAIL line among them"
+else
+  echo "FAIL given-summary: exit $status"
+  cat "$out/given-summary.log"
+  failed=$((failed + 1))
+fi
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -binaries "$out/binaries" ./linked >"$out/given-linked.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderSeesTheLinkedVersion ' "$out/given-linked.log" &&
+  grep -q '^ok[[:space:]]\+example.com/summary/linked' "$out/given-linked.log"; then
+  echo "PASS given-linked: the tests see the version the build linked, from the binaries' nats-version"
+else
+  echo "FAIL given-linked: exit $status"
+  cat "$out/given-linked.log"
+  failed=$((failed + 1))
+fi
+status=0
+LEGION_DEADLINE_END=$(($(date +%s) + 240)) GOWORK=off "$here/forced-order.sh" -C "$fixture" -binaries "$out/binaries" \
+  -timeout 10m ./budget >"$out/given-deadline.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderEndsWithinItsBudget ' "$out/given-deadline.log" &&
+  grep -qE "^forced-order.sh: budget.test's timeout is [0-9]+s, what the deadline leaves at its start" "$out/given-deadline.log"; then
+  echo "PASS given-deadline: a given binary's timeout ends before the deadline"
+else
+  echo "FAIL given-deadline: exit $status"
+  cat "$out/given-deadline.log"
+  failed=$((failed + 1))
+fi
+status=0
+# shellcheck disable=SC2094 # the fixture reads the log this run writes
+FORCED_ORDER_STREAM_LOG="$out/given-streams.log" GOWORK=off "$here/forced-order.sh" -C "$fixture" \
+  -binaries "$out/binaries" ./streams >"$out/given-streams.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderStreams ' "$out/given-streams.log"; then
+  echo "PASS given-streams: a binary's output reaches the log while it runs"
+else
+  echo "FAIL given-streams: exit $status"
+  cat "$out/given-streams.log"
+  failed=$((failed + 1))
+fi
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -binaries "$out/binaries" -timeout 3s ./hang \
+  >"$out/given-no-verdict.log" 2>&1 || status=$?
+if [ "$status" -ne 0 ] && grep -q '^panic: test timed out after 3s' "$out/given-no-verdict.log" &&
+  grep -qE $'^FAIL\texample.com/summary/hang\t\\(forced-order.sh: the test binary exited [0-9]+ with no verdict of its package\\)$' \
+    "$out/given-no-verdict.log"; then
+  echo "PASS given-no-verdict: a binary that ends with no verdict of its package gets its package's FAIL line"
+else
+  echo "FAIL given-no-verdict: exit $status"
+  cat "$out/given-no-verdict.log"
+  failed=$((failed + 1))
+fi
+
+# -norace builds the tests without the race detector, and a run without it builds them with it.
+mkdir -p "$fixture/race"
+cat >"$fixture/race/race_on.go" <<'EOF'
+//go:build race
+
+package race
+
+const detector = true
+EOF
+cat >"$fixture/race/race_off.go" <<'EOF'
+//go:build !race
+
+package race
+
+const detector = false
+EOF
+cat >"$fixture/race/race_test.go" <<'EOF'
+package race
+
+import "testing"
+
+func TestRaceDetectorOff(t *testing.T) {
+	if detector {
+		t.Fatal("built with the race detector")
+	}
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestRaceDetectorOff -norace ./race \
+  >"$out/norace.log" 2>&1 || status=$?
+raced=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestRaceDetectorOff ./race \
+  >"$out/race.log" 2>&1 || raced=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestRaceDetectorOff ' "$out/norace.log" &&
+  [ "$raced" -ne 0 ] && grep -q '^--- FAIL: TestRaceDetectorOff ' "$out/race.log"; then
+  echo "PASS norace: -norace builds without the race detector, and a run without it builds with it"
+else
+  echo "FAIL norace: exit $status, then $raced"
+  cat "$out/norace.log" "$out/race.log"
   failed=$((failed + 1))
 fi
 
@@ -247,5 +595,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 26"
 [ "$failed" -eq 0 ]

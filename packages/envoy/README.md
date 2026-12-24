@@ -110,6 +110,8 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
@@ -158,11 +160,16 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
+go run ./cmd/dispatch-modules lint
 dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 ```
 
+`go run ./cmd/dispatch-modules lint` is the boundary lint ("Dispatch reaches Envoy through public packages"): `check`, then golangci-lint at the pinned release, which it builds from `tools/pinned/golangci-lint` unless `--golangci-lint <path>` names one, with a copy of `.golangci-boundaries.yml` whose module rules and baseline exclusions it fills from the module notes and `cmd/dispatch-modules/baseline.txt`.
+CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules-mode.sh` chooses it, and then `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
+The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
+
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
+run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the repository root, "Go's
 package deadline").
 
 The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
@@ -232,7 +239,8 @@ CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`<owner>/<name>` in GitHub's characters, or a commit that is not a full SHA (40 lowercase hex
+digits, or 64 in a SHA-256 repository), is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
@@ -265,7 +273,8 @@ date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion`
 every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
 the next request asks git again.
 
-It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
@@ -545,8 +554,10 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
 - **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
   as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
-  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
-  renders the role only under its input `hostUser: true`.
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Its user holds no stream's create or
+  update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the
+  server holds none, and opens only buckets it finds at the deployment's copies. The
+  `host:Listener` component renders the role only under its input `hostUser: true`.
 - **The fixed mode's marker gate.** The session consumers' connection and the main client, on
   which the durable is created and bound, each make no consumer call and no durable create,
   correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
@@ -555,8 +566,12 @@ are in [`consumernames/README.md`](consumernames/README.md).
   such read).
   - Every disconnect shuts the gate, and each reconnect reads the marker again.
   - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
-  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
-    `503 consumer_error` naming the marker.
+  - A read that fails keeps the gate shut and is read again.
+  - A registration that finds the gate shut, after a reconnect whose read has not answered yet or
+    while a failed read waits to run again, reads the marker on the current connection itself,
+    sharing a read another registration has out, within its own budget. It is answered once that
+    read opens the gate, and `503 consumer_error` naming the marker when the read fails, says the
+    cutover is done or does not answer within the budget.
   - At the start, a marker the listener cannot read makes the start wait rather than run fixed
     names unread.
   - A read the listener's user may not make is no marker, so the gate opens: the listener beside
@@ -593,6 +608,40 @@ are in [`consumernames/README.md`](consumernames/README.md).
 - **Local runs.** `ENVOY_CONSUMER_NAMES=fresh packages/envoy/scripts/e2e-local.sh` makes the
   selection bucket and its sentinel, with the cutover done, before the listener serves, and checks
   the same answers as the default run.
+
+## The hub's nats-server build
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an empty subject can be stored over a live one ([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)).
+`natsversion`'s hub rule names the builds that carry the fix in two forms: a minimum NATS release, which every later release by semver passes, a prerelease counting as before its release; and the builds patched for the hub, each named as its server's INFO names it, `version` with `git_commit` (a patched build's version need not differ from a release's).
+It also holds the releases refused whatever the minimum, for a release whose fault cases show harm, and the hold, which names services (`catch-up`, `fan-out`, `role-service`).
+A listed patched build checks no service by itself: the rule's general value (`General`) has the list check every service, and a hold the services it names, ahead of the minimum; a service neither names is not checked until the minimum is set, and a checked service passes only the listed builds until then.
+Once the minimum is set every service passes the minimum's releases and the listed patched builds.
+A hold or a general value rests on at least one listed patched build, and a hold names catch-up and fan-out together (`HubRule.Invalid`); a unit test holds the compiled rule to that.
+The rule is unset until the first hold, general value or minimum, and while it does not check a service, that service's check passes every hub and reads nothing.
+
+A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every connection it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, connections...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
+`bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
+A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
+The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.
+So during a hub rollout a service can serve while a server that is not fixed leads the streams it uses.
+Each service asks `Serving` before any write to a store, its start and periodic passes included, and before any lease, claim, consumer or NATS Services endpoint subscription, so a replica that may not serve holds no endpoint subscription and answers no `$SRV` ping.
+A service with more than one connection to the hub passes each one to its gate, which serves only while the server every one of them is on passes.
+Its readiness reports the hub check beside the replica's own health (starting, disconnected, draining) and no other start fact, calling `Serving(ctx)` with the probe's own deadline, since `Serving` waits up to `natsversion.VersionWait` while the connection is away.
+A replica that waits on another service's fact holds back only the work that fact gates: it serves the rest and reports ready.
+Its workload rolls with `maxUnavailable: 0`, and each service wires these itself.
+A service first serves a stack with the pull request that first adds its workload there, or raises its replicas from 0.
+
+nats.go keeps no `git_commit` of the INFO it reads, so the bus keeps the first line each socket it dials receives.
+Every connection of `bus.Connect`, `bus.ConnectOwningStream` and `bus.Dial` dials so, and its INFO comes before any TLS: the bus never sets nats.go's TLS-first handshake, and the hub's servers configure no TLS.
+A service on the hub therefore connects through one of them.
+A connection the bus did not dial, or whose INFO came inside TLS, has no INFO kept, and the gate refuses it as unread once the rule checks its service.
+
+Harm Envoy's own code shows under the fault rests on a record in `internal/lastseqfault/asks` (`packages/envoy/scripts/README.md`, the LoadLastSeq fault targets): an answered ask, under its Dispatch link, or the check's minimum, under its NATS release's page, `https://github.com/nats-io/nats-server/releases/tag/v<version>`.
+In a row catch-up, fan-out or the role service writes, a harm declared against a patch fails unless the hub's rule holds that service on a listed patched build, and one against a minimum record, which names its release's build and all three kinds, fails unless the rule's own minimum passes that release: a listed patched build alone does not.
+A row only the listener writes holds no service, so its declarations need no rule while no minimum is set (`asks.Declaration.Writer`); once the rule has a minimum, a listener row's declaration against a minimum record fails too where that minimum does not pass the record's release, below it or refused.
+A varying trial's kinds are declared harms under each of these rules, and its declaration names a file of two recorded runs at one head that show it varies (`asks.Declaration.SeenIn`), which a unit test of `asks` reads.
+A rule no release may carry fails every trial of Envoy's code.
+Once the run's own linked nats-server is a patched build the rule lists, by its version and the commit of the pseudo-version that forced-order.sh hands the run as `ENVOY_FORCED_ORDER_NATS_VERSION`, or is at or above the rule's minimum, or, with no minimum set, the release of a minimum record, every declared harm fails, a varying one included, since a build with the fix has none to declare; a release reads no commit and is listed nowhere.
 
 ## Contract source of truth
 

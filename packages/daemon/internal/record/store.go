@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -29,10 +28,11 @@ type builtSQL string
 // opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
 	// state is what PublishState turned the state events on with, nil until the daemon turns them
-	// on. While it is nil the issue and slot writes PublishState lists queue no state change, and
+	// on. While it is nil the writes PublishState lists queue no state change, and
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim
 	// writes of internal/store call under their own switch (store.Store.PublishState), nor Enqueue,
-	// which takes each run's boot row before this switch is on (internal/daemon's queueStateBoot).
+	// which takes each run's boot row, and the design-gate changes of its reset, before this switch
+	// is on (internal/daemon's queueStateBoot).
 	state atomic.Pointer[statePublication]
 }
 
@@ -52,7 +52,8 @@ func NewStore() *Postgres { return &Postgres{} }
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
 // moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutStanding,
 // IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
-// ReleaseSlotForWait, ReleaseTreeSlots) —
+// ReleaseSlotForWait, ReleaseTreeSlots) — and each write of a design gate that moves one step's
+// answer (PutGate, and a generation's clear of its gates, clearGates: stateevent.FieldDesignGate)
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
@@ -139,6 +140,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 		return false, fmt.Errorf("read whether %s event %s is processed: %w", source, eventID, err)
 	}
 	return marked, nil
+}
+
+func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
@@ -261,7 +270,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
 // them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
-// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
+// operator runs on a roll forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), so an update this statement makes
 // leaves them at whatever the draw before this release left, and a row it inserts takes the
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutStanding can put back an owed mark
@@ -324,6 +333,13 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
 // no check. children_wait_owner ($65) is the name alone of the task the wait on the children
 // holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
+//
+// gateway_class_seq is the fencing counter of the issue's gateway-class mark. It is named nowhere
+// in the insert column list, so every newly recorded issue starts at the column's default 1. In the
+// update set it is raised by one only when $68 is true (PutStanding found the stored row's StartsNow
+// differs from the written issue's); otherwise the column keeps its stored value unchanged so a
+// copy read before another writer never writes it back. Its only other writer is
+// store.Store.RaiseGatewayClass, which also holds the row's lock (`for update`).
 var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
@@ -374,7 +390,8 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_readmission = excluded.children_wait_readmission,
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
-		children_wait_pull_number = excluded.children_wait_pull_number
+		children_wait_pull_number = excluded.children_wait_pull_number,
+		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),
@@ -398,9 +415,11 @@ func (s *Postgres) queueStateChange(ctx context.Context, tx pgx.Tx, state *state
 // 20261126163320_state_events gives it its sequence and its time when tx commits. It tells
 // nothing: the writer wakes the lane once tx commits.
 //
-// It is the one queue of a state change; package stateevent's comment says whose writes use it and
-// why internal/store is handed it. The admission block's row and the boot row go in through
-// Enqueue instead (QueueAdmissionBlock, internal/daemon's queueStateBoot).
+// It is the one queue of a state change a write makes while the state events are on; package
+// stateevent's comment says whose writes use it and why internal/store is handed it. The admission
+// block's row, the boot row and the design-gate changes of the boot's reset, which the boot queues
+// right after its boot row before the events are on, go in through Enqueue instead
+// (QueueAdmissionBlock, internal/daemon's queueStateBoot).
 func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change stateevent.Change, due time.Time) error {
 	row, err := NewOutboxRow(change.Project, StateChange(change), due)
 	if err != nil {
@@ -1228,7 +1247,7 @@ var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0)
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
 		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 		and (lease_until is null or lease_until <= now())
@@ -1329,6 +1348,14 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // alone, skipping over the project column and reading every project's rows of that kind, as the
 // custom plans did wherever the statistics said no lifecycle row exists
 // (TestTheDueReadsProbeOnlyTheirOwnProject). outboxLaneFree and heldRowsSQL's waits_on do the same.
+//
+// An attestation_record row waits while an older row of the same attestation, its issue's
+// generation, task, attester and place, is queued. Dispatch replaces an attestation's fact with a
+// write whose attempt and entry are not below the ones it holds, and the core writes one key twice
+// at one attempt and entry (a reviewer's read at its completion, then its pass or fail at the
+// round), so the rows of one key go out in the order they were made: a first row whose write fails
+// and backs off holds the second, which would otherwise land first and be overwritten by the older
+// verdict.
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
 		and not (outbox.kind = $2 and exists (select 1 from outbox publish
@@ -1348,7 +1375,12 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
-			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
+			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
+		and not (outbox.kind = ` + sqlText(string(OutboxKindAttestationRecord)) + ` and exists (select 1 from outbox attested
+			where attested.project = outbox.project and attested.kind = outbox.kind and attested.issue = outbox.issue
+			and attested.payload->'generation' = outbox.payload->'generation' and attested.payload->>'task' = outbox.payload->>'task'
+			and attested.payload->>'attester' = outbox.payload->>'attester' and attested.payload->'place' = outbox.payload->'place'
+			and attested.id < outbox.id))`)
 
 // startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
 // marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
@@ -1422,18 +1454,24 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-// lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names (20261211232919). TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to
-// laneKinds[LaneLifecycle].
+// lifecycleIndexKinds is the lifecycle lane's kinds, which outbox_project_kind_due's predicate
+// names (20261211232919) with the core-point lane's (projectKindDueKinds).
+// TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
-// lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
-// partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
-// and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias.
+// projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
+// migration 20261217084910_core_point_due_index): the lifecycle lane's, and the core-point lane's,
+// whose every row is due at the time of the point it carries.
+// TestTheProjectKindDueIndexMatchesTheCodeDefinition holds the index's predicate to it.
+var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
+
+// lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, each one a kind
+// the partial index predicate of outbox_project_kind_due names, so the generic plan can prove the
+// predicate (an IN-list of literals implies one that holds them all) and use that index. HeldRows
+// embeds it in place of `kind = any($5::text[])`, prefixed with the table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {
@@ -1489,7 +1527,7 @@ var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $1
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
-// (lifecycleKindInList), identical to the partial index predicate of outbox_project_kind_due, so the
+// (lifecycleKindInList), each a kind the partial index predicate of outbox_project_kind_due names, so the
 // generic plan can prove the predicate and use the index instead of a bitmap merge with
 // outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
 // parameter: the outboxDueArgs position is unchanged.
