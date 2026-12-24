@@ -282,6 +282,10 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	token := claim.ControllerToken(s.project)
 	s.log.Info("api: controller registered", "claim", token, "generation", stored.Generation,
 		"session", req.SessionID, "agent", req.AgentID)
+	if s.controllerRegistered != nil {
+		s.controllerRegistered(ctx, supervise.Claim{Token: token, Project: s.project, Role: claim.RoleController,
+			Session: req.SessionID, SessionFile: req.OmpSessionFile})
+	}
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken: token,
 		Role:       claim.RoleController,

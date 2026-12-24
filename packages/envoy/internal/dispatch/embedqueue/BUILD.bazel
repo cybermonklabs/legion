@@ -32,8 +32,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/search",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/processes",
@@ -94,9 +94,9 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/search",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
@@ -116,6 +116,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
 )
 
 # keep
@@ -135,6 +136,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
 )
 
 # MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
@@ -155,6 +157,7 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

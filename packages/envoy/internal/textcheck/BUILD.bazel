@@ -27,6 +27,7 @@ go_test(
     deps = [
         "//packages/envoy/testgo",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
 )
 
 # keep
@@ -44,6 +45,7 @@ go_test_part(
     deadline = 900,
     tags = [],
     tools = ["go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
 )
 
 # keep
