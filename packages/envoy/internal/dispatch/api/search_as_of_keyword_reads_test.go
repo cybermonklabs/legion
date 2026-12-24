@@ -21,7 +21,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	database := fixture.database
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `update public.artifact_versions
-		set markdown = '# Survey' || chr(10) || repeat('survey notes ', 600)
+		set markdown = '# Survey' || chr(10) || repeat('survey notes ', 200)
 		where artifact_id in (select id from public.artifacts where slug like 'sheet-%')`); err != nil {
 		t.Fatal(err)
 	}
