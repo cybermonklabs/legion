@@ -524,7 +524,13 @@ daemon_go_main() {
     : >"$logged"
     local selection ci_only runnable_names skip_pattern
     local -a group_packages=()
-    : >"$errors"
+    if ! jq -r '.ordinary_without_bazel[]? |
+      "daemon-go-job: \(.): patch-only Go package with no Bazel BUILD. Using ordinary PostgreSQL."' \
+      <<<"$step" >"$errors"; then
+      echo "step $n: could not write its error log" >&2
+      return 3
+    fi
+    if [ -s "$errors" ]; then cat "$errors" >&2; fi
     if ! daemon_go_fixture_env "$fixtures_dir/$n.fixtures.json" "$fixtures_dir/$n.env" 2>"$setup_error"; then
       daemon_go_record_setup_error "the Job could not supply the required fixtures." "$setup_error"
       continue

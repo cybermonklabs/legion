@@ -26,8 +26,8 @@ import (
 // The repository's pinned Bazel fetches modules of a fixture registry with the ~/.bazelrc and the
 // downloader config that home-rc.sh writes, in a fixture repository's checkout and in a detached
 // worktree of its older commit, as .github/scripts/ci-targets/impacted.sh hashes the base. Each
-// case has a repository cache and an output base of its own, so every byte is downloaded in that
-// case.
+// case has its own download cache, repository contents cache, and output base, so every byte is
+// downloaded in that case.
 //
 // Each archive's path is written once, and both its addresses are composed from it as the
 // rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
@@ -191,13 +191,14 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fetch runs `bazel fetch` of repos with the case's own output base and repository cache; every
-// other option comes from the fixture home's ~/.bazelrc, which --announce_rc prints.
+// fetch runs Bazel with both caches and the output base scoped to the case. Other options come
+// from the fixture home's ~/.bazelrc, which --announce_rc prints.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
 		"--batch", "--nosystem_rc", "--noworkspace_rc", "--output_base=" + filepath.Join(caseDir, "output-base"),
 		"fetch", "--announce_rc", "--lockfile_mode=off",
 		"--repository_cache=" + filepath.Join(caseDir, "repository-cache"),
+		"--repo_contents_cache=" + filepath.Join(caseDir, "repository-contents"),
 		"--registry=" + f.registry,
 		"--registry=" + f.builtinRegistry,
 	}
