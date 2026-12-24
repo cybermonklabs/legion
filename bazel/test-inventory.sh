@@ -29,6 +29,7 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/internal/headadds/*_test.go no CI job runs it: the l-v-no-counters comparison behind //go:build headadds runs base and head builds of the four programs with go test -tags headadds by hand as a before-merge check
 packages/envoy/internal/measurebounds/census/programs_test.go no CI job runs it: the census of each JetStream API call site of the four programs, whose go list -deps -export over them took 131-155 s on the remote runner, runs with go test as the t-jsapi before-merge guard
+packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
 '
 
 excluded_patterns=()

@@ -65,6 +65,14 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if _, err := db.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('PURGE', 'PURGE', 'alice');
+				insert into issues (key, project_key, number, title, status, created_by, rank)
+					values ('PURGE-1', 'PURGE', 1, 'PURGE-1', 'todo', '{"kind":"system","id":"test"}', 'PURGE-1');
+				insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+					values ('o/r', 1, repeat('ab', 20), 'open', 'PURGE-1');
+				delete from check_states_owed`); err != nil {
+				t.Fatal(err)
+			}
 			env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
 			var out, errOut bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"ci-purge", "--seq", "3", "--token-file", unauthenticatedToken(t)}, env, &out, &errOut)
@@ -86,6 +94,13 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 				if first != 1 || last != 2 {
 					t.Fatalf("gap %d..%d, want 1..2", first, last)
 				}
+			}
+			var marks int
+			if err := db.Pool.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = 'PURGE-1'`).Scan(&marks); err != nil {
+				t.Fatal(err)
+			}
+			if (marks > 0) != (tc.wantGaps > 0) {
+				t.Fatalf("PURGE-1 holds %d marks after %d gap rows; want its open head marked owed exactly where a gap row was written", marks, gaps)
 			}
 			info, err := js.StreamInfo(bus.Stream)
 			if err != nil {
@@ -125,6 +140,34 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	}
 	if code, output := run(); code != 0 || !strings.Contains(output, "no pending") {
 		t.Fatalf("empty consumer: code %d, %s", code, output)
+	}
+	const subject = "notifications.github.o.r.ci.check_run.completed"
+	ack, err := js.Publish(subject, []byte("read before purge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("notifications.github.*.*.ci.check_run.>", "", nats.Bind(bus.Stream, "dispatch-ci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	ctx := testnats.Context(t)
+	msgs, err := sub.Fetch(1, nats.Context(ctx))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch the stored copy: count=%d, err=%v", len(msgs), err)
+	}
+	if err := msgs[0].AckSync(nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := js.ConsumerInfo(bus.Stream, "dispatch-ci", nats.Context(ctx))
+	if err != nil || consumer.AckFloor.Stream != ack.Sequence {
+		t.Fatalf("the durable acknowledgement floor did not reach %d: %v, err=%v", ack.Sequence, consumer, err)
+	}
+	if _, err := js.GetMsg(bus.Stream, ack.Sequence, nats.Context(ctx)); err != nil {
+		t.Fatalf("the acknowledged copy should still be stored under Limits retention: %v", err)
+	}
+	if code, output := run(); code != 0 || !strings.Contains(output, "no pending") {
+		t.Fatalf("acknowledged but still stored: code %d, %s", code, output)
 	}
 	var count int
 	if err := db.Pool.QueryRow(context.Background(), `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 0 {

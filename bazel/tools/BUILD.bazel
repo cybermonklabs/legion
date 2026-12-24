@@ -184,10 +184,10 @@ linux_tool(
     target = "nats-server",
 )
 
-alias(
+linux_tool(
     name = "nats_server_2_15_4",
-    actual = "@com_github_nats_io_nats_server_v2//:v2",
-    visibility = ["//visibility:public"],
+    repository = "nats_server",
+    target = "nats-server",
 )
 
 linux_tool(

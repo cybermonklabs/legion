@@ -179,7 +179,7 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 		purged := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 1, Schema: recordSchema}
 		_, epoch := s.watcher.Handle()
 		s.mu.Lock()
-		s.cache.Put(s.watcher, epoch, h.key(), cachedOf(purged, 1), 1)
+		s.cache.Put(s.watcher, epoch, h.key(), cachedOf(purged, 1, ""), 1)
 		s.mu.Unlock()
 		if heads := s.heldHeads(h.owner, h.repo, h.sha); len(heads) != 1 {
 			t.Fatalf("the commit index names %+v for the purged key, want the one row the copy holds", heads)

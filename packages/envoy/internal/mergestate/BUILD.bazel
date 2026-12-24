@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -115,10 +114,20 @@ with_tools_test(
         "stall-notice-envoy/go-tests",
     ],
     data = [
+        ":mergestate_test",
+        "//bazel/go:test2json",
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
+    env = {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :mergestate_test)",
+        "import_path": "github.com/sjawhar/envoy/internal/mergestate",
+        "model": "stall-notice-envoy",
+        "module": "packages/envoy",
+        "package": "./internal/mergestate",
+        "test2json": "$(rlocationpath //bazel/go:test2json)",
+    })},
     tags = [
         "block-network",
         "cpu:16",
@@ -126,20 +135,9 @@ with_tools_test(
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "go",
+        "go_sdk",
         "jq",
         "model_tools",
         "source_tree",
     ],
-)
-
-# The source files of the packages the stall-notice-envoy model's Go tests compile and of every
-# package of this repository they import, for the tree of the models targets' declared files
-# (//tests/models:model_reads).
-# keep
-go_srcs(
-    name = "formal_model_go_srcs",
-    testonly = True,
-    visibility = ["//tests/models:__pkg__"],
-    deps = [":mergestate_test"],
 )

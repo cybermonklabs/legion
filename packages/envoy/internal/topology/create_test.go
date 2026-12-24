@@ -42,8 +42,8 @@ func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
 	if err != nil || len(differences) != 0 || len(changes) != 2 {
 		t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)
 	}
-	if found, owed, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 || len(owed) != 0 {
-		t.Fatalf("Check finds %v and owes %v (%v) after CreateOnly, want nothing", found, owed, err)
+	if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}); err != nil || len(found) != 0 {
+		t.Fatalf("Check finds %v (%v) after CreateOnly, want nothing", found, err)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 		if _, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row); err != nil || len(differences) != 0 {
 			t.Fatalf("CreateOnly found %v (%v), want nothing", differences, err)
 		}
-		if found, _, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 {
+		if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}); err != nil || len(found) != 0 {
 			t.Fatalf("Check finds %v (%v) on a consumer made at its declared 10,000, want nothing", found, err)
 		}
 	})
@@ -134,7 +134,7 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 		if _, err := js.AddConsumer(config.Name, &held, testnats.MaxWait(t)); err != nil {
 			t.Fatal(err)
 		}
-		found, _, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames)
+		found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row})
 		want := reconcile.Difference{Stream: config.Name, Consumer: held.Durable, Field: "max_ack_pending", Declared: "10000", Deployed: "1000"}
 		if err != nil || len(found) != 1 || found[0] != want {
 			t.Fatalf("Check finds %v (%v), want exactly %v", found, err, want)

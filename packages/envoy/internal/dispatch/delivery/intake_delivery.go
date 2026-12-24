@@ -50,6 +50,9 @@ type intakeDelivery struct {
 	beforeHandBackPublish atomic.Pointer[func()]
 	afterHandBackAdmitted atomic.Pointer[func()]
 	tuning                *intakeTuning
+	missed                func(missed, after, at uint64)
+	lastStream            uint64
+	lastPending           uint64
 	// durable is the logical name of the durable this delivery is of (heldDurable.name), which the
 	// line of each answer it sends the durable names (answered).
 	durable string
@@ -66,7 +69,7 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
-		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning,
+		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
 		durable: d.name,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
@@ -399,6 +402,7 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutco
 }
 
 func (d *intakeDelivery) receive(msg *natsgo.Msg) {
+	d.checkMissed(msg)
 	if d.stopping.Load() || !d.holdCovers() {
 		d.giveBack(msg)
 		return
@@ -411,6 +415,20 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {
 		d.giveBack(msg)
 	}
+}
+
+func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
+	if d.missed == nil {
+		return
+	}
+	meta, err := msg.Metadata()
+	if err != nil || meta.NumDelivered != 1 || meta.Sequence.Stream <= d.lastStream {
+		return
+	}
+	if d.lastStream != 0 && meta.NumPending+1 < d.lastPending {
+		d.missed(d.lastPending-1-meta.NumPending, d.lastStream, meta.Sequence.Stream)
+	}
+	d.lastStream, d.lastPending = meta.Sequence.Stream, meta.NumPending
 }
 
 func (d *intakeDelivery) holdCovers() bool {
@@ -433,7 +451,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority {
+	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -458,7 +477,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 
 func subjectKey(subject string, tokens []string) string {
 	switch tokens[4] {
-	case "pr":
+	case "pr", "stream":
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]

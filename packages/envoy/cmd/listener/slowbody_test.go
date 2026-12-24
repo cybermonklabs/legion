@@ -57,8 +57,18 @@ func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decis
 	return cistore.DecisionNew, nil
 }
 
+func (noCI) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error { return nil }
+
+func (noCI) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
+}
+
+func (noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, nil
 }
 
 const slowBodyReadTimeout = 150 * time.Millisecond

@@ -31,21 +31,20 @@ type Proxy struct {
 	rate              int
 	smallClientWindow bool
 
-	mu              sync.Mutex
-	delay           time.Duration
-	conns           map[net.Conn]struct{}
-	cut             bool
-	refusedWhileCut int
-	gate            chan struct{}
-	serverGate      chan struct{}
-	atGate          map[string]bool
-	withholds       []*Withheld
-	replies         []*Withheld
-	keepServerEnds  bool
-	pullRequests    []PullRequest
-	keptDeliveries  []KeptDelivery
-	apiRequests     []APIRequest
-	changed         chan struct{}
+	mu             sync.Mutex
+	delay          time.Duration
+	conns          map[net.Conn]struct{}
+	cut            bool
+	gate           chan struct{}
+	serverGate     chan struct{}
+	atGate         map[string]bool
+	withholds      []*Withheld
+	replies        []*Withheld
+	keepServerEnds bool
+	pullRequests   []PullRequest
+	keptDeliveries []KeptDelivery
+	apiRequests    []APIRequest
+	changed        chan struct{}
 }
 
 type ProxyOption func(*Proxy)
@@ -400,7 +399,6 @@ func (p *Proxy) track(conn net.Conn) bool {
 	default:
 	}
 	if p.cut {
-		p.refusedWhileCut++
 		_ = conn.Close()
 		return false
 	}
@@ -415,12 +413,6 @@ func (p *Proxy) untrack(conns ...net.Conn) {
 		_ = conn.Close()
 		delete(p.conns, conn)
 	}
-}
-
-func (p *Proxy) refusedDials() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.refusedWhileCut
 }
 
 const proxyReadBuffer = 64 << 10
