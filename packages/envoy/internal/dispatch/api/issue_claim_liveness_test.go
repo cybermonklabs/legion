@@ -463,7 +463,7 @@ func TestEveryClaimWriteOverAHolderThatIsNotLiveAsksTheLeaderForItsMark(t *testi
 			}))
 			testcleanup.Add(t, listener.Close)
 			marks := &testSessionMarks{}
-			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, sessionMarks: marks})
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, leaderMarks: marks})
 			served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 			key := claimIssueKey(t, handler, "todo")
 			if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -489,6 +489,70 @@ func TestEveryClaimWriteOverAHolderThatIsNotLiveAsksTheLeaderForItsMark(t *testi
 				"actor": claimActorBody("session-two", "Contender"),
 			}); taken.Code != http.StatusOK || currentHolder(t, handler, key) != "session-two" {
 				t.Fatalf("with no mark at the leader the claim stays held: %d %s", taken.Code, taken.Body.String())
+			}
+		})
+	}
+}
+
+// The leader-read grant, not the display switch, decides whether a claim write over a holder that
+// is not live reads its mark at the leader. Without the grant, the switch on answers 503, and the
+// switch off leaves claims as they were before marks.
+func TestTheLeaderReadGrantGuardsClaimWritesWhateverTheDisplaySwitch(t *testing.T) {
+	t.Parallel()
+	unreadable := &bus.UnreadableSubjectError{Stream: "KV_envoy_session_marks", Subject: "$KV.envoy_session_marks.mark.session-one"}
+	for _, row := range []struct {
+		name      string
+		grant     bool
+		display   bool
+		atLeader  bool
+		leaderErr error
+		status    int
+		reads     int
+	}{
+		{"grant on, switch off: a replica behind the leader keeps the claim", true, false, true, nil, http.StatusConflict, 1},
+		{"grant on, switch off: a listed mark the leader cannot read frees nothing", true, false, false, unreadable, http.StatusServiceUnavailable, 1},
+		{"grant on, switch off: no mark at the leader frees the claim", true, false, false, nil, http.StatusOK, 1},
+		{"grant off, switch off: claims behave as before marks", false, false, true, nil, http.StatusOK, 0},
+		{"grant off, switch on: the write answers 503", false, true, true, nil, http.StatusServiceUnavailable, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/sessions" {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			testcleanup.Add(t, listener.Close)
+			marks := &testSessionMarks{}
+			marks.set(map[string]bool{}, map[string]bool{"session-one": row.atLeader}, row.leaderErr)
+			options := testServerOptions{envoyURL: listener.URL}
+			if row.grant {
+				options.leaderMarks = marks
+			}
+			if row.display {
+				options.sessionMarks = marks
+			}
+			handler, _, _, _ := newRegisteredTestServer(t, options)
+			key := claimIssueKey(t, handler, "todo")
+			if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody("session-one", "Holder"),
+			}); response.Code != http.StatusOK {
+				t.Fatalf("the holder's claim: %d %s", response.Code, response.Body.String())
+			}
+			taken := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody("session-two", "Contender"),
+			})
+			want := "session-one"
+			if row.status == http.StatusOK {
+				want = "session-two"
+			}
+			if taken.Code != row.status || currentHolder(t, handler, key) != want {
+				t.Fatalf("a take over a holder the listener does not list: %d %s; want %d and holder %s", taken.Code, taken.Body.String(), row.status, want)
+			}
+			if reads := marks.leaderReads(); len(reads) != row.reads {
+				t.Errorf("leader mark reads = %v, want %d", reads, row.reads)
 			}
 		})
 	}

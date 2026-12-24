@@ -139,9 +139,11 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 		}
 		return holderLiveness{}, err
 	}
+	// The leader-read grant gates the mark read; the display switch alone cannot free a claim a
+	// mark it cannot read may hold.
 	if (s.deps.SessionSuspension != nil || s.deps.LeaderSuspension != nil) && session.State != envoy.StateLive {
 		if s.deps.LeaderSuspension == nil {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch has no leader read of the claim holder's suspension mark")
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch shows suspension marks but holds no leader read of them, so it cannot tell whether the claim holder is suspended")
 		}
 		markCtx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
 		defer cancel()

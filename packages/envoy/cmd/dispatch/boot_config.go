@@ -38,6 +38,7 @@ type bootConfig struct {
 	SpecRoots                     string
 	EnvoyURL                      string
 	SuspendedRoster               bool
+	MarkLeaderRead                bool
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
 	GitHubLink                    routes.GitHubLink

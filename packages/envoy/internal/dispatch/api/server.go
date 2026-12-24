@@ -783,9 +783,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if input.Docs == nil {
 		return Deps{}, errors.New("api.NewDeps: Docs is required: the caller builds the document service and shuts it down once its server is done with it")
 	}
-	if (input.SessionSuspension == nil) != (input.LeaderSuspension == nil) {
-		return Deps{}, errors.New("api.NewDeps: SessionSuspension and LeaderSuspension come together: the suspended roster shows a mark only where a claim write can read it at the leader")
-	}
 	// The API reads links against this one list of origins, and so does the form of The Spec that
 	// NewDeps builds where input.SpecForm is nil. A form the caller passes (DepsInput.SpecForm)
 	// reads the list it was built with. The main of cmd/dispatch passes one, which it builds from

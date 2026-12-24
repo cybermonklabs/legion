@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -200,6 +201,23 @@ func TestTheClaimsMarkReadTakesAnAbsenceOnlyWhereTheLeaderListsNoMessage(t *test
 			}
 		})
 	}
+}
+
+// A NATS user without the leader-read grant is refused; the refusal is no answer about the mark.
+func TestTheClaimsMarkReadTakesARefusedGrantForNoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []error{nats.ErrPermissionViolation, nats.ErrTimeout, nats.ErrNoResponders} {
+		held, err := readSessionMarkAtLeader(testwait.Context(t), JetStreamAPI{Requests: refusingRequests{refused}}, "ses-checked")
+		if held || !errors.Is(err, refused) {
+			t.Errorf("the claim's mark read over %v = %t, %v; want an error naming it, never an absent mark", refused, held, err)
+		}
+	}
+}
+
+type refusingRequests struct{ err error }
+
+func (r refusingRequests) RequestWithContext(context.Context, string, []byte) (*nats.Msg, error) {
+	return nil, r.err
 }
 
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {

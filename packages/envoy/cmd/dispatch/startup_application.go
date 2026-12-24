@@ -31,13 +31,15 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
-	if boot.SuspendedRoster && natsClient == nil {
-		slog.Error("dispatch: ENVOY_SUSPENDED_ROSTER=1 requires a NATS connection")
+	if (boot.SuspendedRoster || boot.MarkLeaderRead) && natsClient == nil {
+		slog.Error("dispatch: ENVOY_SUSPENDED_ROSTER=1 and ENVOY_MARK_LEADER_READ=1 require a NATS connection")
 		startup.exitBoot()
 	}
 	if natsClient != nil {
 		if boot.SuspendedRoster {
 			built.SessionSuspension = natsClient.SessionSuspension
+		}
+		if boot.MarkLeaderRead {
 			built.LeaderSuspension = natsClient.SessionSuspensionAtLeader
 		}
 		built.CIRecords = settlerRecords
