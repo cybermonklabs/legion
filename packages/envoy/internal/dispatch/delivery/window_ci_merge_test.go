@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -155,6 +159,26 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 				t.Fatalf("the next attempt journalled %q, want %q", journalRowsSince(t, ctx, pool, since), want)
 			}
 		})
+	}
+}
+
+func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	tuning := tuningFor(t)
+	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuning}}
+	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
+		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
+	moved := fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowServingMoved)
+	if !in.windowNotRecorded(withDeliveryID(ctx, "delivery-moved"), msg, moved) {
+		t.Error("a write that event CI's serving mode moved under was not handed back on its last delivery allowed")
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != 0 {
+		t.Errorf("repairs owed after the hand-back = %d, want none", owed)
 	}
 }
 
