@@ -4613,7 +4613,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestAClearedMergedChildRecoversItsMergeFromDispatch"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain"]	120	-
-//packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestAMarkWrittenMidTurnEndsNoTurn"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestANoAgentResumeLeavesAStepSuspendedClaimSuspended"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_83	go	["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]	120	-

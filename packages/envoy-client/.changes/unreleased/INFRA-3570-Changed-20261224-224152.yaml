@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch claim` and `dispatch claim --release` explain that claiming or releasing does not change an issue's status. Dispatch decides who may change it. While Legion runs an issue, its daemon can update that issue's phase status. A release says no claim is recorded, without saying whether anyone is still working.
+time: 2026-12-24T22:41:52Z
+custom:
+  Issue: INFRA-3570

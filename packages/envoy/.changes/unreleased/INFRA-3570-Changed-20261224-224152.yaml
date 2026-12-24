@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Dispatch claim and release routes and the `dispatch_claim` tool explain that a claim does not change an issue's status. Dispatch authorizes separate status changes. The version 2 routes tell callers to supply `actor` only if their bearer token does not identify a session. `legion_managed_status` keeps the same meaning.
+time: 2026-12-24T22:41:52Z
+custom:
+  Issue: INFRA-3570
