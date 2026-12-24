@@ -18,7 +18,6 @@ const proofRepository = "cybermonklabs/legion"
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// File references name only declared, hash-verified source members, never local filesystem paths.
 type inputRef struct {
 	Source string `json:"source"`
 	Member string `json:"member,omitempty"`
@@ -72,17 +71,16 @@ type bepBinding struct {
 }
 
 type reportInput struct {
-	Name    string      `json:"name"`
-	Side    string      `json:"side"`
-	Package string      `json:"package"`
-	Format  string      `json:"format"`
-	Data    inputRef    `json:"data"`
-	BEP     *bepBinding `json:"bep,omitempty"`
-	// Command records the actual native producer; it is evidence, never executed by this tool.
-	NativeCommand []string `json:"native_command,omitempty"`
-	Flags         []string `json:"flags,omitempty"`
-	Configuration string   `json:"configuration"`
-	Seed          *int     `json:"seed,omitempty"`
+	Name          string      `json:"name"`
+	Side          string      `json:"side"`
+	Package       string      `json:"package"`
+	Format        string      `json:"format"`
+	Data          inputRef    `json:"data"`
+	BEP           *bepBinding `json:"bep,omitempty"`
+	NativeCommand []string    `json:"native_command,omitempty"`
+	Flags         []string    `json:"flags,omitempty"`
+	Configuration string      `json:"configuration"`
+	Seed          *int        `json:"seed,omitempty"`
 }
 
 type raceInput struct {
@@ -91,19 +89,12 @@ type raceInput struct {
 	PassLog      inputRef `json:"pass_log"`
 }
 
-// moveInput is one test the change moves: a LOST line of the consumer's kept reading that the
-// consumer excuses as moved. For same-suite-v1, test is its name and from and to its packages,
-// named as the kept profile names them. For kept-bun-v1, test is empty and from and to are the
-// test at the base and at the head, each `<file>: <name>` as the Bun reader names its file and
-// test.
 type moveInput struct {
 	Test string `json:"test"`
 	From string `json:"from"`
 	To   string `json:"to"`
 }
 
-// These declarations travel unchanged with the reader result. They do not assert that a
-// consumer's allocation, fault experiment or source-closure review has been approved.
 type consumerBinding struct {
 	Consumer          string         `json:"consumer"`
 	Population        string         `json:"population"`
@@ -118,23 +109,18 @@ type consumerBinding struct {
 }
 
 type proofManifest struct {
-	Schema     int           `json:"schema"`
-	Repository string        `json:"repository"`
-	Profile    string        `json:"profile"`
-	BaseSHA    string        `json:"base_sha,omitempty"`
-	HeadSHA    string        `json:"head_sha,omitempty"`
-	Options    readerOptions `json:"options"`
-	Sources    []sourceInput `json:"sources"`
-	Reports    []reportInput `json:"reports"`
-	Race       *raceInput    `json:"race,omitempty"`
-	Reading    *readingInput `json:"reading,omitempty"`
-	Moves      []moveInput   `json:"moves,omitempty"`
-	// RequireFiles are the changed Bun test files, each a file of base_sha: kept-bun-v1's base read
-	// requires each and each move's from file, and its head read each its commit holds and each
-	// move's to file (bunRequired).
-	RequireFiles []string `json:"require_files,omitempty"`
-	// PullRequest, Suites and InputExceptions are the run-provenance profile's candidate, the
-	// consumer's declared suite set and the reports whose base and head inputs may differ.
+	Schema          int               `json:"schema"`
+	Repository      string            `json:"repository"`
+	Profile         string            `json:"profile"`
+	BaseSHA         string            `json:"base_sha,omitempty"`
+	HeadSHA         string            `json:"head_sha,omitempty"`
+	Options         readerOptions     `json:"options"`
+	Sources         []sourceInput     `json:"sources"`
+	Reports         []reportInput     `json:"reports"`
+	Race            *raceInput        `json:"race,omitempty"`
+	Reading         *readingInput     `json:"reading,omitempty"`
+	Moves           []moveInput       `json:"moves,omitempty"`
+	RequireFiles    []string          `json:"require_files,omitempty"`
 	PullRequest     *pullRequestInput `json:"pull_request,omitempty"`
 	Suites          []suiteInput      `json:"suites,omitempty"`
 	InputExceptions []inputException  `json:"input_exceptions,omitempty"`
@@ -146,13 +132,10 @@ type pullRequestInput struct {
 	BaseRef string `json:"base_ref"`
 }
 
-// suiteInput is a suite the consumer's check needs: a ci.yaml test job, named without its matrix
-// suffix.
 type suiteInput struct {
 	Suite string `json:"suite"`
 }
 
-// inputException names reports whose base and head runs may differ in the named dispatch inputs.
 type inputException struct {
 	Reports []string `json:"reports"`
 	Keys    []string `json:"keys"`

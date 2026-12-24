@@ -16,6 +16,8 @@ go_library(
         "reaper.go",
         "role_claim.go",
         "role_claim_repair.go",
+        "role_epoch.go",
+        "role_epoch_raise.go",
         "role_release.go",
         "role_renewal.go",
         "roles.go",
@@ -40,6 +42,7 @@ go_library(
 
 go_test(
     name = "store_test",
+    size = "small",  # keep
     srcs = [
         "callers_loss_recovery_test.go",
         "conditional_interest_write_test.go",
@@ -84,6 +87,7 @@ go_test(
         "role_claim_sweep_ownership_test.go",
         "role_claim_sweep_test.go",
         "role_claim_sweep_unreadable_test.go",
+        "role_epoch_test.go",
         "role_holders_test.go",
         "role_release_interest_test.go",
         "role_release_set_test.go",
@@ -95,15 +99,17 @@ go_test(
         "topic_matcher_test.go",
     ],
     data = [
-        "//packages/contracts:fixtures/github-ci-follow.json",  # keep
+        "//packages/contracts:fixtures/github-named-only-follow.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":store"],
     race = "on",  # keep
-    # resources:memory: its processes held 1,107 MB at once (run 50601219288's test-arm64 (12),
-    # its leg's `ci-leg: machine` line at 08:32:15Z), with a tenth more (INFRA-6469).
-    tags = ["resources:memory:1300"],  # keep
+    shards = 8,  # keep
+    tags = [
+        "cpu:2",
+        "resources:memory:1300",
+    ],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_linked_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -113,6 +119,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",

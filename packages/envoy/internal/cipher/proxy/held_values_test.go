@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/held_values_test.go
-// The airlock values the proxy holds for a grant: read once on a pod by the broker's own release
-// (requests.Machine.AirlockValues), which is fenced by the committed policy revision, and
-// answered from the pod's cache after it. A cache hit is no new release and reads no policy head;
-// every request still passes the connection check (AirlockConnection), so a committed revoke
-// stops the next one; a profile generation another process activates revokes no grant; and a
-// release this pod's broker cannot make under the committed revision is 503 POLICY_STALE, never
-// the 403 of a refusal. A real request machine on a database of its own is the grant source these
-// rows read, where most rows of this package read fakeGrants.
 package proxy
 
 import (
@@ -35,11 +26,11 @@ import (
 // The one secret these rows grant: HELD_TOKEN, shared and agent-tier, so a session is granted it
 // at once, behind heldKind by its own proxy tag.
 const (
-	heldName     = "HELD_TOKEN"
-	heldValue    = "the-real-held-token"
-	heldKind     = "held"
-	heldAudience = "broker"
-	heldSession  = "sami@example.com"
+	heldName      = "HELD_TOKEN"
+	heldRealValue = "the-real-held-token"
+	heldKind      = "held"
+	heldAudience  = "broker"
+	heldSession   = "sami@example.com"
 )
 
 // heldFile is the broker's profiles file: heldKind on the bound host, whose stored values travel
@@ -77,7 +68,7 @@ type heldBroker struct {
 func newHeldBroker(t *testing.T) *heldBroker {
 	t.Helper()
 	st := storetest.Open(t)
-	local := memory.New(policytest.Proxied(policytest.Secret(heldName, policy.OwnerShared, policy.TierAgent, heldValue), heldKind))
+	local := memory.New(policytest.Proxied(policytest.Secret(heldName, policy.OwnerShared, policy.TierAgent, heldRealValue), heldKind))
 	b := &heldBroker{st: st, local: local}
 	b.grants = &countedGrants{Machine: b.machine(t, policytest.BoundProfiled(t, local, st, heldFile))}
 	b.rig = newRig(t, Options{Grants: b.grants})
@@ -92,8 +83,6 @@ func (b *heldBroker) machine(t *testing.T, current *policy.Current) *requests.Ma
 	m := &requests.Machine{
 		Store: b.st, Policy: current, Secrets: b.local, PendingTTL: 12 * time.Hour,
 		Audience: heldAudience, Skew: time.Minute, Replay: replayOnce(b.st),
-		// Two strings the release carries to the session unread: the session here is the rig's
-		// own client, which reaches the proxy and trusts its authority on its own.
 		AirlockProxyURL: "http://127.0.0.1:13381",
 		ProxyRoots: func() string {
 			return "-----BEGIN CERTIFICATE-----\nheld-values-airlock-ca\n-----END CERTIFICATE-----\n"
@@ -112,7 +101,7 @@ func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := b.grants.Create(t.Context(), b.enrollmentID, signed, "")
+	request, err := b.grants.Create(t.Context(), fixturePrincipal(t, b.grants.Machine, b.enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", heldName, request, err)
 	}
@@ -127,8 +116,6 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	b := newHeldBroker(t)
 	grantID, _, held := b.grant(t)
 	password := "airlock-" + strings.Repeat("A", 32)
-	// A newer issuer will write the compact password in this grant's own
-	// lookup table. Plant that record without changing this broker's issuer.
 	tag, err := b.st.Pool.Exec(t.Context(), `insert into airlock_placeholders
 		(placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
 		select $1, $2, id, $3, '~proxy-password', expires_at from grants where id = $4`,
@@ -139,8 +126,6 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	const target = boundHost + ":443"
 	const header = "Proxy-Authorization: Basic "
 
-	// Python's encodebytes adds an LF after each 76 output bytes. The SDK
-	// strips the trailing LF, but any LF between chunks goes on the wire.
 	mime := func(credential string) string {
 		encoded := base64.StdEncoding.EncodeToString([]byte(credential))
 		var lines []string
@@ -170,8 +155,6 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 		}
 	}
 
-	// A client that already holds the old password and sends it without wrapping
-	// must be able to use the grant until it ends.
 	legacy := cipheraddr.AirlockProxyUser + ":" + held
 	legacyAnswer, legacyConn, _ := b.connectRaw(target, header+base64.StdEncoding.EncodeToString([]byte(legacy))+"\r\n")
 	legacyConn.Close()
@@ -223,9 +206,9 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	}
 }
 
-// heldCall is what one call of the bound host through the proxy came back with: its status, the
+// heldAnswer is what one call of the bound host through the proxy came back with: its status, the
 // proxy's code where the proxy answered it, its body, and the requests it reached the service with.
-type heldCall struct {
+type heldAnswer struct {
 	status     int
 	code, body string
 	seen       []seenRequest
@@ -233,17 +216,17 @@ type heldCall struct {
 
 // call is one GET of the bound host on client, carrying held in Authorization as the session's
 // command carries it.
-func (b *heldBroker) call(client *http.Client, held string) heldCall {
+func (b *heldBroker) call(client *http.Client, held string) heldAnswer {
 	b.t.Helper()
 	seen := len(b.requests())
 	answer, body := b.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+held)
-	return heldCall{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: body, seen: b.requests()[seen:]}
+	return heldAnswer{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: body, seen: b.requests()[seen:]}
 }
 
 // served fails t unless c reached the service once, with HELD_TOKEN's value swapped in.
-func (c heldCall) served(t *testing.T, what string) {
+func (c heldAnswer) served(t *testing.T, what string) {
 	t.Helper()
-	if c.status != http.StatusOK || len(c.seen) != 1 || c.seen[0].Header.Get("Authorization") != "Bearer "+heldValue {
+	if c.status != http.StatusOK || len(c.seen) != 1 || c.seen[0].Header.Get("Authorization") != "Bearer "+heldRealValue {
 		t.Fatalf("%s answered %d %s %q and reached the service %d times; want it carried once with HELD_TOKEN's value", what, c.status, c.code, c.body, len(c.seen))
 	}
 }
@@ -323,7 +306,7 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 	if got := b.grantUsed(t, grantID); got != used+1 {
 		t.Fatalf("the cached calls wrote %d grant.used rows; want none", got-used-1)
 	}
-	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID); err != nil {
+	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
 	if after := b.call(client, held); after.status != http.StatusProxyAuthRequired || after.code != codeGrantNotLive || len(after.seen) != 0 {
@@ -369,7 +352,7 @@ func TestAStaleReleaseAtTheProxyAnswers503PolicyStale(t *testing.T) {
 	policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
 	used := b.grantUsed(t, grantID)
 	stale := b.call(b.client(password), held)
-	if stale.status != http.StatusServiceUnavailable || stale.code != codePolicyStale || len(stale.seen) != 0 || strings.Contains(stale.body, heldValue) {
+	if stale.status != http.StatusServiceUnavailable || stale.code != codePolicyStale || len(stale.seen) != 0 || strings.Contains(stale.body, heldRealValue) {
 		t.Fatalf("the proxy's release on a broker behind the committed generation answered %d %s %q and reached the service %d times; want 503 %s and nothing carried", stale.status, stale.code, stale.body, len(stale.seen), codePolicyStale)
 	}
 	if got := b.grants.releases.Load(); got != 1 {

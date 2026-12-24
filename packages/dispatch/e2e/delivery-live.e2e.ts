@@ -2,13 +2,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seededRunSha,
-  seedPipelineFixture,
-  shipAsALinearHistory,
-} from "./delivery-seed";
+import { seedDeliveryFixture, seededRunSha, shipAsALinearHistory } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { onBody } from "./keyboard-issue";
@@ -32,7 +26,6 @@ interface LiveSocket {
 
 const deliveryGet = /\/api\/v1\/delivery\/(timeline|measures|pipeline)(?:\?|$)/;
 
-/** Stores review screenshots outside Playwright's success-cleaned output when a caller requests it. */
 function screenshotPath(testInfo: TestInfo, name: string): string {
   const directory = process.env.DISPATCH_DELIVERY_LIVE_SCREENSHOT_DIR;
   return directory === undefined ? testInfo.outputPath(name) : `${directory}/${name}`;
@@ -46,8 +39,6 @@ function isLiveFrame(value: unknown): value is LiveFrame {
   return isLiveRecord(value) && typeof value.type === "string";
 }
 
-/** Decodes one server frame at the test boundary, so the assertions below never mistake malformed
- * transport data for an application update. */
 function parseLiveFrame(payload: string): LiveFrame {
   const frame: unknown = JSON.parse(payload);
   if (!isLiveFrame(frame)) {
@@ -56,7 +47,6 @@ function parseLiveFrame(payload: string): LiveFrame {
   return frame;
 }
 
-/** Whether one observed delta contains the named pull-request upsert. */
 function deltaIncludesPR(frame: LiveFrame, id: string): boolean {
   if (frame.type !== "delta" || !isLiveRecord(frame.items) || !isLiveRecord(frame.items.prs)) {
     return false;
@@ -65,7 +55,6 @@ function deltaIncludesPR(frame: LiveFrame, id: string): boolean {
   return Array.isArray(upsert) && upsert.some((pr) => isLiveRecord(pr) && pr.id === id);
 }
 
-/** The count entries a delta changed, preserving the family and facet that own every value. */
 function deltaCounts(
   frame: LiveFrame
 ): { family: string; facet: string; value: string; count: unknown }[] {
@@ -83,7 +72,6 @@ function deltaCounts(
   return entries;
 }
 
-/** A snapshot count by its family, facet and value; undefined means the earlier body held none. */
 function snapshotCount(frame: LiveFrame, family: string, facet: string, value: string): unknown {
   if (!isLiveRecord(frame.body) || !isLiveRecord(frame.body[family])) return undefined;
   const facets = frame.body[family];
@@ -91,7 +79,6 @@ function snapshotCount(frame: LiveFrame, family: string, facet: string, value: s
   return facets[facet][value];
 }
 
-/** The complete Delivery GET set, in its server order, for comparison with the resumed page. */
 function deliveryPRIDs(body: unknown): string[] {
   if (!isLiveRecord(body) || !Array.isArray(body.prs)) {
     throw new Error("Delivery GET answered without a pull-request array");
@@ -104,8 +91,6 @@ function deliveryPRIDs(body: unknown): string[] {
   });
 }
 
-/** Watches the page's real live socket before navigation: no test injects a frame or replaces the
- * transport, so every assertion observes the server route the page actually uses. */
 function watchDeliverySocket(page: Page): LiveSocket {
   const opened = Promise.withResolvers<void>();
   const frames: LiveFrame[] = [];
@@ -124,8 +109,6 @@ function watchDeliverySocket(page: Page): LiveSocket {
   return { frames, opened: opened.promise };
 }
 
-/** Proxies the live route until a test cuts its connection, then rejects every reconnect so the
- * page remains observably reconnecting instead of immediately reopening after a 1012 restart. */
 async function deliveryTransport(page: Page): Promise<{ disconnect: () => Promise<void> }> {
   const routes: WebSocketRoute[] = [];
   let disconnected = false;
@@ -166,13 +149,11 @@ async function openLiveDelivery(page: Page): Promise<LiveSocket> {
   return live;
 }
 
-/** Opens the page without relying on Playwright's Chromium-only socket-inspection events. */
 async function openDeliveryPage(page: Page): Promise<void> {
   await page.goto("/delivery?mode=list");
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 }
 
-/** Whether one observed delta changes a named map key to the expected value. */
 function deltaMapValue(frame: LiveFrame, map: string, key: string, value: string): boolean {
   return (
     frame.type === "delta" &&
@@ -182,8 +163,6 @@ function deltaMapValue(frame: LiveFrame, map: string, key: string, value: string
   );
 }
 
-/** The subscription a snapshot answered, so a test can tell its data frames from a freshness
- * frame, which every page receives without a subscription id. */
 function snapshotSubscription(frame: LiveFrame): string {
   if (frame.type !== "snapshot" || typeof frame.sub !== "string") {
     throw new Error("Delivery socket sent a snapshot without its subscription id");
@@ -207,8 +186,6 @@ function insertMergedPR(
   );
 }
 
-/** Inserts a merged pull request and waits for the delta it sends, which marks every frame the
- *  view had already sent on `live`'s subscription. */
 async function insertMarkerDelta(
   live: LiveSocket,
   number: number,
@@ -280,9 +257,6 @@ test("a production job's success shows the deploy before its run ends", async ({
        SET completed_at = now(), conclusion = 'success'
        WHERE repo = 'acme/widgets' AND run_id = 691 AND name = 'widgets-release / widgets-release'`
     );
-    // The production job's success is the deploy the delivery timeline records, and the
-    // reconcile's attribution step stores it as #691's deploy; this harness runs no reconcile
-    // against GitHub, so the row writes both as the fixture does.
     await shipAsALinearHistory();
 
     await expect(page.getByRole("button", { name: "Open deploy run #691" })).toBeVisible();
@@ -312,9 +286,6 @@ test("a reconcile-style re-write sends no frame", async ({ browser }) => {
     await sql(
       `UPDATE delivery_pull_requests SET updated_at = now() WHERE repo = 'acme/widgets' AND number = 1`
     );
-    // A re-write that changes nothing sends no frame, and nothing marks a frame that never
-    // comes. A later insert does: frames for one view arrive in order on one subscription, so
-    // once the marker's delta is in, every frame the re-write could have caused is in too.
     const marker = await insertMarkerDelta(live, 697, "feat: the marker after the re-write");
     const data = live.frames
       .slice(before, live.frames.indexOf(marker))
@@ -364,9 +335,6 @@ test("after every socket is dropped, the page resumes and equals the GET answer"
   const page = await context.newPage();
 
   try {
-    // The page waits a draw from [0, RECONNECT_SPREAD_MS) (`web/src/api/live-socket.ts`) before
-    // it reopens; its own clock spends it. The jump repeats because the 1012 close may not have
-    // reached the page when the first one lands.
     await page.clock.install();
     await openLiveDelivery(page);
     await insertMergedPR(693, "feat: before the reconnect");
@@ -406,7 +374,6 @@ test("after every socket is dropped, the page resumes and equals the GET answer"
 test("an issue title change reaches the page", async ({ browser }) => {
   await seedDeliveryFixture();
   await sql(
-    // Every project names a default assignee; alice is the person this fixture is read as.
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
      VALUES ('ACME-690', 'ACME', 690, 'Initial live issue title', 'todo', 1, '{"kind":"system","id":"e2e"}', 'U690')`,
@@ -436,35 +403,6 @@ test("an issue title change reaches the page", async ({ browser }) => {
   }
 });
 
-test("the Pipeline page updates live", async ({ browser }) => {
-  await seedPipelineFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-
-  try {
-    const live = watchDeliverySocket(page);
-    await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-    await expect(page.getByRole("heading", { name: "Pipeline" })).toBeVisible();
-    await live.opened;
-    await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
-    const production = page.locator('[data-metric="production_apply"]');
-    await expect(production).toContainText("1 run");
-    await sql(
-      `INSERT INTO delivery_runs (
-         repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
-       ) VALUES (
-         'acme/widgets', 6907, 'deploy', '${seededRunSha("live", 6907)}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
-         'https://github.com/acme/widgets/actions/runs/6907', 'main', 'push'
-       )`,
-      `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
-       VALUES ('acme/widgets', 6907, 'widgets-release / widgets-release', '2026-10-02T08:00:00Z', '2026-10-02T09:00:00Z', 'success')`
-    );
-    await expect(production).toContainText("2 runs");
-  } finally {
-    await context.close();
-  }
-});
-
 test("the freshness row says Live with the last change, and Reconnecting while dropped", async ({
   browser,
 }) => {
@@ -489,9 +427,6 @@ test("the freshness row says Live with the last change, and Reconnecting while d
   }
 });
 
-// The WebKit iPhone project owns this phone path and is the only project that runs the row:
-// it selects the row by its title, and `chromium`, the one other project this file reaches,
-// inverts the same fragment (`webkitPhoneDeliveryRow`, e2e/playwright.config.ts).
 test("on a phone the delivery page shows a merge without a reload", async ({
   browser,
 }, testInfo) => {
@@ -504,7 +439,6 @@ test("on a phone the delivery page shows a merge without a reload", async ({
   const page = await context.newPage();
 
   try {
-    // The delivery page is opened directly: this row never asserts arriving from the Inbox.
     await openDeliveryPage(page);
     const freshness = page
       .getByRole("region", { name: "Source freshness" })

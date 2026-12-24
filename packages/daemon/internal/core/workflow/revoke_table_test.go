@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
-// restated Witnesses/DoneInputs, but for the rows of inputs on main and of a revoked input done
-// again, which attester_done_inputs_test.go holds.
-
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
 	s.Tasks[0].State, s.Tasks[0].PullState = aState, aPull
@@ -45,8 +41,6 @@ func wantWaiting(t *testing.T, got State, effects []Effect, id string, place int
 	}
 }
 
-// wantHeld: while a task of the state verifies, the failure holds the input where it stands, and
-// owes it no start (returnInput's hold, LEGION's rule and ruling (a)).
 func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
 	t.Helper()
 	was, now := taskIn(t, before, id), taskIn(t, got, id)
@@ -59,9 +53,6 @@ func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
 	}
 }
 
-// wantWaitingVerifying: the attester of a held input waits for the verifying that holds its
-// return, not for its attestation. The settle gives the attestation wait back once no task
-// verifies (releaseVerifying).
 func wantWaitingVerifying(t *testing.T, got State, effects []Effect, id string, place int64) {
 	t.Helper()
 	if x := taskIn(t, got, id); x.Wait != WaitVerifying || x.At != place || x.Pass != 0 {
@@ -73,8 +64,6 @@ func wantWaitingVerifying(t *testing.T, got State, effects []Effect, id string, 
 	}
 }
 
-// The control of TestRevokeTable_VerifyingInputHeld: no task verifies, so the done input goes
-// back.
 func TestRevokeTable_DoneInputRevoked(t *testing.T) {
 	start := inputsIn(TaskDone, TaskDone, "", "")
 	if aTaskVerifies(start.Tasks) {
@@ -92,9 +81,6 @@ func TestRevokeTable_DoneInputRevoked(t *testing.T) {
 	}
 }
 
-// While a task of the state verifies, the failure returns no input: the verifying input stays
-// where it stands and its attester waits for the verifying.
-// TestRevokeTable_DoneInputRevoked is the control, where nothing verifies and the input goes back.
 func TestRevokeTable_VerifyingInputHeld(t *testing.T) {
 	start := inputsIn(TaskVerifying, TaskDone, "", "")
 	if !aTaskVerifies(start.Tasks) {
@@ -133,8 +119,6 @@ func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
 	wantWaiting(t, got, effects, "t", 1)
 }
 
-// revokeWithD is Main9982.lean's integration: integrationOverDone with a's own pull request in state
-// aPull, and d, which implements, needs a, and runs at its implementation step.
 func revokeWithD(aPull string) State {
 	s := integrationOverDone(TaskDone)
 	s.Tasks[0].PullState = aPull
@@ -144,9 +128,6 @@ func revokeWithD(aPull string) State {
 	return s
 }
 
-// Main9982.lean merged_input_told_to_nobody, its row 12: t fails a and c, both done; a's own pull
-// request merged to main. c goes back; d, which needs a, is told nothing: merged work failed is told
-// to nobody.
 func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	start := revokeWithD(PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))
@@ -164,8 +145,6 @@ func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	}
 }
 
-// Main9982.lean unmerged_input_told, the control: a's pull request open: d is told a's failed head, and
-// both inputs go back.
 func TestRevokeTable_UnmergedInputTold(t *testing.T) {
 	_, effects := Step(revokeWithD(PullRequestOpen), NewReport(200, failsAC()))
 	want := []EffectKind{EffectTell, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep}

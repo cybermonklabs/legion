@@ -17,18 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// cyberPolicyFailure is the sentence a daemon before this one wrote for a claim it failed on
-// OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const cyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// A claim that failed on OpenAI's cyber-policy refusal is started again by the daemon's own starts
-// as a claim that failed for any other cause (dispatch://LINUX-2309), so its worker-died notices
-// promise what any failure's promise: a child's own architect is started again at its child's next
-// phase start, a role that fails outside its issue's phase holds nothing and starts again at that
-// phase's next start, and the held phase's worker is held for its architect, with nothing more said
-// (the checking role's notice is TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's).
-// The daemon before said in place of each start that the role "does not start again by itself". A
-// claim that died is the control: each notice reads the same for it.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -57,7 +47,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		}{
 			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
 			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
-			{"the held phase's worker", claim.RoleTester, ""},
+			{"the phase's worker", claim.RoleTester, ""},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -69,10 +59,10 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 				}
 				if tc.want == "" {
 					if reason != "" {
-						t.Errorf("the held phase's worker-died says %q, want nothing beyond what any failure's says", reason)
+						t.Errorf("the phase worker's worker-died says %q, want nothing beyond what any failure's says", reason)
 					}
-					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Held {
-						t.Errorf("the child stands in %s, want it held for its architect", got.Phase)
+					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
+						t.Errorf("the child stands in %s with hold %+v, want testing with no hold: a failed worker holds nothing", got.Phase, got.Hold)
 					}
 					return
 				}
@@ -84,10 +74,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 	}
 }
 
-// A child's own architect that fails in a tree that lingers tells nobody, whatever failed it: the
-// tree is finished, and nothing of it waits on that architect (claimFailed's guard of a live issue).
-// The control is the same failure in a live tree, which tells the architect above
-// (TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises).
 func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -114,11 +100,6 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 	}
 }
 
-// The checking role of a production check is started again by the look after a failed one, a
-// start of the daemon's own, so its worker-died names that look (checkRoleFailedReason), for a
-// checking role that failed on OpenAI's cyber-policy refusal as for one a provider error that
-// cannot clear failed. The daemon before retried the first by no look, and its worker-died said
-// that the role does not start again by itself.
 func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError} {

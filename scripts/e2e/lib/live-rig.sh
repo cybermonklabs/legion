@@ -1,119 +1,16 @@
 # shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
-# The run a live proof on the daemon's rig makes around its driver
-# (packages/daemon/internal/daemon/RIG.md): what lib/live-daemon-proof.sh's run makes, but with the
-# Envoy listener release production pins, built from its own commit, the NATS grants production
-# renders, and the panes' model the proof asks for. Sourced by the entry script, never run. The
-# entry script sets `set -euo pipefail` and root, the checkout it sources this file from, and calls
-# live_rig_proof as its last command (lib/run-verdict.sh says why it must be the last).
-#
-# live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]] runs five checks, each printing
-# `== <check>`, what it observed and `ok <check> (<s>s)`. The first that fails prints
-# `FAIL <check>: <why>` and ends the run non-zero: exit 2 for an input of the caller's, exit 1 for
-# every other failure. A failed proof is printed and kept while teardown still runs, so a driver
-# that failed is read for the processes it left too; the run then exits 1. A failed final process
-# sweep also makes an otherwise successful run fail, at process-sweep.
-#
-#   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
-#                   migrates and runs on, on a loopback host, which nothing here starts or prints
-#                   (live-daemon-proof.sh's require_test_pg_dsn, which live_daemon_proof calls
-#                   too); this checkout's node_modules, which the driver packs the panes' two
-#                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
-#                   runs; the panes' model, which live_rig_model reads from MODEL (below); and the
-#                   nats-server LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin
-#                   (nats_version) built into a directory of the run's own
-#                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
-#                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
-#   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener
-#                   production runs (PinnedRelease, PinnedRevision, PinnedImage) and the
-#                   envoy-infra release whose grants production's NATS users hold
-#                   (PinnedGrantsRelease, PinnedGrantsRevision). Each commit is fetched into a git
-#                   repository of the run's own under its work directory (live_rig_fetch) and
-#                   checked out there detached, in a directory of its own. The listener is built as
-#                   its image's Dockerfile builds it (testenvoy.PinnedBuild): `bun install` and
-#                   `bun run gen:go`, which must leave its tracked files as they are, then
-#                   `CGO_ENABLED=0 go build` of ./cmd/listener in packages/envoy, stamped with its
-#                   commit, whose build information must then name that commit and an unmodified
-#                   tree (vcs.revision, vcs.modified), as testenvoy.CheckPinned holds the driver's
-#                   listener to. The grants are lib/live-rig-grants.go run in the grants tree's
-#                   packages/envoy/infra, which the evidence keeps as grants.json, its `revision`
-#                   set to PinnedGrantsRevision. A caller that sets live_rig_render_grants=no before
-#                   it calls live_rig_proof (live-rig-smoke.sh's `--leave-out grants`) writes no
-#                   grants.json and still names its path to the driver, which then refuses it.
-#                   Any grants.json an earlier run left in the evidence is removed before the
-#                   build, so the driver reads this run's own or none. Where LIVE_RIG_PREBUILT
-#                   names a directory a build Job filled at the same pins with the same commands
-#                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
-#                   and takes the listener and the grants from it, held to the same pins.
-#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
-#                   or LIVE_RIG_PREBUILT's driver where that is set. LEGION_E2E_RACE=1 requires
-#                   a driver built with -race and records its build information.
-#   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
-#                   as -test.timeout, its environment holding none of the caller's own Envoy,
-#                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
-#                   agent's session, and LEGION_E2E_RIG_LEAVE_OUT as the caller set it (empty
-#                   runs every part). It fails when -test.run matched no test or the test skipped;
-#                   with EXPECT `pass` (the default) it holds that the top-level test passed
-#                   (lib/go-tests-passed.sh), and with `fail` only that it ran.
-#   teardown        after the driver exits, whatever its status: no process of the run is left
-#                   (marked_processes, lib/process-tree.sh). It waits up to 10 s for a process the
-#                   driver's own cleanup has just signalled to end; one still there then fails the
-#                   check, each named (proc_describe), and is ended (stop_marked_processes).
-#
-# MODEL is the model the proof's panes take their turns from (live_rig_model): `standin`, the
-# driver's own scripted stand-in, which needs no key and no base URL; `gateway`, the model gateway
-# at LEGION_E2E_MODEL_BASE_URL (an issue pod's ANTHROPIC_BASE_URL when unset), its key named by
-# LEGION_E2E_MODEL_KEY_COMMAND (an Oh My Pi `!command` that prints it) or LEGION_E2E_MODEL_KEY_FILE
-# (a file that holds it), and the model LEGION_E2E_MODEL (the driver's default when unset); or
-# `either` (the default), the gateway when a key is named and the stand-in when none is. The run
-# names its choice to the driver in LEGION_E2E_RIG_MODEL, which the driver holds the proof's own
-# model to (rigModelFor), so no run passes on a model it did not mean.
-#
-# Once the transcript runs the run exports LEGION_E2E_RUN, its work directory, so every program it
-# execs after carries the run's mark: the driver, and through it the listener, the nats-server and
-# every pane (run_marks, lib/process-tree.sh). teardown reads the processes by that mark, and the
-# EXIT trap ends every one still alive (stop_marked_processes) before it removes the work directory.
-# A failed final sweep is no clean teardown: it makes an otherwise successful run fail.
-#
-# SLUG names the run's files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp),
-# which holds the run's own git repository and the two trees checked out of it, the listener
-# binary, the driver and the driver's own TMPDIR, and is removed on any exit; and the evidence
-# directory EVIDENCE, or a fresh legion-e2e-SLUG-evidence.* beside it, which is kept and printed:
-# the transcript (transcript.log), the driver's output (proof.log), model.txt (the model the run
-# took, and on the gateway its base URL, its model id and whether its key came from a file or a
-# command, never the key), listener.txt (both pins, the image, where each commit was fetched from
-# and the binary's build information), listener-build.log (every fetch and build of this check),
-# grants.json, and what the driver writes beside daemon.log: the daemon's log, the nats-server's
-# and each pane's.
-#
-# Nothing here writes to the checkout's git. A commit the checkout's git holds is fetched from it
-# by its path, a fetch that only reads the checkout; every other is fetched from the public
-# repository with no credential, since a hosted checkout is one commit deep. Both land in the run's
-# own repository, which goes with the work directory.
 
 # shellcheck source-path=SCRIPTDIR source=live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-# lib/process-tree.sh holds marked_processes, stop_marked_processes and proc_describe, which
-# teardown and the EXIT trap read and end the run's processes with.
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
 . "$root/scripts/e2e/lib/process-tree.sh"
 
-# The machine the rig's listener says it serves, which the listener's grant is scoped to.
 rig_machine=legion-rig
 
-# The public repository a pinned commit is fetched from when the checkout's git does not hold it.
 live_rig_repository=https://github.com/cybermonklabs/legion.git
 
-# Whether pinned-listener renders the grants: `no` leaves grants.json unwritten, for the grants
-# control (live-rig-smoke.sh's `--leave-out grants`), which the entry script sets after sourcing
-# this file.
 live_rig_render_grants=yes
 
-# live_rig_model MODEL prints the model a run of a proof that asks for MODEL takes, `standin` or
-# `gateway`, and refuses with exit 2, the reason on stderr, a MODEL the inputs cannot give: a
-# gateway run that names no base URL (LEGION_E2E_MODEL_BASE_URL, else ANTHROPIC_BASE_URL) or no
-# key (LEGION_E2E_MODEL_KEY_FILE or LEGION_E2E_MODEL_KEY_COMMAND), a stand-in run that names a key,
-# which would be read by nothing, and any MODEL but standin, gateway and either. `either` is the
-# gateway when a key is named, and then holds the gateway's inputs, else the stand-in.
 live_rig_model() {
   local model=$1 key=${LEGION_E2E_MODEL_KEY_FILE:-}${LEGION_E2E_MODEL_KEY_COMMAND:-}
   if [ "$model" = either ]; then
@@ -145,8 +42,6 @@ live_rig_model() {
   echo "$model"
 }
 
-# live_rig_fetch_source ROOT SHA prints where the run fetches the commit SHA from: `checkout` when
-# the git of ROOT, the checkout, holds it, else the public repository (live_rig_repository).
 live_rig_fetch_source() {
   if git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
     echo checkout
@@ -155,15 +50,6 @@ live_rig_fetch_source() {
   fi
 }
 
-# live_rig_fetch REPO ROOT SHA DIR fetches the commit SHA, one commit deep, into REPO, a git
-# repository of the run's own, from where live_rig_fetch_source says, checks it out detached at DIR
-# (a worktree of REPO), and prints that source. git's own output goes to stderr. A fetch from the
-# checkout names its git directory by path, so git runs upload-pack there, which only reads it; the
-# fetch asks protocol v2, whose upload-pack hands over a commit that no ref names, which a caller's
-# protocol.version=0 would refuse. Each commit fetched is kept under a ref of REPO's own
-# (refs/live-rig/<sha>), so a later fetch offers it and is sent only what it lacks. No credential
-# helper runs and no prompt is shown, since the public repository needs none, and REPO runs no
-# background gc or maintenance after the fetch, so no process of the run outlives it.
 live_rig_fetch() {
   local repo=$1 root=$2 sha=$3 dir=$4 source from
   source=$(live_rig_fetch_source "$root" "$sha")
@@ -177,10 +63,6 @@ live_rig_fetch() {
   printf '%s\n' "$source"
 }
 
-# live_rig_leftovers DIR prints one line for each process of the run under DIR still alive
-# (marked_processes): its pid, parent, group, session, start and command line (proc_describe). It
-# prints nothing when none is, and fails with 2, saying why on stderr, when the machine's processes
-# could not be read, which is never the same as none.
 live_rig_leftovers() {
   local pairs pid start
   local -a pids=()
@@ -192,27 +74,10 @@ live_rig_leftovers() {
   [ "${#pids[@]}" -eq 0 ] || proc_describe "${pids[@]}"
 }
 
-# live_rig_pin NAME prints the value packages/daemon/internal/testenvoy/pinned.go gives the
-# constant NAME, read from its line in a const block (`<tab>NAME = "<value>"`).
 live_rig_pin() {
   awk -F'"' -v name="$1" '$0 ~ "^\t" name " +=" {print $2; exit}' "$root/packages/daemon/internal/testenvoy/pinned.go"
 }
 
-# live_rig_cleanup prints the run's last line through lib/run-verdict.sh, which
-# live-daemon-proof.sh sources: PASS only for a run that reached run_end, live_rig_proof's last
-# statement, so a run a signal ended reads FAIL. It first ends every process of the run still
-# alive, a driver a signal stopped among them, and only for a run that marked its processes.
-# A failed sweep is diagnosed before the remaining cleanup runs, then makes a status-0 run fail
-# at process-sweep; an existing non-zero status is kept.
-# It ignores SIGHUP before that sweep, and nothing restores it, since the run is exiting. A run
-# that leads a session of its own, as an agent's bash tool starts it, has an orphaned process
-# group, which holds this shell, the driver, and the nats-server, listener and scratch Dispatch
-# the driver starts. In an issue pod the kernel (gVisor) sends SIGHUP and then SIGCONT to an
-# orphaned group that has a stopped member whenever another member exits (lib/own-group.ts says
-# so). The sweep stops each process before it ends it (freeze_if), and the member that then exits
-# is this shell's own next read: freeze_if reads `$(proc_start "$pid")` in a subshell right after
-# its `kill -STOP`. The SIGHUP would end this shell inside its sweep, before the last line, and the
-# SIGCONT means such a process is killed running, not stopped.
 live_rig_cleanup() {
   local status=$?
   trap '' HUP
@@ -252,10 +117,6 @@ live_rig_prepare_driver() {
   fi
 }
 
-# live_rig_subtest_pattern SCRIPT TEST NAME... -- ARG... prints the go test -run pattern an entry
-# script hands live_rig_proof: TEST with no ARG, or with one ARG that is one of the NAMEs, the
-# subtest of TEST it names (TEST/^ARG$). Any other ARG, or more than one, prints SCRIPT's usage,
-# the NAMEs as its one optional argument, and returns 2, the exit of an input of the caller's.
 live_rig_subtest_pattern() {
   local script=$1 test=$2 name
   local -a names=()
@@ -293,9 +154,6 @@ live_rig_proof() {
   mkdir -p "$evidence"
   transcript_to "$evidence/transcript.log"
   work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
-  # Every program the run execs from here on carries its mark, and teardown and the EXIT trap read
-  # the run's processes by it (marked_processes). The transcript's tee, started above, carries
-  # none, so it outlives the trap's sweep and writes the run's last line.
   export LEGION_E2E_RUN="$work"
   driver=$work/$slug.test
   started=$SECONDS
@@ -327,8 +185,6 @@ live_rig_proof() {
     } >"$evidence/model.txt"
     note "the panes' model: the driver's scripted stand-in (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=standin)"
   else
-    # The driver takes the command where both are named, so the file is read only where it is
-    # the key, and is refused here before anything is built.
     key_from="a command (LEGION_E2E_MODEL_KEY_COMMAND), which Oh My Pi runs at each call"
     if [ -z "${LEGION_E2E_MODEL_KEY_COMMAND:-}" ]; then
       [ -f "$LEGION_E2E_MODEL_KEY_FILE" ] && [ -r "$LEGION_E2E_MODEL_KEY_FILE" ] ||
@@ -358,19 +214,11 @@ live_rig_proof() {
   grants_release=${pins[PinnedGrantsRelease]} grants_revision=${pins[PinnedGrantsRevision]}
   note "the listener: $release ($revision), production's image $image; the grants: $grants_release ($grants_revision)"
   : >"$evidence/listener-build.log"
-  # A grants.json an earlier run left in a reused evidence directory goes before anything is
-  # built, so the driver reads only the one this run writes, and in the grants control none.
   if ! removed=$(rm -f -- "$evidence/grants.json" 2>&1); then
     fail "the grants.json an earlier run left in $evidence is still there, and the driver would read it: $removed"
   fi
   ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
   if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-    # A box whose rules keep it from building these (an issue pod, whose memory rules send every Go
-    # build of the daemon's size to a build Job) takes the listener, the grants and the driver that
-    # a build Job made at the same pins with the same commands (LIVE_RIG_PREBUILT, a directory of
-    # envoy-listener, grants.json and driver). The checks below hold the listener to the pinned
-    # commit and an unmodified tree by its own build information, and the grants to the pinned
-    # grants commit by their `revision`, as for a listener and grants built here.
     for name in envoy-listener grants.json driver; do
       [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
     done
@@ -386,9 +234,6 @@ live_rig_proof() {
     grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") ||
       fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
     note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
-    # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
-    # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
-    # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
     (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
       >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
     (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
@@ -416,10 +261,6 @@ live_rig_proof() {
     printf 'build: CGO_ENABLED=0 go build -ldflags "%s" -o envoy-listener ./cmd/listener\n' "$ldflags"
     printf 'binary: %s\n' "$build_info"
   } >"$evidence/listener.txt"
-  # Go stamps vcs.modified from the tree's whole status, its untracked files among them, which the
-  # check of the tracked files above leaves out, and testenvoy.CheckPinned refuses a binary that
-  # names another commit or a modified tree. So the binary is held to both here, where the cause
-  # is, rather than refused in proof by startRig.
   [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
     fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
   if [ "$live_rig_render_grants" = no ]; then
@@ -455,11 +296,6 @@ EOF
   pass
 
   begin proof
-  # The driver's steps print their own `== <name>` / `ok <name>` pair between this check's, so the
-  # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
-  # rather than into them. The variables unset are those an agent's session carries that name the
-  # Envoy, Dispatch and NATS it reaches, who it is there and its credentials, and where its Oh My Pi
-  # session is kept: the names the plugins and the daemon read. The rig names its own.
   : >"$evidence/daemon.log"
   rm -f "$evidence/proof.log"
   env -u ENVOY_CONFIG_FILE -u ENVOY_MACHINE_ID -u ENVOY_URL -u ENVOY_TOKEN -u ENVOY_TOKEN_FILE \
@@ -483,7 +319,6 @@ EOF
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
     tee "$evidence/proof.log" || live_rig_status=${PIPESTATUS[0]}
   note "the driver exited $live_rig_status"
-  # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
   if ! grep -qxF "=== RUN   $test_name" "$evidence/proof.log"; then
     live_rig_proof_failed="the driver ran no $test_name: -test.run matched nothing; see $evidence/proof.log"
   elif grep -q -- "^--- SKIP: $test_name (" "$evidence/proof.log"; then
@@ -493,8 +328,6 @@ EOF
   elif [ "$expect" = pass ] && ! missing=$(go_tests_passed "$evidence/proof.log" "$test_name"); then
     live_rig_proof_failed="the driver printed no --- PASS line for $missing; see $evidence/proof.log"
   fi
-  # teardown runs whatever the driver did, so a failed proof is printed here and ends the run
-  # only after it.
   if [ -n "$live_rig_proof_failed" ]; then
     echo "FAIL $check: $live_rig_proof_failed" >&2
   else
@@ -502,8 +335,6 @@ EOF
   fi
 
   begin teardown
-  # The driver's cleanup signals what it started and may return before the last of those has
-  # ended, so a process still there is read again, every half second, for up to 10 s.
   waited=0
   while :; do
     leftovers=$(live_rig_leftovers "$work") ||
@@ -516,8 +347,6 @@ EOF
     while IFS= read -r line; do
       note "left: $line"
     done <<<"$leftovers"
-    # From this sweep on the run ignores SIGHUP, for the reason live_rig_cleanup's comment gives,
-    # so the check reaches its FAIL line.
     trap '' HUP
     stop_marked_processes "$work" || note "stop_marked_processes could not end every one of them, and said why above"
     fail "$(wc -l <<<"$leftovers") processes of the run (LEGION_E2E_RUN=$work) were still running 10 s after the driver exited, each named above; the run ended them"

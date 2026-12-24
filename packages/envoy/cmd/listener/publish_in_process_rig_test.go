@@ -23,20 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sendHoldKey is the request context key of a sendHold.
 type sendHoldKey struct{}
 
-// sendHold is what a test does at each send of one request's stored publish: the request's context
-// carries it, and the rig listener's acknowledgement clock (heldSendClock) calls ended once
-// that send has returned its answer, with the send's number from 1.
 type sendHold struct {
 	clock *clocktest.Fake
 	sends atomic.Int32
 	ended func(n int32)
 }
 
-// heldSendClock uses each timed request's fake for its acknowledgement bounds. It also
-// marks when each send has returned, before the caller can retry.
 type heldSendClock struct{}
 
 func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -54,22 +48,10 @@ func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) 
 	}
 }
 
-// inProcessRig is the listener's send and publish routes over a three-copy stream of a real
-// cluster, with the listener connected to the stream's leader alone. A test that holds every
-// member's store of a publish (testnats.Cluster.HoldStores) has the leader take that publish and
-// store none until the release: a second publish under the same message id meanwhile is refused as
-// still in process (nats-server's 10158, bus.ErrDuplicateInProcess), as a hub failover leaves a
-// sender's resend. The sessions, the role claims and the role send's delivery configuration are on
-// the package's shared server, so a held store holds the stream's publishes and nothing the routes
-// read; the role send forwards through startRoleForward over the cluster's listener. Every
-// message the rig sends is counted under its sender (senderLimit), and the routes' record lines
-// are kept in logs.
 type inProcessRig struct {
 	cluster *testnats.Cluster
 	js      natsgo.JetStreamContext
 	leader  int
-	// watch is a connection to the leader alone, on which a test hears every publish the leader
-	// is handed.
 	watch   *natsgo.Conn
 	harness listenerDeliveryHarness
 	d       *listenerDeps
@@ -77,10 +59,6 @@ type inProcessRig struct {
 	logger  *logging.Logger
 }
 
-// newInProcessRig is a rig over cluster, a cluster of three members: the stream, made with three
-// copies, a listener connected to the stream's leader alone, and a watch on that leader. options
-// apply after the rig's own on both of its bus clients, the stream's owner and the leader's
-// listener.
 func newInProcessRig(t *testing.T, cluster *testnats.Cluster, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
@@ -130,7 +108,6 @@ func newInProcessRig(t *testing.T, cluster *testnats.Cluster, options ...bus.Con
 	}
 }
 
-// hear subscribes to subject on the leader, so the test hears each publish the leader is handed.
 func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription {
 	t.Helper()
 	heard, err := rig.watch.SubscribeSync(subject)
@@ -146,8 +123,6 @@ func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription
 	return heard
 }
 
-// awaitHanded waits until the leader has been handed n publishes on heard's subject, and returns
-// them in the order the leader was handed them.
 func awaitHanded(t *testing.T, heard *natsgo.Subscription, n int) []*natsgo.Msg {
 	t.Helper()
 	handed := make([]*natsgo.Msg, 0, n)
@@ -167,8 +142,6 @@ func nextInProcessMessage(t *testing.T, sub *natsgo.Subscription, what string) *
 	return msg
 }
 
-// copies is how many copies the stream holds on subject, failing the test on a read that did not
-// answer.
 func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject string) uint64 {
 	t.Helper()
 	info, err := rig.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
@@ -178,10 +151,6 @@ func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject strin
 	return info.State.Subjects[subject]
 }
 
-// A takeover's copy of a frame onto the role's kept lane publishes again while its message id is
-// still in process under another publish (bus.ErrDuplicateInProcess), under the id it refused,
-// until an answer names the copy, as the keep's own does (publishPastInProcess): a copy refused
-// twice and then stored is a copy made, under takenFrameMsgID each time.
 func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -216,30 +185,6 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	}
 }
 
-// A delivery exception is published under no Nats-Msg-Id (publishDeliveryException). A stream
-// dedupes a publish, and refuses one as still in process (bus.ErrDuplicateInProcess), only by its
-// Nats-Msg-Id, so a publish that carries none is never refused as in process. Two listeners that
-// raise an exception for one message each store a copy, and neither logs a line. A failure of the
-// same publish, an exception past the server's max payload, is still logged once at ERROR as
-// exceptionPublishFailedLine, which the deployed publish-failure filter counts:
-// `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`
-// (packages/envoy/infra/aws/rendering/metricfilters.go).
-//
-// The first row proves the absence of a message id by the two copies: the two listeners publish
-// their exceptions for one original event at once, on the rig's three-copy stream, one through a
-// client of the row's own, whose publish bound and acknowledgement wait heldClient holds, and one
-// through applyDeliveryOutcome on that client, and the stream stores both. A window in which a
-// publish is in process is the companion row's,
-// TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored. The
-// row waits until both publishes have returned, which is the fact that the server answered each;
-// then it reads the stream's copies once, since an answered publish is stored when it is answered,
-// so a lost copy fails the count. The headers it checks are those of the two publishes the leader's
-// server was handed (heard). A leader change between the stream receiving a publish and putting
-// it in its log drops that publish, which nothing answers, so the row notes the length of each
-// member's log when it starts, and on a failure logs what each member logged after that mark,
-// where nats-server's "JetStream cluster new stream leader" line names that cause. The rig's two
-// bus clients wait for each request the test needs answered, their stream ensure at each connect
-// among them, until the test's give-up (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, testnats.StartCluster(t, 3), answeredClient(t)...)

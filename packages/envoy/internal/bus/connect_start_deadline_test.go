@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,25 +20,25 @@ import (
 // (WithStartClock).
 type startWithDeadline struct {
 	name  string
-	start func(t *testing.T, url string, waits *clocktest.Fake, deadline time.Time) error
+	start func(t *testing.T, url string, waits *clocktest.Fake, deadline clock.Deadline) error
 }
 
 var startsWithDeadline = []startWithDeadline{
-	{"Dial", func(t *testing.T, url string, waits *clocktest.Fake, deadline time.Time) error {
+	{"Dial", func(t *testing.T, url string, waits *clocktest.Fake, deadline clock.Deadline) error {
 		conn, err := Dial(t.Name(), []string{url}, lookupOf(nil), WithDialClock(waits), WithStartDeadline(deadline))
 		if err == nil {
 			conn.Close()
 		}
 		return err
 	}},
-	{"Connect", func(t *testing.T, url string, waits *clocktest.Fake, deadline time.Time) error {
+	{"Connect", func(t *testing.T, url string, waits *clocktest.Fake, deadline clock.Deadline) error {
 		client, err := Connect([]string{url}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(waits), WithStartDeadline(deadline))
 		if err == nil {
 			client.Close()
 		}
 		return err
 	}},
-	{"Connect with a credential wait", func(t *testing.T, url string, waits *clocktest.Fake, deadline time.Time) error {
+	{"Connect with a credential wait", func(t *testing.T, url string, waits *clocktest.Fake, deadline clock.Deadline) error {
 		client, err := Connect([]string{url}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithStartClock(waits),
 			WithCredentialWait(time.Hour, nil, nil), WithStartDeadline(deadline))
 		if err == nil {
@@ -97,16 +98,13 @@ func failingDials(t *testing.T, hold bool) string {
 // A try whose handshake a loaded machine cuts at connectTimeout is one more try, and the row asks
 // only for more than connectTries, so no machine's speed decides the count. A start that stopped
 // after connectTries tries returns the last dial's error after exactly that many, and the row
-// fails naming the count. Under -timeout 0 there is no give-up to set the deadline at.
+// fails naming the count. Under -timeout 0 the deadline is none, and the start tries all the same.
 func TestAStartWithADeadlineTriesPastTenUntilItConnects(t *testing.T) {
 	t.Parallel()
 	for _, row := range startsWithDeadline {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			deadline, bounded := testwait.GiveUpAt(t)
-			if !bounded {
-				t.Skip("run under a -timeout: under -timeout 0 there is no give-up to set the start's deadline at")
-			}
+			deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
 			listener := closingDial(t)
 			listener.closeNext(connectTries + 1)
 			waits := clocktest.New(time.Now())
@@ -142,7 +140,8 @@ func TestAStartWithADeadlineEndsAtIt(t *testing.T) {
 				t.Parallel()
 				url := failingDials(t, stands.hold)
 				deadline := time.Now().Add(2 * time.Second)
-				started := runCall(func() (struct{}, error) { return struct{}{}, row.start(t, url, clocktest.New(time.Now()), deadline) })
+				end := clock.DeadlineAt(deadline, true)
+				started := runCall(func() (struct{}, error) { return struct{}{}, row.start(t, url, clocktest.New(time.Now()), end) })
 				_, err := started.await(t, "the start to end at its deadline")
 				ended := time.Now()
 				if !errors.Is(err, context.DeadlineExceeded) {

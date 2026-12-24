@@ -254,8 +254,9 @@
 // D5's connectTimeout, D6's and D7's, is always left. A span's setters are nats.MaxWait,
 // nats.Context and testnats.MaxWait for D1, jetstream.WithDefaultTimeout and
 // testnats.RequestTimeout for D3, nats.Timeout for D4, bus.WithRequestWait
-// for requestWait, bus.WithStartHangGuard for startGuard,
-// bus.WithBucketReadTimeout for bucketReadTimeout, bus.WithCloseSettleBound
+// and bus.WithRequestWaitUntil for requestWait, bus.WithStartHangGuard and
+// bus.WithStartHangGuardUntil for startGuard, bus.WithBucketReadTimeout and
+// bus.WithBucketReadTimeoutUntil for bucketReadTimeout, bus.WithCloseSettleBound
 // for closeSettleBound, bus.WithClock for startGuard and bucketReadTimeout,
 // which it sets only where the test holds the clock it gives, and each
 // function of a scope directory whose one result is the API's option type

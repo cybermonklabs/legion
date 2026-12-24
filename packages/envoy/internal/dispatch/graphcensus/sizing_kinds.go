@@ -28,9 +28,8 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
-// StoreKind is one term of the projection: one kind of write the five children of
-// the parent change move, the child that moves it, how many nodes and how many tuples one such
-// write appends, and how many such writes the database's own history holds inside the window.
+// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
+// how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
 // Every term a table can count reads tables that exist before this branch's first migration, so
@@ -264,10 +263,15 @@ func storeKinds() []StoreKind {
 		count: `((select count(*) from sized_comments where replies) + (select count(*) from sized_messages where replies))`,
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_mentions of the comments written in the window: a mentions tuple for each target, and a" +
-			" second for each role target that resolved to a session",
-		count: `(select count(*) + count(m.resolved_session_id)
-			from comment_mentions m join sized_comments c on c.id = m.comment_id)`,
+		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
+		// The mentions a comment of the window was written with, joined to that window's comments
+		// alone (sized_comments), plus the ones an edit added inside it, which name their own
+		// moment and need no comment. The two are disjoint - added_at is null for the first and
+		// set for the second - so no mention is counted twice, and no mention of a comment older
+		// than the window is read.
+		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
+			where m.added_at is null)
+			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_threads rows whose thread's root ask, comment or message was written in the window: a" +
@@ -482,6 +486,11 @@ func storeKinds() []StoreKind {
 		Name: "frame", MovedBy: movedWithLenses, Tuples: 1, Assumed: 500 * sizingWindowDays,
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
+	}, {
+		Name: "command_bar_run", MovedBy: "command-bar", Nodes: 1, Tuples: 7, Assumed: 10 * sizingWindowDays,
+		Driver: "assumed at 10 command-bar runs a day, using the short-answer rate as a separate planning assumption" +
+			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
+			" source, conversation, authored_by and the gone state on expiry",
 	}, {
 		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
 		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
