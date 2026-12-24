@@ -92,3 +92,84 @@ func TestAReadBelowTheFloorGivesTheSkippedStretchUpInOneNotice(t *testing.T) {
 		})
 	}
 }
+
+// TestAFloorThatMovesPastAWaitingCopyGivesItUp keeps copies A, B and D two seconds apart. A drain
+// past cursor 0 with the floor at B gives up the stretch before B and answers B, which then waits,
+// so the cursor stays. The floor then moves past B to D, and a second drain past cursor 0, of the
+// same listener or of another one, cannot read B: a given-up notice must name B, and the same
+// listener's second notice must start past its first. The control row keeps the floor at B: the
+// second drain answers B and writes no second notice.
+func TestAFloorThatMovesPastAWaitingCopyGivesItUp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		moves, others bool
+	}{
+		{name: "control: the floor stays at B"},
+		{name: "the floor moves past B, the same listener", moves: true},
+		{name: "the floor moves past B, another listener", moves: true, others: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			cfg := harness.config
+			ctx := testwait.Context(t)
+			const role = "drain-floor-moves"
+			lane := keptLane{role: role}
+			a := keepUnended(t, harness.client, role)
+			time.Sleep(2 * time.Second)
+			b := keepUnended(t, harness.client, role)
+			time.Sleep(2 * time.Second)
+			d := keepUnended(t, harness.client, role)
+			cfg.keptFloorAge = 3 * time.Second
+			first, err := nextKeptCopy(ctx, cfg, lane, 0)
+			if err != nil {
+				t.Fatalf("the first drain: %v", err)
+			}
+			if first.Sequence != b {
+				t.Fatalf("setup: the first drain answered %d, want B at %d (A at %d, D at %d)", first.Sequence, b, a, d)
+			}
+			stream, err := harness.client.StreamID(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.others {
+				cfg.keptIndex = newKeptLaneIndex()
+			} else {
+				cfg.keptIndex.keepFloor(stream, keptFloor{}, time.Time{})
+			}
+			if row.moves {
+				cfg.keptFloorAge = time.Second
+			}
+			second, err := nextKeptCopy(ctx, cfg, lane, 0)
+			if err != nil {
+				t.Fatalf("the second drain: %v", err)
+			}
+			stored, err := readStored(ctx, harness.client, bus.KeptGivenUpSubject(role))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var notices []bus.KeptLaneGivenUp
+			for _, msg := range stored {
+				var notice bus.KeptLaneGivenUp
+				if err := json.Unmarshal(msg.Data, &notice); err != nil {
+					t.Fatalf("decode the notice at %d: %v", msg.Sequence, err)
+				}
+				notices = append(notices, notice)
+			}
+			t.Logf("A at %d, B at %d, D at %d; the drains answered %d then %d; notices %+v", a, b, d, first.Sequence, second.Sequence, notices)
+			if !row.moves {
+				if second.Sequence != b || len(notices) != 1 {
+					t.Fatalf("with the floor at B the second drain answered %d and the listener wrote %+v, want B at %d and only the first drain's notice", second.Sequence, notices, b)
+				}
+				return
+			}
+			if len(notices) != 2 || notices[1].From > b || notices[1].Through < b {
+				t.Fatalf("after the floor moved past B the listener wrote %+v, want a second notice whose stretch holds B at %d: no read may skip it silently", notices, b)
+			}
+			if !row.others && notices[1].From <= notices[0].Through {
+				t.Errorf("the same listener's second notice %+v starts at or before its first one's end %d, want it to cover only what the first did not", notices[1], notices[0].Through)
+			}
+		})
+	}
+}
