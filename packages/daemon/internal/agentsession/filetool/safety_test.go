@@ -27,6 +27,8 @@ func TestPatchDoesNotChangeOtherBytes(t *testing.T) {
 		{"overlapping-hunks", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@\n a\n-b\n+B", ""},
 		{"overlapping-anchor", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@ a\n-b\n+B", ""},
 		{"adjacent-hunks", "h\na\nb\nc\n", "@@\n h\n-a\n+A\n@@\n b\n-c\n+C", "h\nA\nb\nC\n"},
+		{"nested-anchors", "class A:\n  def f():\n    x = 1\nclass B:\n  def f():\n    x = 1\n", "@@ class B:\n@@ def f():\n-    x = 1\n+    x = 2", "class A:\n  def f():\n    x = 1\nclass B:\n  def f():\n    x = 2\n"},
+		{"ordered-repeat", "x\na\nx\nb\n", "@@\n-a\n+A\n@@\n-x\n+X", "x\nA\nX\nb\n"},
 		{"overlapping-nonadjacent-hunks", "h\na\nb\nmid\na\nb\n", "@@\n h\n-a\n+A\n@@\n-mid\n+MID\n@@\n a\n-b\n+B", ""},
 		{"explicit-anchor-selects-later-hunk", "h\na\nb\nk\nb\n", "@@\n h\n-a\n+A\n@@ k\n-b\n+B", "h\nA\nb\nk\nB\n"},
 		{"eof-selects-later-hunk", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@\n a\n-b\n+B\n*** End of File", "h\nA\nb\na\nB\n"},

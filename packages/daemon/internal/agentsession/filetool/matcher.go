@@ -37,23 +37,27 @@ func (e ambiguousMatch) Error() string {
 	return fmt.Sprintf("ambiguous match at lines %d and %d: add more unique surrounding context or an @@ anchor", e.first, e.second)
 }
 
-// Match whole lines with Codex-style whitespace tolerance. A second candidate
-// at any allowed whitespace level is ambiguous, even if the first is exact.
-func uniqueLineRange(lines []patchLine, want []string, from, cursor int, eof bool) (int, error) {
+type lineSpan struct{ start, end int }
+
+// Seek in file order, but refuse if the pattern also fits any earlier hunk's
+// span. A copy in a skipped region is not an overlap.
+func uniqueLineRange(lines []patchLine, want []string, from int, used []lineSpan, eof bool) (int, error) {
 	last := len(lines) - len(want)
 	if eof {
 		from = max(from, last)
-	}
-	at := -1
-search:
-	for i := from; i <= last; i++ {
-		for j, w := range want {
-			if !samePatchLine(lines[i+j].body, w) {
-				continue search
+	} else {
+		for _, span := range used {
+			for i := max(0, span.start-len(want)+1); i < span.end && i <= last; i++ {
+				if matchesLines(lines[i:], want) {
+					return -1, fmt.Errorf("ambiguous match at line %d, which overlaps an earlier hunk: merge overlapping hunks or add unique context", i+1)
+				}
 			}
 		}
-		if i < cursor {
-			return -1, fmt.Errorf("ambiguous match at line %d before the previous hunk ends: merge overlapping hunks or add unique context", i+1)
+	}
+	at := -1
+	for i := from; i <= last; i++ {
+		if !matchesLines(lines[i:], want) {
+			continue
 		}
 		if at >= 0 {
 			return -1, ambiguousMatch{at + 1, i + 1}
@@ -64,6 +68,15 @@ search:
 		return -1, fmt.Errorf("these lines are not in the file at the requested location:\n%s", strings.Join(want, "\n"))
 	}
 	return at, nil
+}
+
+func matchesLines(lines []patchLine, want []string) bool {
+	for i, line := range want {
+		if !samePatchLine(lines[i].body, line) {
+			return false
+		}
+	}
+	return true
 }
 
 func samePatchLine(a, b string) bool {
@@ -79,25 +92,27 @@ func applyHunks(text string, hunks []hunk) (string, error) {
 	lines := patchLines(text)
 	patched := make([]patchLine, 0, len(lines))
 	cursor := 0
+	var used []lineSpan
 	for n, h := range hunks {
-		// A match before the cursor is evidence of an overlapping or
-		// out-of-order hunk, not permission to choose a later copy.
-		from, at := 0, len(lines)
+		from, at := cursor, len(lines)
+		start := -1
+		bodyUsed := used
 		// If the anchor is already the first old line, match it as part of
 		// the whole hunk, so its context can disambiguate repeated anchors.
 		if h.anchor != "" && (len(h.old) == 0 || !samePatchLine(h.anchor, h.old[0])) {
-			anchor, err := uniqueLineRange(lines, []string{h.anchor}, 0, cursor, false)
+			anchor, err := uniqueLineRange(lines, []string{h.anchor}, cursor, used, false)
 			if err != nil {
 				if repeated, ok := err.(ambiguousMatch); ok {
 					return "", fmt.Errorf("hunk %d has an ambiguous @@ line at lines %d and %d: use an @@ line that occurs once, or omit it and give more context", n+1, repeated.first, repeated.second)
 				}
 				return "", fmt.Errorf("hunk %d anchor: %w", n+1, err)
 			}
-			from, at = anchor+1, anchor+1
+			from, at, start = anchor+1, anchor+1, anchor
+			bodyUsed = nil // A separately matched anchor already places the body after it.
 		}
 		if len(h.old) > 0 {
 			var err error
-			at, err = uniqueLineRange(lines, h.old, from, cursor, h.atEOF)
+			at, err = uniqueLineRange(lines, h.old, from, bodyUsed, h.atEOF)
 			if err != nil {
 				return "", fmt.Errorf("hunk %d: %w", n+1, err)
 			}
@@ -107,6 +122,12 @@ func applyHunks(text string, hunks []hunk) (string, error) {
 		patched = append(patched, lines[cursor:at]...)
 		patched = appendHunk(patched, lines, at, h.rows)
 		cursor = at + len(h.old)
+		if start < 0 {
+			start = at
+		}
+		if n+1 < len(hunks) && start < cursor {
+			used = append(used, lineSpan{start, cursor})
+		}
 	}
 	patched = append(patched, lines[cursor:]...)
 	var result strings.Builder
