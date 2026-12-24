@@ -115,6 +115,28 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			want: "Intro.\n\nSee[^1]\n\n```\n[^1]: x\n```\n",
 		},
 		{
+			name:     "a code block inserted and then replaced does not define a later reference",
+			markdown: "Intro.\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "end", Markdown: "```\nold\n```"},
+				{Op: "replace", Find: "old", With: "[^1]: x"},
+				{Op: "insert", After: "Intro.", Markdown: "See[^1]"},
+			},
+			want:  "Intro.\n\nSee[^1]\n\n```\n[^1]: x\n```\n",
+			plain: "See[^1]",
+		},
+		{
+			name:     "a code block inserted and then replaced does not define an earlier reference",
+			markdown: "Intro.\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "Intro.", Markdown: "See[^1]"},
+				{Op: "insert", After: "end", Markdown: "```\nold\n```"},
+				{Op: "replace", Find: "old", With: "[^1]: x"},
+			},
+			want:  "Intro.\n\nSee[^1]\n\n```\n[^1]: x\n```\n",
+			plain: "See[^1]",
+		},
+		{
 			name:     "an insert ending in an open fence in a list item keeps main's text",
 			markdown: "Intro.\n\n[^1]: Each range is a note.\n",
 			ops:      []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "See[^1]\n\n- x\n  ```\n  code"}},

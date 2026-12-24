@@ -1517,15 +1517,16 @@ func (t *batchTree) inlineFootnoteLabels(markdown string, r pmdoc.Range, spelled
 	return labels
 }
 
-func definesFootnotes(start *batchTree, op model.EditOp) []string {
-	labels := pmdoc.DefinedFootnoteLabels(op.Markdown)
-	if defined := pmdoc.DefinedFootnoteLabels(op.With); len(defined) > 0 {
-		if op.Op == "replace" {
-			if _, at, _, _, err := findEditQuote(start, withLineFeeds(op)); err == nil && at.Node.Type == "code_block" {
-				return labels
-			}
+func replacementTargetsCode(tree *batchTree, op model.EditOp) bool {
+	_, at, _, _, err := findEditQuote(tree, op)
+	return err == nil && at.Node.Type == "code_block"
+}
+
+func appendFootnoteLabels(labels, more []string) []string {
+	for _, label := range more {
+		if !slices.Contains(labels, label) {
+			labels = append(labels, label)
 		}
-		labels = append(labels, defined...)
 	}
 	return labels
 }
@@ -1664,16 +1665,44 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 }
 
 func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
-	tree := start
-	var footnotes []string
-	for _, op := range ops {
-		for _, label := range definesFootnotes(start, op) {
-			if !slices.Contains(footnotes, label) {
-				footnotes = append(footnotes, label)
+	var labels []string
+	var replacements map[int][]string
+	for index, op := range ops {
+		labels = appendFootnoteLabels(labels, pmdoc.DefinedFootnoteLabels(op.Markdown))
+		with := pmdoc.DefinedFootnoteLabels(op.With)
+		if len(with) == 0 {
+			continue
+		}
+		switch {
+		case op.Op != "replace":
+			labels = appendFootnoteLabels(labels, with)
+		case index == 0:
+			if !replacementTargetsCode(start, withLineFeeds(op)) {
+				labels = appendFootnoteLabels(labels, with)
 			}
+		default:
+			if replacements == nil {
+				replacements = make(map[int][]string)
+			}
+			replacements[index] = with
 		}
 	}
-	tree.footnotes = footnotes
+	if len(replacements) != 0 {
+		predicted := slices.Clone(labels)
+		for index := range ops {
+			predicted = appendFootnoteLabels(predicted, replacements[index])
+		}
+		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, predicted, replacements)
+		for index := range ops {
+			labels = appendFootnoteLabels(labels, replacements[index])
+		}
+	}
+	return runBatchWithFootnotes(start, ops, validate, before, backs, labels, nil)
+}
+
+func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, labels []string, replacements map[int][]string) (editBatch, error) {
+	tree := start
+	tree.footnotes = labels
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
 	if before == "" {
@@ -1703,6 +1732,9 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 			if err := validate(tree, op); err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}
+		}
+		if _, candidate := replacements[index]; candidate && replacementTargetsCode(tree, op) {
+			delete(replacements, index)
 		}
 		var deleted deleteTarget
 		var next *pmdoc.Node
