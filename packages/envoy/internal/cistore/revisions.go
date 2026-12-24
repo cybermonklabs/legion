@@ -37,19 +37,16 @@ const (
 // computed from the records alone, so every process that watches the same stream answers the same
 // version for the same records; its generation is local to this process.
 type RecordRevisions struct {
-	client *bus.Client
-	clock  clock.Clock
-	mu     sync.Mutex
-	// revisions holds, by folded key, each exact spelling the bucket keeps.
+	client     *bus.Client
+	clock      clock.Clock
+	mu         sync.Mutex
 	revisions  map[string]map[string]revisionAt
 	created    time.Time
 	generation uint64
 	watched    bool
 	changed    <-chan struct{}
 	maxAge     time.Duration
-	// attaching runs once a scan has read every record, before the watch confirms its stream and
-	// attaches, so a test can hold the scan there; it is nil outside tests.
-	attaching func()
+	attaching  func()
 }
 
 type revisionAt struct {
@@ -210,9 +207,6 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	}
 }
 
-// sameStream is the bucket's stream as it is now, or an error where that is no longer the stream
-// the watch began on (began): a bucket deleted and created again starts its revisions over, and the
-// watch's consumer can carry on in the new stream without telling.
 func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) (bus.StreamState, error) {
 	current, err := kv.ReadStreamState(ctx)
 	if err != nil {
@@ -293,10 +287,6 @@ func (r *RecordRevisions) forgetKey(key string, now time.Time) {
 	}
 }
 
-// pastMaxAge is whether a key put at put has outlived the bucket's maxAge (0 or less keeps keys for
-// good) at now. The server removes such a key at a moment of its own, so the watch, the settler's
-// read and the listener's record cache (Store.expired) leave it out from this moment on, and agree
-// with no read of the bucket.
 func pastMaxAge(put time.Time, maxAge time.Duration, now time.Time) bool {
 	return maxAge > 0 && !put.Add(maxAge).After(now)
 }

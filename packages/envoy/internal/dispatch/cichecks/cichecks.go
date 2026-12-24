@@ -313,8 +313,6 @@ func emptyMap() Map {
 	}
 }
 
-// refuseSelfDependent refuses name, a name of section, where it is the window's or the bot's own
-// check (contracts.SelfDependentCheck).
 func refuseSelfDependent(section, name string) error {
 	if contracts.SelfDependentCheck(name) {
 		return fmt.Errorf("%s: %s: %q is the merge window's or the merge bot's own check, which proves no check", Path, section, name)

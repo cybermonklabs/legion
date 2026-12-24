@@ -130,7 +130,6 @@ func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
 	}
 }
 
-// foldedRecord is the key of the CI record every results read of #1 folds.
 const foldedRecord = "acme.widgets.pr2.0000000000000000000000000000000000000002"
 
 func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
@@ -264,9 +263,6 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 	requirePending(t, w, "a view whose record watch had not attached completed a pass with no record learned")
 }
 
-// takesWindow is a bot window whose view keeps its answers (mergebot.TakeCache) over snapshots
-// loaded as Dispatch loads them. Where records are given, each results read folds them and the view
-// reads their version from the returned watch, which holds each at revision 5.
 func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 	t.Helper()
 	w := newBotWindow(t, mergebot.ModePrint)
@@ -288,8 +284,6 @@ func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 	return w, revisions
 }
 
-// requirePending fails t, saying what, unless the window's last pass of the repository completed no
-// input and set when it retries, which it returns.
 func requirePending(t *testing.T, w *botWindow, what string) time.Time {
 	t.Helper()
 	var completed string
@@ -303,8 +297,6 @@ func requirePending(t *testing.T, w *botWindow, what string) time.Time {
 	return *retryAt
 }
 
-// fakeRevisions is a watch of CI record revisions (mergebot.RecordRevisions) that a test sets. Its
-// version of keys names each key with the revision it holds.
 type fakeRevisions struct {
 	mu         sync.Mutex
 	revisions  map[string]uint64
@@ -334,7 +326,6 @@ func (f *fakeRevisions) set(key string, revision uint64) {
 	}
 }
 
-// watch attaches the watch, or detaches it, moving its generation either way.
 func (f *fakeRevisions) watch(attached bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

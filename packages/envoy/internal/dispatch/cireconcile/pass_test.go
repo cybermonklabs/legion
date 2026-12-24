@@ -73,8 +73,7 @@ func unfinished(run object) object {
 type failingWriter struct {
 	Writer
 
-	mu sync.Mutex
-	// records is how many more calls of RecordHeadRuns fail before the writes land again.
+	mu      sync.Mutex
 	records int
 }
 

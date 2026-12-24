@@ -89,8 +89,6 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 	return sha256.Sum256(encoded), true
 }
 
-// answer is the kept answer of key, held where its digest is digest and records answers the
-// version it kept of the CI records its read folded, or where no records are watched.
 func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte, records RecordRevisions) (take, held bool) {
 	c.mu.Lock()
 	kept, found := c.answers[key]
@@ -105,8 +103,6 @@ func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte, records Record
 	return kept.take, watched && version == kept.version
 }
 
-// keep keeps take as key's answer, decided from digest and from records, the CI records its read
-// folded, at version.
 func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take bool, records []string, version string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -116,7 +112,6 @@ func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take bool, recor
 	c.answers[key] = takeAnswer{digest: digest, take: take, records: records, version: version}
 }
 
-// noteRead keeps records, the CI records a read of key's results at head folded.
 func (c *TakeCache) noteRead(key takeKey, head string, records []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -126,7 +121,6 @@ func (c *TakeCache) noteRead(key takeKey, head string, records []string) {
 	c.reads[key] = takeRead{head: head, records: records}
 }
 
-// readAt is the CI records the last read of key's results folded, where it read at head.
 func (c *TakeCache) readAt(key takeKey, head string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -212,9 +206,6 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	return facts, nil
 }
 
-// readRecordVersions writes into facts.Records, by number, the version of the CI records that the
-// last read of each of s's pull requests at its current head folded, and answers false where
-// Records' watch has not read every record.
 func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotFacts) bool {
 	if _, _, watched := v.Records.Revisions(nil); !watched {
 		return false
@@ -234,8 +225,6 @@ func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotF
 
 const recordRevisionsUnread = "the listener's CI record revisions"
 
-// forgetClosed drops the answers and reads of s's repository whose pull request s does not hold
-// open.
 func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -290,10 +279,6 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	return take, unread
 }
 
-// fence samples Records' watch generation before a read of the results. The function it returns
-// answers the version of keys, the CI records the read folded, and whether the watch stayed
-// attached at that generation across the read, so a record written during the read keeps no
-// answer.
 func (v View) fence() func(keys []string) (version string, unchanged bool) {
 	if v.Records == nil {
 		return func([]string) (string, bool) { return "", true }

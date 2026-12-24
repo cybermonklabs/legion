@@ -754,7 +754,6 @@ func (h *mergeBotRuntime) assert(name, check string, controls []string, ok bool,
 	}
 }
 
-// Nonfatal assertions retain every failure when one control breaks several invariants.
 func (h *mergeBotRuntime) expect(name, check string, controls []string, ok bool, observed any) {
 	h.t.Helper()
 	h.assertions = append(h.assertions, runtimeAssertion{name, check, controls, ok, fmt.Sprintf("%+v", observed)})

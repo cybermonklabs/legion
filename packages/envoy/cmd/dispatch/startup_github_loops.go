@@ -137,7 +137,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
-		// Without NATS the gate reads no CI record, so there is no revision to watch.
 		if startup.natsClient != nil {
 			view.Records = startCIRecordRevisions(ctx, startup.natsClient)
 		}
