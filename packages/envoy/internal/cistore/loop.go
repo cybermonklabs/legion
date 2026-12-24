@@ -79,9 +79,11 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 	return done
 }
 
+// ExpiryRetry and ExpirySweep are how long the summary loop's expiry pass waits, by default, after
+// a pass that read no maximum age of the bucket and after one that did (WithExpiryPeriods).
 const (
-	expiryRetry = 30 * time.Second
-	expirySweep = time.Hour
+	ExpiryRetry = 30 * time.Second
+	ExpirySweep = time.Hour
 )
 
 func (s *Store) keepExpiry(ctx context.Context) {
@@ -103,11 +105,11 @@ func (s *Store) keepExpiry(ctx context.Context) {
 			}
 		}
 		if s.maxAge.Load() == 0 {
-			timer.Reset(expiryRetry)
+			timer.Reset(s.expiryRetry)
 			continue
 		}
 		s.sweepExpired()
-		timer.Reset(expirySweep)
+		timer.Reset(s.expirySweep)
 	}
 }
 

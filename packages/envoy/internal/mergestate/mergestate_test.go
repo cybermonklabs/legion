@@ -437,3 +437,41 @@ func TestAStartupRefreshReadsOnlySubscribedCanonicalRecords(t *testing.T) {
 		})
 	}
 }
+
+type countedScans struct {
+	staticSubscribers
+	scans chan struct{}
+}
+
+func (s countedScans) Subscriptions() ([]Subscription, error) {
+	select {
+	case s.scans <- struct{}{}:
+	default:
+	}
+	return s.staticSubscribers.Subscriptions()
+}
+
+func TestRunScansAtScanEveryInPlaceOfScanInterval(t *testing.T) {
+	t.Parallel()
+	subs := countedScans{staticSubscribers{}, make(chan struct{}, 1)}
+	l, _, _ := newTestListener(nil)
+	l.Subscribers, l.ScanEvery, l.PublishEvery = subs, 10*time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	bound := time.After(5 * time.Second)
+	for scan := 1; scan <= 2; scan++ {
+		select {
+		case <-subs.scans:
+		case <-bound:
+			t.Fatalf("Run made %d scans in 5s with ScanEvery 10ms, want 2: it scans at ScanInterval (%s)", scan-1, ScanInterval)
+		}
+	}
+}

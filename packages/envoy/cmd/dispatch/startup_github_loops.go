@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -77,10 +76,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		startup.exitBoot()
 	}
-	redeliveryInterval := redeliver.Interval
-	if boot.RedeliveryInterval > 0 {
-		redeliveryInterval = boot.RedeliveryInterval
-	}
+	periods := boot.loopPeriods()
+	redeliveryInterval := periods.redelivery
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead
 		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
@@ -125,7 +122,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow)).WithPeriod(periods.windowReconcile)
 		if natsClient != nil {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
@@ -197,7 +194,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {
 		identity := githubrateevents.NewIdentity(githubrateevents.ProgramDispatch, "", processStarted)
-		period := cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)
+		period := periods.gitHubRatePublish
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		go func() {
 			defer close(gitHubRateStopped)

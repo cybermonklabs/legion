@@ -31,8 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WindowReconcileInterval is the period of the merge window's bounded repair pass. A pass takes
-// at most windowPassMost, which leaves windowPassMargin before the next tick.
+// WindowReconcileInterval is the period of the merge window's bounded repair pass, unless
+// WithPeriod sets another. A pass takes at most windowPassMost, which leaves windowPassMargin
+// before the next tick of this period.
 const WindowReconcileInterval = 5 * time.Minute
 
 const windowRulePages = 10
@@ -65,6 +66,7 @@ type WindowReconcile struct {
 	mergeableMore       bool
 	events              WindowEventFeed
 	verdictAppID        string
+	period              time.Duration
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -89,6 +91,15 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 // none of them.
 func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	r.verdictAppID = appID
+	return r
+}
+
+// WithPeriod sets the period of the bounded repair pass (WindowReconcileInterval by default); a
+// period that is not positive keeps the default. It changes no pass's own bounds.
+func (r *WindowReconcile) WithPeriod(period time.Duration) *WindowReconcile {
+	if period > 0 {
+		r.period = period
+	}
 	return r
 }
 
@@ -202,7 +213,7 @@ const (
 // refreshes share a lease connection and cannot run at the same time. No attempt starts sooner
 // than windowWakeGap after the last one began. The schedule and retries use the reconcile's clock.
 //
-//   - A Repair at start and every WindowReconcileInterval after, under duty.Exclusive with that
+//   - A Repair at start and every period after (WithPeriod), under duty.Exclusive with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -266,18 +277,18 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(cmp.Or(r.period, WindowReconcileInterval))
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, cmp.Or(r.period, WindowReconcileInterval), pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, cmp.Or(r.period, WindowReconcileInterval)); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}

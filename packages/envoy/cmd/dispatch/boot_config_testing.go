@@ -22,6 +22,8 @@ import (
 
 const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
 
+const periodCapSetting = "DISPATCH_PERIOD_CAP"
+
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
@@ -70,6 +72,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
+	problems.invalid(periodCapSetting, periodCap(env, &boot.PeriodCap))
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
@@ -189,6 +192,22 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 {
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
+	}
+	*target = value
+	return nil
+}
+
+// periodCap reads periodCapSetting, which no test hook gates, so a run of the server without its
+// test hooks keeps it: unset or blank is no cap, and anything but a positive Go duration is
+// refused.
+func periodCap(env settingValues, target *time.Duration) error {
+	raw := strings.TrimSpace(env.get(periodCapSetting))
+	if raw == "" {
+		return nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return fmt.Errorf("%s=%q (expected a positive Go duration)", periodCapSetting, raw)
 	}
 	*target = value
 	return nil
