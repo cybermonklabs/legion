@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"net"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -19,33 +22,37 @@ import (
 // itself, and no git refusal watch takes its place.
 const GitTraceVariable = "GIT_TRACE2_EVENT"
 
-// GitTraceDrain is how long a watch waits, after its git exits, for sends still in flight; it
-// then reads whatever the socket's queue holds.
-const GitTraceDrain = 20 * time.Millisecond
+// GitTraceLinger bounds how long a watch keeps reading, once its git has exited, the connections
+// of processes that git left running. When the watch ends, their writes fail and git turns their
+// tracing off: git ignores SIGPIPE while it writes a trace event.
+const GitTraceLinger = 5 * time.Second
 
 const gitTraceSocket = "trace2"
 
 // GitTraceSocket is the socket ListenGitTrace binds in dir.
 func GitTraceSocket(dir string) string { return filepath.Join(dir, gitTraceSocket) }
 
-// ListenGitTrace binds a datagram socket for git's trace2 events in a new directory under the
+// ListenGitTrace listens on a stream socket for git's trace2 events in a new directory under the
 // first of parents where it can ("" is the temporary directory), and returns it with that
-// directory and the GIT_TRACE2_EVENT value that reaches it. Git connects to it by path, and a
-// git still running once the socket is gone writes nothing and fails nothing.
-func ListenGitTrace(parents ...string) (conn *net.UnixConn, dir, target string, err error) {
+// directory and the GIT_TRACE2_EVENT value that reaches it. Each git process connects on its own
+// and writes into its own connection's buffer, so a watch that reads late or not at all stalls a
+// git only once that git has filled a buffer; a datagram socket would stall every git once the
+// queue held net.unix.max_dgram_qlen events, ten by the kernel's default.
+func ListenGitTrace(parents ...string) (listener *net.UnixListener, dir, target string, err error) {
 	for _, parent := range parents {
 		dir, err = os.MkdirTemp(parent, "legion-git-")
 		if err != nil {
 			continue
 		}
 		socket := GitTraceSocket(dir)
-		conn, err = net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
+		listener, err = net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 		if err == nil {
-			// A git in a user namespace of its own, as a role's setup runs, sends as another user.
+			listener.SetUnlinkOnClose(false)
+			// A git in a user namespace of its own, as a role's setup runs, connects as another user.
 			if err = errors.Join(os.Chmod(dir, 0o711), os.Chmod(socket, 0o622)); err == nil {
-				return conn, dir, "af_unix:dgram:" + socket, nil
+				return listener, dir, "af_unix:stream:" + socket, nil
 			}
-			_ = conn.Close()
+			_ = listener.Close()
 		}
 		RemoveGitTrace(dir)
 	}
@@ -66,6 +73,7 @@ type GitRefusalWatch struct {
 	Role, Issue  string
 	Installation func(owner, repository string) string
 	Write        func(line []byte)
+	mu           sync.Mutex
 	remotes      map[string]string
 }
 
@@ -76,34 +84,123 @@ type gitTraceEvent struct {
 	Msg   string   `json:"msg"`
 }
 
-// Read reads conn's events until it fails, as at its read deadline, and then every event still
-// in its queue: a read past the deadline fails before it looks at the queue, and a reader slow to
-// run would otherwise drop the events git sent last, among them a die's 429.
-func (w *GitRefusalWatch) Read(conn *net.UnixConn) {
-	buffer := make([]byte, 1<<18)
-	for {
-		n, err := conn.Read(buffer)
-		if err != nil {
+// Serve reads every connection listener takes until ended is closed and each connection then
+// open, or waiting to be taken, has ended, or GitTraceLinger has passed; it closes listener.
+func (w *GitRefusalWatch) Serve(listener *net.UnixListener, ended <-chan struct{}) {
+	var (
+		mu    sync.Mutex
+		open  = map[net.Conn]bool{}
+		read  sync.WaitGroup
+		empty = make(chan struct{}, 1)
+	)
+	serve := func(conn net.Conn) {
+		mu.Lock()
+		open[conn] = true
+		mu.Unlock()
+		read.Add(1)
+		go func() {
+			defer read.Done()
+			w.readEvents(conn)
+			_ = conn.Close()
+			mu.Lock()
+			delete(open, conn)
+			if len(open) == 0 {
+				select {
+				case empty <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+		}()
+	}
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			serve(conn)
+		}
+	}()
+	<-ended
+	// An accept past the deadline fails before it looks at the backlog, so the connections a
+	// late-running watch has not taken yet, git's own among them, are taken by hand.
+	_ = listener.SetDeadline(time.Now())
+	<-accepted
+	if raw, err := listener.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) {
+			for {
+				// As Go's own accept does where accept4 is missing: no fork between the accept
+				// and close-on-exec, or a child of the runner would hold git's connection open.
+				syscall.ForkLock.RLock()
+				taken, _, err := unix.Accept(int(fd))
+				if err == nil {
+					unix.CloseOnExec(taken)
+				}
+				syscall.ForkLock.RUnlock()
+				if err == unix.EINTR || err == unix.ECONNABORTED {
+					continue
+				}
+				if err != nil {
+					return
+				}
+				file := os.NewFile(uintptr(taken), "trace2")
+				conn, err := net.FileConn(file)
+				_ = file.Close()
+				if err == nil {
+					serve(conn)
+				}
+			}
+		})
+	}
+	linger := time.After(GitTraceLinger)
+	for waiting := true; waiting; {
+		mu.Lock()
+		left := len(open)
+		mu.Unlock()
+		if left == 0 {
 			break
 		}
-		w.read(buffer[:n], time.Now())
+		select {
+		case <-empty:
+		case <-linger:
+			waiting = false
+		}
 	}
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return
+	_ = listener.Close()
+	mu.Lock()
+	for conn := range open {
+		_ = conn.Close()
 	}
-	_ = raw.Control(func(fd uintptr) {
-		for {
-			n, _, err := unix.Recvfrom(int(fd), buffer, unix.MSG_DONTWAIT)
-			if err == unix.EINTR {
-				continue
+	mu.Unlock()
+	read.Wait()
+}
+
+// gitTraceLineMost is the longest event a watch reads; it skips a longer one whole.
+const gitTraceLineMost = 1 << 18
+
+func (w *GitRefusalWatch) readEvents(conn net.Conn) {
+	events := bufio.NewReaderSize(conn, gitTraceLineMost)
+	for {
+		line, err := events.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			for err == bufio.ErrBufferFull {
+				_, err = events.ReadSlice('\n')
 			}
 			if err != nil {
 				return
 			}
-			w.read(buffer[:n], time.Now())
+			continue
 		}
-	})
+		if len(line) > 0 {
+			w.read(line, time.Now())
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (w *GitRefusalWatch) read(data []byte, at time.Time) {
@@ -111,6 +208,8 @@ func (w *GitRefusalWatch) read(data []byte, at time.Time) {
 	if json.Unmarshal(data, &event) != nil {
 		return
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	switch event.Event {
 	case "start":
 		if len(event.Argv) >= 3 && strings.HasPrefix(filepath.Base(event.Argv[0]), "git-remote-http") {
@@ -177,7 +276,7 @@ func (r execRunner) watchGitRefusals(tool string, env *[]string) (stop func()) {
 	if r.refusals == nil || (tool != "git" && tool != "jj") || variableIn(*env, GitTraceVariable) != nil {
 		return func() {}
 	}
-	conn, dir, target, err := ListenGitTrace("", "/tmp")
+	listener, dir, target, err := ListenGitTrace("", "/tmp")
 	if err != nil {
 		_, _ = r.refusals.Write(GitWatchGap(err.Error()))
 		return func() {}
@@ -190,15 +289,14 @@ func (r execRunner) watchGitRefusals(tool string, env *[]string) (stop func()) {
 	if issue := variableIn(*env, "LEGION_ISSUE"); issue != nil {
 		watch.Issue = *issue
 	}
-	read := make(chan struct{})
+	ended, served := make(chan struct{}), make(chan struct{})
 	go func() {
-		defer close(read)
-		watch.Read(conn)
+		defer close(served)
+		watch.Serve(listener, ended)
 	}()
 	return func() {
-		_ = conn.SetReadDeadline(time.Now().Add(GitTraceDrain))
-		<-read
-		_ = conn.Close()
+		close(ended)
+		<-served
 		RemoveGitTrace(dir)
 	}
 }

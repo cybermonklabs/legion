@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -46,12 +45,12 @@ func startGitRefusals(env []string, sink *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	conn, dir, target, err := workspace.ListenGitTrace("", "/tmp")
+	listener, dir, target, err := workspace.ListenGitTrace("", "/tmp")
 	if err != nil {
 		return "", err
 	}
-	events, err := conn.File()
-	_ = conn.Close()
+	events, err := listener.File()
+	_ = listener.Close()
 	if err != nil {
 		workspace.RemoveGitTrace(dir)
 		return "", err
@@ -88,15 +87,15 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 		return 2
 	}
 	file := os.NewFile(3, "trace2")
-	packets, err := net.FilePacketConn(file)
+	accepting, err := net.FileListener(file)
 	_ = file.Close()
 	if err != nil {
 		fmt.Fprintf(stderr, "legion git-refusals: descriptor 3 is not the trace2 socket legion git starts it with: %v\n", err)
 		return 2
 	}
-	conn, ok := packets.(*net.UnixConn)
-	if !ok || conn.LocalAddr().String() != workspace.GitTraceSocket(args[0]) {
-		_ = packets.Close()
+	listener, ok := accepting.(*net.UnixListener)
+	if !ok || listener.Addr().String() != workspace.GitTraceSocket(args[0]) {
+		_ = accepting.Close()
 		fmt.Fprintf(stderr, "legion git-refusals: descriptor 3 is not the socket %s\n", workspace.GitTraceSocket(args[0]))
 		return 2
 	}
@@ -104,20 +103,18 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 	sink := os.NewFile(4, "log")
 	call.sinkOnce.Do(func() { call.sink = sink })
 	defer sink.Close()
-	defer func() {
-		_ = conn.Close()
-		workspace.RemoveGitTrace(args[0])
-	}()
+	defer workspace.RemoveGitTrace(args[0])
 	git := os.NewFile(5, "git")
 	defer git.Close()
+	ended := make(chan struct{})
 	go func() {
-		ended := []unix.PollFd{{Fd: int32(git.Fd()), Events: unix.POLLIN}}
+		defer close(ended)
+		exited := []unix.PollFd{{Fd: int32(git.Fd()), Events: unix.POLLIN}}
 		for {
-			if _, err := unix.Poll(ended, -1); err != unix.EINTR {
-				break
+			if _, err := unix.Poll(exited, -1); err != unix.EINTR {
+				return
 			}
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(workspace.GitTraceDrain))
 	}()
 	owners := call.env["LEGION_GH_OWNERS_DIR"]
 	watch := &workspace.GitRefusalWatch{
@@ -139,7 +136,7 @@ func runGitRefusals(_ context.Context, args []string, _, stderr io.Writer) int {
 			}
 		},
 	}
-	watch.Read(conn)
+	watch.Serve(listener, ended)
 	call.reportQuotaGap()
 	return 0
 }

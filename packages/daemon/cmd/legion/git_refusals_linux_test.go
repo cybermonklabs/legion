@@ -166,7 +166,7 @@ func TestLegionGitRunsGitInItsOwnPlace(t *testing.T) {
 		want func(stdout string) bool
 	}{
 		{"in a worker shim", nil, func(stdout string) bool {
-			return strings.HasPrefix(stdout, "parent=shim\ntrace=af_unix:dgram:")
+			return strings.HasPrefix(stdout, "parent=shim\ntrace=af_unix:stream:")
 		}},
 		{"traced by its caller", map[string]string{"GIT_TRACE2_EVENT": os.DevNull}, func(stdout string) bool {
 			return stdout == "parent=shim\ntrace="+os.DevNull+"\n"

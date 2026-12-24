@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -130,18 +131,17 @@ func TestAPodsRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 	}
 }
 
-func TestAWatchReadsTheEventsQueuedPastItsDeadline(t *testing.T) {
+func TestAWatchThatStartsLateReadsTheEventsGitAlreadySent(t *testing.T) {
 	t.Parallel()
-	conn, dir, target, err := ListenGitTrace("", "/tmp")
+	listener, dir, target, err := ListenGitTrace("", "/tmp")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close(); RemoveGitTrace(dir) })
-	git, err := net.Dial("unixgram", strings.TrimPrefix(target, "af_unix:dgram:"))
+	t.Cleanup(func() { _ = listener.Close(); RemoveGitTrace(dir) })
+	git, err := net.Dial("unix", strings.TrimPrefix(target, "af_unix:stream:"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer git.Close()
 	for _, event := range []string{
 		`{"event":"start","sid":"a/b","argv":["/usr/lib/git-core/git-remote-https","origin","https://github.com/acme/widgets.git"]}`,
 		`{"event":"error","sid":"a/b","msg":"RPC failed; HTTP 429 curl 22 The requested URL returned error: 429"}`,
@@ -151,16 +151,46 @@ func TestAWatchReadsTheEventsQueuedPastItsDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+	if err := git.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// git has exited before the watch took its connection, and the watch's own accept never runs:
+	// only the accept by hand of the backlog can read the connection.
+	if err := listener.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	close(ended)
 	var log lockedLines
-	(&GitRefusalWatch{Role: "tester", Write: func(line []byte) { _, _ = log.Write(line) }}).Read(conn)
+	(&GitRefusalWatch{Role: "tester", Write: func(line []byte) { _, _ = log.Write(line) }}).Serve(listener, ended)
 	got := observedAtZero.ReplaceAllString(log.String(), `"observed_timestamp_seconds":0`)
 	want := `{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"widgets","role":"tester"}` + "\n" +
 		`{"msg":"legion_gh_quota_gap","source":"git","unwatched":1,"why":"a 429 from a git whose remote no event named","role":"tester"}` + "\n"
 	if got != want {
-		t.Fatalf("a watch whose deadline passed before it read wrote\n%s\nwant\n%s", got, want)
+		t.Fatalf("a watch that started after git exited wrote\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestAWatchThatReadsNothingCannotStallGit(t *testing.T) {
+	t.Parallel()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("this test drives a real git: %v", err)
+	}
+	listener, dir, target, err := ListenGitTrace("", "/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close(); RemoveGitTrace(dir) })
+	// 200 child gits send some 1,200 events, past any datagram queue's length, to a watch that
+	// never reads, as a stopped or starved one does not.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	many := exec.CommandContext(ctx, git, "-c", "alias.many=!i=0; while [ $i -lt 200 ]; do git version >/dev/null; i=$((i+1)); done", "many")
+	many.WaitDelay = 5 * time.Second
+	many.Dir, many.Env = t.TempDir(), append(os.Environ(), GitTraceVariable+"="+target, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	if out, err := many.CombinedOutput(); err != nil || ctx.Err() != nil {
+		t.Fatalf("git with a watch that reads nothing: %v (%v): %s", err, ctx.Err(), out)
 	}
 }
 

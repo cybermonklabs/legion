@@ -582,8 +582,8 @@ nor the permanent daemon's own GitHub client is covered here.
 
 In a role's pod, `legion git` also records git's HTTP 429s, which git keeps from any relay. Where
 it finds the worker shim's log pipe and the caller has not set `GIT_TRACE2_EVENT`, it starts
-`legion git-refusals` with a datagram socket under `$TMPDIR` (else `/tmp`), sets
-`GIT_TRACE2_EVENT=af_unix:dgram:<socket>`, and runs git in its own place as before, so git keeps
+`legion git-refusals` with a stream socket under `$TMPDIR` (else `/tmp`), sets
+`GIT_TRACE2_EVENT=af_unix:stream:<socket>`, and runs git in its own place as before, so git keeps
 the caller's descriptors and exit. `git-refusals` reads the trace2 events of that git and of every
 git it starts until that git exits; for each error event that reports a 429 (`The requested URL
 returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds before retry`,
@@ -593,8 +593,11 @@ from `LEGION_ROLE` and `LEGION_ISSUE`, and the `owner`, `repository` and `instal
 the remote helper that met it serves, after any `insteadOf`. A URL on a host other than
 `github.com`, such as the git cache's, is no receipt. Where `legion git` finds the log but cannot
 start the watch, and for a 429 whose remote no event names, it writes `msg: "legion_gh_quota_gap"`
-with `source: "git"`, `unwatched: 1` and `why`, so a count reads that git as unknown. After git
-exits, the watch reads every event still queued, however late it runs. The workspace runner of a pod process
+with `source: "git"`, `unwatched: 1` and `why`, so a count reads that git as unknown. Each git
+process writes into a connection of its own, so a watch that lags or stops stalls a git only once
+that git has filled its connection's buffer. After git exits, the watch reads every connection
+git's processes opened, however late it runs, and waits up to five seconds for processes git left
+running; their later writes then fail, and git, which ignores SIGPIPE for them, stops tracing. The workspace runner of a pod process
 (`workspace-init`, `role-init`) watches each git and jj it runs the same way, in its own process,
 and writes the same lines to its standard error, the container's log; it names no installation.
 A host's runner writes none.
