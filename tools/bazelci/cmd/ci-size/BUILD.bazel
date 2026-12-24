@@ -4,9 +4,11 @@ go_library(
     name = "ci-size_lib",
     srcs = [
         "conditions.go",
+        "continueonerror.go",
         "invocations.go",
         "jobs.go",
         "main.go",
+        "rig.go",
         "tree.go",
         "workflows.go",
     ],
@@ -31,7 +33,6 @@ go_test(
         "jobs_test.go",
         "main_test.go",
     ],
-    # The cases run the built ci-size (main_test.go's binary).
     data = glob(["testdata/**"]) + [":ci-size"],  # keep
     embed = [":ci-size_lib"],
     env = {"CI_SIZE_BINARY_RLOCATION": "$(rlocationpath :ci-size)"},  # keep

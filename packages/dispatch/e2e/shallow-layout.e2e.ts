@@ -61,6 +61,7 @@ import { measureLayout } from "./layout-measure";
 import {
   attachRecord,
   awaitEditor,
+  awaitSeededAsks,
   type BaseSource,
   type BlockReading,
   baseName,
@@ -97,32 +98,21 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-/** How many rows share the documents. */
 const PARTS = 12;
 
-/** The windows a document is read at, in order, each on a page that loads it at that window. */
 const WINDOWS: readonly Viewport[] = [WINDOW, PHONE];
 
-/** How long a page may take to draw a version, and to hold its blocks still at a window. */
 const DRAW_MS = 30_000;
 
-/** The deadline of one document at both windows: the base's page, the head's, and the control. */
 const DOCUMENT_MS = 180_000;
 
-/** A refusal the shallow rows expect: the code the server answers 400 with and, where that code
- *  covers more than one fault, the start of the server's words for this one. */
 interface Refusal {
   readonly code: string;
   readonly words?: string;
 }
 
-/** `INVALID_MARKDOWN` for a typed block whose pointer names no document (pmdoc's ErrBlockPointer). */
 const POINTER_REFUSED: Refusal = { code: "INVALID_MARKDOWN", words: "block pointer refused:" };
 
-/** The corpus documents whose text the server refuses (`POST /api/v1/issues` answers 400), each
- *  with the refusal it answers: a raw NUL, an ask block whose options have no question, and a typed
- *  block whose pointer names no document. Neither build can draw such a document, so it is left
- *  out; a refusal of any other document, under another code or in other words, fails the row. */
 const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "ask-opening-with-a-list": { code: "INVALID_ASK_BLOCK" },
   "byte-order-mark-before-a-nul-and-crlf-line-endings": { code: "NUL_CHARACTER" },
@@ -137,11 +127,8 @@ const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "task-form-typed-plan_task": POINTER_REFUSED,
 };
 
-/** What the 2 px control found on a document: the head's blocks parted from the base's, they did
- *  not, the document draws no list item or quote's block to move, or the control did not run. */
 type Control = "parted" | "held" | "draws no list or quote" | "not run";
 
-/** The time origin distinguishes loads; the size is captured before page scripts can resize it. */
 interface PageLoad {
   readonly height: number;
   readonly timeOrigin: number;
@@ -154,8 +141,6 @@ declare global {
   }
 }
 
-/** One document at one window. `reasons` are why the base leaves it out; `problems` are faults of
- *  the run itself, each of which fails the row. */
 interface ShallowReading {
   readonly name: string;
   readonly window: string;
@@ -168,7 +153,6 @@ interface ShallowReading {
   control: Control;
 }
 
-/** One window of a document: its size, and the reading the row fills there. */
 interface AtWindow {
   readonly viewport: Viewport;
   readonly reading: ShallowReading;
@@ -196,10 +180,6 @@ function readingOf(name: string, window: Viewport): ShallowReading {
   };
 }
 
-/** The server's refusal of the document `name`'s text behind `error`, its code and its words,
- *  where it answered 400 with the refusal `REFUSED_TEXTS` holds for that document; undefined for
- *  any other failure. `request` (`e2e/api.ts`) words a refusal `<method> <path> failed: <status>
- *  <body>`. */
 function textRefusal(error: unknown, name: string): string | undefined {
   const expected = REFUSED_TEXTS[name];
   if (expected === undefined) return undefined;
@@ -226,7 +206,6 @@ async function drawVersion(page: Page, path: string, viewport: Viewport): Promis
   await awaitEditor(page, "version", DRAW_MS);
 }
 
-/** The load record exposes a desktop load followed by a phone resize, or a reused document. */
 async function checkLoad(
   page: Page,
   viewport: Viewport,
@@ -252,9 +231,6 @@ async function checkLoad(
   seen.add(load.timeOrigin);
 }
 
-/** Why the base's page, as it stands, leaves its document out: each breach of the layout rule,
- *  and each text block with less room than twenty zeros of its font. One read of each, on a page
- *  that has settled, or taken a change of its styles and the frames after it. */
 async function baseReasons(page: Page): Promise<string[]> {
   const geometry = await readLevels(editorOf(page, "version"));
   const layout = await page.evaluate(measureLayout, { column: false });
@@ -268,9 +244,6 @@ async function baseReasons(page: Page): Promise<string[]> {
   ];
 }
 
-/** The base's blocks in the default mode: the head's own page, read once with its nesting gates
- *  taken out, which are put back after. Records why the base leaves the document out, and a gate
- *  count other than this build's. */
 async function blocksWithoutGates(page: Page, reading: ShallowReading): Promise<BlockReading> {
   const gates = await setNestingGates(page, "remove");
   try {
@@ -283,8 +256,6 @@ async function blocksWithoutGates(page: Page, reading: ShallowReading): Promise<
   }
 }
 
-/** Holds `head`, the head's blocks read on `page` at one window, to `base`, the base's at that
- *  window, and runs the 2 px control on `page` there. */
 async function compareHead(
   page: Page,
   head: BlockReading,
@@ -306,11 +277,6 @@ async function compareHead(
   }
 }
 
-/** Draws `version` on the base's page and reads it at each window in turn, keeps or leaves it out
- *  at each by steps 1 and 3 of the deep rows, and where it keeps it compares every block's box at
- *  the head with the base's and runs the 2 px control. The base is `base`, a page of the base's
- *  dist, or `head` itself with its nesting gates taken out and put back after. An `empty` document
- *  has no tree for the server to store. Fills each window's reading as it goes. */
 async function compareDocument(
   head: Page,
   base: Page | undefined,
@@ -390,8 +356,6 @@ async function compareDocument(
   }
 }
 
-/** The pages the documents are read on, opened at the first window, each recording every load
- *  (`PageLoad`): the head's, and the base dist's where the base is another build. */
 async function openPages(
   browser: Browser,
   base: BaseSource
@@ -411,10 +375,6 @@ async function openPages(
   return other === undefined ? { head } : { base: other, head };
 }
 
-/** Stores each of `documents` in turn as a version and reads it at each window
- *  (`compareDocument`), each document under its own deadline, until `enough` holds of the readings
- *  so far, and answers them. A document whose text the server refuses (`textRefusal`) is left out;
- *  any other failure to store one is a problem. */
 async function readCorpus(
   browser: Browser,
   base: BaseSource,
@@ -432,7 +392,11 @@ async function readCorpus(
         viewport,
       }));
       readings.push(...windows.map(({ reading }) => reading));
-      const seeded = await seedView("version", entry.markdown, entry.name).then(
+      // The nested ask is opened by document settlement, not the write that seeds the version.
+      // Seed its header data before either page loads so only their layout is under comparison.
+      const seeded = await seedView("version", entry.markdown, entry.name, {
+        waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
+      }).then(
         (version) => ({ version }),
         (error: unknown) => ({ error })
       );
@@ -447,19 +411,19 @@ async function readCorpus(
       }
       const { version } = seeded;
       const { base: basePage, head } = pages;
-      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, () =>
-        compareDocument(
+      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
+        const stored = await version.stored();
+        await awaitSeededAsks(version, stored, DRAW_MS);
+        return compareDocument(
           head.page,
           basePage?.page,
-          version,
+          { ...version, stored: async () => stored },
           windows,
           entry.name === "empty" && entry.markdown.length === 0
-        )
-      );
+        );
+      });
       if (!outcome.ok) {
         for (const { reading } of windows) reading.problems.push(outcome.error);
-        // A document that missed its deadline may still be running on these pages, so the next
-        // document gets pages of its own.
         await head.context.close();
         await basePage?.context.close();
         pages = await openPages(browser, base);
@@ -472,9 +436,6 @@ async function readCorpus(
   return readings;
 }
 
-/** Attaches the record of `readings` as `title`: for each document and window whether it was kept
- *  and why not, and the counts kept and left out at each window, which it also writes as the row's
- *  annotation and answers. */
 async function attachReadings(
   testInfo: TestInfo,
   title: string,
@@ -509,8 +470,6 @@ async function attachReadings(
   return counts;
 }
 
-/** What fails a row in `readings`: each problem, each difference of a kept document from the
- *  base, and each kept document whose 2 px control moved none of its blocks. */
 function readingFailures(readings: readonly ShallowReading[]): string[] {
   const kept = readings.filter((reading) => reading.kept);
   return [
@@ -534,10 +493,7 @@ for (let part = 0; part < PARTS; part += 1) {
   const documents = SHALLOW.filter((_, index) => index % PARTS === part);
   const title = `corpus documents that fit their column draw where the base does, part ${part + 1}`;
   // SLOW(>=2s): each corpus document opened at each viewport at the base and at kept viewports at
-  // the head, every block's box compared and the 2 px control run.
   test(title, async ({ browser }, testInfo) => {
-    // Each document ends at its own deadline (`DOCUMENT_MS`); this budget is their sum, with room
-    // for the seeds and the pages.
     test.setTimeout(documents.length * DOCUMENT_MS + 120_000);
     expect(SHALLOW.length, "the corpus documents but the deep ones").toBe(
       pmdocFixtures.length - DEEP_DOCUMENTS.length
@@ -576,11 +532,8 @@ function holdsListOrQuote(node: DocumentJSON): boolean {
   );
 }
 
-/** The shallow corpus documents whose tree holds a list or a quote, in the corpus's order: the
- *  documents the 2 px control can move. */
 const NESTING = SHALLOW.filter(({ pm_json }) => holdsListOrQuote(pm_json));
 
-/** The windows at which `readings` keep a document whose 2 px control parted it from the base. */
 function partedWindows(readings: readonly ShallowReading[]): Set<string> {
   const parted = readings.filter(({ control, kept }) => kept && control === "parted");
   return new Set(parted.map(({ window }) => window));
@@ -591,10 +544,7 @@ const CONTROL_TITLE =
   "each window";
 
 // SLOW(>=2s): corpus documents stored through the API, each drawn at the base and at the head and
-// read at two windows with the 2 px control run, until the control has parted one at each window.
 test(CONTROL_TITLE, async ({ browser }, testInfo) => {
-  // Each document ends at its own deadline (`DOCUMENT_MS`); this budget is their sum, with room
-  // for the seeds and the pages.
   test.setTimeout(NESTING.length * DOCUMENT_MS + 120_000);
   expect(NESTING.length, "the corpus documents that hold a list or a quote").toBeGreaterThan(0);
   const base = baseSource();
@@ -622,9 +572,6 @@ test(CONTROL_TITLE, async ({ browser }, testInfo) => {
   expect(failures, `the 2 px control against ${baseName(base)}`).toEqual([]);
 });
 
-/** `read`'s answer with `css` put over the page's rules in a style sheet of the row's own, which
- *  is taken off after. Putting it on waits for the frames that lay the page out again; a read
- *  after it is off lays the page out itself. */
 async function underStyle<Value>(
   page: Page,
   css: string,
@@ -668,8 +615,6 @@ test(BOXLESS_CONTROL_TITLE, async ({ browser }, testInfo) => {
   try {
     await drawVersion(page, version.path, WINDOW);
     await settledBlocks(editor, DRAW_MS);
-    // What decides the control's scope: the ask's card folds its options, so the page draws
-    // nothing of their paragraphs.
     const undrawn = await editor.evaluate((root) =>
       [...root.querySelectorAll("p")]
         .filter((paragraph) => {
@@ -768,14 +713,11 @@ const TASK_CONTROL_TITLE =
   "step 3 reports a task's inline paragraph whose line a box beside it leaves short of twenty " +
   "zeros in an item wide enough for them";
 
-/** The task's checkbox floated to the end of its item's line, taking all of it but 140 px: room
- *  for the task's word, which so stays beside it, and less than twenty zeros of its font. */
 const TASK_LINE_TAKEN =
   ".milkdown li.proof-task-item > .proof-task-checkbox" +
   " { float: right !important; width: calc(100% - 140px) !important; }";
 
 // SLOW(>=2s): a corpus task list stored through the API, drawn on its version page and read three
-// times.
 test(TASK_CONTROL_TITLE, async ({ browser }, testInfo) => {
   test.setTimeout(DRAW_MS + 60_000);
   await seedProject();
@@ -801,8 +743,6 @@ test(TASK_CONTROL_TITLE, async ({ browser }, testInfo) => {
       reasons: await baseReasons(page),
     }));
     record.taken = taken;
-    // What decides the control's scope: each item keeps room for twenty zeros, so only the line
-    // its paragraph is drawn on can leave the paragraph short.
     expect(
       taken.geometry.levels.filter(({ twenty, width }) => width < twenty),
       "the items under the control's style"
@@ -899,7 +839,6 @@ const REAL_BASE_TITLE =
   "a fitting real base with a different source tree still exposes a 2 px head geometry change";
 
 // SLOW(>=2s): a stored corpus version loaded afresh on two independent pages before and after a
-// 2 px change, with the real base-selection and block-comparison path run on each pair of loads.
 test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
   test.setTimeout(2 * DOCUMENT_MS + 60_000);
   await seedProject();
@@ -963,9 +902,6 @@ test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
     for (const move of [false, true]) {
       shifted = move;
       const stage = move ? "shifted" : "baseline";
-      // The editor's CSS loads lazily. Playwright runs this handler once, before the first locator
-      // call that finds the editor showing. awaitEditor's `editor.evaluate` comes after the editor
-      // shows, so each fresh base is gate-free before compareDocument settles its blocks.
       await base.page.addLocatorHandler(
         editorOf(base.page, "version"),
         async () => {

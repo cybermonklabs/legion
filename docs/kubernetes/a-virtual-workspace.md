@@ -1,14 +1,20 @@
 # A virtual workspace
 
-Where `runtime.kubernetes.sandbox.virtual` names an issue, or its repository, and the issue's pod runs in a microVM, the issue's workspace is a virtual one.
+`runtime.kubernetes.sandbox.virtual` selects issues or repositories whose microVM pods mount virtual workspaces instead of checkouts.
 vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issue's fork point, as a lower layer under an overlay, and jj's `vws` working copy writes into the overlay only what the issue's commit changes from that commit.
 A new issue writes no file, and no checkout walks the repository's tree.
-The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change of them applies to each issue's next pod.
+See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 
-The loader refuses the block beside `microvm.keep_volume: true`.
-A virtual pod's edits that jj has not snapshotted are in vwsd's upper layer on `vws-disk`, which goes with the pod, so a kept volume would not keep them, while the daemon tells the issue's next pod it finds the work the last one left.
-The refusal lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox under `keep_volume`.
-The loader also refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
+A project can set both `virtual` and `microvm.keep_volume: true`.
+A virtual pod does not keep a volume:
+its unsnapshotted edits are on `vws-disk`, which is deleted with the pod.
+Ordinary microVM pods still keep their volumes.
+Changing the selector does not change a live pod.
+The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true.
+The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim.
+Use an issue without a kept checkout volume to try virtual mode without risking existing work.
+
+The loader refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
 `/vws` itself, or a `state_dir` under `/vws/workspaces`.
 Another `state_dir` under `/vws`, such as `/vws/legion`, loads.
 
@@ -111,6 +117,13 @@ A clone an earlier virtual provision left with a shallow boundary, one that stop
 Before it makes the checkout, it readies the virtual path: a directory an earlier attempt of the same pod left there, one that is no mount and holds nothing or the issue's own workspace of the clone, is taken away; one that is still vwsd's mount, or cannot be read, is refused before any checkout is made, so the next attempt, once vwsd answers, goes virtual; anything else at the path is refused and left as it is.
 The roles then work in the checkout through the link.
 A retry on a clone an earlier attempt left takes the refs a first provision takes: the default branches' local heads and `origin/HEAD` are set again, and the issue's family of branches is fetched and pruned before jj imports a ref or the workspace is registered.
+If no local issue bookmark or origin branch exists, a fresh workspace starts at the default branch without creating an issue bookmark; retrying an already registered workspace creates none either.
+A registered workspace whose creation record was interrupted keeps its working copy and receives the missing record.
+A partial `.jj` directory with no registration in the shared clone is removed before registering the workspace again.
+A branch deleted before the first registration does not become the retry's start or unpublished work: commits proven to have come from origin in the clone's initial Git import remain recoverable in the clone, but the ordinary workspace read leaves them out.
+Initial-import attribution also requires the recorded `jj git init --colocate` command, since pruning operation history can give a later import the same parent shape.
+Without that provenance, the ordinary read conservatively counts the retained commits as work.
+Locally created side heads still count as unpublished work in both release reads, including after their creating operations are pruned; the all-head read of a paused disk still counts deleted fetched history.
 
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).

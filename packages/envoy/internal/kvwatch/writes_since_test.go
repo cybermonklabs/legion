@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of the writes since a revision is not a key scan: it hands over each put from that
-// revision on, in stream order, every write of a key written again since then, and no put before
-// it, though the stream still holds those; a delete marker counts and is not handed over. A key
-// scan of the same bucket would hand over only each live key's newest put: a3 and c1.
 func TestAScanOfTheWritesSinceARevisionHandsOverEachPutFromIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	ctx := testwait.Context(t)
 
-	// Keep all three writes to a; the bucket helper keeps only the latest write per key.
 	js := jetStream(t, conn)
 	stream, err := js.StreamInfo("KV_"+kv.Bucket(), natsgo.Context(ctx))
 	if err != nil {
@@ -71,8 +66,6 @@ func TestAScanOfTheWritesSinceARevisionHandsOverEachPutFromIt(t *testing.T) {
 	}
 }
 
-// nats.go reads ResumeFromRevision(0) as no start revision and delivers each key's newest message,
-// so a read from revision 0 is refused before it makes a watch.
 func TestAScanOfTheWritesSinceARevisionRefusesRevisionZero(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

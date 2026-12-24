@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// failUnshallow is a runner whose every `git fetch --unshallow` fails as a GitHub 502 does: the
-// commit-history step of a virtual provision stopped after jj-init put its clone in place.
 type failUnshallow struct{ Runner }
 
 func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error) {
@@ -27,13 +25,6 @@ func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error)
 	return r.Runner.Run(ctx, command)
 }
 
-// A checkout made instead of a virtual workspace on a clone whose virtual provision stopped at
-// commit-history makes that clone's history whole: the provision put the clone in place with a
-// shallow boundary, and the release's read of the checkout's work, which walks every commit
-// origin's refs reach (historyWhole), would otherwise fail on every commit of work it finds, and
-// the pod would be kept for good. The next provision, in the same pod once vwsd went unready or
-// in the next pod on the volume, checks out on that clone; its read of an unpushed change answers.
-// The control is the same checkout after a virtual provision that ended whole.
 func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 	t.Parallel()
 	jj, err := exec.LookPath("jj")
@@ -95,7 +86,7 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
 				t.Fatal(err)
 			}
-			head, _, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, nil)
+			head, _, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
 			if err != nil {
 				t.Fatalf("the release's read of the checkout's work: %v", err)
 			}

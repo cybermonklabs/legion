@@ -56,41 +56,22 @@ consumer_names: fixed                  # how the daemon names its durable consum
 #                                      # no live controller is stopped for it, and an operator's own
 #                                      # resume keeps the session. 72 by default, decimals allowed,
 #                                      # 0 the rule off
-worker_wakes_per_minute: 8             # how many wakes a minute the daemon lets out: the role processes it
-                                       # starts, and the tasks and notices it queues to wake a session that is
-                                       # already running. Each wake has its session read its whole context
-                                       # again, which the provider charges as uncached input: a mean of
-                                       # 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-                                       # 1,327,888, measured over 261 sessions. Without the pacing a restart
-                                       # or a plugin wave puts all of that on one minute and an Anthropic
-                                       # organization refuses the calls over its per-minute uncached-input
-                                       # cap. The rate is a ceiling, not the rate a wave keeps: each wake
-                                       # waits its turn and then a random part of up to one interval more, so
-                                       # a long wave sustains about two thirds of the rate, which is about 5 a
-                                       # minute at this default of 8. 8 a minute with worker_wake_burst 1
-                                       # holds any minute to 9 paced wakes, which at the mean is 5.2M tokens,
-                                       # split over the two Anthropic organizations one gateway key reaches,
-                                       # against an acceptance bar of 8M an organization a minute. It also
-                                       # leaves room beside the pod-update round rate (INFRA-1116): one round
-                                       # opening a minute costs up to about 3.4M, which with 5.2M of wakes and
-                                       # a median minute of about 0.55M is about 9.2M over two organizations.
-                                       # The rate is per daemon, so divide it when your contexts grow and when
-                                       # two deployments run against one organization. 0 turns the pacing off:
-                                       # nothing is paced then and no bound of this kind holds, which is what
-                                       # the live proofs under scripts/e2e set.
+# worker_wakes_per_minute: 8            # omit this key or set it to 0 to turn pacing off. A positive rate
+                                       # limits how many wakes a minute the daemon lets out: processes
+                                       # it starts, and tasks and notices it queues to wake a session that is
+                                       # already running. The rate is a ceiling: each wake waits its turn
+                                       # and then a random part of up to one interval more.
 worker_wake_burst: 1                   # how many wakes may leave at once before the rate holds the next one
                                        # back; 1 by default, and a value below 1 is refused
 # worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
-#                                      # no task may go with no recorded step before the daemon sends it
-#                                      # its phase's task again; 30 by default, and a value under 6 is
+#                                      # no task may go with no recorded step before the controller's
+#                                      # tick lists it as silent; 30 by default, and a value under 6 is
 #                                      # refused, since a healthy worker that has not completed its phase
 #                                      # stays quiet for 5 minutes before its own reminder comes again
 # worker_background_hours: 4           # how long a session may report background work running in
-#                                      # every report since it began, or a turn/send hold on
-#                                      # working-copy adoption may last, before the daemon tells the
-#                                      # architect. A report that nothing runs ends that count.
-#                                      # The notice does not release the hold. Default 4.
-#                                      # The value must exceed worker_silence_minutes.
+#                                      # every report since it began before the controller's tick
+#                                      # lists its worker as silent. A report that nothing runs ends
+#                                      # that count. Default 4.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
@@ -224,10 +205,12 @@ projects:
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
 #                                      # repository it is published from, and the check's
-#                                      # manifest digest at that tag, which
+#                                      # manifest digest of the tag's home files in
+#                                      # shared/leakcheck/install-files.txt order:
 #                                      # `(cd leak-check && sha256sum public-leak-check.sh
-#                                      # public_leak_check.py README.md must-pass-lines.txt) |
-#                                      # sha256sum` prints. Set both or neither;
+#                                      # public_leak_check.py README.md must-pass-lines.txt
+#                                      # gitleaks.toml) | sha256sum`. Omit gitleaks.toml
+#                                      # for tags before leak-check-v69. Set both or neither;
 #                                      # LEGION_LEAK_CHECK_REPOSITORY and
 #                                      # LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's
 #                                      # environment are the same two values, which these
@@ -306,7 +289,7 @@ projects:
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
 #                                      # writes to, at least one, each implementer, tester,
-#                                      # reviewer, planner, merger or a role of `roles`. The
+#                                      # reviewer, planner or merger. The
 #                                      # architect is refused, since the daemon's own wake to an
 #                                      # architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
@@ -353,7 +336,7 @@ github_apps:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
-#   implementer: claude                # merger, or a role of roles) on omp, the default, or claude:
+#   implementer: claude                # or merger) on omp, the default, or claude:
 #                                      # Claude Code under `legion claude-bridge`, which runs under either
 #                                      # runtime. In a pod, as in this file, the worker image carries the
 #                                      # claude-envoy plugin and Claude Code's pin, not Claude Code. Each
@@ -363,14 +346,13 @@ github_apps:
 #                                      # environment. Legion holds no model route for it either: put
 #                                      # ANTHROPIC_API_KEY in provider_keys (pod.env refuses a
 #                                      # credential-shaped name) and ANTHROPIC_BASE_URL and
-#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env. A role of roles
-#                                      # that names a model is launched with --model and that model.
+#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose
 #   merger: [/etc/legion-operator-roles/fallback.yml]      # output a machine checks. Keys: an issue
 #                                      # role (architect, planner, implementer, tester, reviewer,
-#                                      # merger, or a role of roles), or controller under controller: daemon;
+#                                      # merger), or controller under controller: daemon;
 #                                      # values: absolute paths, named in that role's PI_CONFIG_FILES after
 #                                      # pod.env's (or runtime.tmux.pi_config_files). Under runtime:
 #                                      # kubernetes each file
@@ -380,14 +362,14 @@ github_apps:
 #                                      # image probe reads every named role's files at boot. The roles
 #                                      # without fallback keep the capability report's model-fallback row
 #                                      # open; record that with capabilities.decided.model-fallback
-#                                      # (docs/kubernetes.md, Operator configuration).
+#                                      # (docs/kubernetes/operator-configuration.md, Operator configuration).
 # worker_stall_backstop_hours:         # the daemon's own backstop under a worker whose turn has
 #   implementer: 6                     # stopped: how long after that role's last recorded step the
 #   controller: 1.5                    # daemon ends the turn that step belongs to, so the task that
 #                                      # turn was serving goes back to waiting and the session comes
 #                                      # back and is sent it again, with nothing charged to the
 #                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer, merger, or a role of roles), or controller;
+#                                      # tester, reviewer or merger), or controller;
 #                                      # values: a decimal number of hours, and 0 the backstop off for
 #                                      # that role, which nothing else does. A role left out runs on
 #                                      # twice the bound
@@ -455,7 +437,7 @@ runtime:
                                        # keeps them in a database — postgres, or cloudsql-iam (each pod signs in
                                        # to Cloud SQL over IAM, as itself or as a service account it impersonates,
                                        # and holds no URL; it takes session_database in place of
-                                       # session_dsn_secret, docs/kubernetes.md "Selecting the store").
+                                       # session_dsn_secret, docs/kubernetes/selecting-the-store.md "Selecting the store").
                                        # pvc and an omitted key are refused: an issue pod's disk is deleted with
                                        # the pod, so a session kept as a file on it would die with it, and the
                                        # next launch would find no session to resume, so the claim would start
@@ -486,7 +468,7 @@ runtime:
     #                                  # daemon only, else refused). cpu and memory are the limits, each
     #                                  # requested in full unless cpu_request or memory_request sets less (at most
     #                                  # the limit): with none set every Legion pod is Guaranteed, and a lower
-    #                                  # request makes that pod Burstable (docs/kubernetes.md, Issue sizing);
+    #                                  # request makes that pod Burstable (docs/kubernetes/issue-sizing-one-reservation-per-pod.md, Issue sizing);
     #                                  # ephemeral_storage is the pod's limit on the node's disk (the image's
     #                                  # content and each role's home and /tmp; the scratch and the caches are on
     #                                  # issue_volume) over ephemeral_storage_request, what the scheduler reserves
@@ -510,8 +492,8 @@ runtime:
     #     storage_class: example-microvm-disk # the class of a microVM issue pod's workspace volume.
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
-    #     keep_volume: false           # true: a microVM issue pod's volume outlives the pod.
-    #                                  # docs/kubernetes.md, A kept volume on a microVM pod.
+    #     keep_volume: false           # true: a non-virtual microVM issue pod's volume outlives the pod.
+    #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
     #                                  # Google credential without the node's own address.
@@ -525,7 +507,7 @@ runtime:
     #                                  # always run in gVisor. In a microVM pod the launcher runs
     #                                  # the guest memory watch in place of memory_guard's guard.
     #                                  # Name a runtime_class whose fixed overhead leaves room for
-    #                                  # default_memory: docs/kubernetes.md, Pods in microVMs.
+    #                                  # default_memory: docs/kubernetes/pods-in-microvms.md, Pods in microVMs.
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
@@ -535,9 +517,9 @@ runtime:
     #   virtual:                       # optional: microVM issue pods that mount a virtual workspace
     #                                  # at /vws/workspaces/<owner>/<repo>/<issue>, served by a
     #                                  # privileged vws sidecar, in place of a checkout. The image
-    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. Refused beside
-    #                                  # microvm.keep_volume: true, which would not keep a virtual
-    #                                  # pod's edits jj has not snapshotted (a-virtual-workspace.md).
+    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. A virtual pod's
+    #                                  # disks end with its pod, regardless of microvm.keep_volume.
+    #                                  # An existing kept checkout stays in use (a-virtual-workspace.md).
     #     issues: [WIDGETS-12]         # exact issue keys, each named once. Each must run in a microVM.
     #     repositories: [acme/widgets] # every issue of each. Refused unless type is microvm.
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
@@ -561,7 +543,7 @@ runtime:
     #                                  # addresses their cache signs, falling back to /tar, and hold no grant.
     #                                  # Create the bucket and the account before setting them; remove both
     #                                  # before rolling back to a daemon that does not know them.
-    #                                  # docs/kubernetes.md, The repository cache, "The bucket".
+    #                                  # docs/kubernetes/the-repository-cache.md, The repository cache, "The bucket".
     # memory_guard:                    # the memory guard in each issue pod's launcher: when the pod's anonymous
     #   issue_pods:                    # memory reaches act_percent (50 to 90) of the container's memory limit and
     #     enabled: true                # the processes it may end hold at least floor_percent (1 to 50) of it, it
@@ -599,7 +581,7 @@ runtime:
     #   min_age_minutes: 15            # min_age_minutes, and stops at the first reading at or below low_percent
     #   interval_seconds: 60           # unless something stops it sooner. These are the defaults. enabled: false
     #                                  # stops each pod's sweeping, and its trimmer then reads and deletes
-    #                                  # nothing until a daemon hands it settings again (docs/kubernetes.md).
+    #                                  # nothing until a daemon hands it settings again (docs/kubernetes/configuration.md).
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
     agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
@@ -625,7 +607,7 @@ runtime:
     #                                  # legion-v19.18.1 mounted that overlay with userxattr
     #                                  # (dispatch://INFRA-1262). This example skips the controller and
     #                                  # exits 0 when its install fails, so it stops no role
-    #                                  # (docs/kubernetes.md, Configuration).
+    #                                  # (docs/kubernetes/configuration.md, Configuration).
     #   - /bin/sh
     #   - -c
     #   - |
@@ -668,10 +650,10 @@ runtime:
             sources:
               - service_account_token: {audience: "model-gateway.example.com", expiration_seconds: 3600, path: token}
         # A Secret of your own, each file at mode 0440 rather than Kubernetes' default 0644,
-        # which every user in the pod can read (docs/kubernetes.md, Configuration):
+        # which every user in the pod can read (docs/kubernetes/configuration.md, Configuration):
         # - name: operator-key
         #   secret: {name: legion-operator-key, items: [{key: KEY, path: key}], default_mode: 0440}
-        # An existing network share, mounted into every pod (docs/kubernetes.md, Operator
+        # An existing network share, mounted into every pod (docs/kubernetes/operator-configuration.md, Operator
         # configuration): a PersistentVolumeClaim you made in this namespace, bound to the share
         # (a Filestore instance, an NFS export), or an NFS export the nodes reach. An inline csi
         # volume is not offered: a CSI driver runs outside gVisor's isolation.

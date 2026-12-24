@@ -64,7 +64,7 @@ func (s *microVMStage) storeToken() error {
 	if err != nil {
 		return err
 	}
-	running("stage-a", process).finish()
+	running(s.t, "stage-a", process).finish()
 	return nil
 }
 

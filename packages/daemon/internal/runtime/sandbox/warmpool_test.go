@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -71,6 +72,20 @@ func TestPoolRefillsAfterAdoption(t *testing.T) {
 	refill := g.awaitReadyGuests(1, first.UID)[0]
 	if refill.Name == first.Name {
 		t.Errorf("the refill %s took the adopted warm pod's name", refill.Name)
+	}
+	other := *loc.Sandbox
+	other.Name, other.PodUID = refill.Name, string(g.pod(refill.Name).UID)
+	wrong := loc
+	wrong.Sandbox = &other
+	wrong.Incarnation = runtime.SandboxIncarnation(other.PodUID, other.Generation)
+	if err := wrong.Validate(); err != nil {
+		t.Fatalf("invalid control locator: %v", err)
+	}
+	if err := g.r.checkLocator(wrong); err == nil {
+		t.Fatal("accepted a locator for a different warm pod")
+	}
+	if err := g.r.checkLocator(loc); err != nil {
+		t.Fatalf("refused the issue's adopted pod: %v", err)
 	}
 	adopted := g.sandbox(first.Name)
 	if adopted.Labels[labelIssue] != testTree || adopted.Labels[labelTree] != testTree || adopted.Labels[labelPool] != poolGuest {

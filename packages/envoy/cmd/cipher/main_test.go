@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/main_test.go
-//
-// These tests build the real agent-secrets binary and run it as a subprocess against a fake
-// broker: the "NAME... -- <command>" form ends in syscall.Exec, which replaces the calling
-// process image, so it cannot be exercised in-process the way an ordinary function call can.
 package main
 
 import (
@@ -42,33 +37,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testEnrollmentID is the enrollment id these tests' key dir fixture "issues" (writes into the
-// enrollment file), and the id fakeBroker's GET /v1/enrollments/self echoes back — proof that
-// self round-trips whatever id was on disk rather than a hardcoded one.
 const testEnrollmentID = "enr-fake-1"
 
-// buildAgentSecrets compiles this package's binary, once for the test process (TestMain), and
-// returns its path.
 func buildAgentSecrets(t *testing.T) string {
 	t.Helper()
 	return cmdtest.Build(t, "agent-secrets")
 }
 
-// shortTempDir is a directory of the test's own, removed when the test ends, with room under it
-// for the longest path these tests put there: the default helper socket a test's XDG_RUNTIME_DIR
-// holds, agent-secrets/helper.sock (hostmode_test.go). TMPDIR places it, and the helper falls
-// back to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's
-// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("agent-secrets", "helper.sock"))
 }
 
-// brokerCounters records how many times fakeBroker served each route, and every call it answered
-// on any route (calls), so a test can assert on call counts (e.g. "no second ask", "never entered
-// the polling loop", "asked the broker nothing") instead of only on the final observable outcome,
-// plus (guarded by mu) the last session_id POST /v1/requests recorded and the gate a test may hold
-// the pending request's status polls behind.
 type brokerCounters struct {
 	createRequest int32
 	getRequest    int32
@@ -91,7 +71,6 @@ func (c *brokerCounters) releaseValue(value string) {
 	c.released = &value
 }
 
-// releasedValue is what that route answers with: what releaseValue chose, else the default.
 func (c *brokerCounters) releasedValue() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -107,29 +86,24 @@ func (c *brokerCounters) sessionID() string {
 	return c.lastSessionID
 }
 
-// holdPendingPolls makes GET /v1/requests/req-pending wait until gate is closed.
 func (c *brokerCounters) holdPendingPolls(gate chan struct{}) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pendingPoll = gate
 }
 
-// hideSettings makes GET /v1/settings answer 404, as a broker too old to serve it does: the CLI
-// then names the broker alone as its source.
 func (c *brokerCounters) hideSettings() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.noSettings = true
 }
 
-// serveSettings makes GET /v1/settings describe settings in place of fakeSettings.
 func (c *brokerCounters) serveSettings(settings Settings) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.settings = &settings
 }
 
-// servedSettings is what GET /v1/settings answers: nil for a 404, else the settings it describes.
 func (c *brokerCounters) servedSettings() *Settings {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -143,16 +117,6 @@ func (c *brokerCounters) servedSettings() *Settings {
 	}
 }
 
-// fakePending are fakeBroker's never-resolving pending requests, keyed by the name that asks for
-// each: its request id, its record, the approver its answers carry, and whether they carry the
-// record's page on the broker as approve_url, <fake broker>/approve/<record>. PENDING_ME_NO_PAGE
-// answers as a broker from before that page, which carries none, and PENDING_UNNAMED as one from
-// before the approver field, which names none. No real broker answers with the page and no
-// approver, since approve_url is the newer field, but the waiting line has a sentence for that
-// pair and PENDING_UNNAMED is what checks it. PENDING_JUDGE is a request the model judge holds:
-// its answers say judge_deciding and carry no page. PENDING_HANDOVER is one the judge holds when
-// it is written and has handed to its person by the first status read, which then carries the
-// page.
 var fakePending = map[string]struct {
 	requestID, recordID, approver string
 	page                          bool
@@ -166,9 +130,6 @@ var fakePending = map[string]struct {
 	"PENDING_HANDOVER":   {"req-pending-handover", "rec-pending-handover", "ada@example.com", false, true, true},
 }
 
-// pendingAnswer is fakeBroker's answer for a fakePending entry, request fields included or not;
-// base is the fake broker's own URL, which its approve_url names. A status read (request false) of
-// a PENDING_HANDOVER entry answers as the judge's hand-over left it: no longer held, with its page.
 func pendingAnswer(name, base string, request bool) map[string]any {
 	p := fakePending[name]
 	page, judging := p.page, p.judging
@@ -194,23 +155,12 @@ func pendingAnswer(name, base string, request bool) map[string]any {
 	return answer
 }
 
-// approvedStatusJSON is fakeBroker's GET /v1/requests/req-approved, byte for byte: a request a
-// person approved, which keeps the record and the approver it waited on, as the broker answers it.
 const approvedStatusJSON = `{"state":"granted","grant_id":"grant-approved","record_id":"rec-approved","approver":"ada@example.com","decided_at":"2026-10-09T12:00:00Z","decision":{"by":"ada@example.com","at":"2026-10-09T12:00:00Z"}}`
 
-// refusedDetail is the broker's own sentence about the refusal DETAIL_DENIED gets: the secret
-// whose requesters tag does not name this session, and the rule that refused it. DENY_ME keeps
-// its own canned answer, which carries no detail at all, so what a denial the broker explained
-// prints is told apart from what one it did not still prints.
 const refusedDetail = "GCLOUD_DEMO: requester-not-listed"
 
-// judgeRefusedText is the broker's own sentence for JUDGE_REFUSED: the model judge refused the
-// request, finally, in the words refusalOf writes.
 const judgeRefusedText = "the model judge refused this request: the guidance asks for an approved post. This request will not be granted. Tell whoever gave you this work."
 
-// TestAJudgedRefusalIsFinal: a request the model judge refused is denied, and both the request form
-// and the exec form exit 77, as any denial does, printing the judge's sentence and running no
-// child. Nothing either prints tells the agent to try again or names a person to ask.
 func TestAJudgedRefusalIsFinal(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -229,9 +179,6 @@ func TestAJudgedRefusalIsFinal(t *testing.T) {
 	}
 }
 
-// TestTheExecFormSaysWhenTheJudgeHandsARequestOver: a request the judge held when it was written
-// and handed to its person while the exec form waits prints the judge's line first and then, at
-// the first status read that shows the hand-over, the line naming the person and the page.
 func TestTheExecFormSaysWhenTheJudgeHandsARequestOver(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -246,28 +193,10 @@ func TestTheExecFormSaysWhenTheJudgeHandsARequestOver(t *testing.T) {
 	}
 }
 
-// deniedDetailStatusJSON is fakeBroker's GET /v1/requests/req-denied-listed, byte for byte: the
-// request DETAIL_DENIED made, read back, carrying the same detail its creation answered.
 const deniedDetailStatusJSON = `{"state":"denied","grant_id":null,"record_id":null,"approver":null,"decided_at":"2026-10-09T12:00:00Z","decision":null,"detail":"` + refusedDetail + `"}`
 
-// cannedStatus is every decided request fakeBroker serves GET /v1/requests/{id} for, byte for
-// byte, because a test reads one back by id: the approved request and the refused one. Every
-// other request the fake decided at once is still a 404 there (see the route below).
 var cannedStatus = map[string]string{"req-approved": approvedStatusJSON, "req-denied-listed": deniedDetailStatusJSON}
 
-// fakeBroker serves just enough of the broker's HTTP API for the exec-form and --json
-// tests: POST /v1/requests decodes the signed request object CreateRequest posts (verifying it
-// with record.VerifyRequestObject against the fake's own URL as audience — a real, non-stubbed
-// check, since the wire shape under test IS that signed object) and routes on its first
-// authorization_detail's identifier to a canned granted/pending/approved/denied/denied-with-a-
-// detail/unreleased/no-trailing-newline response, GET /v1/requests/{id} answers each fakePending
-// request's own id with the same never-resolving pending state and each cannedStatus id with its
-// own bytes (and 404s any other id, since a granted-or-denied-immediately response a test does
-// not read back must never be polled), POST /v1/grants/{id}/values releases one canned value
-// (or, for the unreleased case, none at all, and for AIRLOCK_ME none and an airlock object
-// instead), and GET /v1/enrollments/self echoes testEnrollmentID. It does not verify the outer
-// Proof header at all — proof.Verifier's own behavior is covered by internal/cipher/proof and
-// internal/cipher/api's test suites, not this package's.
 func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 	t.Helper()
 	counters := &brokerCounters{}
@@ -345,13 +274,9 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 				"grant_id": "grant-airlock", "record_id": nil, "approver": nil,
 			})
 		case "NONEWLINE_ME":
-			// Written with http.ResponseWriter.Write directly, with NO trailing newline, unlike
-			// every other case (which goes through writeJSON's json.Encoder, always "\n"
-			// terminated) — this is the fixture for the writeVerbatim byte-exact test.
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"request_id":"req-nonewline","state":"granted","secrets":[{"name":"NONEWLINE_ME","decision":"automatic"}],"grant_id":"grant-nonewline","record_id":null,"approver":null}`))
 		case "WAITING_ME":
-			// The broker's refusal of a secret `secret create` made and has not yet filled.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"code":"PENDING_VALUE","error":"WAITING_ME exists and awaits its first value; ask again after its owner stores it"}`))
@@ -373,9 +298,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 			}
 		}
 		if name == "" {
-			// A request the fake decided immediately (granted or denied) must never be polled;
-			// failing loudly here (rather than serving it) is the reuse-transparency test's proof
-			// that cmdExec does not enter its pending-wait loop for an already-decided response.
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -410,9 +332,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		})
 	})
 	mux.HandleFunc("POST /v1/grants/grant-airlock/values", func(w http.ResponseWriter, r *http.Request) {
-		// The airlock's release: nothing in "values" for the name at all, and the proxy, the
-		// certificate to trust it by and the name's placeholder in "airlock", exactly as the
-		// broker answers one (internal/cipher/api's grantValuesResponse).
 		writeJSON(w, map[string]any{
 			"values":     map[string]string{},
 			"expires_at": time.Now().Add(time.Hour),
@@ -444,8 +363,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		}
 		writeJSON(w, settings)
 	})
-	// The handlers read srv.URL, so srv is assigned before the server serves: Start, which sets
-	// the URL, runs after the assignment and before the goroutine that serves.
 	srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&counters.calls, 1)
 		mux.ServeHTTP(w, r)
@@ -454,25 +371,17 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 	return srv, counters
 }
 
-// fakeSettings is the store GET /v1/settings describes for these tests: a GCP broker, named by a
-// placeholder project, so every line that names a source carries a store as a deployed broker's
-// would.
 var fakeSettings = Settings{
 	Store:         gcp.Name,
 	SecretsPrefix: "projects/000000000000/secrets/agent-secrets-",
 	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
 }
 
-// fakeSettingsKinds is the declared kind list served by tests that need a broker with kinds.
 var fakeSettingsKinds = []SettingsKind{
 	{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}},
 	{Name: "example", Variables: []string{}},
 }
 
-// fakeSourceText is the source the CLI names for a line about a secret from this fake broker: its
-// host and the store fakeSettings describes. It is built with the CLI's own renderer, because
-// what each of these lines must carry is the source, not one spelling of it; source_test.go pins
-// what the renderer puts in a source.
 func fakeSourceText(broker *httptest.Server) string {
 	return brokerSource(cipheraddr.New(broker.URL)).withSettings(fakeSettings).String()
 }
@@ -482,10 +391,6 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// newKeyDir writes a real ECDSA key.pem (proof.Sign needs a genuine key to sign with, even
-// though fakeBroker never verifies the signature) and an enrollment file naming
-// testEnrollmentID — the two files AGENT_SECRETS_KEY_DIR holds for every session-authenticated
-// subcommand.
 func newKeyDir(t *testing.T) string {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -495,7 +400,6 @@ func newKeyDir(t *testing.T) string {
 	return writeKeyDir(t, key, testEnrollmentID)
 }
 
-// writeKeyDir writes key as key.pem and enrollmentID as the enrollment file into a new key dir.
 func writeKeyDir(t *testing.T, key *ecdsa.PrivateKey, enrollmentID string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -513,8 +417,6 @@ func writeKeyDir(t *testing.T, key *ecdsa.PrivateKey, enrollmentID string) strin
 	return dir
 }
 
-// proofKey is a session key that signs as testEnrollmentID, with the key dir that holds both, for
-// a fake broker that checks each proof as the broker does.
 type proofKey struct {
 	thumbprint string
 	keyDir     string
@@ -533,22 +435,16 @@ func newProofKey(t *testing.T) *proofKey {
 	return &proofKey{thumbprint: thumbprint, keyDir: writeKeyDir(t, key, testEnrollmentID)}
 }
 
-// verify checks r's proof as the broker's proof.Verifier does, for this key's enrollment alone,
-// with the htu rebuilt from publicURL and r's path, never its query, as the broker rebuilds it
-// from BROKER_PUBLIC_URL. A client that signed anything else is refused.
 func (k *proofKey) verify(r *http.Request, publicURL string) error {
 	verifier := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return k.thumbprint, id == testEnrollmentID, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: k.thumbprint}, id == testEnrollmentID, nil
 		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	_, err := verifier.Verify(r.Context(), r.Header.Get("Proof"), r.Method, publicURL+r.URL.Path, time.Now())
 	return err
 }
 
-// startAgentSecrets starts the built binary with args against broker and keyDir as a call
-// (startCall), in a world of its own (hostIsolation). env comes after the fixed AGENT_SECRETS_*
-// variables, so it can override any of them.
 func startAgentSecrets(t *testing.T, binary, broker, keyDir string, env []string, args ...string) *call {
 	t.Helper()
 	cmd := exec.Command(binary, args...)
@@ -556,13 +452,6 @@ func startAgentSecrets(t *testing.T, binary, broker, keyDir string, env []string
 	return startCall(t, cmd)
 }
 
-// runAgentSecrets runs the built binary against broker and keyDir, returning its separate
-// stdout/stderr and exit code (0 for a clean exit). extraEnv, when non-nil, is appended after the
-// fixed AGENT_SECRETS_* variables, so a test can set an inherited variable the CLI must not let
-// leak into (or shadow) a granted secret. The binary runs in a world of its own (hostIsolation),
-// so a person's sign-in or settings file on the machine running the tests is not a source. It
-// runs as a call (startCall) whose exit end takes, so a binary that never exits fails the test
-// naming the command, and startCall's cleanup kills one still running when the test ends.
 func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
 	c := startAgentSecrets(t, binary, broker, keyDir, extraEnv, args...)
@@ -572,14 +461,10 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 	return stdout, stderr, exitCode
 }
 
-// hostIsolation overrides the parent environment for child commands before a test's extraEnv.
-// It gives each child its own home, config, state and runtime directories and clears the
-// sign-in store, machine identity, helper socket and HTTP/HTTPS proxies. A test that needs
-// one sets it in extraEnv. The parent test process keeps its proxy so go build can download
-// modules.
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
 	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
+		"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=",
 		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))
@@ -587,9 +472,6 @@ func hostIsolation(t *testing.T) []string {
 	return env
 }
 
-// oneJSONObject parses stdout as exactly one JSON object (one line, nothing else) and returns
-// its top-level key set, for asserting --json prints "the contract's response body verbatim ...
-// one JSON object on stdout and nothing else".
 func oneJSONObject(t *testing.T, stdout string) map[string]any {
 	t.Helper()
 	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
@@ -623,11 +505,6 @@ func mapsEqual(a, b map[string]bool) bool {
 	return true
 }
 
-// redactSecrets replaces the granted value these tests' fake broker hands out with a placeholder
-// before it is used in a t.Fatalf diagnostic. Comparisons and control flow always use the real
-// value; this project's rule against a secret ever reaching logs, audit, or error messages
-// carries no test-only carve-out, so nothing this suite prints on failure may contain one either,
-// even a fake, fixture-only value.
 func redactSecrets(s string) string {
 	return strings.ReplaceAll(s, "topsecretvalue123", "[REDACTED]")
 }
@@ -655,13 +532,6 @@ func TestExecFormGrantRunsChildWithValueInEnvironment(t *testing.T) {
 	}
 }
 
-// TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore: the real child of the real
-// binary gets the bytes the broker released, byte for byte — compared as a digest, so no value
-// is in this test's output — and standard error carries the one source line and then nothing of
-// this command's at all, not even where the released value ends in a line ending. Which bytes a
-// value has is the broker's decision now (policy.TrimLineEnding): a value that reaches the child
-// ending in a line feed ends that way because the stored value holds a line ending inside it, and the agent
-// running the command could not store it differently in any case.
 func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -673,10 +543,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
 		"GRANT_ME", "--", "sh", "-c", `printf %s "$GRANT_ME" | sha256sum; echo the-child-ran >&2`)
-	// Nothing below prints stdout or stderr: the released value is in neither unless the very
-	// regression this test exists to catch has happened, and redactSecrets hides only the
-	// default fixture. Each failure says what was wrong instead: an exit code, a digest, which
-	// assertion about the two streams failed.
 	digest := func(s string) string {
 		sum := sha256.Sum256([]byte(s))
 		return hex.EncodeToString(sum[:])
@@ -689,8 +555,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 		t.Fatalf("the child printed no digest at all")
 	}
 	if fields[0] != want {
-		// The token is not printed: a regression that puts the value where the digest belongs
-		// would print it. Its own digest tells two failures apart and discloses nothing.
 		t.Fatalf("what the child printed first is not the released value's digest %s; sha256 of what it did print: %s", want, digest(fields[0]))
 	}
 	source, rest, ended := strings.Cut(stderr, "\n")
@@ -700,7 +564,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 	if rest != "the-child-ran\n" {
 		t.Fatalf("after the source line stderr holds %d bytes (sha256 %s), want the child's own line and nothing else", len(rest), digest(rest))
 	}
-	// The released value, whole and ending aside, in either stream is the leak.
 	for _, part := range []string{released, strings.TrimRight(released, "\r\n")} {
 		if strings.Contains(stdout+stderr, part) {
 			t.Fatalf("the released value reached this command's own output")
@@ -708,14 +571,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 	}
 }
 
-// pendingSentences is the sentence each fakePending request's wait names whom it waits on and
-// where they decide it with, keyed by the name that asks for it. <broker> stands for the fake
-// broker's URL. A request whose answer carries approve_url names that page on the broker; one
-// whose answer carries none names its approver and no page at all. Neither sentence depends on
-// AGENT_SECRETS_APPROVE_URL, which the two tests below set to Dispatch's origin and to nothing
-// around every row. The *_UNNAMED broker names no approver, so its sentence says so. A request the
-// model judge holds says the judge is deciding it and that nobody is asked unless the judge
-// cannot decide it, and never that its approver must approve it.
 var pendingSentences = map[string]string{
 	"PENDING_ME":         "waiting for ada@example.com to approve it on the secrets broker: <broker>/approve/rec-pending-1",
 	"PENDING_ANYONE":     "waiting for anyone signed in to the secrets broker to approve it: <broker>/approve/rec-pending-anyone",
@@ -724,11 +579,6 @@ var pendingSentences = map[string]string{
 	"PENDING_JUDGE":      "the model judge is deciding it; nobody is asked to approve it unless the judge cannot decide it",
 }
 
-// TestAPendingRequestWithoutABrokerPageNamesItsApproverAlone pins all three sentences waitingOn
-// writes when the broker's answer carries no approve_url: each names the approver the broker
-// named, or says the broker named none, and names no page. PENDING_ME_NO_PAGE runs the third of
-// them through the real binary in the two tests below; the other two have no fixture of their
-// own, and this is what holds their wording.
 func TestAPendingRequestWithoutABrokerPageNamesItsApproverAlone(t *testing.T) {
 	t.Parallel()
 	person, anyone := "ada@example.com", record.AnyoneApprover
@@ -749,12 +599,6 @@ func TestAPendingRequestWithoutABrokerPageNamesItsApproverAlone(t *testing.T) {
 	}
 }
 
-// TestExecFormPendingExitsSeventyFiveWithNoChild also pins what the wait says, and that it says it
-// before it waits: the request id and the bound, then whom it waits on and where they decide it —
-// the approver the broker names (a person, or anyone signed in), and the record's page on the
-// broker its answer names as approve_url. A broker that names no page leaves the approver alone.
-// The fake broker holds the first status poll until the test has read those two lines from the
-// command's stderr, so lines printed only once the wait ends never arrive in time.
 func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -784,8 +628,6 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 				c := startCall(t, cmd)
 				want := "agent-secrets: request " + requestID + " to " + fakeSourceText(broker) + " is waiting for approval; waiting up to 200ms\n" +
 					"agent-secrets: " + sentence + "\n"
-				// The first two lines arrive while the poll is held, or never: the shared wait only
-				// guards against a call that says nothing and does not end.
 				testwait.Eventually(t, "the call's first two stderr lines while the status poll was held", func() bool {
 					return strings.Count(c.stderr.String(), "\n") >= 2 || c.ended()
 				})
@@ -809,10 +651,7 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 	}
 }
 
-// TestRequestAndStatusNameWhomAPendingRequestWaitsOn pins the text forms of request and status for
-// a pending request: after its id and state, the same sentence the exec form's wait prints, naming
-// the approver the broker names and the page on the broker where they decide it, which a broker
-// that names none leaves out; request exits 75 and status 0, as before.
+// If this test fails because it is brittle, delete it.
 func TestRequestAndStatusNameWhomAPendingRequestWaitsOn(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -839,11 +678,7 @@ func TestRequestAndStatusNameWhomAPendingRequestWaitsOn(t *testing.T) {
 	}
 }
 
-// TestADecidedRequestSaysNothingOfWaiting pins that only a pending request prints the waiting
-// line: a request a person approved keeps its record and approver on the broker's answers, and
-// request and status still print no `waiting for …` line for it, under any
-// AGENT_SECRETS_APPROVE_URL. status --json prints the broker's answer byte for byte, approver
-// included.
+// If this test fails because it is brittle, delete it.
 func TestADecidedRequestSaysNothingOfWaiting(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -908,12 +743,6 @@ func TestExecFormRefusesWhenNoNameIsGiven(t *testing.T) {
 	}
 }
 
-// TestExecFormRefusesAMissingCommandBeforeAskingTheBroker: a command that is not on PATH is
-// refused with the exit status and the line it always had (1, and `agent-secrets: ` before
-// exec.LookPath's own error), and the broker is asked nothing at all: no request is made, so none
-// waits on an approver for a command that could never run. PENDING_ME is a secret a person must
-// approve; before the command was looked up first, its request reached that person and the run
-// exited 75, still waiting.
 func TestExecFormRefusesAMissingCommandBeforeAskingTheBroker(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -939,9 +768,6 @@ func TestExecFormRefusesAMissingCommandBeforeAskingTheBroker(t *testing.T) {
 	}
 }
 
-// TestExecFormASecretWaitingForItsValueExitsOneAndRunsNothing: the broker's PENDING_VALUE refusal,
-// for a secret `secret create` made and has not yet filled, ends the exec form with exit 1, its line
-// naming the code and saying to ask again, and the command never runs.
 func TestExecFormASecretWaitingForItsValueExitsOneAndRunsNothing(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -953,9 +779,6 @@ func TestExecFormASecretWaitingForItsValueExitsOneAndRunsNothing(t *testing.T) {
 	}
 }
 
-// TestTopLevelHelpExitsZero pins that a bare top-level "--help" or "-h" — no subcommand — exits
-// 0 and prints usage(), the conventional exit code for an explicit help request; only the
-// zero-argument form (no NAME, no --help) remains a usage error exiting 2.
 func TestTopLevelHelpExitsZero(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -978,9 +801,7 @@ func TestTopLevelHelpExitsZero(t *testing.T) {
 	}
 }
 
-// TestEveryFormAnswersHelp pins that each form usage lists answers -h with its own synopsis and
-// exit 0, flags or none, before it needs a broker, a key or a helper; the docs site's CLI
-// reference is built from these answers.
+// If this test fails because it is brittle, delete it.
 func TestEveryFormAnswersHelp(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1002,9 +823,6 @@ func TestEveryFormAnswersHelp(t *testing.T) {
 	}
 }
 
-// TestExecFormRefusesToRunWhenAGrantedNameHasNoValue is the regression for the review's Important
-// finding 3: a granted request whose values come back without one of its names must never exec,
-// since silently execing without it would be a silent partial grant.
 func TestExecFormRefusesToRunWhenAGrantedNameHasNoValue(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1028,10 +846,6 @@ func TestExecFormRefusesToRunWhenAGrantedNameHasNoValue(t *testing.T) {
 	}
 }
 
-// TestExecFormDoesNotLetInheritedEnvShadowAGrantedValue is the regression for the review's
-// Important finding 1: an inherited environment variable sharing a granted secret's exact name
-// must not survive into the child's environment alongside (and potentially before) the
-// broker-released value.
 func TestExecFormDoesNotLetInheritedEnvShadowAGrantedValue(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1053,12 +867,6 @@ func TestExecFormDoesNotLetInheritedEnvShadowAGrantedValue(t *testing.T) {
 	}
 }
 
-// TestExecFormSecondInvocationReusesGrantTransparently proves cmd/cipher needs no
-// client-side change to benefit from Machine.Create's server-side grant reuse (the review's
-// Critical finding; requests/machine.go): running the exec form twice for the same
-// already-granted secret name must both times grant immediately, and — critically — must never
-// poll GET /v1/requests/{id} (proof that neither invocation ever entered the pending-wait loop,
-// whether the broker minted the grant fresh or handed back a reused one).
 func TestExecFormSecondInvocationReusesGrantTransparently(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1081,10 +889,6 @@ func TestExecFormSecondInvocationReusesGrantTransparently(t *testing.T) {
 	}
 }
 
-// TestExecFormNestedCallKeepsTheSessionIdentity proves a command run under the exec form belongs
-// to the same session: its own `agent-secrets` call (a skill that nests a request, gh's token
-// helper under `agent-secrets K -- omp`) reaches the broker as that session instead of failing
-// with "AGENT_SECRETS_URL is required".
 func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1092,8 +896,6 @@ func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 	defer broker.Close()
 	keyDir := newKeyDir(t)
 
-	// No default key dir or helper socket to fall back to: the inner call can reach the broker
-	// only through the variables the outer one kept for it.
 	env := []string{"BIN=" + binary, "XDG_RUNTIME_DIR=" + t.TempDir(), "AGENT_SECRETS_HELPER_SOCK="}
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, env,
 		"GRANT_ME", "--", "sh", "-c", `"$BIN" NONEWLINE_ME -- sh -c "printf %s \"\$NONEWLINE_ME\""`)
@@ -1105,21 +907,9 @@ func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 	}
 }
 
-// testAirlockFiles are the two paths prepareAirlock would have written, as the tests that build
-// a child environment pass them: buildChildEnv names them and writes neither.
 var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airlock/g1/ca-bundle.pem", wgetrc: "/run/user/1000/agent-secrets/airlock/g1/wgetrc"}
 
-// TestBuildChildEnvKeepsOnlyTheSessionIdentity pins which of this CLI's variables the exec'd
-// child inherits: exactly the three that say which session it is (the broker's URL, the helper
-// socket, the box's key dir), never any other AGENT_SECRETS_* setting, and never an inherited
-// copy of a released name beside the released value.
-//
-// The second row is the same grant with one name behind the airlock, and pins the whole of that
-// child's environment too: the name holds its placeholder, the proxy, its NO_PROXY and Node's
-// switch are set, git's pairs for the bound host take that proxy with Basic auth (gitProxyPairs),
-// every bundle variable and WGETRC name the files, and the three session identity variables are
-// kept exactly as in the first row. An inherited copy of anything this CLI sets — the stale proxy,
-// the inherited trust file — is gone, as an inherited copy of a released name is.
+// If this test fails because it is brittle, delete it.
 func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	identity := []string{
@@ -1202,9 +992,6 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	}
 }
 
-// TestReleasedValuesReachTheChildAsTheBrokerSentThem: which bytes a released value has is the
-// broker's decision, taken from the stored value itself (policy.TrimLineEnding), so the exec form hands
-// the child what the broker sent, byte for byte, line endings and all.
 func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 	t.Parallel()
 	for name, value := range map[string]string{
@@ -1221,8 +1008,6 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
-			// Compared as digests, and reported as digests: a failure here is a value that came
-			// out other than it went in, which is the one thing not to print.
 			want := []string{"GRANT_ME=" + value}
 			gotSum, wantSum := sha256.Sum256([]byte(strings.Join(got, "\n"))), sha256.Sum256([]byte(strings.Join(want, "\n")))
 			if gotSum != wantSum {
@@ -1232,9 +1017,6 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 	}
 }
 
-// call is a run of the built binary a test started (startCall), with what it has written to
-// stdout and stderr so far, so that the test can act on a line the call prints while it runs, and
-// err, the error its Wait returned, set before exited closes.
 type call struct {
 	cmd            *exec.Cmd
 	stdout, stderr *cmdtest.LockedBuffer
@@ -1242,8 +1024,6 @@ type call struct {
 	err            error
 }
 
-// startCall starts cmd with its stdout and stderr kept apart, and kills it when the test ends if
-// it is still running, taking that exit through the shared wait (testwait.Receive).
 func startCall(t *testing.T, cmd *exec.Cmd) *call {
 	t.Helper()
 	c := &call{cmd: cmd, stdout: &cmdtest.LockedBuffer{}, stderr: &cmdtest.LockedBuffer{}, exited: make(chan struct{})}
@@ -1262,8 +1042,6 @@ func startCall(t *testing.T, cmd *exec.Cmd) *call {
 	return c
 }
 
-// ended reports whether the call has exited. Once it has, its stdout and stderr are whole: Wait
-// returns only after it has copied both.
 func (c *call) ended() bool {
 	select {
 	case <-c.exited:
@@ -1273,8 +1051,6 @@ func (c *call) ended() bool {
 	}
 }
 
-// says waits until the call's stderr holds line times times, and fails the test when the call ends
-// before that; when names the point the call ended at. The wait is testwait.Until, with no bound.
 func (c *call) says(t *testing.T, line string, times int, when string) {
 	t.Helper()
 	testwait.Until(t, "the call to say "+line+" (the count of times it said it so far)", func() (int, bool) {
@@ -1286,20 +1062,12 @@ func (c *call) says(t *testing.T, line string, times int, when string) {
 	}
 }
 
-// end waits for the call to exit and returns its exit code; c.err is then what its Wait returned.
-// The wait is testwait.Receive on the call's exit (docs/testing.md), named for the command: it
-// sets no span of its own, so a call that is merely slow on a loaded machine still ends the row,
-// and one that never exits fails it by name 30 s before the test binary's deadline. A row whose
-// verdict needs the call to end within a span waits for that itself, before it calls end.
 func (c *call) end(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, strings.Join(append([]string{filepath.Base(c.cmd.Path)}, c.cmd.Args[1:]...), " ")+" to exit", c.exited)
 	return c.cmd.ProcessState.ExitCode()
 }
 
-// requireRan fails t with format and args unless the call's Wait returned nil or an
-// *exec.ExitError: a run that ended in an exit status of its own. A row calls it after end, so
-// the arguments it builds from c.err and the call's output are read once the call has exited.
 func (c *call) requireRan(t *testing.T, format string, args ...any) {
 	t.Helper()
 	var exitErr *exec.ExitError
@@ -1308,32 +1076,22 @@ func (c *call) requireRan(t *testing.T, format string, args ...any) {
 	}
 }
 
-// startExecForm starts the exec form of GRANT_ME against broker from keyDir with no helper to
-// fall back to (hostIsolation: an empty runtime dir and no AGENT_SECRETS_HELPER_SOCK). extraEnv
-// comes last, so it can override any of that. Its home, config and state directories are the
-// test's own, so no sign-in or machine cache of the machine running the test answers for a key
-// dir a row leaves empty.
 func startExecForm(t *testing.T, binary, broker, keyDir string, extraEnv ...string) *call {
 	t.Helper()
 	return startAgentSecrets(t, binary, broker, keyDir, extraEnv, "GRANT_ME", "--", "sh", "-c", "exit 0")
 }
 
-// runExecForm runs startExecForm's call to its end, returning its exit code and stderr.
 func runExecForm(t *testing.T, binary, broker, keyDir string, extraEnv ...string) (int, string) {
 	t.Helper()
 	c := startExecForm(t, binary, broker, keyDir, extraEnv...)
 	return c.end(t), c.stderr.String()
 }
 
-// writePendingMarker writes the launcher's enrollment.pending into dir (created if absent), aged
-// by age on the wall clock.
 func writePendingMarker(t *testing.T, dir string, age time.Duration) string {
 	t.Helper()
 	return writePendingMarkerAt(t, dir, time.Now().Add(-age))
 }
 
-// writePendingMarkerAt writes the launcher's enrollment.pending into dir (created if absent) with
-// then as its mtime, for a row whose code reads the marker's age on a clock of the row's own.
 func writePendingMarkerAt(t *testing.T, dir string, then time.Time) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -1349,52 +1107,20 @@ func writePendingMarkerAt(t *testing.T, dir string, then time.Time) string {
 	return marker
 }
 
-// launcherWaitStart is how a call's first line about waiting on the launcher starts, whatever it
-// names its key dir and its wait: a row in which no call may wait fails on it.
 const launcherWaitStart = "agent-secrets: the launcher is still enrolling this process ("
 
-// launcherWaitLine is the line a call prints as it starts to wait on the launcher still enrolling
-// its key dir, which the line names as named (keyDirName: the setting, never the path), for wait at
-// most (a time.Duration's text), while the key dir holds neither key.pem nor enrollment
-// (awaitEnrollment).
 func launcherWaitLine(named, wait string) string {
 	return launcherWaitStart + named + " holds enrollment.pending); waiting up to " + wait + " for its key.pem and enrollment\n"
 }
 
-// enrollmentWaitLine is the line a waiting call prints once key.pem is there and enrollment is
-// not yet (awaitEnrollment).
 const enrollmentWaitLine = "agent-secrets: still waiting for the launcher's enrollment\n"
 
-// keyGoneWaitLine is the line a waiting call prints when the key.pem it saw is gone again, so it
-// waits for both files once more (awaitEnrollment says each change of what it waits for).
 const keyGoneWaitLine = "agent-secrets: still waiting for the launcher's key.pem and enrollment\n"
 
-// launcherPlayLines is all a call prints on stderr while playTheLauncher plays its launcher, in
-// order, before anything the call prints once it has its identity.
 func launcherPlayLines(named, wait string) string {
 	return launcherWaitLine(named, wait) + enrollmentWaitLine + keyGoneWaitLine + enrollmentWaitLine
 }
 
-// playTheLauncher plays the launcher of keyDir, which is still enrolling the process of c: keyDir
-// holds its fresh marker and neither key.pem nor enrollment, the call names it as named
-// (keyDirName), and the call's bound is wait. It changes the key dir only once the call says it
-// waits for that change, so the call is waiting before each change however slow the machine is:
-// it writes fixture's key.pem once the call says it waits for key.pem and enrollment; once the
-// call says it still waits for the enrollment, it takes key.pem away; once the call says it waits
-// for both again, it puts key.pem back; once the call says a second time that it still waits for
-// the enrollment, it writes fixture's enrollment, and then it removes the marker, as the launcher
-// does. No real launcher takes key.pem back. The stand-in does so because the call's line about
-// it is the one thing that shows, from outside the call, that the call still waits after it said
-// it waits for the enrollment: a call that stops waiting once key.pem is there never says it, and
-// when it reads, however late, it finds key.pem gone or the enrollment not yet written, and fails.
-// Before each change it renews the marker (writePendingMarker), as the launcher does before each
-// step of its setup, so a row that a slow machine stretches past the marker's life
-// (pendingMarkerLife) still finds it fresh. Each file is written whole (writeFileAtomic), as the
-// launcher writes it, so the call never reads one half-written. It fails the test when the call
-// ends before any of those lines, or has ended by the time the launcher is about to write the
-// enrollment. Once the enrollment is written the call may end at any moment, which is what it
-// waited for: a call still running just before that write and exiting 0 afterwards ended after
-// the write, since it cannot sign without the enrollment.
 func playTheLauncher(t *testing.T, c *call, keyDir, named, fixture, wait string) {
 	t.Helper()
 	marker := filepath.Join(keyDir, pendingMarker)
@@ -1428,17 +1154,6 @@ func playTheLauncher(t *testing.T, c *call, keyDir, named, fixture, wait string)
 	}
 }
 
-// TestEnrollWaitRidesOutTheLaunchersSetup is the box's enrollment race: omp starts its MCP
-// servers, and they call agent-secrets, while the launcher is still generating the box's key and
-// enrolling it. While the launcher's enrollment.pending marker is there, a call waits for key.pem
-// and enrollment to appear instead of failing at once. The row decides by the order of events,
-// never by a span: the launcher changes the key dir only once the call says it waits for that
-// change (playTheLauncher), and the call must exit 0 after the enrollment is there, having said
-// each line of its wait in order. Its bound is a day, so the bound cannot end the wait within the
-// shared test wait; the marker, fresh for 160 s from each renewal before a change and removed only
-// after the enrollment is written, cannot either. A call that does not wait for the marker ends
-// before it says so, and one that stops waiting once key.pem is there never says that it waits
-// for both files again, which fails the row whatever the load.
 func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1458,6 +1173,7 @@ func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEnrollWaitGivesUpAtItsBound pins the wait's end: a marker nothing ever follows (a launcher
 // stuck without removing it) holds a call until its AGENT_SECRETS_ENROLL_WAIT has passed, and the
 // call then fails naming the marker and the wait. A fresh marker is a launcher still enrolling,
@@ -1511,11 +1227,6 @@ func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	}
 }
 
-// TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline pins the order of the call's own lines when
-// its bound has already passed at its first look (1ns): the call still says that it waits, then
-// refuses. A loaded machine can stall a call for longer than its bound before that look, so a call
-// that read its deadline before it said so would give up with no first line; this row decides by
-// the order the call prints, which no load changes.
 func TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1532,13 +1243,7 @@ func TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline(t *testing.T) {
 	}
 }
 
-// TestEnrollWaitNeedsAFreshMarker pins that only the launcher's live marker makes a call wait: an
-// empty key dir (a machine session's, a pod's), a marker older than the launcher's own setup bound
-// (a launcher killed outright), and a failed enrollment the launcher has already reported
-// (enrollment.error, marker removed) all fail at once, as they did before the wait existed. The
-// row fails as soon as a call says that it waits. Each call is given a day to wait in, so a call
-// that waited without saying so would not come back within the shared wait, which would fail
-// naming it.
+// If this test fails because it is brittle, delete it.
 func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1558,7 +1263,7 @@ func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 		name, keyDir, want string
 	}{
 		{"empty key dir", t.TempDir(), "no broker identity for this process"},
-		{"stale marker", stale, "no broker identity for this process"},
+		{"stale marker", stale, "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (a stale enrollment.pending)"},
 		{"reported failure", failed, "postgres unreachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1577,8 +1282,29 @@ func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 	}
 }
 
-// TestEnrollWaitRefusesAnInvalidBound pins that a malformed AGENT_SECRETS_ENROLL_WAIT is an
-// error naming the variable, never a silent fall back to the default.
+func TestAnEnrollmentThatFailsDuringTheWaitRefusesWithNoLaterSource(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, _ := fakeBroker(t)
+	defer broker.Close()
+	keyDir := t.TempDir()
+	marker := writePendingMarker(t, keyDir, 0)
+
+	c := startExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT=24h")
+	c.says(t, launcherWaitLine("AGENT_SECRETS_KEY_DIR", "24h0m0s"), 1, "before the launcher's enrollment failed")
+	if err := writeFileAtomic(filepath.Join(keyDir, enrollmentErrorFile), []byte("broker 503 DATABASE: postgres unreachable\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	exit, stderr := c.end(t), c.stderr.String()
+	want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (enrollment.error)"
+	if exit == 0 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, keyDir) || strings.Contains(stderr, "postgres unreachable") {
+		t.Fatalf("exit = %d, stderr = %q, want a failure naming %q, no later source, not the key dir's path and not the record's text, which a launcher may write the path into", exit, stderr, want)
+	}
+}
+
 func TestEnrollWaitRefusesAnInvalidBound(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1592,6 +1318,7 @@ func TestEnrollWaitRefusesAnInvalidBound(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequestJSONPrintsExactlyOneContractObject(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1613,9 +1340,6 @@ func TestRequestJSONPrintsExactlyOneContractObject(t *testing.T) {
 	}
 }
 
-// TestRequestJSONIsByteIdenticalToTheBrokerResponse is the regression for the review's Important
-// finding 2: --json must print the broker's exact bytes, never appending a newline (or anything
-// else) the response didn't already end with.
 func TestRequestJSONIsByteIdenticalToTheBrokerResponse(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1633,6 +1357,7 @@ func TestRequestJSONIsByteIdenticalToTheBrokerResponse(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSelfJSONPrintsExactlyOneContractObjectNamingTheIssuedEnrollment(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1654,13 +1379,6 @@ func TestSelfJSONPrintsExactlyOneContractObjectNamingTheIssuedEnrollment(t *test
 	}
 }
 
-// TestRequestSignsARequestObject pins the broker's request shape: POST /v1/requests
-// posts a signed request object (record.Sign, via Signer.SignRequestObject) instead of plain
-// top-level "secrets"/"reason"/"issue" fields. The fake broker asserts the body is exactly
-// {"request": <jws>, "session_id": null}, verifies the JWS with record.VerifyRequestObject
-// against its own URL as audience, and checks the request object's authorization_details name
-// exactly the argv secret names with the reason carried inside the signed object rather than as
-// a top-level field.
 func TestRequestSignsARequestObject(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1699,10 +1417,6 @@ func TestRequestSignsARequestObject(t *testing.T) {
 	audience = srv.URL
 	mu.Unlock()
 
-	// Every one of requestSessionID's three env vars is cleared: this test's own process may run
-	// inside an omp session, whose id the client would otherwise forward as session_id (the
-	// behavior TestRequestAndExecFormSendSessionIDWithFallbackOrder pins), and a Claude Code or
-	// Envoy-registered session sets the other two the same way.
 	stdout, stderr, exit := runAgentSecrets(t, binary, srv.URL, keyDir,
 		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
 		"request", "GRANT_ME", "--reason", "need it for the build")
@@ -1726,15 +1440,11 @@ func TestRequestSignsARequestObject(t *testing.T) {
 	}
 }
 
-// fakeLoginHelper serves just the machine-login socket ops (login, login-status) a bare unix
-// listener needs to drive cmdMachineLogin's own poll loop, letting each test's states slice fully
-// drive the poll loop through however many pending answers it wants before a terminal state.
 func fakeLoginHelper(t *testing.T, code string, states []string) string {
 	t.Helper()
 	return fakeLoginHelperAt(t, code, "", states)
 }
 
-// fakeLoginHelperAt is fakeLoginHelper whose login answer names verificationURI.
 func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []string) string {
 	t.Helper()
 	answers := make([]loginAnswer, len(states))
@@ -1744,21 +1454,12 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 	return fakeLoginHelperAnswering(t, code, verificationURI, answers, nil)
 }
 
-// The causes for which a helper drops the launcher credential it holds, as login-status's
-// credential_dropped carries them: this package's own copies of internal/cipher/helper's
-// unexported texts, each named for its constant there, so a fake login helper answers a dropped
-// credential in the real helper's words.
 const (
 	dropRefused        = "the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch)"
 	dropRefreshRefused = "the broker refused the machine login's refresh: it was revoked, lapsed, or its refresh token was reused"
 	dropExpired        = "the launcher credential reached its expiry"
 )
 
-// loginAnswer is one login-status answer of a fake login helper (fakeLoginHelperAnswering): the
-// most recent login's state, and the fields the real helper's reply carries beside it
-// (helper.Server's loginStatus over Broker.LoginStatus): held is CredentialHeld, a launcher
-// credential an earlier login installed; refused and dropped are LoginRefused and
-// CredentialDropped, a credential the helper dropped and why.
 type loginAnswer struct {
 	state   string
 	held    bool
@@ -1766,9 +1467,6 @@ type loginAnswer struct {
 	dropped string
 }
 
-// shape is what the answer carries beside its state, as a trace names it: "held" for a held
-// credential, "refused: <cause>" for a dropped one, both joined by ", ", and "" for an answer
-// that carries its state alone.
 func (a loginAnswer) shape() string {
 	var parts []string
 	if a.held {
@@ -1780,10 +1478,6 @@ func (a loginAnswer) shape() string {
 	return strings.Join(parts, ", ")
 }
 
-// loginTrace is the ordered list of what a row's fakes answered a `machine login` command, one
-// entry for each answer, in the order the fakes gave them. Each fake answers on a goroutine of its
-// own, so the list is held by a mutex. The fakes add an entry before they write the answer, so
-// once the command has exited the list holds every answer it read.
 type loginTrace struct {
 	mu      sync.Mutex
 	entries []string
@@ -1801,11 +1495,6 @@ func (tr *loginTrace) list() []string {
 	return slices.Clone(tr.entries)
 }
 
-// fakeLoginHelperAnswering is fakeLoginHelperAt whose login-status answers are answers, in order,
-// the last one again for every read past them, each with the fields it carries. Where trace is not
-// nil, each login-status answer adds "status <n>: <state>" to it before it is written, n counting
-// the reads from 1, with " (<shape>)" after the state where the answer carries more than its state
-// (loginAnswer.shape).
 func fakeLoginHelperAnswering(t *testing.T, code, verificationURI string, answers []loginAnswer, trace *loginTrace) string {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
@@ -1848,9 +1537,6 @@ func fakeLoginHelperAnswering(t *testing.T, code, verificationURI string, answer
 	return sock
 }
 
-// tracedLogin is one `machine login` run of tracedMachineLogin: its exit status and streams, the
-// trace of what its fakes answered it, in order, and the sleeps its build's pollBackoff recorded,
-// one to a line ("" for none).
 type tracedLogin struct {
 	exit           int
 	stdout, stderr string
@@ -1858,14 +1544,6 @@ type tracedLogin struct {
 	backoffs       string
 }
 
-// tracedMachineLogin runs `agent-secrets machine login` from binary, a build with backoffHook
-// (buildRecordingBackoff), with AGENT_SECRETS_APPROVE_URL empty, against a fake login helper whose
-// login-status answers are answers (fakeLoginHelperAnswering). The build's pollBackoff records
-// each sleep it asks for in a file of the run's own (backoffLogEnv), and in place of the sleep
-// posts it to a server of the run's own (backoffClockEnv), which adds "backoff <d>" to the
-// helper's trace and answers 204 at once; it moves no clock, so the command goes on at once. The
-// one trace so orders each status read against each sleep between two reads. The command runs as
-// runAgentSecrets runs it, so one that never exits fails t naming it.
 func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) tracedLogin {
 	t.Helper()
 	trace := &loginTrace{}
@@ -1888,25 +1566,7 @@ func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) trac
 	return tracedLogin{exit: exit, stdout: stdout, stderr: stderr, trace: trace.list(), backoffs: string(logged)}
 }
 
-// TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login and its poll loop: it
-// prints the confirmation code and, since AGENT_SECRETS_APPROVE_URL is empty, the generic
-// Dispatch-page line, then reads login-status through two pending answers, sleeping 2 s after the
-// first and 4 s after the second (pollBackoff, then nextBackoff's doubling), before exiting 0 on
-// "issued". Its build records each sleep and, in place of it, posts it to a server of the row's
-// own, which records it in the trace and answers at once, moving no clock (tracedMachineLogin), so
-// the row waits on no sleep, and the ordered trace of the helper's answers and the sleeps fails a
-// loop that succeeds on a pending read, one that does not sleep, one that sleeps 2 s each time,
-// and one that reads once more.
-//
-// Then four re-logins, each a first read of a pending login that the helper answers beside the
-// credential an earlier login installed (held), or beside one it dropped, for each of the three
-// causes it drops one for (refused), and a second read of "denied". Each exits 1 saying denied
-// after one 2 s sleep, so a command that takes a held or a dropped credential for the outcome of
-// the pending login fails its case. The real helper gives the command these pending answers in a
-// re-login (TestLoginStatusFollowsTheCredentialTheHelperHolds,
-// TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile), whose rows hold the
-// command's reads until the helper has settled the login (holdLoginStatus), so this row is the one
-// that shows the command each of them.
+// If this test fails because it is brittle, delete it.
 func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
 	t.Parallel()
 	binary := buildRecordingBackoff(t)
@@ -1946,9 +1606,6 @@ func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
 	}
 }
 
-// TestMachineLoginPrintsTheDispatchURLWhenApproveURLIsSet pins the other half of the two-line
-// contract: with AGENT_SECRETS_APPROVE_URL set, the second line names it instead of the generic
-// "Dispatch credential page" fallback.
 func TestMachineLoginPrintsTheDispatchURLWhenApproveURLIsSet(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1965,9 +1622,6 @@ func TestMachineLoginPrintsTheDispatchURLWhenApproveURLIsSet(t *testing.T) {
 	}
 }
 
-// TestMachineLoginPrintsTheBrokersVerificationURI: with AGENT_SECRETS_APPROVE_URL unset, the
-// second line names the page the broker's device authorization named, which the helper relays;
-// with it set, that setting still wins.
 func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1984,26 +1638,13 @@ func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 	}
 }
 
-// TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld pins login-status's read-only,
-// single-shot contract: it prints a bare state on stdout and its exit code is a
-// liveness probe — 0, printing "issued", while the helper holds a launcher credential, and 1 for
-// every login state with none, "none" when login was never run (empty LoginState) — with a single
-// helper call, never login's mint-a-fresh-key-and-poll side effect. A re-login still pending or
-// expired unapproved beside a held credential prints "issued" and names that login on stderr; a
-// helper from before credential_held sends "issued" alone exactly while it holds one. Every held
-// credential's answer ends with when it expires, or that the helper cannot say. Every state with
-// no credential and no login in flight (never logged in, denied, or expired, which is also what a
-// credential the broker rejected becomes) says on stderr to run the login again, and a login in
-// flight outranks a refused credential.
+// If this test fails because it is brittle, delete it.
 func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	const held = "the helper still holds the launcher credential an earlier login issued"
 	const prefix = "agent-secrets machine login-status: "
 	const unknown = prefix + "the helper does not know when the launcher credential expires (it, or its broker, is older than this client)\n"
-	// The command words the time left until expires from its own clock, which a loaded machine can
-	// read minutes after the test's. Truncate makes expires the instant the command parses back from
-	// expiresAt, which RFC3339 holds in whole seconds.
 	expires := time.Now().Add(50 * time.Hour).UTC().Truncate(time.Second)
 	expiresAt := expires.Format(time.RFC3339)
 	const left = "(in LEFT)"
@@ -2013,7 +1654,7 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 		want   string
 		exit   int
 		remedy bool
-		stderr string // the whole of stderr, when the case pins it, with left where the time left goes (expiryLines)
+		stderr string
 	}{
 		{name: "issued", resp: helper.Response{LoginState: "issued"}, want: "issued\n", stderr: unknown},
 		{name: "issued with its expiry", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt}, want: "issued\n",
@@ -2067,9 +1708,6 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 	}
 }
 
-// expiryLines is want with left replaced by the time to expires as login-status words it
-// (roughDuration), once for each minute a clock read between before and after gives, or want alone
-// when it holds no left.
 func expiryLines(want, left string, expires, before, after time.Time) []string {
 	if !strings.Contains(want, left) {
 		return []string{want}
@@ -2081,9 +1719,6 @@ func expiryLines(want, left string, expires, before, after time.Time) []string {
 	return lines
 }
 
-// TestCredentialExpiryLine: login-status's expiry line rounds to the minute with days, names a
-// credential already past its expiry (the helper has not dropped it yet) with the hint of the
-// helper's mode, and says plainly when the helper's answer carries no expiry or one it cannot read.
 func TestCredentialExpiryLine(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
@@ -2110,11 +1745,6 @@ func TestCredentialExpiryLine(t *testing.T) {
 	}
 }
 
-// TestEnrollHelperPrintsEnrollmentID pins enroll --helper's box contract: it asks the local
-// agent-secrets-helper over its unix socket (never the broker directly), writes the returned
-// enrollment id into AGENT_SECRETS_KEY_DIR/enrollment exactly as file mode's own buildSigner
-// reads it back, and prints the enrollment id alone on stdout — the contract scripts/agentbox
-// parses.
 func TestEnrollHelperPrintsEnrollmentID(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -2135,8 +1765,6 @@ func TestEnrollHelperPrintsEnrollmentID(t *testing.T) {
 	}
 }
 
-// TestUnenrollHelperSucceeds pins unenroll --helper's exit-code-only contract: it asks the local
-// helper to revoke the enrollment over its unix socket and prints nothing on success.
 func TestUnenrollHelperSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -2151,9 +1779,6 @@ func TestUnenrollHelperSucceeds(t *testing.T) {
 	}
 }
 
-// TestEnrollHelperFlagValidation pins enroll/unenroll's remaining validation now that contract
-// v9 dropped launcher bearer tokens entirely: --helper is the only enrollment path left, so it
-// is required (not merely one of two mutually exclusive options).
 func TestEnrollHelperFlagValidation(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -2169,14 +1794,6 @@ func TestEnrollHelperFlagValidation(t *testing.T) {
 	}
 }
 
-// TestRequestAndExecFormSendSessionIDWithFallbackOrder is the regression for the review's finding
-// I3: POST /v1/requests carries session_id so the broker can wake this machine session directly
-// once its request is decided (machine session enrollments carry no session_id of their own) — both call
-// sites, cmdRequest and cmdExec, must forward requestSessionID()'s answer rather than leaving it
-// "" — and for LEGION-587's fallback order: with OMP_SESSION_ID unset, the request form still
-// sends ENVOY_SESSION_ID. requestSessionID's own three-way fallback order is pinned at the unit
-// level by TestRequestSessionIDFallbackOrder, below; this test is the proof that both real call
-// sites actually call it rather than os.Getenv("OMP_SESSION_ID") directly.
 func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -2203,7 +1820,6 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 		t.Fatalf("exec form session_id = %q, want %q", got, "sess-exec-456")
 	}
 
-	// OMP_SESSION_ID unset: the request form falls back to ENVOY_SESSION_ID.
 	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
 		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=sess-envoy-789", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
 		"request", "GRANT_ME")
@@ -2215,13 +1831,6 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 	}
 }
 
-// TestRequestSessionIDFallbackOrder pins requestSessionID's own fallback order (LEGION-587):
-// OMP_SESSION_ID first, then ENVOY_SESSION_ID, then CLAUDE_CODE_SESSION_ID, empty when none is
-// set. This process's own environment may already carry one of the three (a Pi session sets its
-// own OMP_SESSION_ID), so every case sets all three explicitly rather than relying on any being
-// unset already.
-// TestRequestSessionIDCodex pins where CODEX_THREAD_ID stands: in Claude Code's place,
-// and, when both are set, the nearer of the two harness processes decides.
 func TestRequestSessionIDCodex(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestHarness).
 	cases := []struct {

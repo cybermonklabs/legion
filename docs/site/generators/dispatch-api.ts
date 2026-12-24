@@ -1,17 +1,8 @@
 #!/usr/bin/env bun
-// Writes <content dir>/dispatch/reference/api.md and api-v1.md from Dispatch's route table (the
-// route declarations and route rows of packages/envoy/internal/dispatch/api), read through
-// `envoy-dispatch routes --version 2` and `envoy-dispatch routes`, which print the bodies GET
-// /api/v2 and GET /api/v1 serve without a database or a listener. api.md is /api/v2, the API to
-// call; api-v1.md is the deprecated /api/v1, kept while clients still call it. Contract:
-// scripts/generate.ts; lib/reference.ts runs the binary.
 import type { DispatchScope } from "../../../packages/contracts/src/dispatch-api-core.ts";
 import { inline, writePage } from "./lib/markdown.ts";
 import { readTable } from "./lib/reference.ts";
 
-/** The release that first serves /api/v2. The Envoy image does not know the version of its own
- *  release (it is built from the commit alone, beside the release job that picks its
- *  `legion-envoy` version), so the pages name it by the pull request it carries. */
 const V2_FIRST_RELEASE = "the first `legion-envoy` release that carries pull request #4274";
 
 const CALLERS: Record<string, { label: string; meaning: string }> = {
@@ -30,10 +21,12 @@ const SCOPES = {
   person:
     "this credential acts as its person. A browser sign-in holds it, so does a personal token unless its owner took it away, and so does a token the secrets broker issued that acts for its person, a Dispatch sign-in's only where its person approved it.",
   "issue-create":
-    "a Dispatch sign-in holds it only when requested and approved. Personal-token mint and scope-edit inputs can grant it only when explicitly named and held by the caller, never by default. The secrets broker grants it to a project controller's own token, for that controller's one project, when `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks the controller's account. With `DISPATCH_ISSUE_CREATE_SCOPE=on`, issue creation through either API version or an external import needs `person` or `issue-create`. A credential holding neither is refused `403 ISSUE_CREATE_SCOPE_REQUIRED`, and so is one holding `issue-create` without `person` that names a project other than the issue's. Enforcement is off by default and controls this creation refusal, not whether a grant exists. All other access, P0 and parent rules still apply. The scope grants no project access, `person` scope, unrelated write, P0, approval or credential-mint authority.",
+    "a Dispatch sign-in holds it only when requested and approved. Personal-token mint and scope-edit inputs can grant it only when explicitly named and held by the caller, never by default. The secrets broker grants it for one project to the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, when that pod trades using the key bound to its live registration and does not ask for `read`. With `DISPATCH_ISSUE_CREATE_SCOPE=on`, issue creation through either API version or an external import needs `person` or `issue-create`. A credential holding neither is refused `403 ISSUE_CREATE_SCOPE_REQUIRED`, and so is one holding `issue-create` without `person` that names a project other than the issue's. Enforcement is off by default and controls this creation refusal, not whether a grant exists. All other access, P0 and parent rules still apply. The scope grants no project access, `person` scope, unrelated write, P0, approval or credential-mint authority.",
   approve:
     "beside `person`, lets the caller review documents, answer approval asks, settle decision blocks and keep blocks. It also lets the caller revoke credential grants, machine logins, sign-ins and personal tokens. Creating or changing a personal token and deciding a credential request also need `approve`. A browser sign-in holds it, as does a personal token whose owner granted it. A confirmed box sign-in's token holds it but cannot create or approve credentials. The broker keeps its approve-only token and uses it through its proxy on the approve list's routes. No Dispatch credential holds `approve` without `person`.",
-  p0: "opens no route. It lets a write make work P0. A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same routes under `/api/v1`, needs it when the write makes the issue's own priority 0. An issue with no priority of its own takes the priority of the nearest issue above it that has one (`resolved_priority`). So a move under another parent (`parent` on `PATCH /api/v2/issues/{key}` and on `PATCH /api/v1/issues/{key}`) and a clear of the issue's own priority (`priority: null`) need `p0` where the issue, or an issue under it that takes its priority from it, goes from P1 to P3, or none, to P0. A new issue with no priority of its own under a parent that reads P0 needs `p0` too, unless the writer's session is the architect of that parent. The project's registered Legion controller can make all four writes in its own project without `p0`. Its broker credential must prove the registered session. A move that sets no parent needs no scope, and neither does `unlink_children` on `PATCH /api/v2/issues/{key}` or on `POST /api/v1/issues/{key}/status-change`: a detach makes no issue P0. Keeping P0, lowering it, priorities 1 to 3 and a move that leaves every priority as it was need no scope. A browser sign-in holds `p0`. A personal token holds it only where its maker gave it, and may hold it alone: no mint gives it by default. Of the tokens the secrets broker issues, only a Dispatch sign-in's holds `p0`, and only where its person ticked it on the machine-login page, which starts it unticked. No shared token or service-account token holds `p0`.",
+  p0: "opens no route. It lets a write make work P0. A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same routes under `/api/v1`, needs it when the write makes the issue's own priority 0. An issue with no priority of its own takes the priority of the nearest issue above it that has one (`resolved_priority`). So a move under another parent (`parent` on `PATCH /api/v2/issues/{key}` and on `PATCH /api/v1/issues/{key}`) and a clear of the issue's own priority (`priority: null`) need `p0` where the issue, or an issue under it that takes its priority from it, goes from P1 to P3, or none, to P0. A new issue with no priority of its own under a parent that reads P0 needs `p0` too, unless the writer's session is the architect of that parent. The project's registered Legion controller can make all four writes in its own project without `p0`. Its broker credential must prove the registered session, and Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes it. A move that sets no parent needs no scope, and neither does `unlink_children` on `PATCH /api/v2/issues/{key}` or on `POST /api/v1/issues/{key}/status-change`: a detach makes no issue P0. Keeping P0, lowering it, priorities 1 to 3 and a move that leaves every priority as it was need no scope. A browser sign-in holds `p0`. A personal token holds it only where its maker gave it, and may hold it alone: no mint gives it by default. Of the tokens the secrets broker issues, only a Dispatch sign-in's holds `p0`, and only where its person ticked it on the machine-login page, which starts it unticked. No shared token or service-account token holds `p0`.",
+  settings:
+    "allows writes to Dispatch settings, every `dispatch config set` and `unset` among them. A browser holds it; a personal token holds it only when its maker selects it. A read-only token cannot hold it. No token the secrets broker issues holds it, and a Dispatch sign-in cannot ask for it. Where its project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), a project's registered Legion controller writes its own project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) without it, on a broker credential that proves the controller's session: the routes and members that admit it say so. It writes no setting of the whole deployment without it.",
 } satisfies Record<DispatchScope, string>;
 
 const KINDS: Record<string, { label: string; meaning: string }> = {
@@ -69,7 +62,6 @@ const KINDS: Record<string, { label: string; meaning: string }> = {
   stream: { label: "a stream", meaning: "a read that answers server-sent events." },
 };
 
-/** How a log's position field is written in `after` and `before` (`positionType`). */
 const POSITIONS: Record<string, string> = {
   integer: "an integer",
   "time,id": "a time and an id, `<RFC 3339 time>,<id>`",
@@ -83,8 +75,6 @@ interface Route {
   description: string;
 }
 
-/** A route as GET /api/v2 lists it: every member present, the declarations a client reads to
- *  call it (`routeIndexV2Entry` in the source). */
 interface RouteV2 extends Route {
   scopes: string[];
   resource: string;
@@ -96,8 +86,6 @@ interface RouteV2 extends Route {
   cross_project: boolean;
 }
 
-/** Refuses a route whose auth or scopes this page has no words for, so a new value fails the
- *  build rather than rendering blank. */
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
   if (!Object.hasOwn(CALLERS, route.auth as string)) {
     throw new Error(`route ${route.method} ${route.path} has unknown auth ${route.auth}`);
@@ -119,7 +107,6 @@ function readRoutesV1(): Route[] {
     "auth",
     "description",
   ]).map((route) => {
-    // A /api/v1 route that needs no scope leaves the field out, so a present one names one or more.
     if (route.scopes !== undefined && (!Array.isArray(route.scopes) || route.scopes.length === 0)) {
       throw new Error(`route ${route.method} ${route.path} has unreadable scopes`);
     }
@@ -136,7 +123,6 @@ function readRoutesV2(): RouteV2[] {
     "description",
   ]).map((route) => {
     const where = `route ${route.method} ${route.path}`;
-    // GET /api/v2 writes every member of every route, empty where the route declares nothing.
     checkCaller(route, route.scopes);
     for (const field of ["resource", "kind", "key"]) {
       if (typeof route[field] !== "string") {
@@ -177,13 +163,9 @@ function codeList(names: readonly string[]): string {
   return spans.length === 1 ? spans[0] : `${spans.slice(0, -1).join(", ")} and ${spans.at(-1)}`;
 }
 
-/** How the /api/v1 page's routes answer a read at a past time. */
 const PAST_TIME_V1 =
   "A GET route that answers `as_of` takes an RFC 3339 time and answers what existed at that time, the cut. Its answer names the cut in the `Dispatch-As-Of` header, and names each member that it leaves out in `Dispatch-As-Of-Absent` where it leaves out any. Every other route below refuses `as_of` `400 AS_OF_NOT_SERVED`. The description of each GET route below says which of the two it does, and how it answers a read-only token that carries a cut.";
 
-/** How the /api/v2 page's routes answer a read at a past time: none answers one, since /api/v2
- *  stands where it was frozen, before Dispatch answered reads at a past time. unbound names the
- *  routes that keep their /api/v1 answers (unboundPaths), which refuse as_of as /api/v1 does. */
 function pastTimeV2(unbound: string): string {
   const unboundRefusal =
     unbound === ""
@@ -192,8 +174,6 @@ function pastTimeV2(unbound: string): string {
   return `No route below answers \`as_of\`: \`/api/v2\` stands where it was frozen, before Dispatch answered reads at a past time. A route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, \`GET /api/v2/me\` names the cut and the caller-introspection routes (currently \`GET /api/v2/openapi\`) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
 }
 
-/** The sections both pages open with: who may call a route, the scopes it can need, and how the
- *  page's routes answer a read at a past time (pastTime). */
 function callerSections(pastTime: string): string[] {
   return [
     "## Who may call a route",
@@ -335,8 +315,6 @@ writePage({
   title: "HTTP API",
   description:
     "Every route Dispatch serves under /api/v2: method, path, who may call it, the OAuth scopes it needs, what it serves and how a client pages it, and what it does.",
-  // The route files and the route rows, one a route: the directory, since no one file holds the
-  // table any more.
   sources: ["packages/envoy/internal/dispatch/api"],
   body: () => renderV2(readRoutesV2()),
 });
@@ -346,8 +324,6 @@ writePage({
   title: "HTTP API v1 (deprecated)",
   description:
     "Every route Dispatch still serves under the deprecated /api/v1, until the end a deployment sets: method, path, who may call it, the OAuth scopes it needs, and what it does.",
-  // The route files and the route rows, one a route: the directory, since no one file holds the
-  // table any more.
   sources: ["packages/envoy/internal/dispatch/api"],
   body: () => renderV1(readRoutesV1()),
 });

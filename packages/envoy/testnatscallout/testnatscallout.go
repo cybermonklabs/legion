@@ -20,6 +20,8 @@ package testnatscallout
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,13 +35,16 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Verifier is the test's own verifier of a service's platform identity token, in the broker's
@@ -54,10 +59,6 @@ import (
 // called by several at once.
 type Verifier func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
 
-// The kinds of account a service's platform identity token names, as the broker's settings spell
-// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
-// here rather than taken from a provider package, which only the identity registries name
-// (identity/boot's TestEachProviderStaysInItsPackage).
 const (
 	kubernetesAccountKind identity.Kind = "kubernetes"
 	googleAccountKind     identity.Kind = "google"
@@ -67,24 +68,15 @@ const (
 // (Start): every client that is not one of the server's two static users is admitted, or refused,
 // by the service, as the deployed hub's clients are.
 type Hub struct {
-	url    string
-	server *testnats.Server
-	// adminKey and adminSign are the admin's public key and the signer of its nonce (Admin);
-	// serviceKey is the public key of the auth service's own user, which the server admits by its
-	// configuration as it admits the admin.
+	url                  string
+	server               *testnats.Server
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
-	// log is the service's log, which its reporter writes while a test reads it, and registry
-	// counts its decisions (natscallout.NewMetrics), which a test reads to see why a connection was
-	// refused: the log has only one line a minute of them.
-	log      *logtest.Buffer
-	registry *metrics.Registry
-	// settings and deps are the service's, which StartService starts again after a StopService.
-	settings natscallout.Settings
-	deps     natscallout.Deps
+	log                  *logtest.Buffer
+	registry             *metrics.Registry
+	settings             natscallout.Settings
+	deps                 natscallout.Deps
 
-	// mu guards the running service, nil once StopService stopped it, and the tokens the
-	// verifier was given, which the service's goroutines append to while a test reads them.
 	mu      sync.Mutex
 	service *natscallout.Service
 	tokens  []string
@@ -105,7 +97,10 @@ type Hub struct {
 // The service's Decide and its grants are natscallout's own and cannot be replaced: what a client
 // is admitted to is what the deployed hub admits it to. The broker behind the service introspects
 // no token, so a test presents it no session's credential (a token beside a proof, with no user).
-func Start(t testing.TB, services string, verify Verifier) *Hub {
+// Without an option the service reads no writer hold's row (natscallout.Deps.Hold nil), as a broker
+// whose BROKER_NATS_HOLD_READ is false, and answers the operator entry with released's grant;
+// Held sets the hold.
+func Start(t testing.TB, services string, verify Verifier, options ...Option) *Hub {
 	t.Helper()
 	if verify == nil {
 		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
@@ -161,8 +156,38 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
 		Metrics: natscallout.NewMetrics(registry),
 	}
+	for _, option := range options {
+		option(t, &h.deps)
+	}
 	h.StartService(t)
 	return h
+}
+
+// Option changes the auth service Start runs.
+type Option func(testing.TB, *natscallout.Deps)
+
+// Held sets the NATS writer hold: the service reads the hold's row as holding held, a row signed
+// with an ed25519 key Start makes for the hub and verified against its public half, as the broker
+// reads and verifies its Postgres row (natscallout.NewHoldView). The operator entry is then
+// answered with natsgrant.Operator(OperatorPhaseHeld); every other client is decided as before,
+// since natscallout refuses no other client under a known hold.
+func Held() Option {
+	return func(t testing.TB, deps *natscallout.Deps) {
+		t.Helper()
+		public, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("testnatscallout: make the hold row's signing key: %v", err)
+		}
+		signedAt := time.Now().UTC().Truncate(time.Microsecond)
+		held := string(natsgrant.OperatorPhaseHeld)
+		sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
+		if err != nil {
+			t.Fatalf("testnatscallout: sign the hold row: %v", err)
+		}
+		row := natshold.Reading{Gen: 1, Phase: held, HoldID: "hold-1", SignedAt: signedAt, Sig: sig}
+		read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
+		deps.Hold = natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil)
+	}
 }
 
 // URL is the hub's client URL, the same across every StopServer and StartServer (testnats.Server.URL).
@@ -184,13 +209,8 @@ func (h *Hub) Admin(t testing.TB) *nats.Conn {
 	return conn
 }
 
-// adminName is the name each Admin connection gives the server, which /connz lists it by.
 const adminName = "testnatscallout admin"
 
-// adminConnectTimeout bounds an Admin connect's dial and handshake: the server already admits the
-// static users when Start returns, so it only leaves room for a loaded machine, as natscred's rig
-// tests leave their connects. adminReconnectWait is the wait between an Admin connection's
-// reconnects, short, so the admin is back soon after a StartServer.
 const (
 	adminConnectTimeout = 10 * time.Second
 	adminReconnectWait  = 100 * time.Millisecond
@@ -282,8 +302,6 @@ func (h *Hub) StartService(t testing.TB) {
 	h.mu.Unlock()
 }
 
-// awaitReady waits, as long as the test may run (testnats.Context), for service's subscription to
-// reach the server.
 func (h *Hub) awaitReady(t testing.TB, service *natscallout.Service) {
 	t.Helper()
 	if err := service.Ready(testnats.Context(t)); err != nil {

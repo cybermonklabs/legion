@@ -1,27 +1,13 @@
-/**
- * The reading of a `--manifest` build that `today-chunks.ts`, `bundle-budget.ts` and
- * `page-weight-readings.ts` share: the manifest's chunks and their imports
- * (`<outDir>/.vite/manifest.json`), the modules each chunk's source map lists
- * (`<outDir>/source-maps/<chunk>.js.map`), which chunk holds each route's page and what each route
- * loads with it, and every JavaScript file the build wrote. A minified chunk keeps no module's
- * name, so a chunk's modules come from its map's `sources`, and a chunk is found by the manifest's
- * keys and entry flags, never by a hashed name.
- */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import type { RouteEntry } from "../src/route-data";
 
-/** Vite's root, which a relative `--outDir` is below. */
 export const WEB_DIR = resolve(import.meta.dir, "..");
 
-/** The repository's root, which a module is named below: `web/` is `packages/dispatch/web/`. */
 const REPO_DIR = resolve(WEB_DIR, "..", "..", "..");
 
-/** `web/src/` below the repository's root, as `repoPath` names a source, since a route's
- *  `module` is a path below `web/src/`. */
 const ROUTE_MODULE_DIR = "packages/dispatch/web/src/";
 
-/** The fields of a manifest chunk the scripts read. */
 export interface ManifestChunk {
   file: string;
   src: string | null;
@@ -78,11 +64,6 @@ export function readManifest(outDir: string): Map<string, ManifestChunk> {
   return chunks;
 }
 
-/**
- * Each source of the map of `file`, a chunk below `assets/`, resolved to an absolute path: the
- * build moves each map to `source-maps/` and names its sources below the repository's root
- * (`sourceMapOutput` in `web/vite.config.ts`).
- */
 export function mapSources(outDir: string, file: string): string[] {
   const path = join(outDir, "source-maps", `${basename(file)}.map`);
   const map = readJson(path);
@@ -96,18 +77,14 @@ export function mapSources(outDir: string, file: string): string[] {
   return sources.map((source) => resolve(REPO_DIR, sourceRoot, source));
 }
 
-/** `source` below the repository's root where it is under that root, and as the map resolves it
- *  otherwise. */
 export function repoPath(source: string): string {
   return source.startsWith(`${REPO_DIR}/`) ? source.slice(REPO_DIR.length + 1) : source;
 }
 
-/** Every chunk `entry` imports: its static imports, then its dynamic ones. */
 export function allImports(entry: ManifestChunk): string[] {
   return [...entry.imports, ...entry.dynamicImports];
 }
 
-/** `roots` and every chunk they reach through `follow`, never entering a key of `stopAt`. */
 export function closure(
   manifest: ReadonlyMap<string, ManifestChunk>,
   roots: string[],
@@ -126,23 +103,12 @@ export function closure(
   return [...reached].sort();
 }
 
-/** The keys of the HTML entry chunks, whose `src` is an `.html` page: the chunk the first load
- *  runs. Another entry chunk, which the build emits for a module the app loads later, such as the
- *  RUM SDK's (`vite.config.ts`), is no part of the first load. */
 export function htmlEntryKeys(manifest: ReadonlyMap<string, ManifestChunk>): string[] {
   return [...manifest]
     .filter(([, entry]) => entry.isEntry && entry.src?.endsWith(".html") === true)
     .map(([key]) => key);
 }
 
-/**
- * The keys of the HTML entry chunks' static closure, sorted, and for each route of `routes` whose
- * page module a chunk holds, the key of that chunk, by route id. It reads only the chunks the HTML
- * entry chunks reach through their static and dynamic imports, where `modulesOf(key)` gives each
- * module the chunk's source map lists, as `repoPath` names it. A chunk of the static closure comes
- * first, so a page module that a static chunk holds is found there, whatever dynamic chunk also
- * lists it.
- */
 export function routePageChunks(
   manifest: ReadonlyMap<string, ManifestChunk>,
   routes: readonly RouteEntry[],
@@ -168,9 +134,6 @@ export function routePageChunks(
   return { staticKeys, pages };
 }
 
-/** For each route of `pages`, the keys of its page chunk and of every chunk that chunk imports
- *  statically, transitively, leaving out the entry chunk's static closure (`staticKeys`), which a
- *  cold load has fetched before the route: the chunks Vite preloads with the page. */
 export function routeClosures(
   manifest: ReadonlyMap<string, ManifestChunk>,
   staticKeys: readonly string[],
@@ -185,8 +148,6 @@ export function routeClosures(
   );
 }
 
-/** Every JavaScript file the build wrote under `assets/`, whether or not the manifest names it,
- *  by its path below `outDir`, with its raw bytes. */
 export function writtenScripts(outDir: string): Map<string, number> {
   return new Map(
     readdirSync(join(outDir, "assets"), { recursive: true, encoding: "utf8" })

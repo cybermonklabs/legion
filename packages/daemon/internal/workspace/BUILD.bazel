@@ -44,6 +44,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/memoryguard",
@@ -55,11 +56,12 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/daemon/stockgit",
+        "//packages/envoy/commitid",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
-        "//packages/stockgit",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sys//unix",
     ],
@@ -67,6 +69,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    size = "medium",  # keep
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -97,9 +100,15 @@ go_test(
         "removals_links_test.go",
         "review_ancestry_test.go",
         "review_object_test.go",
+        "review_prepare_test.go",
         "reviewclone_test.go",
+        "sha256_bookmark_steps_test.go",
+        "sha256_cache_sources_test.go",
+        "sha256_repository_test.go",
+        "sha256_workspace_steps_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
+        "start_at_branch_lifecycle_test.go",
         "start_at_branch_test.go",
         "steps_test.go",
         "stopsignal_test.go",
@@ -124,11 +133,14 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":workspace"],
+    shards = 4,  # keep
     tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
@@ -138,9 +150,9 @@ go_test(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
-        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
@@ -152,14 +164,12 @@ go_test(
         "//packages/daemon/internal/vwsclient/vwstest",
         "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
     ],
 )
 
-# The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.
 # keep
 filegroup(
     name = "reads_pi_shared",

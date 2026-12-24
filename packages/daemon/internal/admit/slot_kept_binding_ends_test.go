@@ -1,9 +1,6 @@
 package admit
 
 import (
-	"context"
-	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -11,29 +8,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds starts each case with an
-// effective GitHub approval and another issue waiting for the only admission slot. It follows
-// the stored approval, the complete slot tuple, and the outbox lane's listing and claim of
-// queued starts. No agent process needs to run to show which starts admission lets through.
-// The fixtures start at a completed review round, with a plan already in force where the
-// case needs one. The member fixtures supply the old tree and the child's membership before
-// its approval, so the case starts with the child's slot rather than starting the whole tree.
-// The no-carry case presents that real approval at the adoption boundary with no task to carry;
-// it does not ask another tree to adopt a member whose task is still running.
-// The merge-forward case supplies an outstanding request to merge the base, so the synchronize
-// fact must record its landing rather than just move the head.
-// The carry's new branch is treated as delivered at the same boundary as the other
-// admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"
@@ -127,36 +108,28 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		}
 	})
 
-	t.Run("a replacement of the task", func(t *testing.T) {
+	t.Run("a version that changes the task's steps", func(t *testing.T) {
 		pool, admission, binding, kept := setup(t, true, false)
 		stop(t, pool, admission)
 		assertLiveApproval(t, pool, work, binding)
-		// Observe the real deletion in this fact's transaction. The restart that follows the
-		// plan write also clears the binding, so an outside read could not distinguish the two.
-		records := &bindingAtTaskDeletion{Store: record.NewStore(), key: work, task: binding.Task}
-		admission.engine = workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
-		applyOwnersCall(t, pool, admission, "replace-stopped-task", version(t, 2, "b", plan.Step{Role: "implementer"}))
-		if !records.deleted {
-			t.Fatalf("the replacement did not delete task %s", binding.Task)
+		applyOwnersCall(t, pool, admission, "change-stopped-task", version(t, 2, binding.Task, plan.Step{Role: "implementer"}, plan.Step{Role: "tester"}))
+		assertEndedApproval(t, pool, work, "the new plan changed task a's steps")
+		if task := taskOf(t, pool, work); task.Task != binding.Task || task.PlanVersion != 2 || task.Place.Position != 1 {
+			t.Fatalf("changed task = %s at %+v of version %d, want task %s at step 1 of version 2", task.Task, task.Place, task.PlanVersion, binding.Task)
 		}
-		assertEndedApproval(t, pool, work, "the new plan replaced task a with task b")
-		if task := taskOf(t, pool, work); task.Task != "b" || task.PlanVersion != 2 || task.Place.Position != 1 {
-			t.Fatalf("replacement task = %s at %+v of version %d, want task b at step 1 of version 2", task.Task, task.Place, task.PlanVersion)
-		}
-		standsIn(t, pool, work, phase.Implementing, "the replacement first step needs an ordinary slot")
+		standsIn(t, pool, work, phase.Implementing, "the changed task's first step needs an ordinary slot")
 		assertSlots(t, pool, []record.Slot{kept})
 		assertBindingEndsStartHeld(t, pool, competitor)
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
-		// Task b has no reviewer. Finishing its first step starts its retro on no slot. The
-		// completion comes from the claim that runs the step, the only one the step-worker fence
-		// takes (intake.StepWorkerFence).
-		accepted(t, pool, "replacement-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
+		accepted(t, pool, "changed-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
-			Summary: "Implemented task b.", HandoffRecord: "implement-b", HandoffVersion: 1}, admission.engine, admission)
-		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
-		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")
+			Summary: "Implemented task a.", HandoffRecord: "implement-a", HandoffVersion: 1}, admission.engine, admission)
+		accepted(t, pool, "changed-tested", intake.HandoffComplete{Issue: work, Role: claim.RoleTester,
+			Generation: 1, Claim: roleToken(t, work, claim.RoleTester), Commit: "head-42", Verdict: "pass",
+			Summary: "Tested task a.", HandoffRecord: "test-a", HandoffVersion: 1}, admission.engine, admission)
+		standsIn(t, pool, work, phase.Retro, "the changed task has no review or acceptance step")
+		assertEndedApproval(t, pool, work, "the changed task reached retro without a review")
 		assertBindingEndsStart(t, pool, work, phase.Retro, false)
 		takesSlot(t, pool)
 	})
@@ -168,8 +141,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
 		assertLiveApproval(t, pool, work, binding)
 		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
-		// Parking drops the original start with the member's suspended claims. Queue a
-		// start through the normal writer to exercise a pending row at the reset boundary.
 		oweMemberStart(t, pool, pathsRoot, work, phase.Retro)
 		id, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer)
 		if !marked {
@@ -308,7 +279,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			pool, admission, binding, _ := setup(t, false, true)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
 			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
-			// The release only takes members that stand at admitted in the closed tree.
 			child := issue(t, pool, work)
 			child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"
 			putIssue(t, pool, child)
@@ -327,8 +297,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	})
 }
 
-// assertLiveApproval reads the identity of the approval from the issue, including where it is
-// live. A new grant, a different head or a binding left on the old tree is not the same approval.
 func assertLiveApproval(t *testing.T, pool *pgxpool.Pool, key string, want record.SlotBinding) {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -340,8 +308,6 @@ func assertLiveApproval(t *testing.T, pool *pgxpool.Pool, key string, want recor
 	}
 }
 
-// assertEndedApproval requires the stored binding to be gone, not just hidden by a newer
-// generation or by a phase that does not use it.
 func assertEndedApproval(t *testing.T, pool *pgxpool.Pool, key, moved string) {
 	t.Helper()
 	if got := issue(t, pool, key); got.SlotBinding != nil {
@@ -349,8 +315,6 @@ func assertEndedApproval(t *testing.T, pool *pgxpool.Pool, key, moved string) {
 	}
 }
 
-// assertBindingEndsStartHeld checks both reads of the waiting implementer's marked start.
-// The lane cannot list it or claim it by id while another issue uses the only slot.
 func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	heldWithNoSlot(t, pool, key)
@@ -362,8 +326,6 @@ func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// assertBindingEndsStart checks the actual outbox listing and leases the start, including one
-// that needs no slot. It finishes the delivery so it cannot be mistaken for a later start.
 func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, needsSlot bool) {
 	t.Helper()
 	role := recordtest.LineRole(at)
@@ -390,10 +352,6 @@ func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at pha
 	})
 }
 
-// bindingEndsPullRequest reads the recorded pull request acme/widgets#number, so an ignored fact
-// cannot pass a case that expects either a new number or a new head on the same number. The record
-// keys a pull request by its repository and number, and a second pull request from the issue's
-// branch replaces none, so the new number is read by that key.
 func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, number int) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -404,31 +362,4 @@ func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, number int) record
 		}
 	})
 	return *pr
-}
-
-// bindingAtTaskDeletion delegates to PostgreSQL. It reads the issue immediately after the old
-// task is deleted, before a restart of the new task can clear the old approval independently.
-type bindingAtTaskDeletion struct {
-	record.Store
-	key, task string
-	deleted   bool
-}
-
-// DeleteTasks checks that the version which removes the task also ends that task's approval.
-func (s *bindingAtTaskDeletion) DeleteTasks(ctx context.Context, tx pgx.Tx, key string, generation uint64, tasks []string) error {
-	if err := s.Store.DeleteTasks(ctx, tx, key, generation, tasks); err != nil {
-		return err
-	}
-	if key != s.key || !slices.Contains(tasks, s.task) {
-		return nil
-	}
-	got, err := s.Issue(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	if got == nil || got.SlotBinding != nil {
-		return fmt.Errorf("%s still has approval for deleted task %s before the replacement's restart", key, s.task)
-	}
-	s.deleted = true
-	return nil
 }

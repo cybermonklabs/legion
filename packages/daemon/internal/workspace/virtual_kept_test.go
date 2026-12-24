@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// A virtual provision on an issue volume that holds the issue's checkout keeps that checkout: the
-// pod before it, a virtual-mode pod that fell back or a checkout pod, left an edit in it that no jj
-// command snapshotted, which the checkout's own working copy alone holds. The checkout and the
-// virtual workspace share the clone and the workspace's name, so going virtual would forget the
-// checkout's workspace and leave the edit in no commit. The provision checks out instead, links
-// the virtual workspace to the checkout, and the release's read finds the edit. The control is the
-// same provision on a volume that holds no checkout, which goes virtual.
 func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 	t.Parallel()
 	jj, err := exec.LookPath("jj")
@@ -57,7 +50,6 @@ func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// The next pod: the same issue volume, a new /vws, and vwsd READY.
 			r.mu.Lock()
 			r.status, r.mounts, r.logged = nil, nil, nil
 			r.mu.Unlock()
@@ -93,7 +85,7 @@ func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
 				t.Fatal(err)
 			}
-			_, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, nil)
+			_, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

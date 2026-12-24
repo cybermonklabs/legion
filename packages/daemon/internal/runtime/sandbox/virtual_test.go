@@ -8,9 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,31 +21,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// testVirtual names the root's issue, LEGION-208, for a virtual workspace on a 64Gi disk, reading
-// the git cache at its default base URL.
 func testVirtual() *Virtual {
 	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache}
 }
 
-// virtualSandbox is a microVM project whose virtual block is v.
 func virtualSandbox(v *Virtual) SandboxConfig {
 	return SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM(), Virtual: v}
 }
 
+func TestVirtualAndCheckoutDisksInOneProject(t *testing.T) {
+	t.Parallel()
+	v := testVirtual()
+	v.Issues = []string{"LEGION-209"}
+	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM(), Virtual: v})
+	checkGolden(t, "root-microvm-kept", manifestOf(t, r, rootSpec(t)))
+
+	l := launchOf(t, r, childSpec(t))
+	s := r.sandboxManifest(l)
+	if len(s.Spec.VolumeClaimTemplates) != 0 {
+		t.Errorf("virtual Sandbox owns %+v, want no claim template", s.Spec.VolumeClaimTemplates)
+	}
+	pod := s.Spec.PodTemplate
+	if pod.Metadata.Labels[labelWorkspace] != workspaceVirtual {
+		t.Fatal("child pod is not virtual")
+	}
+	podDisk(t, pod.Spec)
+	i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == "vws-disk" })
+	if i < 0 || pod.Spec.Volumes[i].Ephemeral == nil || pod.Spec.Volumes[i].PersistentVolumeClaim != nil {
+		t.Fatal("the virtual workspace's block device is not an ephemeral pod volume")
+	}
+	withoutKeep := sandboxRuntime(t, virtualSandbox(v))
+	want := withoutKeep.sandboxManifest(launchOf(t, withoutKeep, childSpec(t))).Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
+	if got := pod.Metadata.Annotations[podShapeAnnotation]; got != want {
+		t.Errorf("virtual pod recorded a different shape under keep_volume: got %s, want %s", got, want)
+	}
+	object, err := encodeSandbox(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disks := goldenOptions().IssueDisks()
+	disks.Sandbox = r.sandboxConfig
+	if refused, replacement := treeVolumeLayout(*object, issuePod{}, testProject, disks); refused != "" || replacement != "" {
+		t.Errorf("the census says the virtual Sandbox is refused (%q) or needs replacement (%q)", refused, replacement)
+	}
+}
+
 const virtualWorkspace = "/vws/workspaces/sjawhar/legion-smoke/legion-208"
 
-// A virtual issue pod is the golden root-microvm-virtual.json, and holds each part of the virtual
-// pod shape by name: the template's workspace label, and the Kata kernel parameters that turn its
-// guest NIC's segmentation offload off; the vws sidecar first, privileged as root, with vwsd's
-// command line, which reads the repository from the git cache at the virtual block's base URL,
-// trusting the git cache's CA and sending the pod's provisioning token, the GitHub lease the cache
-// checks, its startup probe, block device and mounts; workspace-init second, told --virtual and
-// the git cache's address and CA and no repository cache's, and mounting the shared volume as the
-// roles container does; the roles container in /legion, its launcher told the workspace, and every
-// role told LEGION_WORKSPACE under /vws; and the volumes: the provisioning Secret's token and git
-// cache CA, the git cache's CA alone at the name vwsd reads, and the shared volume and block device.
-// A lazy listing adds `--listing lazy` to workspace-init's command alone, and a virtual block that
-// names another git cache base URL moves vwsd's and workspace-init's address with it.
 func TestVirtualPodShape(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
@@ -57,8 +82,8 @@ func TestVirtualPodShape(t *testing.T) {
 	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels["theorem.dev/metadata"] != "denied" {
 		t.Errorf("virtual pod labels = %v, want microvm and metadata denied", template.Metadata.Labels)
 	}
-	if got := template.Metadata.Annotations[kataKernelParamsAnnotation]; got != kataGuestKernelParams {
-		t.Errorf("the virtual pod asks Kata for the guest kernel parameters %q, want %s", got, kataGuestKernelParams)
+	if got, present := template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; present {
+		t.Errorf("the virtual pod asks Kata for the guest kernel parameters %q, want none", got)
 	}
 	if pod.SecurityContext == nil || pod.SecurityContext.SeccompProfile == nil || pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Errorf("virtual pod security context = %+v, want RuntimeDefault seccomp", pod.SecurityContext)
@@ -174,13 +199,6 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 }
 
-// The vws sidecar's argv tells vwsd the git cache by exactly four flags beside the pod's own
-// (--device, --run, --owner): --git-cache, the block's base URL; --git-cache-ca-file, the CA's file
-// at the name the git-cache-ca volume projects; --git-token-file, the provisioning token's file,
-// the GitHub token provisioning reads the repository with; and --repo, the issue's owner/name. No
-// other flag is passed, none of the repository cache's (--cache-store, --cache-ca-file,
-// --cache-token-file) among them, and the address vwsd builds from them, base + "/" + repo, is the
-// one workspace-init reads, for the default base and for one with a path.
 func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	t.Parallel()
 	for _, base := range []string{DefaultGitCache, "https://git-cache.example:8443/mirror"} {
@@ -212,9 +230,6 @@ func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	}
 }
 
-// prepare gives an issue pod that mounts a virtual workspace the git cache alone, its repository's
-// address there, and every other issue pod its repository cache, as before; the controller's pod
-// reads no cache.
 func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
@@ -231,9 +246,6 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	}
 }
 
-// A checkout pod is byte for byte the pod it was before virtual workspaces existed, whatever the
-// virtual block names besides it: the microVM root's golden and the gVisor root's. The control is
-// the same runtime's pod for an issue the block names, which differs from root-microvm.json.
 func TestCheckoutPodUnchanged(t *testing.T) {
 	t.Parallel()
 	others := &Virtual{Issues: []string{"LEGION-209"}, Repositories: []string{"sjawhar/other"}, DiskSize: resource.MustParse("64Gi")}
@@ -252,8 +264,6 @@ func TestCheckoutPodUnchanged(t *testing.T) {
 	}
 }
 
-// Only an issue pod in a microVM mounts a virtual workspace: a named issue whose pod runs in gVisor
-// keeps its checkout, and so does the controller.
 func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 	t.Parallel()
 	block := testVirtual()
@@ -284,7 +294,58 @@ func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 	}
 }
 
-// New refuses a virtual block whose disk is no positive size, as it refuses a zero issue volume.
+func TestOnlyCheckoutIssuePodsWaitForTheRepositoryCache(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Sandbox = virtualSandbox(testVirtual())
+	}))
+	repo := rootSpec(t).Repository
+	const checkout = "LEGION-209"
+	if err := g.r.IssueRepositoryCacheWait(testTree, repo); err != nil {
+		t.Fatalf("virtual workspace %s waits for the repository cache it does not use: %v", testTree, err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatalf("checkout workspace %s does not wait for its missing repository cache", checkout)
+	}
+	if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, repo)
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatalf("checkout workspace %s does not wait for its unready repository cache", checkout)
+	}
+	cache := CacheSandboxName(testProject, repo)
+	g.update(g.pod(cache), readyCacheSince(*g.now.Load()))
+	g.eventually("a checkout workspace's cache is ready for pod replacement", func() bool {
+		return g.r.IssueRepositoryCacheWait(checkout, repo) == nil
+	})
+
+	object, err := g.r.storedObject(cache)
+	if err != nil || object == nil {
+		t.Fatalf("read the ready cache's Sandbox: %v, %v", object, err)
+	}
+	suspended := object.DeepCopy()
+	if err := unstructured.SetNestedField(suspended.Object, modeSuspended, "spec", "operatingMode"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.sandboxes.GetStore().Update(suspended); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatal("the cache's ready pod let a checkout replacement use a suspended Sandbox")
+	}
+
+	deleting := object.DeepCopy()
+	at := metav1.NewTime(*g.now.Load())
+	deleting.SetDeletionTimestamp(&at)
+	if err := g.r.sandboxes.GetStore().Update(deleting); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatal("the cache's ready pod let a checkout replacement use a deleting Sandbox")
+	}
+}
+
 func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -298,11 +359,6 @@ func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	}
 }
 
-// A role started in a live pod is told the workspace that pod was built with, never the one a
-// changed virtual block would give a new pod: a checkout pod kept after the issue became virtual
-// tells its next role the checkout, and a virtual pod kept after the issue left the block tells it
-// the virtual workspace. The control is the issue's next pod, which takes the new block. The
-// cluster holds the git cache's CA, which every virtual pod's launch reads.
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
 	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
@@ -311,23 +367,38 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		before, after *Virtual
+		keep          bool
 		kept, next    string
+		nextKept      bool
 	}{
-		"a checkout pod kept after the issue became virtual": {nil, testVirtual(), checkout, virtualWorkspace},
-		"a virtual pod kept after the issue left the block":  {testVirtual(), nil, virtualWorkspace, checkout},
+		"a checkout pod kept after the issue became virtual":   {nil, testVirtual(), false, checkout, virtualWorkspace, false},
+		"a virtual pod kept after the issue left the block":    {testVirtual(), nil, false, virtualWorkspace, checkout, false},
+		"a checkout survives while its issue is selected":      {nil, testVirtual(), true, checkout, checkout, true},
+		"a virtual pod needs no kept volume until replacement": {testVirtual(), nil, true, virtualWorkspace, checkout, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			block := func(v *Virtual) func(*Options) {
 				return func(o *Options) {
 					o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: v}
+					o.Sandbox.MicroVM.KeepVolume = tc.keep
 				}
 			}
 			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
 			g := newRig(t, []k8sruntime.Object{ca}, withOptions(block(tc.before)))
 			testerLoc := g.spawn(workerSpec(t))
+			before := g.sandbox(testerLoc.Sandbox.Name)
+			kept := tc.keep && tc.before == nil
+			since := before.CreationTimestamp.Add(time.Second)
 			r2 := secondRuntime(t, g, block(tc.after))()
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			// Read drift first: the helper waits for the restarted runtime's informer to see this pod.
+			if got := driftOf(t, g, r2, testerLoc); len(got) != 0 {
+				t.Errorf("the selector alone caused pod drift: %v", got)
+			}
+			if got := r2.IssueKeepsVolume(testTree, since); got != kept {
+				t.Errorf("IssueKeepsVolume after changing the selector = %t, want %t", got, kept)
+			}
 			reviewerLoc := g.spawn(reviewer)
 			if reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID {
 				t.Fatalf("the reviewer's launch replaced the pod %s, so it shows nothing of a kept pod", testerLoc.Sandbox.PodUID)
@@ -352,8 +423,22 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 			if got := startEnv(lastStart(t, g, otherToken))["LEGION_WORKSPACE"]; got != tc.next {
 				t.Errorf("the reviewer in the issue's next pod is told LEGION_WORKSPACE %q, want %s", got, tc.next)
 			}
-			if actual, err := r2.VirtualWorkspaceOf(next); err != nil || actual != (tc.after != nil) {
-				t.Errorf("next pod virtual = %t, %v; want %t", actual, err, tc.after != nil)
+			wantVirtual := tc.next == virtualWorkspace
+			if actual, err := r2.VirtualWorkspaceOf(next); err != nil || actual != wantVirtual {
+				t.Errorf("next pod virtual = %t, %v; want %t", actual, err, wantVirtual)
+			}
+			after := g.sandbox(next.Sandbox.Name)
+			if got := ownsKeptVolume(after); got != tc.nextKept {
+				t.Errorf("the next pod's Sandbox owns a kept volume = %t, want %t", got, tc.nextKept)
+			}
+			if kept && (after.UID != before.UID || !slices.EqualFunc(after.Spec.VolumeClaimTemplates, before.Spec.VolumeClaimTemplates, sameClaimTemplate)) {
+				t.Fatalf("selecting virtual changed the Sandbox or its kept claim template: %s -> %s", before.UID, after.UID)
+			}
+			if tc.nextKept {
+				disk := podDiskSource(t, g.pod(next.Sandbox.Name).Spec)
+				if disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != IssueClaimName(otherToken) {
+					t.Errorf("next pod's issue disk = %+v, want claim %s", disk, IssueClaimName(otherToken))
+				}
 			}
 			if _, err := r2.VirtualWorkspaceOf(reviewerLoc); err == nil {
 				t.Error("a locator for the replaced pod was accepted")

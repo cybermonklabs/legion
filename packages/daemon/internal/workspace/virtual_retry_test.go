@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// An init retry of a virtual provision ends where a first provision of the same refs would: these
-// cases each stop a first attempt partway, change the world it left, and hold the retry to the
-// answer an ordinary checkout gives, which is the control.
-
-// failAt is a runner whose first command that matches fails as a process failure would, after
-// which it runs every command: one interrupted init attempt.
 type failAt struct {
 	Runner
 	matches func(Command) bool
@@ -32,13 +26,6 @@ func (r failAt) Run(ctx context.Context, command Command) (Result, error) {
 	return r.Runner.Run(ctx, command)
 }
 
-// A same-pod retry after a virtual provision that failed once it had registered the workspace,
-// with vwsd now unavailable, checks out instead: the earlier attempt's directory at the virtual
-// path, this issue's own workspace of the shared clone and no mount, is taken away before the
-// link, and every further retry ends, whether vwsd is still unavailable or ready again, at the
-// checkout the link names, never in a loop of failed links. The control is a directory at the
-// virtual path that is no workspace of the clone: the retry refuses it, makes no checkout, and
-// leaves it as it was.
 func TestASamePodRetryAfterAFailedVirtualProvisionChecksOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -110,10 +97,6 @@ func TestASamePodRetryAfterAFailedVirtualProvisionChecksOut(t *testing.T) {
 	})
 }
 
-// A retry of a virtual provision on the clone an interrupted attempt left follows a default branch
-// renamed in between, as a checkout does: the local HEAD and origin/HEAD name the new default,
-// whether the first attempt failed at its last configuration or ended whole. The control is an
-// ordinary checkout of the same refs.
 func TestAVirtualRetryFollowsADefaultBranchRenamedSinceTheLastAttempt(t *testing.T) {
 	t.Parallel()
 	for _, interrupted := range []bool{true, false} {
@@ -158,10 +141,6 @@ func TestAVirtualRetryFollowsADefaultBranchRenamedSinceTheLastAttempt(t *testing
 	}
 }
 
-// An issue branch deleted from GitHub between an attempt that stopped before registration and its
-// retry is no start of the retry's workspace: the retry registers the workspace at the default
-// branch and its read lists no work, as an ordinary checkout's retry on the same clone does, which
-// is the control.
 func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 	t.Parallel()
 	for _, virtual := range []bool{false, true} {
@@ -204,12 +183,135 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 				readableVirtual(t, working)
 			}
 			parent := strings.TrimSpace(runSetup(t, working.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, nil)
+			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if parent != base || slices.Contains(work, deleted) {
 				t.Errorf("the retry starts at %s with work %v, want the default branch's %s and none of %s, the deleted branch's commit", parent, work, base, deleted)
+			}
+		})
+	}
+}
+
+func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		localWork, prune bool
+	}{
+		{name: "only fetched history"},
+		{name: "with a locally made side head", localWork: true},
+		{name: "with no retained provenance", localWork: true, prune: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, nil, req.Log)
+			deleted := pushRemoteBranch(t, run.remote, Bookmark(req.Issue), "deleted.txt")
+			stop := failAt{Runner: run, reason: "interrupted before the first registration", matches: func(c Command) bool {
+				return len(c.Argv) > 2 && c.Argv[0] == "jj" && c.Argv[1] == "workspace" && c.Argv[2] == "add"
+			}}
+			if _, err := Provision(t.Context(), stop, req); err == nil || !strings.Contains(err.Error(), stop.reason) {
+				t.Fatalf("the first provision = %v, want registration interrupted", err)
+			}
+			location, err := Location(req.StateDir, req.Repo, req.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var own string
+			if row.localWork {
+				runSetup(t, location.Clone, "jj", "new", "main@origin", "-m", "local note")
+				own = commitOf(t, location.Clone, "@")
+				runSetup(t, location.Clone, "jj", "new", "main@origin")
+				if row.prune {
+					runSetup(t, location.Clone, "jj", "op", "abandon", "..@-")
+				}
+			}
+			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+location.Bookmark)
+			working, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parent, base := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "main@origin"); parent != base {
+				t.Errorf("retry parent = %s, want default branch %s", parent, base)
+			}
+			rows, err := readBookmark(t.Context(), run, working, working.Bookmark)
+			if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
+				t.Errorf("retry bookmark = %+v, %v; want the deleted branch absent", rows, err)
+			}
+			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(work, deleted) != row.prune || (own != "" && !slices.Contains(work, own)) || (own == "" && len(work) != 0) {
+				t.Errorf("retry work = %v, want deleted commit %s counted only without provenance (%t), preserving local side head %q", work, deleted, row.prune, own)
+			}
+		})
+	}
+}
+
+func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"retain-initial-drop-local-creation", "drop-only-initial-import", "drop-all-provenance", "reparent-later-import"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, nil, req.Log)
+			deleted := pushRemoteBranch(t, run.remote, Bookmark(req.Issue), "deleted.txt")
+			ws, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialTemplate := `if(description == "import git refs" && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`
+			initial := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--ignore-working-copy", "--no-graph", "-T", initialTemplate))
+			if !operationID.MatchString(initial) {
+				t.Fatalf("no unique initial import: %q", initial)
+			}
+			runSetup(t, ws.Dir, "jj", "new", "main@origin")
+			if err := os.WriteFile(filepath.Join(ws.Dir, "unpublished.txt"), []byte("real local side-head work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, ws.Dir, "jj", "describe", "-m", "local unpublished work")
+			own := commitOf(t, ws.Dir, "@")
+			made := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--limit", "1", "--no-graph", "-T", "id"))
+			runSetup(t, ws.Dir, "jj", "new", "main@origin")
+			switch mode {
+			case "retain-initial-drop-local-creation":
+				runSetup(t, ws.Dir, "jj", "op", "abandon", initial+".."+made)
+			case "drop-only-initial-import":
+				runSetup(t, ws.Dir, "jj", "op", "abandon", initial)
+			case "drop-all-provenance":
+				runSetup(t, ws.Dir, "jj", "op", "abandon", "..@-")
+			case "reparent-later-import":
+				runSetup(t, ws.Clone, "git", "update-ref", "refs/remotes/origin/later-import", own)
+				before := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--limit", "1", "--no-graph", "-T", "id", "--ignore-working-copy"))
+				runSetup(t, ws.Dir, "jj", "git", "import", "--ignore-working-copy")
+				runSetup(t, ws.Dir, "jj", "op", "abandon", initial+"-.."+before)
+				runSetup(t, ws.Clone, "git", "update-ref", "-d", "refs/remotes/origin/later-import")
+				runSetup(t, ws.Dir, "jj", "git", "import", "--ignore-working-copy")
+			}
+			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+ws.Bookmark)
+			ws, err = Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, scope := range []struct {
+				name string
+				read func(func(...string) (string, error), string, string, string, []string, ...string) (string, bool, []string, error)
+			}{{"ordinary", ReadWork}, {"paused", ReadAllWork}} {
+				_, changed, work, err := scope.read(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed || !slices.Contains(work, own) {
+					t.Errorf("%s release lost local side-head work %s: work=%v changed=%t", scope.name, own, work, changed)
+				}
+				if scope.name == "paused" && !slices.Contains(work, deleted) {
+					t.Errorf("paused release lost deleted fetched history %s: %v", deleted, work)
+				}
 			}
 		})
 	}

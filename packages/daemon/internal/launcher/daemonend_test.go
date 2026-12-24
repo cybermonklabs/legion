@@ -13,37 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// daemonEnd is the daemon's end of a loopback listener that the code under test dials (a launcher,
-// or a shim), with the accept loop that reads every connection reaching it. A connection is the
-// code under test's only when its first line is the opening that code sends (opens says which).
-// Another process of the machine can reach the listener too, since the kernel can hand it a
-// loopback port that a client of another test binary still redials. Each connection's first line
-// is read on a goroutine of its own, so one that sends nothing holds up no other. One whose first
-// line is no modelled frame of the wire (shimwire's Raw, or no frame at all), or is the hello of a
-// launcher or shim of another listener, is closed and logged, and fails nothing (read), and so is
-// one still silent when the case ends. The code under test's opening carries a token of this
-// listener's own (ownToken), so no launcher or shim of another rig, this package's own included,
-// opens as this one's code. No code but the loop accepts from the listener (a case reads only its
-// Addr), so no case takes a connection past the loop.
 type daemonEnd struct {
 	listener net.Listener
 	t        *testing.T
-	// opens reports whether a connection's first frame is the opening of the code under test.
-	opens func(shimwire.Frame) bool
-	// arrivals carries each connection that opened as the code under test opens, in the order
-	// those openings were read, and the code's return once whatever runs it reports it.
+	opens    func(shimwire.Frame) bool
 	arrivals chan arrival
 	mu       sync.Mutex
-	// done is set by the test's cleanup: from then on the loop logs nothing and closes what it reads.
-	done bool
-	// pending is each connection whose first line is still being read.
-	pending map[net.Conn]bool
+	done     bool
+	pending  map[net.Conn]bool
 }
 
-// arrival is one thing next receives: a connection that opened as the code under test opens, with
-// its first frame and the reader that read it; a connection that opened with a modelled frame that
-// is no opening, with that frame (misopened); or the report that the code returned, with what it
-// returned.
 type arrival struct {
 	conn      net.Conn
 	reader    *bufio.Reader
@@ -53,19 +32,14 @@ type arrival struct {
 	err       error
 }
 
-// waitingArrivals is how many arrivals the daemon end keeps that no case has taken: more than a
-// pod's roles and their redials, and code that opens more connections fails its test.
 const waitingArrivals = 64
 
-// ownToken is name with a random suffix of its own: the launcher token or boot token of one
-// listener's code under test, which no other rig's code carries.
 func ownToken(name string) string {
 	suffix := make([]byte, 8)
 	_, _ = rand.Read(suffix)
 	return name + "-" + hex.EncodeToString(suffix)
 }
 
-// listenForLauncher is listenFor a launcher under test whose hellos carry one of tokens.
 func listenForLauncher(t *testing.T, tokens ...string) *daemonEnd {
 	t.Helper()
 	return listenFor(t, func(frame shimwire.Frame) bool {
@@ -74,10 +48,6 @@ func listenForLauncher(t *testing.T, tokens ...string) *daemonEnd {
 	})
 }
 
-// listenFor listens on a loopback port the kernel picks, for code under test whose connections
-// open with a frame opens accepts, and starts the accept loop. Its cleanup, registered before the
-// code's own, runs after the code has stopped: it closes the listener and every connection the
-// loop still holds.
 func listenFor(t *testing.T, opens func(shimwire.Frame) bool) *daemonEnd {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -90,10 +60,8 @@ func listenFor(t *testing.T, opens func(shimwire.Frame) bool) *daemonEnd {
 	return end
 }
 
-// Addr is the address the code under test dials.
 func (end *daemonEnd) Addr() net.Addr { return end.listener.Addr() }
 
-// accept is the loop: it runs until the listener closes.
 func (end *daemonEnd) accept() {
 	for {
 		conn, err := end.listener.Accept()
@@ -112,13 +80,6 @@ func (end *daemonEnd) accept() {
 	}
 }
 
-// read reads conn's first line and hands the connection on when it is the code under test's
-// opening. It closes and logs any other connection, which fails nothing: one that sent nothing, a
-// line that is no modelled frame of the wire (shimwire's Raw, such as a stranger's JSON object, or
-// no frame at all), or the hello of a launcher or shim under a token that is not this listener's.
-// A first frame that is a modelled frame and no hello fails the test, though, and ends the wait for
-// the code's next opening at once (next): the launcher and the shim each open with their hello, as
-// does any other process's launcher or shim, so such a frame is the code under test opening wrong.
 func (end *daemonEnd) read(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 	line, readErr := reader.ReadBytes('\n')
@@ -150,9 +111,6 @@ func (end *daemonEnd) read(conn net.Conn) {
 	}
 }
 
-// codeReturned reports that the code under test returned err, so a wait for its next connection
-// ends now rather than at the test binary's deadline. Whatever runs the code calls it once the code
-// (Run, the process running it, or the shim) has returned.
 func (end *daemonEnd) codeReturned(err error) {
 	end.mu.Lock()
 	defer end.mu.Unlock()
@@ -161,7 +119,6 @@ func (end *daemonEnd) codeReturned(err error) {
 	}
 }
 
-// deliver queues a for next; the caller holds mu.
 func (end *daemonEnd) deliver(a arrival) {
 	select {
 	case end.arrivals <- a:
@@ -173,10 +130,6 @@ func (end *daemonEnd) deliver(a arrival) {
 	}
 }
 
-// stop ends the loop's logging and closes the listener and every connection the loop holds. A
-// connection whose first line is still being read sent nothing the whole case long; stop logs it,
-// once, as read logs any other connection it closes (read then closes nothing more and logs
-// nothing, since done is set).
 func (end *daemonEnd) stop() {
 	_ = end.listener.Close()
 	end.mu.Lock()
@@ -198,10 +151,6 @@ func (end *daemonEnd) stop() {
 	}
 }
 
-// next is the code under test's next connection, opened with what names. It waits for that
-// opening alone, and the one bound of the wait is the test binary's deadline (testwait.Receive);
-// code that returns first, or opens a connection with a modelled frame that is no opening, fails
-// the test at once, naming what it returned or the frame. The test's cleanup closes the connection.
 func (end *daemonEnd) next(t *testing.T, what string) arrival {
 	t.Helper()
 	got := testwait.Receive(t, "a connection to "+end.Addr().String()+" that opens with "+what, end.arrivals)
@@ -216,8 +165,6 @@ func (end *daemonEnd) next(t *testing.T, what string) arrival {
 	return got
 }
 
-// acceptRole takes the launcher's next connection up to its hello (next): the daemon end of the
-// role that hello names, which has not been acknowledged yet.
 func acceptRole(t *testing.T, end *daemonEnd) *roleConn {
 	t.Helper()
 	got := end.next(t, "the hello of the launcher under test")

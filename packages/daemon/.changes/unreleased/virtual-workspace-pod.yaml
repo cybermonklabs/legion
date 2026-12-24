@@ -34,7 +34,7 @@ body: |-
   Secret.
   `workspace-init provision --virtual` reads it from `LEGION_GIT_CACHE_URL` and the CA's file
   from `LEGION_GIT_CACHE_CA_FILE`, through the new public Go module
-  `github.com/cybermonklabs/legion/packages/stockgit`: it sends the provisioning token as HTTP
+  `github.com/cybermonklabs/legion/packages/daemon/stockgit`: it sends the provisioning token as HTTP
   Basic auth of `x-access-token` to the cache's address alone and follows no redirect from it,
   takes the fork point from the default branch's commits fetched from the cache with
   `--filter=tree:0`, the commits alone (`git merge-base --independent`), and a checkout instead

@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The virtual clone takes its refs as an issue pod's checkout takes them (fetchIssuePod), so the
-// release's reads answer the same of the same work: the default branch GitHub's HEAD names when
-// the recorded one is gone, every branch of the issue's family with its tasks' branches, and no
-// ref of a family branch GitHub deleted. Each case holds a virtual provision of the issue to the
-// answer an ordinary checkout of the same refs gives, which is its control.
-
-// readsIn is the release's read run in dir, as the shim runs it.
 func readsIn(dir string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		command := exec.Command(args[0], args[1:]...)
@@ -35,8 +28,6 @@ func readsIn(dir string) func(args ...string) (string, error) {
 	}
 }
 
-// readableVirtual makes the virtual workspace's clone readable where the layout derives it from
-// the rig's temporary workspace root (TestUnpushedWorkCheckOnVirtualWorkspace says why).
 func readableVirtual(t *testing.T, working Workspace) {
 	t.Helper()
 	derived, err := layoutWorkspace(working.Dir)
@@ -51,8 +42,6 @@ func readableVirtual(t *testing.T, working Workspace) {
 	}
 }
 
-// checkoutOf is an ordinary checkout of the rig's issue from the remote as it stands, on the
-// issue volume at state, reading no cache (virtualRig.checkoutSource).
 func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	t.Helper()
 	request := r.request
@@ -65,9 +54,6 @@ func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	return working
 }
 
-// A default branch renamed since the issue was admitted, its recorded name deleted from GitHub
-// and GitHub's HEAD on the new name, is followed: the issue's branch, which GitHub still has, is
-// provisioned against it, and the read finds no work.
 func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -79,7 +65,7 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	r.history.git("--git-dir="+r.run.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
 	r.history.git("push", "--quiet", "origin", ":main")
 	ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-	if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, nil); err != nil || len(work) != 0 {
+	if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
 		t.Fatalf("control: the checkout's read found work %v (%v), want none", work, err)
 	}
 	working, err := r.try()
@@ -90,14 +76,11 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	if got := runSetup(t, working.Clone, "git", "rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"); strings.TrimSpace(got) != "origin/trunk" {
 		t.Errorf("the virtual clone's origin/HEAD is %q, want origin/trunk, GitHub's HEAD", got)
 	}
-	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, nil); err != nil || len(work) != 0 {
+	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
 		t.Errorf("the virtual workspace's read found work %v (%v), want none, as the checkout's", work, err)
 	}
 }
 
-// A task's commit pushed to the task's branch, which another clone then moved on, is work GitHub
-// holds: the virtual clone takes the issue's task branches, and both reads, of the workspace and
-// of all its heads, leave it out, as the checkout's do.
 func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -125,12 +108,12 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
 			for _, read := range []struct {
 				name string
-				read func(func(...string) (string, error), string, string, []string, ...string) (string, bool, []string, error)
+				read func(func(...string) (string, error), string, string, string, []string, ...string) (string, bool, []string, error)
 			}{{"read", ReadWork}, {"read of all heads", ReadAllWork}} {
-				if _, _, work, err := read.read(readsIn(ordinary.Dir), "jj", ordinary.Dir, nil); err != nil || slices.Contains(work, at) {
+				if _, _, work, err := read.read(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
 					t.Fatalf("control: the checkout's %s found work %v (%v), want no %s", read.name, work, err, at)
 				}
-				_, _, work, err := read.read(readsIn(working.Dir), "jj", working.Dir, nil)
+				_, _, work, err := read.read(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -142,8 +125,6 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 	}
 }
 
-// An issue branch GitHub deleted is no ref of the virtual clone's after the next provision: the
-// read of all the workspace's heads finds the branch's commit as work, as the checkout's does.
 func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -166,13 +147,13 @@ func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 				t.Fatal(err)
 			}
 			ordinary := checkoutOf(t, r, state)
-			if _, _, work, err := ReadAllWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, nil); err != nil || !slices.Contains(work, issue) {
+			if _, _, work, err := ReadAllWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || !slices.Contains(work, issue) {
 				t.Fatalf("control: the checkout's read of all heads found work %v (%v), want %s", work, err, issue)
 			}
 			if listed := runSetup(t, working.Clone, "git", "for-each-ref", "refs/remotes/origin/legion/WIDGETS-42"); strings.TrimSpace(listed) != "" {
 				t.Errorf("the virtual clone still holds %q, a ref of the branch GitHub deleted", listed)
 			}
-			_, _, work, err := ReadAllWork(readsIn(working.Dir), "jj", working.Dir, nil)
+			_, _, work, err := ReadAllWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

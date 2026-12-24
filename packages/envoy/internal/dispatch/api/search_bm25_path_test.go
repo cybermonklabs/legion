@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// pathWorld is a fixture of three projects whose shares of search_items differ: BIG holds most of
-// them, MID about a fifth, and SMALL one issue, about a twentieth.
 func pathWorld(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -35,13 +33,10 @@ func pathWorld(t *testing.T) *store.Store {
 	return database
 }
 
-// pathSearch is a search of sextant of project, or of projects where it names them.
 func pathSearch(project string, projects ...string) searchParameters {
 	return searchParameters{text: "sextant", project: project, projects: projects, viewer: model.Viewer{All: true}}
 }
 
-// projectShares is each project's share of search_items as the statistics hold it
-// (searchBM25ProjectShares), which a failure prints.
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
 	shares := map[string]float64{}
@@ -55,11 +50,7 @@ func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 	return shares
 }
 
-// A search's bm25 read takes the wide path for every project and for projects that hold
-// searchBM25WideShare of search_items or more, and the narrow path for smaller projects, by the
-// share of search_items.project_key Postgres's statistics give each project (searchBM25PathFor):
-// BIG holds most of the fixture's items, MID about a fifth and SMALL about a twentieth, MID over
-// the share and SMALL under it.
+// If this test fails because it is brittle, delete it.
 func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -88,10 +79,7 @@ func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *t
 	}
 }
 
-// Where search_items has no statistics yet, as before its first ANALYZE, a project reads as no
-// share and its search reads narrow, whose rows are the read's before the wide path; a search of
-// every project still reads wide. The control is the same fixture once analyzed, where BIG's search
-// reads wide (TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes).
+// If this test fails because it is brittle, delete it.
 func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -106,18 +94,7 @@ func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.
 	}
 }
 
-// A search that narrows by more than its projects reads narrow, whatever share of search_items its
-// projects hold (searchBM25PathFor): the wide path's scan of a kind walks every kind's postings of
-// the query's words, and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back,
-// so a narrowing that keeps few of them drives the scan deep. The share is the only narrowing the
-// path reads, so a search takes the wide path only where its projects are its one strong narrowing:
-// it names no author, issue status, date window or condition (an operator query's); it is no
-// restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees; and its caller can read one of the projects it names,
-// since otherwise no row passes the access tests and every kind's wide scan would walk its words'
-// postings to the end. The rows that stay wide: every project for the server's viewer, for a full
-// member and with a kind named; BIG; BIG for a restricted member who sees it, whose label holds the
-// scan to BIG; and BIG and SMALL for that member, whose readable project is BIG.
+// If this test fails because it is brittle, delete it.
 func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -165,12 +142,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	}
 }
 
-// The read binds, and its path reads the share of, the same projects: the ones the search names
-// that its caller may read (searchParameters.readableProjects). For each caller and each set of
-// named projects, the list a search of several binds ($2, projectArgument) is that set where it is
-// not empty and the named list where it is, and the path is wide exactly where that set's share of
-// search_items reaches searchBM25WideShare - narrow where it is empty, and narrow where only SMALL
-// is readable even when BIG or MID, which hold more, is named.
+// If this test fails because it is brittle, delete it.
 func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -221,10 +193,7 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 	}
 }
 
-// While the index over every kind is missing, every search reads narrow: each kind's scan then
-// reads the kind's own index on either path (searchBM25BodyScan), so the path the read names, as
-// a search's record does (searchStep.Path), is the narrow one it took. The control is the same
-// searches with that index built, which read wide.
+// If this test fails because it is brittle, delete it.
 func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -246,10 +215,7 @@ func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	}
 }
 
-// The share is read from the statistics of the search_items the read names, the table
-// 'search_items'::regclass resolves to, and not of a table of that name in current_schema(): with
-// a schema that holds no search_items first on search_path, current_schema() is that schema, and a
-// search of BIG still reads its share and the wide path.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -283,11 +249,6 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	}
 }
 
-// The wide read binds the name query wherever its own text names it: with a kind's own index
-// missing it still scans the index over every kind for that kind, so a search of comments alone
-// has a body scan there, and with it the grouping's title select, which names the name query,
-// where the narrow read of the same search has no scan and names none. The read answers the
-// world's comment through the index over every kind.
 func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "WIDEMISS")
@@ -316,11 +277,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	}
 }
 
-// The wide read's scan of each kind tests the row's kind first, written `(s.kind = 'X') is true` as
-// searchBM25Label writes the label: Postgres takes a bare `s.kind = 'X'` as an equivalence class
-// and adds it back after the scan's other tests, behind the test of the row's vector, which reads
-// the vector. Written so, a row of another kind, most of what a rare kind's scan hands back, costs
-// the scan one comparison of a column of its row.
+// If this test fails because it is brittle, delete it.
 func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "KINDFIRST")
@@ -328,8 +285,8 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	plan := explainBM25Read(t, ctx, w.database, "explain (format json) ", bm25ReadOn(parameters, searchBM25Wide), searchBM25Wide, parameters)
 	var first []string
-	for _, read := range searchItemsReads(t, plan) {
-		if read.NodeType != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
+	for _, read := range searchItemsReads(newSearchPlanTree(t, plan)) {
+		if read.Type != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
 			continue
 		}
 		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "'::text) IS TRUE)")

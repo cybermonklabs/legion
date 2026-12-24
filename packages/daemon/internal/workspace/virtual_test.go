@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// Task copies of a virtual issue use the issue volume, as checkout tasks do.
 func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse("acme/widgets")
@@ -76,11 +76,6 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	}
 }
 
-// virtualRig is a virtual provision of WIDGETS-42 of acme/widgets: a bare remote that stands in
-// for GitHub and a git clone of it to make history in (history), the git cache that serves the
-// remote (fixturegit's GitCache, which admits the provisioning token as Basic auth), a stand-in
-// vwsd (vwstest), and a runner that acts out jj's vws working copy (k6Runner). Its virtual root,
-// state directory and vwsd run directory are the test's own.
 type virtualRig struct {
 	t        *testing.T
 	run      *k6Runner
@@ -112,14 +107,10 @@ func newVirtualRig(t *testing.T) *virtualRig {
 	return r
 }
 
-// source is the issue pod's source on the rig's git cache, as a virtual pod's workspace-init makes
-// it (ForIssuePodFromGitCache).
 func (r *virtualRig) source() Source {
 	return ForIssuePodFromGitCache(staticToken(testInstallationToken), r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
 }
 
-// checkoutSource is an ordinary issue pod's source reading no cache, which fetches the issue's
-// refs from GitHub alone: the source of a test's control checkout.
 func (r *virtualRig) checkoutSource() Source {
 	return ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), "", "", newTestClock(), 0, nil, r.log)
 }
@@ -136,8 +127,6 @@ func (r *virtualRig) lines() []string {
 	return slices.Clone(r.logged)
 }
 
-// answer is the stand-in vwsd's: READY unless status says otherwise, and a mount that makes the
-// workspace's directory, as vwsd's overlay mount gives it one, unless refusal refuses it.
 func (r *virtualRig) answer(request *vwsv1.Request) *vwsv1.Envelope {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -167,7 +156,6 @@ func (r *virtualRig) mounted() []*vwsv1.MountRequest {
 	return slices.Clone(r.mounts)
 }
 
-// provision runs ProvisionVirtual once, from the remote as it stands, failing the test on an error.
 func (r *virtualRig) provision() Workspace {
 	r.t.Helper()
 	working, err := r.try()
@@ -177,13 +165,11 @@ func (r *virtualRig) provision() Workspace {
 	return working
 }
 
-// try runs ProvisionVirtual once, from the remote as it stands, reading the rig's git cache.
 func (r *virtualRig) try() (Workspace, error) {
 	r.t.Helper()
 	return r.tryWith(r.run)
 }
 
-// tryWith is try through run, a runner that wraps the rig's own.
 func (r *virtualRig) tryWith(run Runner) (Workspace, error) {
 	r.t.Helper()
 	request := r.request
@@ -191,12 +177,10 @@ func (r *virtualRig) tryWith(run Runner) (Workspace, error) {
 	return ProvisionVirtual(testwait.Context(r.t), run, request, vwsclient.New(r.vwsd.Run))
 }
 
-// virtualDir is the workspace ProvisionVirtual mounts: <WorkspaceRoot>/acme/widgets/widgets-42.
 func (r *virtualRig) virtualDir() string {
 	return filepath.Join(r.request.WorkspaceRoot, "acme", "widgets", "widgets-42")
 }
 
-// onlyMount is the one mount request the stand-in vwsd read, failing the test on any other count.
 func (r *virtualRig) onlyMount() *vwsv1.MountRequest {
 	r.t.Helper()
 	mounts := r.mounted()
@@ -265,15 +249,31 @@ func TestVirtualRetryAfterRegistrationFailure(t *testing.T) {
 	}
 }
 
-func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
+func TestVirtualRetryAfterCreationRecordFailure(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
 	request := r.request
 	request.Source = r.source()
-	runner := &failVirtualBookmarkOnce{Runner: r.run, dir: r.virtualDir()}
+	runner := &failVirtualCreatedOnce{Runner: r.run}
 	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
-	if err == nil || !strings.Contains(err.Error(), "bookmark interrupted") {
-		t.Fatalf("first provision = %v, want bookmark failure", err)
+	record := filepath.Join(r.virtualDir(), ".jj", createdFile)
+	if err == nil || !strings.Contains(err.Error(), record+" is a fifo") {
+		t.Fatalf("first provision = %v, want the interrupted creation record refused", err)
+	}
+	clone, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := workspaceRegistered(t.Context(), r.run, clone.Clone, filepath.Base(r.virtualDir()))
+	if err != nil || !registered {
+		t.Fatalf("the interrupted provision registered no workspace: %t, %v", registered, err)
+	}
+	before := commitOf(t, r.virtualDir(), "@")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if _, recorded, err := Created(r.virtualDir()); err != nil || recorded {
+		t.Fatalf("the interrupted provision has a creation record: %t, %v", recorded, err)
 	}
 	mount := r.onlyMount()
 	r.mu.Lock()
@@ -283,23 +283,24 @@ func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
 		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
 	}}})
 	r.mu.Unlock()
-	working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := readBookmark(testwait.Context(t), r.run, working, working.Bookmark)
-	if err != nil || !rows.local.present {
-		t.Fatalf("retry bookmark = %+v, %v; want a local issue bookmark", rows, err)
+	for attempt := 2; attempt <= 3; attempt++ {
+		working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after := commitOf(t, working.Dir, "@"); after != before {
+			t.Errorf("retry %d replaced working copy %s with %s", attempt, before, after)
+		}
+		if _, recorded, err := Created(working.Dir); err != nil || !recorded {
+			t.Errorf("retry %d has no creation record: %t, %v", attempt, recorded, err)
+		}
+		rows, err := readBookmark(testwait.Context(t), r.run, working, working.Bookmark)
+		if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
+			t.Errorf("retry %d bookmark = %+v, %v; want no issue bookmark without an origin branch", attempt, rows, err)
+		}
 	}
 }
 
-// A `jj workspace add` of the virtual working copy that is interrupted after it wrote the
-// workspace's .jj but before the shared clone registered the workspace leaves a partial .jj. A
-// finishing retry would set a bookmark in a workspace the clone does not track and fail; the next
-// provision instead removes that partial .jj and adds the workspace from nothing, registering it
-// again and setting its bookmark. The leftover is made with `jj workspace forget`, which leaves
-// the workspace's .jj while the clone no longer tracks it. The control is the un-recovered path,
-// which this provision took on the previous code and failed at the bookmark.
 func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -308,10 +309,7 @@ func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	mount := r.onlyMount()
 	name := filepath.Base(first.Dir)
 
-	// The interrupted-add leftover: the workspace's .jj on disk with no entry in the shared clone,
-	// no creation record, and no bookmark the add had not yet set.
 	runSetup(t, first.Clone, "jj", "workspace", "forget", name, "--ignore-working-copy", "-R", first.Clone)
-	runSetup(t, first.Clone, "jj", "bookmark", "delete", exactName(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
 	entries, err := os.ReadDir(first.Dir)
 	if err != nil {
 		t.Fatal(err)
@@ -330,8 +328,14 @@ func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(first.Dir, ".jj")); err != nil {
 		t.Fatalf("the interrupted add left no .jj to recover from: %v", err)
 	}
+	if registered, err := workspaceRegistered(ctx, r.run, first.Clone, name); err != nil || registered {
+		t.Fatalf("the interrupted add is still registered: %t, %v", registered, err)
+	}
+	partial := filepath.Join(first.Dir, ".jj", "partial-add")
+	if err := os.WriteFile(partial, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	// vwsd keeps F mounted, so the retry reads the mounted commit and reaches workspace registration.
 	r.mu.Lock()
 	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
 	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
@@ -344,18 +348,26 @@ func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
 	if second.Dir != first.Dir {
 		t.Fatalf("recovery returned %q, want %q", second.Dir, first.Dir)
 	}
+	if _, err := os.Lstat(partial); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the recovered workspace kept partial metadata: %v", err)
+	}
 	registered, err := workspaceRegistered(ctx, r.run, second.Clone, name)
 	if err != nil || !registered {
 		t.Fatalf("after recovery the clone registers %q = %v, %v; want it registered", name, registered, err)
 	}
 	rows, err := readBookmark(ctx, r.run, second, second.Bookmark)
-	if err != nil || !rows.local.present {
-		t.Fatalf("recovery bookmark = %+v, %v; want a local issue bookmark", rows, err)
+	if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
+		t.Fatalf("recovery bookmark = %+v, %v; want no issue bookmark without an origin branch", rows, err)
 	}
+	if parent, base := commitOf(t, second.Dir, "@-"), commitOf(t, second.Clone, "main@origin"); parent != base {
+		t.Errorf("recovery parent = %s, want default branch %s", parent, base)
+	}
+	if _, recorded, err := Created(second.Dir); err != nil || !recorded {
+		t.Errorf("recovery has no creation record: %t, %v", recorded, err)
+	}
+
 }
 
-// history is a git clone of the remote that stands in for GitHub, in which a test makes the commits
-// of the default branch and of the issue's branch and pushes them.
 type history struct {
 	t   *testing.T
 	dir string
@@ -373,7 +385,6 @@ func (h *history) git(args ...string) string {
 	return strings.TrimSpace(runSetup(h.t, h.dir, append([]string{"git"}, args...)...))
 }
 
-// on checks out branch, made at start when the clone has no such branch yet.
 func (h *history) on(branch, start string) {
 	h.t.Helper()
 	probe := exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
@@ -386,7 +397,6 @@ func (h *history) on(branch, start string) {
 	h.git("checkout", "--quiet", "-b", branch, start)
 }
 
-// write commits files (a nil body deletes its path) on the branch checked out, and answers the commit.
 func (h *history) write(files map[string]*string, message string) string {
 	h.t.Helper()
 	for rel, body := range files {
@@ -407,7 +417,6 @@ func (h *history) write(files map[string]*string, message string) string {
 	return h.git("rev-parse", "HEAD")
 }
 
-// merge merges the commits from into the branch checked out, and answers the merge.
 func (h *history) merge(from ...string) string {
 	h.t.Helper()
 	h.git(append([]string{"merge", "--quiet", "--no-edit"}, from...)...)
@@ -419,12 +428,6 @@ func (h *history) push(branches ...string) {
 	h.git(append([]string{"push", "--quiet", "--force", "origin"}, branches...)...)
 }
 
-// k6Runner is the test's runner, recordingRunner, with jj's vws working copy acted out: a `jj
-// workspace add --working-copy vws --vws-base F … --revision R W` registers the workspace as jj's
-// local working copy does with no file (--sparse-patterns empty), keeping its --no-colocate, so
-// that every later jj command opens W as a workspace of the clone, and then writes into W what the
-// vws working copy writes into the overlay's upper directory: diff(F, R), each added or changed
-// file's bytes, and a whiteout, recorded in upper, for each path R deletes. It records each such add.
 type k6Runner struct {
 	*recordingRunner
 
@@ -446,21 +449,22 @@ func (r *failVirtualAddOnce) Run(ctx context.Context, command Command) (Result, 
 	return r.Runner.Run(ctx, command)
 }
 
-type failVirtualBookmarkOnce struct {
+type failVirtualCreatedOnce struct {
 	Runner
-	dir    string
 	failed bool
 }
 
-func (r *failVirtualBookmarkOnce) Run(ctx context.Context, command Command) (Result, error) {
-	if !r.failed && command.Dir == r.dir && len(command.Argv) >= 3 && command.Argv[0] == "jj" && command.Argv[1] == "bookmark" && command.Argv[2] == "set" {
+func (r *failVirtualCreatedOnce) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if add, ok := parseVwsAdd(command.Argv); ok && !r.failed && err == nil && result.ExitCode == 0 {
 		r.failed = true
-		return Result{ExitCode: 1, Stderr: "bookmark interrupted"}, nil
+		if err := syscall.Mkfifo(filepath.Join(add.dest, ".jj", createdFile), 0o600); err != nil {
+			return Result{}, err
+		}
 	}
-	return r.Runner.Run(ctx, command)
+	return result, err
 }
 
-// vwsAdd is one `jj workspace add` as provisioning ran it.
 type vwsAdd struct {
 	argv                               []string
 	base, record, name, revision, dest string
@@ -468,7 +472,6 @@ type vwsAdd struct {
 	noColocate                         bool
 }
 
-// parseVwsAdd is argv's virtual workspace add, and whether argv is one.
 func parseVwsAdd(argv []string) (vwsAdd, bool) {
 	if len(argv) < 3 || argv[0] != "jj" || argv[1] != "workspace" || argv[2] != "add" || !slices.Contains(argv, "--working-copy") {
 		return vwsAdd{}, false
@@ -558,7 +561,6 @@ func (r *k6Runner) written() map[string]string {
 	return r.upper
 }
 
-// treeChange is one path of `git diff-tree -r --no-renames`: its status letter and the new blob.
 type treeChange struct{ status, path, blob string }
 
 func diffTree(t *testing.T, gitDir, from, to string) []treeChange {
@@ -576,8 +578,6 @@ func diffTree(t *testing.T, gitDir, from, to string) []treeChange {
 	return changes
 }
 
-// wantUpper is diff(from, to) of the remote, as the vws working copy writes it: a write for each
-// added or changed path, a whiteout for each deleted one.
 func wantUpper(t *testing.T, remote, from, to string) map[string]string {
 	t.Helper()
 	want := map[string]string{}
@@ -590,7 +590,6 @@ func wantUpper(t *testing.T, remote, from, to string) map[string]string {
 	return want
 }
 
-// entriesOf is every path under dir but what is under .jj, relative to it.
 func entriesOf(t *testing.T, dir string) []string {
 	t.Helper()
 	var entries []string
@@ -613,11 +612,6 @@ func entriesOf(t *testing.T, dir string) []string {
 	return entries
 }
 
-// requireVirtual holds a virtual provision's workspace to what it must be: W under the rig's
-// virtual root, mounted once at fork with the clone's workspace name, registered through jj with
-// fork as its base, the stand-in vwsd's record socket, the revision start and --no-colocate (once,
-// or twice with the same argv where jj still registered the workspace and the add was run again
-// after its forget), starting at start, holding no checkout marker, and logging no miss.
 func (r *virtualRig) requireVirtual(working Workspace, fork, start string) {
 	r.t.Helper()
 	t := r.t
@@ -652,9 +646,6 @@ func (r *virtualRig) requireVirtual(working Workspace, fork, start string) {
 	}
 }
 
-// A new issue — no branch on GitHub, or the branch the daemon made at an older commit of main — is
-// mounted at the commit it starts at, and the vws add writes no file into the workspace: its fork
-// point is that commit.
 func TestProvisionVirtualWritesNoFileForNewIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -690,8 +681,6 @@ func TestProvisionVirtualWritesNoFileForNewIssue(t *testing.T) {
 	}
 }
 
-// An issue whose branch adds, changes and deletes files on top of an older main is mounted at that
-// main commit, its fork point, and the vws add writes exactly diff(fork point, branch).
 func TestProvisionVirtualChecksOutIssueDiffOnly(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -715,9 +704,6 @@ func TestProvisionVirtualChecksOutIssueDiffOnly(t *testing.T) {
 	}
 }
 
-// A pod that takes over a kept volume provisions again on the clone the volume holds, with a new
-// mount: the branch's newer head is fetched into that clone, the workspace jj still registers is
-// added again at the new mount, and the vws add writes diff(fork point, the newer head).
 func TestProvisionVirtualAgainOnAKeptVolume(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -747,10 +733,6 @@ func TestProvisionVirtualAgainOnAKeptVolume(t *testing.T) {
 	}
 }
 
-// An issue branch that merged main twice holds two main commits; its fork point is
-// the newer one, which the git cache's default branch names as the one head, whatever commits of the
-// branch the shallow history leaves out. A branch whose main parents are two commits neither of
-// which holds the other has no one fork point: it is checked out instead, saying why by name.
 func TestForkPointWithTwoBoundaryParents(t *testing.T) {
 	t.Parallel()
 	t.Run("merged main twice", func(t *testing.T) {
@@ -807,10 +789,6 @@ func TestForkPointWithTwoBoundaryParents(t *testing.T) {
 	})
 }
 
-// requireFallback checks a provision that fell back to a checkout: the checkout at the issue
-// volume's workspace of the clone, the virtual workspace a symlink to it, and the two lines, the
-// first before the checkout's steps and the last after it, each naming the reason, which starts
-// with reason.
 func requireFallback(t *testing.T, r *virtualRig, working Workspace, reason string) {
 	t.Helper()
 	checkout, err := Location(r.request.StateDir, r.request.Repo, r.request.Issue)
@@ -844,10 +822,6 @@ func requireFallback(t *testing.T, r *virtualRig, working Workspace, reason stri
 	}
 }
 
-// A sidecar that answers UNAVAILABLE gets the checkout at the issue volume's
-// workspace, the virtual workspace a symlink to it, and the miss logged by the sidecar's reason. A
-// mount vwsd refuses, as it refuses a lazy listing it does not serve, takes the same fallback with
-// the refusal as its reason, and never a whole listing in its place.
 func TestProvisionVirtualFallsBackWhenUnavailable(t *testing.T) {
 	t.Parallel()
 	tree := map[string]string{"alpha.txt": "alpha content\n", "nested/beta.txt": "beta content\n"}
@@ -881,8 +855,6 @@ func TestProvisionVirtualFallsBackWhenUnavailable(t *testing.T) {
 	})
 }
 
-// fsmonitorSettings is every fsmonitor setting jj reads for dir: its repository's and its
-// workspace's configuration, and git's core.fsmonitor in the clone's own configuration.
 func fsmonitorSettings(t *testing.T, dir, clone string) []string {
 	t.Helper()
 	var found []string
@@ -900,9 +872,6 @@ func fsmonitorSettings(t *testing.T, dir, clone string) []string {
 	return found
 }
 
-// Decision L4. A virtual workspace runs no file monitor: neither its repository's nor its
-// workspace's configuration names fsmonitor.backend, and the clone names no core.fsmonitor. The
-// control plants fsmonitor.backend in the repository's configuration, which the same reading names.
 func TestVirtualSkipsWatchman(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -916,9 +885,6 @@ func TestVirtualSkipsWatchman(t *testing.T) {
 	}
 }
 
-// R3: no workspace has a .git directory. The virtual workspace has no .git of any kind, and the
-// clone has no git worktree entry for it, because the vws add names --no-colocate. The control adds
-// a second workspace through the same acted-out jj without --no-colocate, which gives it a .git.
 func TestNoGitDirInVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -947,13 +913,6 @@ func TestNoGitDirInVirtualWorkspace(t *testing.T) {
 	}
 }
 
-// The release's read of the workspace (the shim's: SnapshotTaskWorkingCopies, then ReadWork with
-// the issue's merged heads) finds a change no branch on origin holds in a virtual workspace, and
-// finds none in a virtual workspace that holds no change, on either cache, for a new issue and for
-// an issue branch with commits of its own. In every row but the first, origin's refs reach commits
-// behind those the provision fetched at depth one, which the read walks in Git (historyWhole): the
-// provision leaves the clone with every such commit, and with no tree of one. The first row, a
-// default branch of one commit, has nothing behind its depth-one fetch.
 func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	jj, err := exec.LookPath("jj")
@@ -977,14 +936,12 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 		if err := SnapshotTaskWorkingCopies(runIn, jj, dir, "WIDGETS-42", nil); err != nil {
 			t.Fatal(err)
 		}
-		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, nil)
+		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, t.TempDir(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return head, changed, work
 	}
-	// Each seed answers a commit of main behind the commits the provision fetches at depth one,
-	// whose tree is not the empty tree of the rig's first commit, which every Git holds.
 	moved := func(r *virtualRig) string {
 		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
 		r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
@@ -1013,19 +970,12 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := tc.rig(t)
-			// GitHub applies a fetch's filter; the rig's stand-in for it applies none unless told to,
-			// and would then send the trees the last check counts.
 			r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
 			behind := ""
 			if tc.seed != nil {
 				behind = tc.seed(r)
 			}
 			working := r.provision()
-			// ReadWork asks Git about the work in the clone the workspace's place in the layout
-			// derives (layoutWorkspace), which in a pod is /legion's clone of a workspace under
-			// VirtualRoot. This rig's workspace root is a temporary directory, from which the layout
-			// derives a clone beside it, so that path is made to name the clone ProvisionVirtual
-			// filled.
 			derived, err := layoutWorkspace(working.Dir)
 			if err != nil {
 				t.Fatal(err)
