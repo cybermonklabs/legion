@@ -444,6 +444,24 @@ test("a settle with no layout report reads every block after the next frame", as
   }
 });
 
+test("a settle whose root is skipped before its layout report ends with the places it keeps", async () => {
+  const { places, reports, root } = editor();
+  try {
+    resized([root, 600, 400]);
+    expect(places.read().get("last")).toBe(120);
+    places.settle();
+    root.checkVisibility = () => false;
+    await waitFor(() => expect(reports.laidOut).toBe(1));
+    expect(places.read().get("last")).toBe(120);
+    expect(places.reads).toBe(1);
+
+    places.settle();
+    await waitFor(() => expect(reports.laidOut).toBe(2));
+  } finally {
+    places.dispose();
+  }
+});
+
 test("dispose stops every watch and drops a settle still waiting", async () => {
   const { block, places, reports, root } = editor();
   places.settle();
