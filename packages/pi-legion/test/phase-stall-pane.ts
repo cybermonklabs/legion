@@ -113,6 +113,7 @@ export function noWakeAfterNewestTurn(pane: LegionPaneProgress): boolean {
 export const SETTLED_WITH_NO_WAKE: NonNullable<LegionPaneOptions["settledWhen"]> = {
   what: "the newest turn's settle, and an activity report after that turn that names no reminder wake",
   done: noWakeAfterNewestTurn,
+  quiet: { ms: 2_000, why: "forcing control: the pane idles four reminder intervals after each settle" },
 };
 
 function published(body: Record<string, unknown>): Response {

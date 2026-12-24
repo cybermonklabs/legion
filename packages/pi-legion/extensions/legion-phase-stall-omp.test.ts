@@ -289,6 +289,7 @@ test.skipIf(skip)(
           what: "the timer's owed check after the continuation reminder's turn, and the report that it cleared the wake",
           done: (progress) =>
             asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
+          quiet: { ms: 2_000, why: "forcing control: the pane idles four reminder intervals after each settle" },
         },
         answer: (url) => {
           if (url.pathname !== "/legion/v1/claims/owed") return undefined;

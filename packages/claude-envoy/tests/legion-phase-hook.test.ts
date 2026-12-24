@@ -16,6 +16,7 @@ import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { span } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
@@ -468,6 +469,7 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
     await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
+    await span(200, "forcing control: ten reminder intervals pass after the report")
     expect(asked).toHaveLength(1)
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
