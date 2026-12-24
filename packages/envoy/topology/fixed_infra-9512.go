@@ -147,16 +147,19 @@ func MarkRecordsMaxCount(live, starts uint64) uint64 {
 
 // MarkTombstonesMaxCount is T = L + M + (W + the tombstone keep) × S, the most markcopy.<sid>
 // tombstones at once, for live sessions live when the window opens and starts session starts a
-// minute, S as MarkRecordsMaxCount defines it: W and the tombstone keep are 13 whole days, so
-// 18,720 × S bounds the starts T counts.
+// minute. S is ten times the highest average session start rate over any 24-hour window, rounded
+// up to a whole start a minute: W and the tombstone keep are 13 whole days, and each day holds at
+// most 1,440 × S starts, so 18,720 × S bounds the starts T counts.
 func MarkTombstonesMaxCount(live, starts uint64) uint64 {
 	return live + MarkStandingMax + (MarkWindowMinutes+MarkTombstoneKeepMinutes)*starts
 }
 
 // EndKeysMaxCount is 2 × O × D, the most end keys at once: an owner key end.<owner>.<sid> and an
 // operator key end.<owner>.<sid>.op for each of owners owners and each session D counts, for live
-// sessions live when the window opens and starts session starts a minute, S as MarkRecordsMaxCount
-// defines it.
+// sessions live when the window opens and starts session starts a minute. S is ten times the
+// highest average session start rate over any 24-hour window, rounded up to a whole start a minute:
+// W is 9 whole days, and each day holds at most 1,440 × S starts, so 12,960 × S bounds the starts
+// D counts.
 func EndKeysMaxCount(live, starts, owners uint64) uint64 {
 	return 2 * owners * markEndedSessions(live, starts)
 }
