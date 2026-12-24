@@ -1188,10 +1188,14 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 // dispatch:// address or belongs to a node here: what a session is part of is a tuple, which the
 // reads that show one follow for themselves.
 func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{kind, ids, graphstore.StateGone, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, kind, "graph_nodes.id", "$4", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility from graph_nodes
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleRow("graph_nodes", "$4"),
-		kind, ids, graphstore.StateGone, VisibilityArg(who))
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleRow("graph_nodes", "$4")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
 	}
@@ -1217,6 +1221,11 @@ func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 // issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
+	args := []any{keys, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "issue", "i.key", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
 		       `+storedColumns+`
@@ -1227,7 +1236,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			order by e.seq desc limit 1
 		) change on true
 		`+storedJoin+`
-		where i.key = any($1) and `+VisibleKind("issue", "i.key", "$2"), keys, VisibilityArg(who))
+		where i.key = any($1) and `+VisibleKind("issue", "i.key", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load issue nodes: %w", err)
 	}
@@ -1294,6 +1303,11 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		predicate, addressed = column+` = any($1)`, ids
 	}
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
+	args := []any{addressed, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "artifact", column, "$2", byRefKey)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
@@ -1309,7 +1323,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
 		) deletion on true
 		`+storedJoin+`
-		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), addressed, VisibilityArg(who))
+		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)
 	}
@@ -1399,6 +1413,10 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	held, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
+	readable, err := heldAccess(&args, who, "block", "d.node_id", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
@@ -1415,7 +1433,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
-		where `+held+` and `+seen, args...)
+		where `+held+` and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)
 	}
@@ -1582,6 +1600,11 @@ func anchorVersion(alias string) string {
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
+	args := []any{ids, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "ask", "k.id::text", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
@@ -1611,7 +1634,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id::text = any($1) and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
+		where k.id::text = any($1) and `+VisibleKind("ask", "k.id::text", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1660,6 +1683,11 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
+	args := []any{ids, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "comment", "c.id::text", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
@@ -1673,7 +1701,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
+		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1726,13 +1754,18 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 // Its join to issues is a lateral probe by key (nodeLoader).
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
+	args := []any{ids, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "message", "m.id::text", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id::text = any($1) and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
+		where m.id::text = any($1) and `+VisibleKind("message", "m.id::text", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}
@@ -1777,6 +1810,11 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 // model holds it.
 func loadComponentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("component", "c.project_key || '/' || c.id")
+	args := []any{ids, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "component", "c.project_key || '/' || c.id", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select c.project_key, c.id, c.title, f.made_at, f.changed_at, p.id, `+storedColumns+`
 		from components c
@@ -1784,7 +1822,7 @@ func loadComponentNodes(ctx context.Context, q store.Queryer, who model.Actor, _
 		left join components p on p.project_key = c.project_key and p.id = c.parent
 		`+storedJoin+`
 		where c.project_key || '/' || c.id = any($1)
-		and `+VisibleKind("component", "c.project_key || '/' || c.id", "$2"), ids, VisibilityArg(who))
+		and `+VisibleKind("component", "c.project_key || '/' || c.id", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load component nodes: %w", err)
 	}

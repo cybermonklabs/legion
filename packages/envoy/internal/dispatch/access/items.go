@@ -39,6 +39,24 @@ func MessageClause(alias, viewerParam string) string {
 		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
 }
 
+// ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
+// both issues it names: the issue it was recorded on and the issue that holds its check.
+func ResultClause(resultExpr, viewerParam string) string {
+	return clause("ResultClause", IssueProjectClause(resultExpr+`.issue_key`, viewerParam)+
+		` and (`+resultExpr+`.check_issue_key is null or `+IssueProjectClause(resultExpr+`.check_issue_key`, viewerParam)+`)`)
+}
+
+// StoreNodeClause passes a node the graph store holds alone, by its graph_nodes row's project and
+// parties: by the project where the row names one, else by its conversation's party rule where it
+// names parties, else to every reader. Null and empty parties alike name none (a scope write can
+// store either), so a node of neither, such as a command-bar run asked of every project, is every
+// reader's.
+func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
+	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
+		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`
+		else true end)`)
+}
+
 func BroadcastClause(idExpr, viewerParam string) string {
 	return clause("BroadcastClause", fmt.Sprintf(`exists (
 		select 1 from broadcasts clause_broadcast

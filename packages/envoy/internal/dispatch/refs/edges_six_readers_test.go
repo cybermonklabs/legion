@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +23,8 @@ var edgeReaders = []model.Actor{
 }
 
 var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
+
+var edgeHideReaders = []string{"the server", "user alice", "user carol"}
 
 func edgeReaderName(who model.Actor) string {
 	if who.Kind == "" {
@@ -60,7 +63,8 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 			on conflict (email) do update set member_kind = excluded.member_kind`},
 		{"create the projects", `insert into projects (key, name, default_assignee) values ('EDGE', 'EDGE', 'alice'), ('HIDE', 'HIDE', 'alice')`},
 		{"make HIDE private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`},
-		{"list carol on HIDE", `insert into project_access (project_key, principal_kind, principal, added_by) values ('HIDE', 'person', 'carol', '{"kind":"user","id":"alice"}')`},
+		{"list carol on HIDE and frank on EDGE", `insert into project_access (project_key, principal_kind, principal, added_by) values
+			('HIDE', 'person', 'carol', '{"kind":"user","id":"alice"}'), ('EDGE', 'person', 'frank', '{"kind":"user","id":"alice"}')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank) values
 			('EDGE-1', 'EDGE', 1, 'The target', '{"kind":"user","id":"alice"}', 'U'),
@@ -234,9 +238,15 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 						t.Errorf("the edges into %s through %s carry a link from %s", key, side, source.what)
 					}
 				}
-				if hidden := carries(answer, edgeHiddenSource); len(hidden) != len(edgeHiddenSource) {
-					t.Errorf("the edges into %s through %s carry %d of the private project's %d sources; today the read holds rows to no project, so every reader reads them",
+				hidden := carries(answer, edgeHiddenSource)
+				switch readsHide := slices.Contains(edgeHideReaders, edgeReaderName(who)); {
+				case readsHide && len(hidden) != len(edgeHiddenSource):
+					t.Errorf("the edges into %s through %s, read by a reader of the private project HIDE, carry %d of its %d sources",
 						key, side, len(hidden), len(edgeHiddenSource))
+				case !readsHide:
+					for _, source := range hidden {
+						t.Errorf("the edges into %s through %s carry a link from %s, which the reader may not read", key, side, source.what)
+					}
 				}
 			}
 			if len(carries(withoutKind[key], []edgeSource{edgeUnheldSource})) == 0 {
