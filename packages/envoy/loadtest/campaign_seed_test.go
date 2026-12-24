@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,12 +12,37 @@ import (
 
 // testSeedStart is the dry run's start of tc on a seed: -seed-manifest, a replay manifest whose
 // seed's snapshot, the end of its replay window, is weeks before the campaign's clock, and
-// -seed-issue, in place of the dump's flags.
+// -seed-issue, in place of the dump's flags, with the GitHub fake in -up-args and a merges rate in
+// -replay-args, which a run on a seed's copy needs.
 func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
 	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot")
+	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest)
+	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
 	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
+}
+
+// withCampaignArgs is start with the JSON array file of flag replaced by one holding its flags and
+// then extra.
+func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string) []string {
+	t.Helper()
+	b, err := os.ReadFile(argAfter(start, flag))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	if err := json.Unmarshal(b, &args); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = json.Marshal(append(args, extra...)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), strings.TrimPrefix(flag, "-")+".json")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return append(dropFlags(start, flag), flag, path)
 }
 
 // testSeedCopyJobs are the names of the prepare Jobs of dump 1's copies.
@@ -85,7 +111,9 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 
 // -seed-manifest is the dry run's alone, in place of the dump's flags, and needs the seed's issue:
 // the counted campaign refuses it, and so does a start that gives it beside a dump's flag or without
-// -seed-issue, each before anything is made.
+// -seed-issue, each before anything is made. A run on a seed's copy stages stored pull requests for
+// delivery reconcile's attribution pass, so the start also refuses a seed whose -up-args give no
+// --github-fake or whose -replay-args give no --merges-per-day.
 func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -102,6 +130,12 @@ func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 		{"an issue of no key", func(_ *testCampaign, seedStart []string) []string {
 			return append(dropFlags(seedStart, "-seed-issue"), "-seed-issue", "dispatch://EXAMPLE-639")
 		}, "-seed-issue"},
+		{"no GitHub fake", func(tc *testCampaign, seedStart []string) []string {
+			return append(dropFlags(seedStart, "-up-args"), "-up-args", argAfter(tc.start, "-up-args"))
+		}, "--github-fake"},
+		{"no merges rate", func(tc *testCampaign, seedStart []string) []string {
+			return append(dropFlags(seedStart, "-replay-args"), "-replay-args", argAfter(tc.start, "-replay-args"))
+		}, "--merges-per-day"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tc := newTestCampaign(t, nil)

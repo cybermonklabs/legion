@@ -7246,6 +7246,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if multiple := argAfterFlag(cfg.PrepareArgs, "--multiple"); multiple != "" && multiple != "1" {
 			return fmt.Errorf("-prepare-args gives --multiple %s: the seed is copied at multiple 1", multiple)
 		}
+		if argAfterFlag(cfg.UpArgs, "--github-fake") == "" || argAfterFlag(cfg.ReplayArgs, "--merges-per-day") == "" {
+			return errors.New("-seed-manifest: a run on a seed's copy stages stored pull requests for delivery reconcile's attribution pass, " +
+				"which needs a copy with a GitHub App and delivery settings: give --github-fake in -up-args and --merges-per-day in -replay-args")
+		}
 		dump.Snapshot, dump.SeedIssue, dump.SeedSHA256 = m.Window.To.UTC(), in.seedIssue, m.Seed.DumpSHA256
 	}
 	inputs := filepath.Join(dir, "inputs")
