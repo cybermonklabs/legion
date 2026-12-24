@@ -55,7 +55,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 If your Legion project is `INFRA` and a researcher asks for a change to Legion or Dispatch, learn what the researcher needs and what gets in their way.
 You can make a quick prototype to get their feedback.
 Document what you learn, what you try, and the feedback you get.
-For work in `INFRA`, get approval from the GitHub user `sjawhar` for every change to Legion or Dispatch.
+For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` for every change to Legion or Dispatch.
 
 ## Pull requests and merging
 
