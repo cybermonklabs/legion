@@ -2691,6 +2691,41 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	}
 }
 
+// TestARefusedInitialRegistrationStartsNoWindow refuses one initial session's registration and
+// requires the phase to end before its window: the harness learns of the refusal only from that
+// registration's answer, so a harness that starts the window without waiting for the answers of
+// its initial registrations runs the schedule and stores its messages.
+func TestARefusedInitialRegistrationStartsNoWindow(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.rig.beforeSubscribe = func(_ *http.Request, body listenerwire.SubscribeRequest) error {
+		if body.SessionID == "load-session-00000001" {
+			return errors.New("refused by the test")
+		}
+		return nil
+	}
+	end := run.run(ctx, t, "load-refused-registration")
+	named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool {
+		return f.Kind == "workload" && strings.Contains(f.Detail, "register load-session-00000001")
+	})
+	if end.Status != StatusIncomplete || !named {
+		t.Fatalf("status=%s failures=%+v, want incomplete with the refused registration named", end.Status, end.Failures)
+	}
+	var phases []struct {
+		Counts struct {
+			Stored int `json:"stored"`
+		} `json:"counts"`
+	}
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	if stored := phases[0].Counts.Stored; stored != 0 {
+		t.Errorf("the phase stored %d messages, want none from a schedule that never started", stored)
+	}
+}
+
 // TestTheEdgeListenerServesTheWorkloadProject starts the run's first listener and then its edge
 // from this checkout's listener build as a run starts them (startProgram), each until its /readyz
 // answers 200: each waits for the buckets it copies, which preparation makes (prepareCluster), and
