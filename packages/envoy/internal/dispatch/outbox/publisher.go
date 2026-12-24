@@ -86,6 +86,8 @@ type Deps struct {
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes a
+	// dial of store.Hijack on its process's listener pool (listenPurpose).
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.

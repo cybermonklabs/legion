@@ -1358,6 +1358,8 @@ func TestClosingThePoolKeepsTheHealthProbeOpenUntilItsOwnCloseJoinsTheRetirement
 	t.Cleanup(health.Close)
 	ctx := context.Background()
 
+	// Warm health and hold a shared connection so the shared pool's close waits for it while
+	// health probes remain available: closePool closes the health probe last.
 	if err := health.PingWithin(ctx, time.Second); err != nil {
 		t.Fatalf("warm health pool: %v", err)
 	}
@@ -1382,6 +1384,8 @@ func TestClosingThePoolKeepsTheHealthProbeOpenUntilItsOwnCloseJoinsTheRetirement
 		t.Fatal("a statement on the shared pool during closePool answered; want it refused")
 	}
 
+	// While the shared pool's close waits for sharedConn, trigger a timed-out health probe that
+	// retires its connection and verify concurrent probes recover before closePool finishes.
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
 		t.Cleanup(link.Hold(t, conn))
 	})
@@ -1406,6 +1410,7 @@ func TestClosingThePoolKeepsTheHealthProbeOpenUntilItsOwnCloseJoinsTheRetirement
 		}
 	}
 
+	// Now let closePool finish closing the shared pool, the health probe and any retirement.
 	releaseShared()
 	testwait.Receive(t, "closePool to finish closing health and retirements", closed)
 
@@ -1453,6 +1458,7 @@ func TestClosingThePoolGivesUpOnAHealthRetirementThatOutlastsItsProbes(t *testin
 	database, link := storetest.LinkedStore(t, base, gate)
 	health := newHealthProbe(database.Pool)
 	t.Cleanup(health.Close)
+	// Registered after the probe, so it runs before the probe's Close, which joins the retirement.
 	t.Cleanup(sync.OnceFunc(func() { close(release) }))
 	ctx := context.Background()
 	if err := health.PingWithin(ctx, time.Second); err != nil {

@@ -419,6 +419,7 @@ func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
 		handed += share / givenUp
 		remainders[i] = share % givenUp
 	}
+	// The order the pools are given in breaks a tie, so one budget always gives the same sizes.
 	order := make([]int, len(pools))
 	for i := range order {
 		order[i] = i
@@ -498,9 +499,12 @@ func hijack(ctx context.Context, dial *PurposePool) (*pgx.Conn, error) {
 // reservation, and a reservation passed to a second consumer, are both outside what Complete can
 // see.
 type LeaseCallers struct {
-	pool     LeasePool
-	purpose  *PurposePool
-	size     int
+	pool    LeasePool
+	purpose *PurposePool
+	size    int
+	// mu guards the reserved names: the server takes them one at a time from the goroutine
+	// that wires it, and a caller reserving from a goroutine of its own must not be lost from
+	// the count.
 	mu       sync.Mutex
 	reserved []string
 	exit     time.Time

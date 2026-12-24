@@ -92,6 +92,8 @@ func (l *GraphQLLanes) noteWait(ctx context.Context, lane int, installation int6
 func (l *GraphQLLanes) track(lane int, installation int64) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// This request already acquired a connection. Each other holder clears its entry before
+	// returning its connection, so at least one entry is free.
 	index := slices.Index(l.holders[lane][:], 0)
 	l.holders[lane][index] = installation
 	return index
@@ -156,6 +158,7 @@ func (l *GraphQLLanes) TakeGraphQLSlot(ctx context.Context, installation int64, 
 	}
 	index := l.track(lane, installation)
 	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+		// Cancellation can race the server granting the lock. Do not reuse that session.
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()
 		l.forget(lane, index)

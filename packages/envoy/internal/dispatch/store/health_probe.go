@@ -60,8 +60,13 @@ const HealthRetirementAllowance = 1
 // pgxpool where no caller can close its socket or retire it. run instead retries once, on a fresh
 // connection within the same context, a read whose first attempt left its connection closed.
 type HealthProbe struct {
-	pool            *PurposePool
-	mu              sync.Mutex
+	pool *PurposePool
+	mu   sync.Mutex
+	// retirements is how many failed health connections are finishing cleanup outside the health
+	// pool (finishRetirement), never more than HealthRetirementAllowance. retirementsDone counts
+	// the same retirements: releaseOrRetire adds each one under mu before Hijack frees its pool
+	// permit, and the retirement marks it done once BeforeClose, Close and PgConn.CleanupDone have
+	// finished, so Close waits on it.
 	retirements     int
 	retirementsDone sync.WaitGroup
 }
@@ -107,6 +112,7 @@ func (h *HealthProbe) SchemaVersionOnBy(ctx context.Context, c clock.Clock, d cl
 	if err != nil {
 		return 0, err
 	}
+	// Derived from the caller's context, as SchemaVersionWithin's bound is.
 	ctx, cancel := d.WithTimeout(c, ctx, HealthProbeTimeout)
 	defer cancel()
 	return h.readSchemaVersion(ctx, pool)
@@ -127,6 +133,8 @@ func (h *HealthProbe) SchemaVersionWithin(ctx context.Context, bound time.Durati
 	if err != nil {
 		return 0, err
 	}
+	// Derived from the caller's context, so a request the client already gave up on ends with
+	// it instead of holding the probe's one connection for the full bound.
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	return h.readSchemaVersion(ctx, pool)
@@ -147,9 +155,14 @@ func (h *HealthProbe) PingWithin(ctx context.Context, bound time.Duration) error
 	})
 }
 
+// readSchemaVersion is the probe's read on pool, under the bound ctx carries: the highest schema
+// migration Postgres has applied.
 func (h *HealthProbe) readSchemaVersion(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 	var version int
 	err := h.run(ctx, pool, func(ctx context.Context, conn *pgxpool.Conn) error {
+		// The cast holds the result at bigint whichever type the column has: a connection that
+		// prepared this read while schema_migrations.version was an integer would otherwise fail it
+		// once after a boot widens the column ("cached plan must not change result type").
 		return conn.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_migrations").Scan(&version)
 	})
 	if err != nil {
@@ -158,6 +171,17 @@ func (h *HealthProbe) readSchemaVersion(ctx context.Context, pool *pgxpool.Pool)
 	return version, nil
 }
 
+// run executes probe on an explicitly acquired connection of the health pool.
+//
+// Because the health pool sends no ping when a connection is taken (NewHealthProbe), a reused idle
+// connection that the server side already ended fails the probe's own statement rather than
+// Acquire: a socket that closed answers with a connection error, and a backend the server ended
+// while the connection sat idle (pg_terminate_backend, idle_session_timeout) answers with a FATAL
+// ErrorResponse (57P01, 57P05), which pgconn returns as a *pgconn.PgError after closing the
+// connection. When the first attempt fails while ctx is still live and the connection is now
+// closed, whatever the error, run retires that connection and retries once on a fresh connection
+// within the same ctx. An error that leaves the connection open, such as a non-FATAL PgError
+// (42P01, an undefined table), never retries, and neither does a probe whose context has ended.
 func (h *HealthProbe) run(ctx context.Context, pool *pgxpool.Pool, probe func(context.Context, *pgxpool.Conn) error) error {
 	for attempt := range 2 {
 		conn, err := pool.Acquire(ctx)
@@ -174,6 +198,14 @@ func (h *HealthProbe) run(ctx context.Context, pool *pgxpool.Pool, probe func(co
 	return nil
 }
 
+// releaseOrRetire returns a healthy connection to the health pool and retires a closed, busy or
+// non-idle one. On every retirement path (both Hijack and fallback Release) it closes the
+// underlying transport socket synchronously before releasing any pool permit, so no replacement
+// dial overlaps the failed client socket and TLS close_notify cannot stall the probe. While fewer
+// than HealthRetirementAllowance retirements are in flight, it counts this one (retirements) and
+// adds it to retirementsDone under mu before Hijack frees the permit, so Close always observes and
+// joins the retirement; at the allowance it falls back to ordinary Release so pgxpool holds the
+// single pool permit until destruction completes and owns BeforeClose on that connection.
 func (h *HealthProbe) releaseOrRetire(pool *pgxpool.Pool, conn *pgxpool.Conn) {
 	pgxConn := conn.Conn()
 	pgConn := pgxConn.PgConn()
@@ -181,6 +213,9 @@ func (h *HealthProbe) releaseOrRetire(pool *pgxpool.Pool, conn *pgxpool.Conn) {
 		conn.Release()
 		return
 	}
+	// Closing the raw socket aborts any pending read/drain rather than sending a clean Terminate
+	// handshake; health probes run read-only statements outside any transaction, and pgconn's
+	// asyncClose still sends CancelRequest on its own cancel socket.
 	if raw := rawHealthConn(pgConn.Conn()); raw != nil {
 		_ = raw.Close()
 	}
@@ -200,6 +235,10 @@ func (h *HealthProbe) releaseOrRetire(pool *pgxpool.Pool, conn *pgxpool.Conn) {
 	go h.finishRetirement(hijacked, beforeClose)
 }
 
+// finishRetirement owns the inherited BeforeClose hook (exactly once, after raw socket closure and
+// before pgx Close/cleanup wait) and waits for pgconn's actual CleanupDone before giving back its
+// place in retirements and marking retirementsDone. pgconn bounds its network cleanup at 15 s; a
+// caller-supplied BeforeClose hook takes no context and carries no wall-time bound of its own.
 func (h *HealthProbe) finishRetirement(conn *pgx.Conn, beforeClose func(*pgx.Conn)) {
 	defer func() {
 		h.mu.Lock()
@@ -216,6 +255,8 @@ func (h *HealthProbe) finishRetirement(conn *pgx.Conn, beforeClose func(*pgx.Con
 	<-conn.PgConn().CleanupDone()
 }
 
+// rawHealthConn unwraps tls.Conn (or any wrapper exposing NetConn) so closing a failed health
+// connection closes the transport socket directly instead of waiting on TLS close_notify.
 func rawHealthConn(conn net.Conn) net.Conn {
 	type netConner interface{ NetConn() net.Conn }
 	for conn != nil {

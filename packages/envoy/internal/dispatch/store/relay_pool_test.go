@@ -26,6 +26,13 @@ func onRelayPool(ctx context.Context) bool {
 	return marked
 }
 
+// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool under a route
+// (Route) to a relay's pool, which it serves as the boot serves the delivery relay's before it
+// builds the outbox - and that relay's pool. The shared pool here holds four connections rather
+// than SharedPoolSize's, as TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store:
+// what these tests read is the relay's own pool, which is the same at any shared size. Holding
+// every shared connection per test while other packages share the server would exceed its test
+// budget (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) (*Store, *PurposePool) {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()

@@ -875,6 +875,11 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil, defaultPoolOptions)
 }
 
+// openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
+// database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
+// failing t where it could not be made, and returns a store on a new database cloned from it,
+// dropped after t ends. again, Open's alone, answers the template once more under the same end
+// where the clone finds it gone (clone).
 func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error), opts []store.PoolOption) *store.Store {
 	t.Helper()
 	ready(t)

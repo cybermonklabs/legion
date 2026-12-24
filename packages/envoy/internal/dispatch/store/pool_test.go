@@ -74,6 +74,8 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
+	// The health probe is the deliberate exception: it probes its own pool, so it cannot close
+	// the cycle the guard prevents and must answer even for a caller holding a connection.
 	health := NewHealthProbe(database.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
 	if _, err := readSchemaVersionOn(ctx, health); err != nil {
