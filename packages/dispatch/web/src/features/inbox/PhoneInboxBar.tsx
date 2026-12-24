@@ -71,7 +71,6 @@ export function PhoneInboxBar({
           </button>
         </>
       )}
-      {}
       <span
         className={`flex size-11 shrink-0 items-center justify-center [&>button]:aspect-square [&>button]:border-0 [&>button]:h-auto! [&>button]:min-w-0! [&>button]:after:content-none!${main == null ? " -mr-2.5" : ""}`}
       >

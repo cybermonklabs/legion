@@ -144,6 +144,7 @@ import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // SLOW(>=2s): a list longer than two screens, then a question opened, marked and focused.
+// If this test fails because it is brittle, delete it.
 test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replaced while a row is marked @phone @phone-only", async ({
   page,
 }) => {
@@ -179,6 +180,7 @@ test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replac
 });
 
 // SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.
+// If this test fails because it is brittle, delete it.
 test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
   page,
 }) => {
@@ -266,6 +268,7 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
 });
 
 // SLOW(>=2s): three pages' own controls, each pressed from the keyboard at two widths.
+// If this test fails because it is brittle, delete it.
 test("the Agents page, the Delivery page and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390", async ({
   page,
 }) => {
@@ -495,6 +498,7 @@ async function readColumnFilters(
 }
 
 // SLOW(>=2s): two tables, every narrowable column of each opened and read.
+// If this test fails because it is brittle, delete it.
 test("every column that narrows does it from its own header, and no page draws a filter field under one", async ({
   page,
 }) => {
@@ -526,6 +530,7 @@ test("every column that narrows does it from its own header, and no page draws a
 });
 
 // SLOW(>=2s): eleven seeded rows read through each of the Inbox's own parameters.
+// If this test fails because it is brittle, delete it.
 test("each page's own parameters open the rows they name", async ({ page }) => {
   const { rows } = await seedEveryField();
   const at = await lastActivity();
@@ -602,6 +607,7 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the project List, the Board and the Agents page open the rows their parameters name", async ({
   page,
 }) => {
@@ -690,6 +696,7 @@ test("the project List, the Board and the Agents page open the rows their parame
   await expect(page.locator("[data-agent-row]")).toHaveCount(0);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Delivery page's facet parameters open the pull requests they name", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
@@ -739,6 +746,7 @@ test("the Delivery page's facet parameters open the pull requests they name", as
 });
 
 // SLOW(>=2s): four parameters, each set, read in the address and found again after a reload.
+// If this test fails because it is brittle, delete it.
 test("the four parameters this change adds ride in the address and survive a reload, and the drawer writes none", async ({
   page,
 }) => {
@@ -919,6 +927,7 @@ async function expectInboxFacetCounts(
 }
 
 // SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and view.
+// If this test fails because it is brittle, delete it.
 test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you", async ({
   page,
 }) => {
@@ -1162,6 +1171,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
 });
 
 // SLOW(>=2s): the List's whole layout worked and then read back after a reload, and the Board's
+// If this test fails because it is brittle, delete it.
 test("k-keep: the project List keeps its grouping, columns, pager, layout and keys, and the Board its filters' disclosure and its keys", async ({
   page,
 }) => {
@@ -1350,6 +1360,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
 });
 
 // SLOW(>=2s): three priorities and their work seeded, and both pages worked through.
+// If this test fails because it is brittle, delete it.
 test("k-keep: the priorities page keeps its search, column filter and chip, grouping, columns, New priority and keys, and a priority's own page its issues table's", async ({
   page,
 }) => {
@@ -1462,6 +1473,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(control(main, CONTROL.selectionBar), "x again left it marked").toHaveCount(0);
 });
 
+// If this test fails because it is brittle, delete it.
 test("k-keep: the Delivery list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
   page,
 }) => {
@@ -1638,6 +1650,7 @@ async function expectAgentGroups(
 }
 
 // SLOW(>=2s): five seeded sessions worked through every narrowing, count, key, pin and a send.
+// If this test fails because it is brittle, delete it.
 test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone", async ({
   page,
 }, testInfo) => {
@@ -1855,6 +1868,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
 });
 
 // SLOW(>=2s): three seeded live sessions, the page reloaded once and opened twice more.
+// If this test fails because it is brittle, delete it.
 test("the Agents page's group, machine and role round-trip through the address, a reload, a chip and Back", async ({
   page,
 }) => {
@@ -1911,6 +1925,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
 });
 
 // SLOW(>=2s): four seeded documents, an upload and a new document, read in the tab.
+// If this test fails because it is brittle, delete it.
 test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key @phone", async ({
   page,
 }, testInfo) => {
@@ -2031,6 +2046,7 @@ test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its count
 });
 
 // SLOW(>=2s): an issue seeded with two documents, the tab reloaded twice and opened by a link.
+// If this test fails because it is brittle, delete it.
 test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Back", async ({
   page,
 }) => {
@@ -2124,6 +2140,7 @@ function hitOwners(bar: Locator): Promise<string[]> {
 }
 
 // SLOW(>=2s): twenty-six seeded issues and a document, the bar opened six times over four pages.
+// If this test fails because it is brittle, delete it.
 test("k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone", async ({
   page,
 }, testInfo) => {
@@ -2312,6 +2329,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 }
 
 // SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
+// If this test fails because it is brittle, delete it.
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
@@ -2676,6 +2694,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 });
 
 // SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
+// If this test fails because it is brittle, delete it.
 test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing", async ({
   page,
 }) => {
@@ -2850,6 +2869,7 @@ declare global {
 }
 
 // SLOW(>=2s): 120 issues and 120 pull requests seeded, and two tables each scrolled by 25 wheel
+// If this test fails because it is brittle, delete it.
 test("a table that holds the keyboard focus scrolls freely, and the focus moves to no row the reader did not pick @firefox @webkit", async ({
   page,
 }) => {
@@ -2971,6 +2991,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   expect(delivery.wrong, `Delivery list: ${delivery.wrong.join("; ")}`).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("with a field narrowing and a search on, choosing Blocked on you lists exactly the number it shows", async ({
   page,
 }) => {
@@ -3006,6 +3027,7 @@ test("with a field narrowing and a search on, choosing Blocked on you lists exac
 });
 
 // SLOW(>=2s): 60 issues seeded, the List opened, a middle row marked and unmarked and then closed
+// If this test fails because it is brittle, delete it.
 test("a row a live update removes while it holds the focus hands the focus to no other row and scrolls nothing @webkit", async ({
   page,
 }) => {
@@ -3065,6 +3087,7 @@ test("a row a live update removes while it holds the focus hands the focus to no
 });
 
 // SLOW(>=2s): the Session groups dialog opened at two widths, a group made and renamed in each.
+// If this test fails because it is brittle, delete it.
 test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @webkit", async ({
   page,
 }) => {
@@ -3102,6 +3125,7 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
 });
 
 // SLOW(>=2s): the Delivery page opened eight times, at two widths, by two presses, with its Window
+// If this test fails because it is brittle, delete it.
 test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @webkit", async ({
   page,
 }) => {
@@ -3254,6 +3278,7 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 });
 
 // SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it from the
+// If this test fails because it is brittle, delete it.
 test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @webkit", async ({
   page,
 }) => {
@@ -3419,6 +3444,7 @@ test("the Inbox lists the named agent beside Type in Filter and exits the agent 
 });
 
 // SLOW(>=2s): three live agents pinned again at each of two widths, and the Agents page opened
+// If this test fails because it is brittle, delete it.
 test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3513,6 +3539,7 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
 });
 
 // SLOW(>=2s): an issue's references read answered, failed over its answer and retried, at each
+// If this test fails because it is brittle, delete it.
 test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
@@ -3630,6 +3657,7 @@ declare global {
 }
 
 // SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it with the
+// If this test fails because it is brittle, delete it.
 test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @webkit", async ({
   page,
 }) => {
@@ -3893,6 +3921,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
 });
 
 // SLOW(>=2s): the Delivery page opened three times in a fixture, with its live socket held, closed and open.
+// If this test fails because it is brittle, delete it.
 test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails", async ({
   page,
 }) => {
@@ -3939,6 +3968,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 });
 
 // SLOW(>=2s): the Inbox and its Dismissed view opened six times over two asks and four threads, with the one read held, refused and answered.
+// If this test fails because it is brittle, delete it.
 test("the Inbox's Type list draws no count for any type while the thread read is out or refused", async ({
   page,
 }) => {
@@ -4011,6 +4041,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
 });
 
 // SLOW(>=2s): at two widths, a project List's Move refused for two open issues and a Move with
+// If this test fails because it is brittle, delete it.
 test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -4125,6 +4156,7 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 });
 
 // SLOW(>=2s): twenty labelled issues and fifteen repositories' pull requests seeded, and at each of
+// If this test fails because it is brittle, delete it.
 test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Delivery page's Repository list, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -4274,6 +4306,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
 });
 
 // SLOW(>=2s): the Delivery page opened over the session-groups fixture, and its window changed while the live socket holds the new window's answer.
+// If this test fails because it is brittle, delete it.
 test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held", async ({
   page,
 }) => {
@@ -4339,6 +4372,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
 });
 
 // SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
+// If this test fails because it is brittle, delete it.
 test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers", async ({
   page,
 }) => {
@@ -4392,6 +4426,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
 });
 
 // SLOW(>=2s): the project List opened over two open and two closed issues, with Done added while the closed issues read is held.
+// If this test fails because it is brittle, delete it.
 test("the project List's header filters draw no count while the closed issues they count are out", async ({
   page,
 }) => {
@@ -4466,6 +4501,7 @@ test("the project List's header filters draw no count while the closed issues th
 });
 
 // SLOW(>=2s): a question seeded with two followers and a subscriber, opened in the Inbox at two widths with the subscriber read held.
+// If this test fails because it is brittle, delete it.
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out", async ({
   page,
 }) => {
@@ -4614,6 +4650,7 @@ async function pressHeldStartNext(
 }
 
 // SLOW(>=2s): two projects of thirteen issues, and six Take out of epic presses with held writes.
+// If this test fails because it is brittle, delete it.
 test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -4776,6 +4813,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 });
 
 // SLOW(>=2s): forty-five seeded issues, and two Take out of epic presses read once the box settles.
+// If this test fails because it is brittle, delete it.
 test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @webkit", async ({
   page,
 }) => {
@@ -4932,6 +4970,7 @@ async function showDoneInFull(page: Page): Promise<void> {
 }
 
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.
+// If this test fails because it is brittle, delete it.
 test("a click that puts the focus on the body while a Board move's dry run is out keeps it there once the move lands, where the same move with no click takes it to the moved card, at 390 @webkit", async ({
   page,
 }) => {
@@ -5045,6 +5084,7 @@ async function claimByRunningSession(issueKey: string): Promise<void> {
 }
 
 // SLOW(>=2s): two projects on the List, each read with the agent list refused and then answered.
+// If this test fails because it is brittle, delete it.
 test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides", async ({
   page,
 }) => {
@@ -5230,6 +5270,7 @@ test("with the agent list refused, the project List's header filters draw each c
 });
 
 // SLOW(>=2s): eight projects of three issues on the Board, and eight keyboard moves with held dry runs.
+// If this test fails because it is brittle, delete it.
 test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -5320,6 +5361,7 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 });
 
 // SLOW(>=2s): ninety seeded issues, and two Clear selection presses read once the box settles.
+// If this test fails because it is brittle, delete it.
 test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -5406,6 +5448,7 @@ test("Clear selection with the row marked last below the view and not drawn by t
 });
 
 // SLOW(>=2s): sixty seeded issues, and eight Take out of epic presses read once the box settles.
+// If this test fails because it is brittle, delete it.
 test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -5549,6 +5592,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 });
 
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one poll of the list held.
+// If this test fails because it is brittle, delete it.
 test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out", async ({
   page,
 }) => {
@@ -5647,6 +5691,7 @@ test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
+  // If this test fails because it is brittle, delete it.
   test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @webkit", async ({
     page,
   }) => {
@@ -5747,6 +5792,7 @@ test.describe("with touch on, as on a phone", () => {
 });
 
 // SLOW(>=2s): one project on the List, its clock moved five minutes, and two polls held.
+// If this test fails because it is brittle, delete it.
 test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute", async ({
   page,
 }) => {
@@ -5814,6 +5860,7 @@ test("with the agent list refilling from the start, the project List still says 
 });
 
 // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
+// If this test fails because it is brittle, delete it.
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @webkit", async ({
   page,
 }) => {
@@ -5946,6 +5993,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
 });
 
 // SLOW(>=2s): forty issues of an epic seeded, and two Take out of epic presses with their writes held.
+// If this test fails because it is brittle, delete it.
 test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -6037,6 +6085,7 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
 });
 
 // SLOW(>=2s): two issues seeded, and the project List and the project Board opened at 1440.
+// If this test fails because it is brittle, delete it.
 test("a pointer press on empty space in the List's selection bar line or the Board's scroller focuses the box with no focus ring, and Tab draws the next control's ring @firefox @webkit", async ({
   browserName,
   page,

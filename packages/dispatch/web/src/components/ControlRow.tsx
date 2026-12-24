@@ -541,7 +541,6 @@ export function ControlRow<TData = unknown>({
       }`}
       ref={boxRef}
     >
-      {}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the strip, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the strip needs no role of its own. */}
       <div
         className="flex min-w-0 flex-nowrap items-center gap-2 [&>*]:shrink-0"
@@ -576,7 +575,6 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOpen(false)}
           role="dialog"
         >
-          {}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
           <div
             className="contents"
@@ -781,7 +779,6 @@ export function ControlRow<TData = unknown>({
           role="dialog"
         >
           {phone.lead}
-          {}
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}
             {triggerSlot}

@@ -82,7 +82,6 @@ export function ControlPopup({
         ref={attachPopup}
       >
         {children(() => onOpenChange(false), popup)}
-        {}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: the Tab boundary forwards focus immediately. */}
         <span
           className="sr-only top-0 left-0"

@@ -183,7 +183,6 @@ export function Row(props: RowProps) {
               mark !== undefined && <Mark mark={mark} />
             ) : (
               <>
-                {}
                 <button
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
@@ -239,7 +238,6 @@ export function Row(props: RowProps) {
               </div>
             )}
           </div>
-          {}
           <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
             <div
               className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
