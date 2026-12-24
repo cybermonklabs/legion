@@ -437,6 +437,52 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
   }
 });
 
+// Holds the only lock on `path` from another process for 400 ms.
+async function holdLock(path: string) {
+  const holder = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "-e",
+      `const { Database } = require("bun:sqlite");
+      const db = new Database(${JSON.stringify(path)});
+      db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
+      console.log("locked");
+      setTimeout(() => { db.exec("COMMIT"); db.close(); process.exit(0); }, 400);`,
+    ],
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const lines = holder.stdout.getReader();
+  const chunk = await lines.read();
+  if (new TextDecoder().decode(chunk.value).trim() !== "locked")
+    throw new Error("The lock holder stopped before it took the lock.");
+  lines.releaseLock();
+  return holder;
+}
+
+test.each(["read", "write"])(
+  "a %s connection waits for a lock another process holds instead of failing",
+  async (kind) => {
+    const path = join(await walDirectory(), "timeline.sqlite");
+    openModel(path).close();
+    const holder = await holdLock(path);
+    try {
+      const begun = performance.now();
+      // Read workers that start together wait the same way while the first rebuilds the WAL index.
+      const model = kind === "read" ? openReadModel(path) : openModel(path);
+      try {
+        expect(performance.now() - begun).toBeGreaterThan(200);
+        expect(model.current()).toBeNull();
+      } finally {
+        model.close();
+      }
+    } finally {
+      holder.kill();
+      await holder.exited;
+    }
+  }
+);
+
 test("records each host-qualified interval proof only if that version was read", async () => {
   const model = openModel(":memory:");
   const data: Sources = {

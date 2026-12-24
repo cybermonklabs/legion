@@ -85,9 +85,18 @@ function readModel(db: Database, preload = false): ReadModel {
   };
 }
 
+/**
+ * How long a read-model connection waits for a lock before it fails. When the last connection
+ * closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it
+ * (WAL recovery). Read workers that start together then wait for that one instead of failing
+ * with SQLITE_BUSY_RECOVERY.
+ */
+export const busyTimeoutMs = 5_000;
+
 export function openReadModel(path: string): ReadModel {
   const db = new Database(path, { readonly: true, strict: true });
   try {
+    db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     return readModel(db, true);
   } catch (error) {
     db.close();
@@ -98,7 +107,9 @@ export function openReadModel(path: string): ReadModel {
 export function openModel(path: string, migrations: readonly Migration[] = []): Model {
   const db = new Database(path, { create: true, strict: true });
   try {
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    db.exec(
+      `PRAGMA busy_timeout = ${busyTimeoutMs}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`
+    );
     migrate(db, migrations);
     for (const [table, columns] of Object.entries(tables)) {
       const prefix =

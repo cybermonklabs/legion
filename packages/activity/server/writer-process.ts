@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { busyTimeoutMs } from "./model";
 
 interface WriterProcess {
   exited: Promise<number>;
@@ -38,6 +39,7 @@ export async function superviseWriter(
     // The child has exited, so no publisher can be writing through this process's database.
     try {
       using db = new Database(database, { strict: true });
+      db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
       db.run("UPDATE generation SET refresh_error = ?", ["The Activity writer stopped."]);
     } catch (cause) {
       console.error("Activity could not record the writer failure.", cause);
