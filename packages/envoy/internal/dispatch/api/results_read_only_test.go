@@ -901,7 +901,10 @@ type parityGitHub struct {
 	linked      *parityLinked
 	parentPulls map[string]string
 	runs        map[string][]map[string]any
-	intercept   func(w http.ResponseWriter, r *http.Request, route string) bool
+	// parentInstalled makes the App's installation lookup of parityParentRepo answer installed; every
+	// other route of the parent still answers as one the App cannot read.
+	parentInstalled bool
+	intercept       func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 type parityLinked struct {
@@ -1018,6 +1021,12 @@ func (g *parityGitHub) namesParentPulls(sha, pulls string) {
 	g.parentPulls[sha] = pulls
 }
 
+func (g *parityGitHub) installsOnParent() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.parentInstalled = true
+}
+
 type parityScript struct {
 	pair *parityPair
 }
@@ -1056,6 +1065,10 @@ func (s parityScript) namesLinkedPulls(sha, pulls string) {
 
 func (s parityScript) namesParentPulls(sha, pulls string) {
 	s.pair.each(func(stack *parityStack) { stack.github.namesParentPulls(sha, pulls) })
+}
+
+func (s parityScript) installsOnParent() {
+	s.pair.each(func(stack *parityStack) { stack.github.installsOnParent() })
 }
 
 func (g *parityGitHub) holds(repo, sha string) bool {
@@ -1128,7 +1141,10 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		return true
 	}
 	route(parityInstallation, func(w http.ResponseWriter, r *http.Request) {
-		if !unread(w, r) {
+		script.mu.Lock()
+		installedParent := script.parentInstalled && repoOf(r) == parityParentRepo
+		script.mu.Unlock()
+		if installedParent || !unread(w, r) {
 			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 		}
 	})

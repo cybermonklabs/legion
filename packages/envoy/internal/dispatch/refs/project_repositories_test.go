@@ -83,11 +83,12 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 
 // A pull request of a fork's parent, which Dispatch keeps under the parent's own repository and
 // reads through the fork (read_via), adds no repository to the project of the issue it is
-// attributed to: the App is installed on the parent nowhere, and the broker holds a credential's
-// repositories to this list, so listing the parent would let a role ask for a token of a
-// repository its project does not own. The issue's own repository, the fork, is listed as before.
-// The control is the same row with no read_via, a pull request of a repository its issue's project
-// holds a row of, which is listed.
+// attributed to, whether the App is installed on the parent or not: the broker holds a
+// credential's repositories to this list, so listing the parent would let a role ask for a token
+// of a repository its project does not own. Its merged delivery row, which follows the head row's
+// issue, adds none either. The issue's own repository, the fork, is listed as before. The control
+// is the same rows with no read_via, a pull request of a repository its issue's project holds a
+// row of, and its merged delivery row, which are listed.
 func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
@@ -95,13 +96,18 @@ func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testi
 			('WID-1', 'WID', 1, 'Upstream work', 'todo', 'acme/fork', '{"kind":"user","id":"alice"}', '00000001')`,
 		`insert into pull_request_heads (repo, number, head_sha, state, issue_key, read_via) values
 			('Upstream/Widgets', 22415, '1111111111111111111111111111111111111111', 'open', 'WID-1', 'acme/fork'),
-			('acme/attributed', 7, '2222222222222222222222222222222222222222', 'open', 'WID-1', null)`)
+			('Upstream/Gadgets', 22416, '3333333333333333333333333333333333333333', 'merged', 'WID-1', 'acme/fork'),
+			('acme/attributed', 7, '2222222222222222222222222222222222222222', 'open', 'WID-1', null),
+			('acme/merged', 8, '4444444444444444444444444444444444444444', 'merged', 'WID-1', null)`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key) values
+			('upstream/gadgets', 22416, 'Merged', 'https://example.test/pull/22416', 'alice', now(), 'WID-1'),
+			('acme/merged', 8, 'Merged', 'https://example.test/pull/8', 'alice', now(), 'WID-1')`)
 
 	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
 	if err != nil {
 		t.Fatalf("read WID's repositories: %v", err)
 	}
-	want := []string{"acme/attributed", "acme/fork"}
+	want := []string{"acme/attributed", "acme/fork", "acme/merged"}
 	if !slices.Equal(got, want) {
 		t.Errorf("WID's repositories are %q, want %q: a parent's pull request read through a fork names no repository of the project", got, want)
 	}

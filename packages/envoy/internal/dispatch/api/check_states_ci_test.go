@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -180,7 +182,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			prs:    []checkStatePullRequest{{number: 5}, {number: 5, rowRepo: "upstream/widgets", isFormer: true}},
 			write:  func(string) {},
 			reader: failingCIReader{err: errors.New("the CI record's tables do not answer")},
-			want:   map[string]ciStateWant{"k3": readFailed}, failed: true, detail: "of acme/widgets #5 at "},
+			want:   map[string]ciStateWant{"k3": readFailed}, failed: true, detail: "of upstream/widgets #5 at "},
 		{name: "a rerun in progress after a success", prs: current(11), write: func(sha string) {
 			r.webhook(repo, sha, "acme-unit", 110, "completed", "success", at)
 			r.webhook(repo, sha, "acme-unit", 111, "in_progress", "", at)
@@ -994,7 +996,8 @@ func TestTheSettlerReadsEveryCheckUnreadAtAHeadWithNoRow(t *testing.T) {
 
 // A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
 // and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
-// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
+// settled by the row's own key, while its CI record, where Dispatch holds none of the head under
+// the parent, is the fork's, under the commit's repository:
 //
 //   - a: a batch of the CI lane at the fork's commit marks the issue the parent's row is attributed
 //     to, through the row's read_via (check_states_owe_commit), and the settle publishes k3 yes at
@@ -1061,8 +1064,9 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 // TestTheSettlerReadsSharedCIOnce: #70 of the rig's repository and #70 of its parent,
 // acme-upstream/widgets, which Dispatch reads through the fork (read_via), are open at one commit
 // H1 and attributed to ACME-1, so one subject holds two pull request rows of one number. The settle
-// reads Dispatch's CI record of H1 once and publishes k3 at H1 yes, naming #70 once. Mutants: a
-// read for each pull request row (two reads); a head's pull requests not folded by number ([70 70]).
+// reads each CI record of H1 once, the parent's (which holds nothing of H1) and the fork's, and
+// publishes k3 at H1 yes, naming #70 once. Mutants: a read for each pull request row (a record read
+// twice); a head's pull requests not folded by number ([70 70]).
 func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
@@ -1072,17 +1076,37 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
 
 	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
-	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.database.Pool}}
+	counting := &readsByRepository{reader: cievents.StoreReader{Queryer: rig.database.Pool}, reads: map[string]int{}}
 	rig.settler.evidence = counting
 	events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
 
-	if reads := counting.reads.Load(); reads != 1 {
-		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	if want := map[string]int{parent: 1, ciJobRepository: 1}; !maps.Equal(counting.held(), want) {
+		t.Errorf("settling the shared head read the CI records %v, want %v", counting.held(), want)
 	}
 	wantCISuccess(t, "k3 at the shared head", events, eachHeadH1)
 	if !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
 		t.Errorf("k3's event at the shared head names the pull requests %v, want [70]", events[0].Payload.PullRequests)
 	}
+}
+
+// readsByRepository counts the reads of reader by the repository each names.
+type readsByRepository struct {
+	reader cievents.Reader
+	mu     sync.Mutex
+	reads  map[string]int
+}
+
+func (r *readsByRepository) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	r.mu.Lock()
+	r.reads[repo]++
+	r.mu.Unlock()
+	return r.reader.Read(ctx, repo, sha)
+}
+
+func (r *readsByRepository) held() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.reads)
 }
 
 type legacyCheckStatesRig struct {

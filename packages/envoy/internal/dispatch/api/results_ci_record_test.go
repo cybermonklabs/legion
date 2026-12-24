@@ -234,7 +234,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			block.Results, block.CI, block.PassStands = nil, nil, displaymodel.CheckPassStands{}
 			answers, err := checkStatesCIAt(t.Context(), cievents.StoreReader{Queryer: database.Pool}, cievents.DispatchChecks{},
 				checkStateHead{repo: row.repo, sha: head, checks: []displaymodel.CheckBlock{block},
-					pullRequests: []checkStatePullRequest{{number: number}}, ciMap: maps[row.repo]})
+					pullRequests: []checkStatePullRequest{{number: number}}, ciMaps: maps})
 			if err != nil {
 				t.Fatalf("the settler's read of %s at %s: %v", row.repo, head, err)
 			}

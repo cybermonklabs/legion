@@ -7,7 +7,7 @@ import (
 
 func requireChecksForPR(t *testing.T, doc Doc, repo, branch string, want []string) {
 	t.Helper()
-	if got := ChecksForPR(doc, repo, branch); !slices.Equal(got, want) {
+	if got := ChecksForPR(doc, repo, "", branch); !slices.Equal(got, want) {
 		t.Fatalf("ChecksForPR(%q, %q) = %v, want %v", repo, branch, got, want)
 	}
 }
@@ -96,6 +96,24 @@ func TestChecksForPRAppliesACheckWhoseCIRepoIsNoRepositoryToEveryPullRequest(t *
 	requireChecksForPR(t, invalidWithBranches, "acme/gadgets", "part", []string{"invalid"})
 	requireChecksForPR(t, invalidWithBranches, "acme/gadgets", "other", []string{"invalid", "whole"})
 	requireChecksForPR(t, invalidWithBranches, "acme/widgets", "part", []string{"invalid"})
+}
+
+// A fork's parent's pull request's head commit is of the fork: a check's ci_repo may name the fork
+// or the parent, and no third repository.
+func TestChecksForPRMatchesACIRepoAgainstThePullRequestsRepositoryToo(t *testing.T) {
+	t.Parallel()
+	doc := DocOf([]Check{
+		{ID: "parent", When: "before_merge", CIRepo: "Acme-Upstream/Widgets"},
+		{ID: "fork", When: "before_merge", CIRepo: "acme/widgets"},
+		{ID: "other", When: "before_merge", CIRepo: "acme/gadgets"},
+		{ID: "whole", When: "before_merge"},
+	})
+	if got, want := ChecksForPR(doc, "acme/widgets", "acme-upstream/widgets", ""), []string{"parent", "fork", "whole"}; !slices.Equal(got, want) {
+		t.Fatalf("at the parent's pull request: ChecksForPR = %v, want %v", got, want)
+	}
+	if got, want := ChecksForPR(doc, "acme/widgets", "", ""), []string{"fork", "whole"}; !slices.Equal(got, want) {
+		t.Fatalf("control, at the fork's own pull request: ChecksForPR = %v, want %v", got, want)
+	}
 }
 
 func TestRepoScope(t *testing.T) {
