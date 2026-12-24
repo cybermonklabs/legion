@@ -79,7 +79,6 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
 	"POST /legion/v1/operator/project/p0-bound/clear":        sameBuild + " (`legion project clear-p0-bound`)",
 	"POST " + OperatorFlowHoldsRoute:                         sameBuild + " (`legion project flow-holds`)",
-	"POST " + ProjectFlowHoldsRoute:                          "the controller grant route is available to HTTP callers; no plugin sends it",
 
 	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
 }

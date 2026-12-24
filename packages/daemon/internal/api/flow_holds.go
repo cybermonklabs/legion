@@ -16,20 +16,22 @@ type OperatorFlowHoldsRequest struct {
 	Reason string `json:"reason"`
 }
 
+type ProjectFlowHoldsRequest struct {
+	OperatorFlowHoldsRequest
+	GrantID string `json:"grantId"`
+}
+
 type FlowHoldsAnswer struct {
 	Holds bool `json:"holds"`
 }
 
 func (s *server) projectFlowHolds(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		OperatorFlowHoldsRequest
-		GrantID string `json:"grantId"`
-	}
+	var req ProjectFlowHoldsRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "changing flow holds requires a controller grant"); ok {
-		s.changeFlowHolds(w, r, ProjectFlowHoldsRoute, req.OperatorFlowHoldsRequest, by)
+		s.changeFlowHolds(w, r, AnswerFlowHolds, ProjectFlowHoldsRoute, req.OperatorFlowHoldsRequest, by)
 	}
 }
 
@@ -38,10 +40,10 @@ func (s *server) operatorProjectFlowHolds(w http.ResponseWriter, r *http.Request
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	s.changeFlowHolds(w, r, OperatorFlowHoldsRoute, req, store.PauseActor{Kind: store.PauseByOperator})
+	s.changeFlowHolds(w, r, answerUnparsed, OperatorFlowHoldsRoute, req, store.PauseActor{Kind: store.PauseByOperator})
 }
 
-func (s *server) changeFlowHolds(w http.ResponseWriter, r *http.Request, route string, req OperatorFlowHoldsRequest, by store.PauseActor) {
+func (s *server) changeFlowHolds(w http.ResponseWriter, r *http.Request, answer AnswerID, route string, req OperatorFlowHoldsRequest, by store.PauseActor) {
 	if req.Holds == nil || strings.TrimSpace(req.Reason) == "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "FLOW_HOLDS_INVALID", "set holds to true or false and give a reason; nothing changed")
 		return
@@ -56,5 +58,5 @@ func (s *server) changeFlowHolds(w http.ResponseWriter, r *http.Request, route s
 		s.writeFailure(w, r, http.StatusInternalServerError, "FLOW_HOLDS_FAILED", "the change of flow holds failed: "+err.Error())
 		return
 	}
-	s.writeAnswer(w, r, answerUnparsed, http.StatusOK, FlowHoldsAnswer{Holds: change.Holds})
+	s.writeAnswer(w, r, answer, http.StatusOK, FlowHoldsAnswer{Holds: change.Holds})
 }

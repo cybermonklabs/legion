@@ -805,7 +805,10 @@ const legionP0Bound = z.object({
     .optional(),
 });
 
-const legionFlowLimit = z.string().regex(/^[1-9][0-9]*$/).nullable();
+const legionFlowLimit = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .nullable();
 
 const legionFlowEntry = z.object({
   id: z.number().int().positive(),
@@ -1826,6 +1829,10 @@ export const LegionProjectResumeResponse = z.object({
 
 export const LegionP0BoundResponse = legionP0Bound;
 
+export const LegionFlowHoldsResponse = z.object({
+  holds: z.boolean(),
+});
+
 const legionPauseHeldPod = z.object({
   issue: issueKey,
   pause: z.number().int().positive(),
@@ -2046,6 +2053,12 @@ export const LegionProjectP0BoundRequest = z.union([
 
 export const LegionProjectP0BoundClearRequest = z.strictObject({
   grantId: nonEmptyString,
+  reason: nonEmptyString,
+});
+
+export const LegionProjectFlowHoldsRequest = z.strictObject({
+  grantId: nonEmptyString,
+  holds: z.boolean(),
   reason: nonEmptyString,
 });
 

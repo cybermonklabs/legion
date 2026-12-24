@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -52,13 +53,15 @@ func init() {
 		return state
 	}
 	registerEntryTestRows(entryTestRows{
-		entry:  flowLimitContract,
-		states: func(*testing.T) []State { return []State{withRestart(carry(State{}))} },
-		carry:  carry,
+		entry:    flowLimitContract,
+		states:   func(*testing.T) []State { return []State{withRestart(carry(State{}))} },
+		carry:    carry,
+		requests: map[string]reflect.Type{"POST " + ProjectFlowHoldsRoute: reflect.TypeFor[ProjectFlowHoldsRequest]()},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
-			return map[AnswerID]answerFixture{AnswerState: {bodies: []any{
-				map[string]any{"admission": record.AdmissionBlock{FlowEntries: entries()}},
-			}}}
+			return map[AnswerID]answerFixture{
+				AnswerState:     {bodies: []any{map[string]any{"admission": record.AdmissionBlock{FlowEntries: entries()}}}},
+				AnswerFlowHolds: {roots: typesOf(FlowHoldsAnswer{}), bodies: []any{FlowHoldsAnswer{Holds: true}}},
+			}
 		},
 	})
 }
