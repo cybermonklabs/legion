@@ -61,6 +61,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-automatic-upgrade.$$.XXXXXXXX")
 runtime_tmp=${LEGION_E2E_UPGRADE_TMPDIR:-$work/tmp}
 pg=$cluster-pg
 new_tag=legion-e2e-upgrade:$cluster
+first_tag=legion-e2e-first:$cluster
+first_ctr=$cluster-first
+new_ctr=$cluster-upgrade
 driver=
 check=setup
 started=$SECONDS
@@ -73,10 +76,10 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$?
-  docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
+  docker rm -f -v "$pg" "$first_ctr" "$new_ctr" ${driver:+"$driver"} >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  docker rmi "$new_tag" >/dev/null 2>&1 || true
+  docker rmi "$new_tag" "$first_tag" >/dev/null 2>&1 || true
   rm -rf "$work"
   run_verdict "$status" \
     "automatic upgrade kind e2e (${runs[*]}): PASS in $((SECONDS - started))s (evidence: $evidence)" \
@@ -97,9 +100,16 @@ fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
-image=${LEGION_E2E_IMAGE:-ghcr.io/cybermonklabs/legion-worker@sha256:5a0c3c1f4b0cf218c23452217aa26adb45e48e039d1c6244c42688a34591ff6c}
-[[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
-note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"
+base_image=${LEGION_E2E_IMAGE:-ghcr.io/cybermonklabs/legion-worker@sha256:5a0c3c1f4b0cf218c23452217aa26adb45e48e039d1c6244c42688a34591ff6c}
+[[ $base_image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $base_image"
+bun_pin=$(<"$root/.bun-version")
+if [ "$(bun --version)" = "$bun_pin" ]; then
+  pinned_bun=$(command -v bun)
+else
+  pinned_bun=$(mise where "bun@$bun_pin" 2>/dev/null)/bin/bun
+  [ -x "$pinned_bun" ] || fail "bun on PATH is $(bun --version) and mise has no bun@$bun_pin, the pin of .bun-version that the Claude Envoy plugin's build requires"
+fi
+note "checkout $head; the run starts from $base_image with this checkout's pi-legion and claude-envoy in it; runs: ${runs[*]}"
 [[ -z $(git -C "$root" status --porcelain --untracked-files=no) ]] ||
   fail "the tracked source differs from the recorded head $head"
 pass
@@ -128,8 +138,48 @@ begin gvisor
 kind_sandbox_install_gvisor "$work"
 pass
 
+kind_load_local() {
+  local tag=$1 repository=$2 digest size ref
+  "$kind_bin" load docker-image "$tag" --name "$kind_cluster" >/dev/null || fail "kind could not load $tag into $kind_node"
+  digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.io/library/$tag" '$1 == ref { print $3 }') ||
+    fail "could not list the images of $kind_node's containerd"
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the node's containerd names docker.io/library/$tag by \"$digest\", where one sha256 digest is wanted"
+  ref=docker.io/library/$repository@$digest
+  docker exec "$kind_node" ctr -n k8s.io images tag "docker.io/library/$tag" "$ref" >/dev/null ||
+    fail "could not tag $ref in $kind_node's containerd"
+  for _ in $(seq 1 30); do
+    docker exec "$kind_node" crictl inspecti "$ref" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  size=$(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$ref") ||
+    fail "the node's CRI does not resolve $ref within 30s, so a pod pinned to it would pull it from a registry"
+  note "the node's containerd holds $ref, $size bytes"
+  loaded=$ref
+}
+
 begin image
-kind_sandbox_load_image "$image"
+docker pull --quiet "$base_image" >/dev/null || fail "docker could not pull $base_image"
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$work/first-image-bun-install.log" 2>&1 ||
+  fail "bun install failed; see $work/first-image-bun-install.log"
+plugins=$work/first-image
+mkdir -p "$plugins/pi-legion"
+tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-legion "$plugins/pack") || fail "pi-legion did not pack"
+tar xzf "$tarball" -C "$plugins/pi-legion" --strip-components=1 || fail "could not unpack $tarball"
+(cd "$root/packages/claude-envoy" && "$pinned_bun" scripts/build.ts --out "$plugins/claude-envoy") >"$plugins/claude-envoy-build.log" 2>&1 ||
+  fail "the Claude Envoy plugin did not build; see $plugins/claude-envoy-build.log"
+chmod -R go-w "$plugins/pi-legion" "$plugins/claude-envoy"
+docker create --name "$first_ctr" --user 0 --entrypoint rm "$base_image" -rf /opt/legion/pi-legion /opt/legion/claude-envoy >/dev/null ||
+  fail "could not create $first_ctr from $base_image"
+docker start -a "$first_ctr" >/dev/null || fail "could not clear the plugins of $base_image"
+tar -C "$plugins" --owner=0 --group=0 -c pi-legion claude-envoy | docker cp -a - "$first_ctr:/opt/legion/" >/dev/null ||
+  fail "could not copy this checkout's plugins into $first_ctr"
+docker commit \
+  --change "USER $(docker image inspect -f '{{.Config.User}}' "$base_image")" \
+  --change "ENTRYPOINT $(docker image inspect -f '{{json .Config.Entrypoint}}' "$base_image")" \
+  --change "CMD []" "$first_ctr" "$first_tag" >/dev/null || fail "could not commit $first_tag"
+kind_load_local "$first_tag" legion-e2e-first
+image=$loaded
+note "the image the run starts from is $image: $base_image with pi-legion $(jq -r .version "$plugins/pi-legion/package.json") of contract $(jq -r .legion.daemonApiVersion "$plugins/pi-legion/package.json") and claude-envoy of contract $(jq -r .legion.daemonApiVersion "$plugins/claude-envoy/package.json"), both built from this checkout"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
@@ -138,24 +188,13 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin upgrade-image
-docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
-printf 'FROM %s\nLABEL dev.legion.e2e.automatic-upgrade=%s\n' "$image" "$cluster" |
-  docker build --quiet --tag "$new_tag" - >/dev/null || fail "docker could not build $new_tag from $image"
-"$kind_bin" load docker-image "$new_tag" --name "$kind_cluster" >/dev/null || fail "kind could not load $new_tag into $kind_node"
-digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.io/library/$new_tag" '$1 == ref { print $3 }') ||
-  fail "could not list the images of $kind_node's containerd"
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the node's containerd names docker.io/library/$new_tag by \"$digest\", where one sha256 digest is wanted"
-[ "$digest" != "${image##*@}" ] || fail "the image the run upgrades to has the digest of the one it starts from, $digest"
-new_image=docker.io/library/legion-e2e-upgrade@$digest
-docker exec "$kind_node" ctr -n k8s.io images tag "docker.io/library/$new_tag" "$new_image" >/dev/null ||
-  fail "could not tag $new_image in $kind_node's containerd"
-for _ in $(seq 1 30); do
-  docker exec "$kind_node" crictl inspecti "$new_image" >/dev/null 2>&1 && break
-  sleep 1
-done
-size=$(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$new_image") ||
-  fail "the node's CRI does not resolve $new_image within 30s, so a pod pinned to it would pull it from a registry"
-note "the image the run upgrades to is $new_image: the node's containerd holds it, $size bytes"
+docker create --name "$new_ctr" "$first_tag" >/dev/null || fail "could not create $new_ctr from $first_tag"
+docker commit --change "LABEL dev.legion.e2e.automatic-upgrade=$cluster" "$new_ctr" "$new_tag" >/dev/null ||
+  fail "docker could not commit $new_tag from $first_tag"
+kind_load_local "$new_tag" legion-e2e-upgrade
+new_image=$loaded
+[ "${new_image##*@}" != "${image##*@}" ] || fail "the image the run upgrades to has the digest of the one it starts from, ${image##*@}"
+note "the image the run upgrades to is $new_image"
 pass
 
 begin store
@@ -212,7 +251,7 @@ run_driver() {
   fi
   docker run -d --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" "${mount_tmp[@]}" -w "$work" -e HOME="$runtime_tmp" -e TMPDIR="$runtime_tmp" \
-    --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
+    --entrypoint sleep "$first_tag" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")

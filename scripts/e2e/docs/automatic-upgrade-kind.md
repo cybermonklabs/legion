@@ -1,7 +1,7 @@
 # automatic-upgrade-kind.sh
 
 This proof boots the Legion daemon and real workers on a private Kubernetes in Docker (kind) cluster with Agent Sandbox and gVisor.
-The daemon starts on one published worker image and restarts configured with a second digest made by adding a label to the first image.
+The daemon starts on a worker image made from a published one and this checkout's plugins, and restarts configured with a second digest made by adding a label to the first image.
 The driver verifies the image change itself, without changing resources or adding a role slot.
 
 ## Cases
@@ -37,8 +37,12 @@ The driver starts private PostgreSQL and NATS services, a model stand-in, a repo
 It requires no production credentials.
 
 The script builds the daemon and command from the recorded checkout.
-It pins a published worker image that still answers the retired launcher read, so the helper control can run a real read.
-`LEGION_E2E_IMAGE` overrides that worker digest; the replacement image differs from it only by a label.
+It starts from a pinned published worker image that still answers the retired launcher read, so the helper control can run a real read.
+It replaces that image's `/opt/legion/pi-legion` and `/opt/legion/claude-envoy` with the plugins packed from the checkout, so they speak the daemon's contract, and loads the result into the cluster without a registry.
+The replacement image adds only a label to that first image.
+`LEGION_E2E_IMAGE` overrides the pinned worker digest.
+The Claude Envoy build needs the Bun of `.bun-version`: the script runs `bun` from `PATH` when it is that version, and otherwise mise's `bun@<pin>`.
+The script removes both local images when the run ends.
 
 ```sh
 bash scripts/e2e/automatic-upgrade-kind.sh
