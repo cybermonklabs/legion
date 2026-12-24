@@ -546,9 +546,10 @@ var touchedItemIndexes = []string{
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
-// events only by the ids of the touched items (touchedItemIndexes) and the event of each of their
-// intents by its id (isOwnWriteProbe), never the session's window through its rows, and every
-// relation under an index condition. Each failure names subject and prints the plan through
+// events only by the ids of the touched items (touchedItemIndexes), the event of each of their
+// intents by its id (isOwnWriteProbe) and, in the reach, the events after the cursor up to the
+// horizon along the primary key (isReceiptWalk), never the session's window through its rows, and
+// every relation under an index condition. Each failure names subject and prints the plan through
 // t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
@@ -558,7 +559,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) {
+		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptWalk(node) {
 			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
 				subject, node, touchedItemIndexes, plan)
 		}
@@ -566,14 +567,22 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 	requireKeyedAnswersPlan(t, plan, subject)
 }
 
+// isReceiptWalk is whether node is the reach's walk of the events after the cursor up to the
+// horizon (reachStatement's receipts): a read of events_pkey bounded from below and from above.
+func isReceiptWalk(node explaintest.Node) bool {
+	return node.Alias == "receipt_walk" && node.Type == "Index Scan" && node.Index == eventsKey &&
+		strings.Contains(node.IndexCond, "id >") && strings.Contains(node.IndexCond, "id <=")
+}
+
 // An after read renders the items it touched by their ids, so its cost follows what changed
 // rather than the session's window: under the generic plan a prepared statement settles on and
 // under the plan made for its values, both run, the render and the reach read events only through
-// the indexes of the touched items' payload ids, and the event of each of their intents by its id
-// (readsTheTouchedItemsByID), over the answers fixture, whose window holds 4,000 events delivered
-// to other sessions and the reader's own deliveries of a week. The control is the full read (query),
-// which reads the session's window through its rows of event_recipients and each row's event by its
-// primary key: the same check must fail on it.
+// the indexes of the touched items' payload ids, and the event of each of their intents by its id,
+// and the reach the events after its cursor, as far back as an after read walks, along the primary
+// key (readsTheTouchedItemsByID), over the answers fixture, whose window holds 4,000 events
+// delivered to other sessions and the reader's own deliveries of a week. The control is the full
+// read (query), which reads the session's window through its rows of event_recipients and each
+// row's event by its primary key: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -591,17 +600,19 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
 		serverVisibility,
 	}
+	horizon := f.newest(t)
+	reached := append(slices.Clone(touched), horizon-maxAfterEvents, horizon)
 	full := []any{answersReader, since, serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
-		control         bool
+		control, walks  bool
 	}{
-		{"an after read's render", renderQuery, touched, false},
-		{"an after read's render with command outcomes", commandRenderQuery, touched, false},
-		{"an after read's reach", reachQuery, touched, false},
-		{"an after read's reach with command outcomes", commandReachQuery, touched, false},
-		{"the full read", query, full, true},
+		{"an after read's render", renderQuery, touched, false, false},
+		{"an after read's render with command outcomes", commandRenderQuery, touched, false, false},
+		{"an after read's reach", reachQuery, reached, false, true},
+		{"an after read's reach with command outcomes", commandReachQuery, reached, false, true},
+		{"the full read", query, full, true, false},
 	} {
 		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
 		for _, plan := range []struct {
@@ -620,6 +631,10 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 				continue
 			}
 			readsTheTouchedItemsByID(t, plan.plan, subject)
+			if text.walks && !slices.ContainsFunc(explaintest.Nodes(t, plan.plan), isReceiptWalk) {
+				t.Errorf("%s walks the events after its cursor by no read of %s bounded from below and from above:\n%s",
+					subject, eventsKey, plan.plan)
+			}
 		}
 	}
 }

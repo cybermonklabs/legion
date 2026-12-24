@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -44,16 +45,19 @@ const (
 )
 
 type writersListener struct {
-	mu         sync.Mutex
-	sessions   []string
-	modes      map[string]string
-	successors map[string][]string
-	url        string
+	mu           sync.Mutex
+	sessions     []string
+	modes        map[string]string
+	capabilities map[string][]string
+	successors   map[string][]string
+	url          string
 }
 
 func newWritersListener(t *testing.T, sessions ...string) *writersListener {
 	t.Helper()
-	listener := &writersListener{sessions: sessions, modes: map[string]string{}, successors: map[string][]string{}}
+	listener := &writersListener{
+		sessions: sessions, modes: map[string]string{}, capabilities: map[string][]string{}, successors: map[string][]string{},
+	}
 	server := httptest.NewServer(http.HandlerFunc(listener.serve))
 	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
@@ -72,9 +76,21 @@ func (l *writersListener) replace(previous, successor string) {
 	l.successors[previous] = append(l.successors[previous], successor)
 }
 
+func (l *writersListener) advertise(session string, capabilities ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.capabilities[session] = capabilities
+}
+
 func (l *writersListener) serve(w http.ResponseWriter, r *http.Request) {
 	row := func(id string) map[string]any {
-		return liveRow(id, fakeSession{title: "Title of " + id, capabilities: []string{"aside", "btw", "steer"}})
+		l.mu.Lock()
+		capabilities, narrowed := l.capabilities[id]
+		l.mu.Unlock()
+		if !narrowed {
+			capabilities = []string{"aside", "btw", "steer"}
+		}
+		return liveRow(id, fakeSession{title: "Title of " + id, capabilities: capabilities})
 	}
 	successorsOf, readsSuccessors := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
 	switch {
@@ -271,15 +287,23 @@ func (rig *writersRig) rebase(t *testing.T) {
 
 func (rig *writersRig) check(t *testing.T, step string) {
 	t.Helper()
-	rig.checkWith(t, step, false)
+	rig.checkWith(t, step, namesNothing)
 }
 
 func (rig *writersRig) checkCatchUpRepeat(t *testing.T, step string) {
 	t.Helper()
-	rig.checkWith(t, step, true)
+	rig.checkWith(t, step, repeatsOnceThenNothing)
 }
 
-func (rig *writersRig) checkWith(t *testing.T, step string, catchUpRepeats bool) {
+type repeatRule int
+
+const (
+	namesNothing repeatRule = iota
+	repeatsOnceThenNothing
+	repeatsWhileUnpublished
+)
+
+func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) {
 	t.Helper()
 	cursors := make(map[answersReader]string, len(rig.readers))
 	for _, reader := range rig.readers {
@@ -288,6 +312,10 @@ func (rig *writersRig) checkWith(t *testing.T, step string, catchUpRepeats bool)
 		full := rig.fullRead(t, reader)
 		rebuilt := maps.Clone(before.items)
 		for _, ref := range change.removed {
+			if _, held := before.items[ref]; !held {
+				t.Errorf("I1 fails at %q for %s: the after read names %s %s removed, which the previous list %s does not hold",
+					step, reader, ref.Kind, ref.ID, describeItems(before.items))
+			}
 			delete(rebuilt, ref)
 		}
 		maps.Copy(rebuilt, change.changed)
@@ -303,28 +331,38 @@ func (rig *writersRig) checkWith(t *testing.T, step string, catchUpRepeats bool)
 	rig.catchUpAnswers(t)
 	for _, reader := range rig.readers {
 		again := rig.afterRead(t, reader, cursors[reader])
-		if !catchUpRepeats {
+		if repeats == namesNothing {
 			if len(again.changed) != 0 || len(again.removed) != 0 {
 				t.Errorf("I2 fails at %q for %s: the second after read, with no write between it and the first and the catch-up pass "+
 					"caught up before it, names changed %s and removed %v; want nothing", step, reader, describeItems(again.changed), again.removed)
 			}
 			continue
 		}
-		listed := rig.read[reader].items
-		for ref, item := range again.changed {
-			if !bytes.Equal(item, listed[ref]) {
-				t.Errorf("the catch-up repeat at %q for %s names %s %s changed as %s; the full list holds %s",
-					step, reader, ref.Kind, ref.ID, item, listed[ref])
-			}
-		}
-		if len(again.removed) != 0 {
-			t.Errorf("the catch-up repeat at %q for %s names %v removed, want none", step, reader, again.removed)
-		}
+		rig.requireRepeat(t, step, "second", reader, again)
 		rig.catchUpAnswers(t)
-		if third := rig.afterRead(t, reader, again.cursor); len(third.changed) != 0 || len(third.removed) != 0 {
+		third := rig.afterRead(t, reader, again.cursor)
+		if repeats == repeatsWhileUnpublished {
+			rig.requireRepeat(t, step, "third", reader, third)
+			continue
+		}
+		if len(third.changed) != 0 || len(third.removed) != 0 {
 			t.Errorf("I2 fails at %q for %s: the third after read, from a cursor the second answered once the catch-up pass had caught up, "+
 				"names changed %s and removed %v; want nothing", step, reader, describeItems(third.changed), third.removed)
 		}
+	}
+}
+
+func (rig *writersRig) requireRepeat(t *testing.T, step, which string, reader answersReader, change answersChange) {
+	t.Helper()
+	listed := rig.read[reader].items
+	for ref, item := range change.changed {
+		if !bytes.Equal(item, listed[ref]) {
+			t.Errorf("I2 fails at %q for %s: the %s after read names %s %s changed as %s; the full list holds %s",
+				step, reader, which, ref.Kind, ref.ID, item, listed[ref])
+		}
+	}
+	if len(change.removed) != 0 {
+		t.Errorf("I2 fails at %q for %s: the %s after read names %v removed, want none", step, reader, which, change.removed)
 	}
 }
 
@@ -343,12 +381,17 @@ func (rig *writersRig) requireListed(t *testing.T, session string, post writersP
 
 func (rig *writersRig) runOutbox(t *testing.T, what string, done func() (string, bool)) {
 	t.Helper()
+	rig.runOutboxThrough(t, what, acceptingPublisher{}, true, done)
+}
+
+func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher outbox.Publisher, quiet bool, done func() (string, bool)) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: rig.database, Publisher: acceptingPublisher{}, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
+			Store: rig.database, Publisher: publisher, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{}, Intents: rig.served.background().RelayIntent,
 		}).Run(ctx)
 	}()
@@ -358,9 +401,60 @@ func (rig *writersRig) runOutbox(t *testing.T, what string, done func() (string,
 	}()
 	testwait.Until(t, what, func() (string, bool) {
 		reading, finished := done()
-		quiet, settled := rig.quiet(t)
-		return reading + "; " + quiet, finished && settled
+		if !quiet {
+			return reading, finished
+		}
+		left, settled := rig.quiet(t)
+		return reading + "; " + left, finished && settled
 	})
+}
+
+type failingPublisher struct{ acceptingPublisher }
+
+func (p failingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+
+func (failingPublisher) PublishAsync(contracts.Envelope) <-chan error { return failedPublish() }
+
+func (failingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+	return failedPublish()
+}
+
+func (failingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+	return failedPublish()
+}
+
+func failedPublish() <-chan error {
+	failed := make(chan error, 1)
+	failed <- errors.New("the stream answered that its storage is full")
+	return failed
+}
+
+type partialPublisher struct {
+	acceptingPublisher
+	subject string
+}
+
+func (p partialPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+
+func (p partialPublisher) PublishAsync(item contracts.Envelope) <-chan error {
+	return p.publish(item.Topic)
+}
+
+func (p partialPublisher) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return p.publish(subject)
+}
+
+func (p partialPublisher) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+	return p.publish(subject)
+}
+
+func (p partialPublisher) publish(subject string) <-chan error {
+	if subject != p.subject {
+		return failedPublish()
+	}
+	published := make(chan error, 1)
+	published <- nil
+	return published
 }
 
 func (rig *writersRig) quiet(t *testing.T) (string, bool) {
@@ -662,6 +756,36 @@ func attemptChangeRows() []answersWriterRow {
 		rig.runOutbox(t, "the relay to settle the intent of the failed attempt", everyIntentTried)
 		rig.checkListing(t, "the relay, finding the Retry's attempt already settled", post, false)
 	})...)
+	rows = append(rows, perKindRows("a Retry's sent attempt that the session's error fails", func(t *testing.T, rig *writersRig, kind string) {
+		rig.listener.answerSends(rig.session, sendRefused)
+		post := rig.pendingPost(t, kind)
+		rig.checkListing(t, "the post's own write", post, true)
+		rig.runOutbox(t, "the relay to fail the post's attempt", rig.settled(t, post.id))
+		rig.checkListing(t, "the relay's failed settlement", post, false)
+		rig.listener.answerSends(rig.session, sendTaken)
+		rig.retry(t, post, retryMode[kind])
+		rig.runOutbox(t, "the relay to send the Retry's attempt", rig.settled(t, post.id))
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateSent)
+		rig.checkListing(t, "the relay's sent settlement of the Retry's attempt", post, true)
+		rig.replyTo(t, post, rig.session, map[string]any{"error": "No migration tool on this host.", "attempt": 2})
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateFailed)
+		rig.checkListing(t, "the session's error callback on the Retry's sent attempt", post, false)
+	})...)
+	rows = append(rows, perKindRows("a sent attempt the session's error fails, then a Retry's attempt it fails", func(t *testing.T, rig *writersRig, kind string) {
+		post := rig.pendingPost(t, kind)
+		rig.checkListing(t, "the post's own write", post, true)
+		rig.runOutbox(t, "the relay to send the post", rig.settled(t, post.id))
+		rig.requireAttempts(t, post.id, model.DeliveryStateSent)
+		rig.checkListing(t, "the relay's sent settlement", post, true)
+		rig.replyTo(t, post, rig.session, sessionError)
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed)
+		rig.checkListing(t, "the session's error callback, sent to failed", post, false)
+		rig.retry(t, post, retryMode[kind])
+		rig.checkListing(t, "the Retry", post, false)
+		rig.replyTo(t, post, rig.session, map[string]any{"error": "No migration tool on this host.", "attempt": 2})
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateFailed)
+		rig.checkListing(t, "the session's error callback on the Retry's pending attempt", post, false)
+	})...)
 	rows = append(rows, perKindRows("a Retry that supersedes the post's own pending attempt", func(t *testing.T, rig *writersRig, kind string) {
 		post := rig.pendingPost(t, kind)
 		rig.checkListing(t, "the post's own write", post, true)
@@ -912,6 +1036,94 @@ func otherWriterRows() []answersWriterRow {
 			}
 			rig.checkCatchUpRepeat(t, "the outbox's lookup path")
 			rig.requireListed(t, rig.session, comment, true)
+		}},
+		{name: "an older build's unmarked event the lookup path records while its publish backs off, then published", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			rig.route(t, "session:"+rig.session)
+			comment := rig.personComment(t, rig.issue, "The shard moved back.")
+			event := commentEventID(t, rig.database, comment.id)
+			unmark(t, rig.database, event)
+			rig.rebase(t)
+			rig.requireListed(t, rig.session, comment, false)
+			lookupRows := func() int {
+				return rig.count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2 and not at_commit`, event, rig.session)
+			}
+			eventState := func() string {
+				var state string
+				if err := rig.database.Pool.QueryRow(context.Background(), `
+					select format('published %s, %s attempts, next attempt %s', published_at is not null, attempt_count, coalesce(next_attempt_at::text, 'none'))
+					from events where id = $1
+				`, event).Scan(&state); err != nil {
+					t.Fatalf("read event %d: %v", event, err)
+				}
+				return state
+			}
+			rig.runOutboxThrough(t, "the outbox to record the event's rows while its publish fails", failingPublisher{}, false, func() (string, bool) {
+				unpublished := rig.count(t, `select count(*) from events where id = $1 and published_at is null`, event)
+				rows := lookupRows()
+				return fmt.Sprintf("%s; %d rows of %s", eventState(), rows, rig.session), unpublished == 1 && rows > 0
+			})
+			t.Logf("while every publish fails, the event of comment %s is %s", comment.id, eventState())
+			rig.checkListing(t, "the lookup path's rows of an event whose publish failed", comment, false)
+			rig.checkListing(t, "an idle read while the event stays unpublished", comment, false)
+			rig.runOutbox(t, "the outbox to publish the event", everyIntentTried)
+			rig.checkCatchUpRepeat(t, "the publish of the event")
+			rig.requireListed(t, rig.session, comment, true)
+			rig.checkListing(t, "an idle read once the event is published", comment, true)
+		}},
+		{name: "an older build's unmarked event its outbox published to the session's subject alone, then published", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			rig.route(t, "session:"+rig.session)
+			rig.runOutbox(t, "the outbox to publish the issue's earlier events", func() (string, bool) {
+				unpublished := rig.count(t, `select count(*) from events where published_at is null`)
+				return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
+			})
+			comment := rig.personComment(t, rig.issue, "The shard moved twice.")
+			event := commentEventID(t, rig.database, comment.id)
+			unmark(t, rig.database, event)
+			rig.rebase(t)
+			rig.requireListed(t, rig.session, comment, false)
+			subject := contracts.LegacyAgentSubject(rig.session)
+			rig.runOutboxThrough(t, "the outbox to publish the session's copy alone", partialPublisher{subject: subject}, false, func() (string, bool) {
+				var published bool
+				var destinations []string
+				if err := rig.database.Pool.QueryRow(context.Background(),
+					`select published_at is not null, published_destinations from events where id = $1`, event,
+				).Scan(&published, &destinations); err != nil {
+					t.Fatalf("read event %d: %v", event, err)
+				}
+				rows := rig.count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2 and not at_commit`, event, rig.session)
+				return fmt.Sprintf("published %t to %v; %d rows of %s", published, destinations, rows, rig.session),
+					!published && slices.Contains(destinations, subject) && rows > 0
+			})
+			rig.checkWith(t, "the copy that reached the session's subject", repeatsWhileUnpublished)
+			rig.requireListed(t, rig.session, comment, true)
+			rig.checkWith(t, "an idle read while the event owes its other copies", repeatsWhileUnpublished)
+			rig.requireListed(t, rig.session, comment, true)
+			rig.runOutbox(t, "the outbox to publish the event's other copies", everyIntentTried)
+			if published := rig.count(t, `select count(*) from events where id = $1 and published_at is not null`, event); published != 1 {
+				t.Fatalf("the event of comment %s is not published after the outbox ran", comment.id)
+			}
+			rig.checkCatchUpRepeat(t, "the publish of the event")
+			rig.checkListing(t, "an idle read once the event is published", comment, true)
+		}},
+		{name: "a command to a live session that does not advertise its delivery, failed at its resolution", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})
+			rig.listener.advertise(rig.session, "aside", "btw")
+			command := rig.directMessage(t, "/cost", "steer")
+			rig.checkListing(t, "a person's command to the session", command, false)
+			rig.runOutbox(t, "the relay to fail the command at its resolution", rig.settled(t, command.id))
+			rig.requireAttempts(t, command.id, model.DeliveryStateFailed)
+			if failed := rig.count(t, `
+				select count(*) from message_deliveries
+				where message_id = $1 and session_id = $2 and envelope_id is null and not duplicate and reply_id is null
+			`, command.id, rig.session); failed != 1 {
+				t.Fatalf("command %s's attempt = %q, want it failed naming %s with no envelope, duplicate or reply", command.id, rig.attempts(t, command.id), rig.session)
+			}
+			rig.checkListing(t, "the relay's failure at the command's resolution", command, false)
+			if _, listed := rig.read[answersReader{session: rig.session, commandOutcomes: true}].items[model.SessionAnswerRef{Kind: command.kind, ID: command.id}]; listed {
+				t.Errorf("%s's full read with command_outcomes lists the command %s that never reached it", rig.session, command.id)
+			}
 		}},
 		{name: "the catch-up pass's row for an event an older build's outbox published, after a full read in its lag", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
@@ -1168,14 +1380,16 @@ func otherWriterRows() []answersWriterRow {
 // settlement, the kept role copy's expiry and the catch-up pass - driven through its real route or
 // pass, keeps two invariants after each step, for every session the step addresses. I1: the full
 // list equals the previous full list with the after read's changed items put in and its removed
-// items taken out, each item equal as rendered. I2: a second after read with no write between
-// names nothing, once the catch-up pass had caught up before the read that answered the cursor.
-// Every row but the lookup path's is held to more: the catch-up pass runs between the two after
-// reads, after the read that answered the cursor. The lookup path's row, whose event the pass had
-// not passed when its cursor was answered, may name its comment again in the second after read,
-// as the list holds it and with nothing removed, and the third names nothing. A row that stands in
-// for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full read
-// after that setup, since the setup is no writer of this build.
+// items taken out, each removed item one the previous list held and each item equal as rendered.
+// I2: a second after read with no write between names nothing, the catch-up pass run between the
+// two after reads, after the read that answered the cursor. Where the pass had not passed an event
+// when the cursor was answered - a lookup path's event, at the step that publishes it - the second
+// after read may name the event's item again, as the list holds it and with nothing removed, and
+// the third names nothing. An older build's event whose copy reached the session's subject while it
+// owes others holds every cursor's Unsettled until it is published, so until then each after read
+// may name its item again in the same way; once it is published the reads go quiet as above. A row
+// that stands in for an older build's data (an unmarked event, an attempt with no intent) takes a
+// fresh full read after that setup, since the setup is no writer of this build.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
 	rows := slices.Concat(relaySettlementRows(), attemptChangeRows(), otherWriterRows())
