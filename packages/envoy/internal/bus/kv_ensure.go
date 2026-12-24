@@ -68,8 +68,6 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
-	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
-		// The lookup's answer names the missing bucket's maker already (refusalReads).
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
