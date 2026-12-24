@@ -20,6 +20,7 @@
  */
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import envoyExtension from "../extensions/envoy";
+import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { createStandInHost, processSessionContext, standInListenerFetch } from "./stand-in-host";
 
 const PORT = Number(process.env.PROBE_PORT);
@@ -80,10 +81,7 @@ Bun.serve({
         if (heldStatus !== 200) return Response.json({ error: "listener overloaded" }, { status: heldStatus });
       } else if (refuseTopic !== undefined && topics.includes(refuseTopic)) {
         entry.status = 403;
-        return Response.json(
-          { error: "topic_not_in_project", refused: [{ topic: refuseTopic, reason: "topic_not_in_project" }], refused_topics: [refuseTopic] },
-          { status: 403 }
-        );
+        return Response.json(projectRefusal([refuseTopic], "topic_not_in_project"), { status: 403 });
       } else if (failTopic !== undefined && topics.includes(failTopic)) {
         entry.status = 503;
         return Response.json({ error: "listener overloaded" }, { status: 503 });
@@ -130,12 +128,15 @@ const until = async (what: string, ready: () => boolean, ms = 15_000) => {
     await Bun.sleep(20);
   }
 };
+const waitFailures: string[] = [];
 const switchTo = async (session: string, label: string, reason: "resume" | "new") => {
   current = session;
   visit = label;
   const from = at();
   await handlers.get("session_switch")?.({ reason }, context);
-  await until(`an accepted registration of ${label}`, () => accepted(session, from));
+  await until(`an accepted registration of ${label}`, () => accepted(session, from)).catch((e: unknown) => {
+    waitFailures.push(String(e));
+  });
   await Bun.sleep(300);
 };
 const handlers = host.handlers;
@@ -187,6 +188,10 @@ if (MODE === "own") {
   out.toolAt = toolAt;
   out.toolAnswer = toolAnswer;
   out.carriedTopic = registrations.filter((r) => r.topics.includes(TOPIC)).map((r) => `${r.visit}:${r.session === A ? "a" : "b"}@${r.at}/${r.status}`);
+  const laterFrom = at();
+  out.later = (await tool("envoy_subscribe").execute("", { topics: ["notifications.team.tester-later"] }).catch((e: unknown) => `threw ${String(e)}`)) as unknown;
+  await Bun.sleep(500);
+  out.laterCarriesTopic = registrations.filter((r) => r.at >= laterFrom && r.session === current).map((r) => `${r.status}:${r.topics.includes(TOPIC)}`);
 } else if (MODE === "replay") {
   if (FAIL === "503") failTopic = T;
   out.tool = (await tool("envoy_subscribe").execute("", { topics: [T] })).details;
@@ -235,6 +240,7 @@ if (MODE === "rolefork") {
   out.bFirstCarriesA = bFirst !== undefined && bFirst.topics.some((t) => t === TA || t === `notifications.agent.${A}`);
   out.aBeforeForkCarriesRT = registrations.some((r) => r.session === A && r.topics.includes(RT));
 }
+out.waitFailures = waitFailures;
 out.registrations = registrations.map((r) => `${r.visit}:${r.session === A ? "a" : "b"}@${r.at}/${r.status} ${r.topics.map((t) => t.split(".").slice(-1)[0]).join(",")}`);
 out.requests = requests;
 out.notices = notices;

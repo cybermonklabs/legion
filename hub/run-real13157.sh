@@ -23,26 +23,27 @@ probe() {
   rm -rf "$hd"
 }
 probes() {
-  probe own-new 49501 MODE=own REASON=new &
-  probe own-resume 49502 MODE=own REASON=resume &
-  wait
-  probe toolaba-new 49503 MODE=toolaba REASON=new &
-  probe toolaba-resume 49504 MODE=toolaba REASON=resume &
-  probe toolaba-noswitch 49505 MODE=toolaba SWITCH=0 &
-  wait
-  probe tool403-new 49506 MODE=tool403 REASON=new &
-  probe tool403-resume 49507 MODE=tool403 REASON=resume &
-  probe tool403-noswitch 49508 MODE=tool403 SWITCH=0 &
-  wait
-  probe replay503-new 49509 MODE=replay FAIL=503 REASON=new &
-  probe replay503-resume 49510 MODE=replay FAIL=503 REASON=resume &
-  probe replaynone-resume 49511 MODE=replay FAIL=none REASON=resume &
-  wait
-  probe wire-new 49512 MODE=wire REASON=new &
-  probe wire-resume 49513 MODE=wire REASON=resume &
-  wait
-  probe rolefork 49514 MODE=rolefork ENVOY_ROLE_TOPICS='{"legion-controller":["notifications.team.tester-role-t"]}' &
-  wait
+  local pids=()
+  probe own-new 49501 MODE=own REASON=new & pids+=($!)
+  probe own-resume 49502 MODE=own REASON=resume & pids+=($!)
+  wait "${pids[@]}"; pids=()
+  probe toolaba-new 49503 MODE=toolaba REASON=new & pids+=($!)
+  probe toolaba-resume 49504 MODE=toolaba REASON=resume & pids+=($!)
+  probe toolaba-noswitch 49505 MODE=toolaba SWITCH=0 & pids+=($!)
+  wait "${pids[@]}"; pids=()
+  probe tool403-new 49506 MODE=tool403 REASON=new & pids+=($!)
+  probe tool403-resume 49507 MODE=tool403 REASON=resume & pids+=($!)
+  probe tool403-noswitch 49508 MODE=tool403 SWITCH=0 & pids+=($!)
+  wait "${pids[@]}"; pids=()
+  probe replay503-new 49509 MODE=replay FAIL=503 REASON=new & pids+=($!)
+  probe replay503-resume 49510 MODE=replay FAIL=503 REASON=resume & pids+=($!)
+  probe replaynone-resume 49511 MODE=replay FAIL=none REASON=resume & pids+=($!)
+  wait "${pids[@]}"; pids=()
+  probe wire-new 49512 MODE=wire REASON=new & pids+=($!)
+  probe wire-resume 49513 MODE=wire REASON=resume & pids+=($!)
+  wait "${pids[@]}"; pids=()
+  probe rolefork 49514 MODE=rolefork ENVOY_ROLE_TOPICS='{"legion-controller":["notifications.team.tester-role-t"]}' & pids+=($!)
+  wait "${pids[@]}"; pids=()
 }
 set_code "$HEAD"; at_head || { echo "tree not at head" > "$R/results.txt"; exit 1; }
 PASS=head; probes
