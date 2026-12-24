@@ -260,7 +260,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + POSTGRES),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
@@ -476,7 +476,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POSTGRES),
+        anchored(POSTGRES + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
     embed = [":loadtest_lib"],
     deps = [
