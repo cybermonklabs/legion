@@ -16,7 +16,7 @@ private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def active : Issue := { todo with row := todo.row.edit .in_progress false }
 private def verdict : EligibilityVerdict :=
   { issue := 0, eligibility := ⟨active.row.basis, true⟩, source := .other, ordinal := 1 }
-private def directEvent : TimedFleet.Event := .base (.admission .external)
+def directEvent : TimedFleet.Event := .base (.admission .external)
 private def mutant : Rules := { admission := .startsWithoutReservation }
 private def attempt : Attempt := ⟨key, .architect, .pending⟩
 private def ticket : StartClock := ⟨key, .architect, 1⟩
@@ -271,7 +271,7 @@ theorem configuredUnreservedFirstTurn (merge : OpaqueMerge.State) :
 #print axioms configuredUnreservedStartPrefix
 
 private def directSlot : Admission.Reservation := ⟨9, key, active.row.basis, .alreadyWorking⟩
-private def reserveDirect : TimedFleet.Event := .base (.admission (.reserve 9))
+def reserveDirect : TimedFleet.Event := .base (.admission (.reserve 9))
 
 private def reservedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := (offered merge).fleet
@@ -430,9 +430,9 @@ private noncomputable def stoppedTurn (merge : OpaqueMerge.State) (bad : Bool) :
 private noncomputable def retiredTurn (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
   let s := stoppedTurn merge bad
   { s with fleet := NativeTiming.retireOlder s.fleet 8 { attempt with phase := .running } }
-private noncomputable def clearedTurn (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+noncomputable def clearedTurn (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
   if bad then retiredTurn merge bad else CloseCleanup.releasedFor (retiredTurn merge bad) directSlot
-private def turnReleaseEvent (bad : Bool) : RuleRunner.Event :=
+def turnReleaseEvent (bad : Bool) : RuleRunner.Event :=
   if bad then .fleet releaseSample else .fleet (.base (.admission (.release 9)))
 
 private theorem submitTurnStop (merge : OpaqueMerge.State) (bad : Bool) :
@@ -477,10 +477,10 @@ private theorem releaseTurnEdge (merge : OpaqueMerge.State) (bad : Bool) :
       rfl rfl rfl rfl rfl rfl (by decide) rfl rfl
   · exact releaseSampleStep rfl rfl rfl rfl
 
-private def turnRequest : RequestRef := .terminal 8
+def turnRequest : RequestRef := .terminal 8
 private def turnMailOffer : SenderState := CloseMail.offered {} turnRequest
 private def turnMailArrived : SenderState := CloseMail.arrived {} turnRequest
-private def turnMail : SenderState := CloseMail.received {} turnRequest (.terminal .committed)
+def turnMail : SenderState := CloseMail.received {} turnRequest (.terminal .committed)
 
 private theorem turnStopExchange (merge : OpaqueMerge.State) (bad : Bool) :
     let s := clearedTurn merge bad
@@ -542,7 +542,7 @@ private noncomputable def turnState (merge : OpaqueMerge.State) (bad : Bool) : N
   | 11 => retiredTurn merge bad
   | _ => clearedTurn merge bad
 
-private def turnEvent (bad : Bool) : Nat → RuleRunner.Event
+def turnEvent (bad : Bool) : Nat → RuleRunner.Event
   | 0 => .fleet (.base (.engine (.engine (.create 0))))
   | 1 => .fleet directEvent
   | 2 => .eligibility verdict
@@ -564,13 +564,13 @@ private def turnSender : Nat → SenderState
   | 14 => turnMailArrived
   | n => if n ≥ 15 then turnMail else {}
 
-private def turnSenderEvent : Nat → Option SenderAction
+def turnSenderEvent : Nat → Option SenderAction
   | 12 => some (.offer turnRequest)
   | 13 => some (.arrive turnRequest)
   | 14 => some (.receive turnRequest)
   | _ => none
 
-private def turnOwner : Nat → Part
+def turnOwner : Nat → Part
   | 0 | 1 | 2 | 9 | 12 => .dispatch
   | 8 | 13 | 14 => .agent
   | _ => .daemon
@@ -611,7 +611,7 @@ private theorem turnPrefixStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat
   · exact (turnStopExchange merge bad).2.2
   · omega
 
-private noncomputable def turnPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+noncomputable def turnPrefix (merge : OpaqueMerge.State) (bad : Bool) :
     FairContinuation.Prefix (turnPolicy bad) 15 where
   state := turnState merge bad
   sender := turnSender
@@ -683,7 +683,7 @@ private theorem turnMailSettled (merge : OpaqueMerge.State) (bad : Bool) (req : 
       rw [(turnReplyFrame merge bad id).2] at durable
       exact (durable (by simp [put, stop])).elim
 
-private theorem turnSettled (merge : OpaqueMerge.State) (bad : Bool) :
+theorem turnSettled (merge : OpaqueMerge.State) (bad : Bool) :
     SettledTail.Settled (clearedTurn merge bad) turnMail := by
   refine {
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
@@ -746,7 +746,7 @@ private noncomputable def turnRun (merge : OpaqueMerge.State) (bad : Bool) : Run
   let init := turnTailInitial merge bad
   (turnPrefix merge bad).join (turnTail merge bad) init.1 init.2.1 init.2.2
 
-private theorem turnCarry (merge : OpaqueMerge.State) (bad : Bool) : (turnPrefix merge bad).ReleaseCarry := by
+theorem turnCarry (merge : OpaqueMerge.State) (bad : Bool) : (turnPrefix merge bad).ReleaseCarry := by
   intro n before ep active _
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
   all_goals first | omega | (cases bad <;> cases active)
@@ -800,7 +800,7 @@ private theorem turnAfter (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (af
   · exact ((turnBefore merge bad).2 n (by assumption)).2.2
   · exact (turnAfter merge bad n (by omega)).2.2
 
-private def turnCommands : Nat → Option Input
+def turnCommands : Nat → Option Input
   | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
   | 1 => some (.dispatch directEvent)
   | 2 => some (.eligibility verdict)
