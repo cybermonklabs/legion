@@ -62,20 +62,12 @@ func init() {
 			{contract: pullRequestsContract, issue: withoutPullRequests, dropped: "the issues' pullRequests and closeWait.pullRequests"},
 		},
 		enumeratedFields: []EnumeratedField{
-			// `state` and `mergeState` of each pull request of an issue's set
-			// (api.SetPullRequestView; record.PullRequestState and GitHub's own merge state for the
-			// head, as `pullRequest` carries them). Both arrived with `pullRequests`, so no value of
-			// either is served down.
 			{Answer: AnswerState, KeyPath: issueKeyPath + "pullRequests.*.state", Values: setPullRequestStates},
 			{Answer: AnswerState, KeyPath: issueKeyPath + "pullRequests.*.mergeState", Values: setMergeStates},
 		},
 	})
 }
 
-// setPullRequestStates and setMergeStates are the words of `pullRequest`'s `state` and
-// `mergeState` (answers.go's pullRequestStateWords and mergeStateWords) at this entry, which
-// `pullRequests` arrived at: no pull request of the set is served below it at all
-// (withoutPullRequests).
 var (
 	setPullRequestStates = valuesFrom(pullRequestsContract, pullRequestStateWords...)
 	setMergeStates       = valuesFrom(pullRequestsContract, mergeStateWords...)

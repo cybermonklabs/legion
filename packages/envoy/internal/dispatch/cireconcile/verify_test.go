@@ -17,18 +17,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// endingRecorder is the listener's CI store as its webhook handler takes it, with the writes of
-// one named check made to fail inside the store itself: each is handed to the store under a
-// context that has already ended, so the store's write gives up, as it does while the bus does
-// not answer, and the handler answers GitHub 503.
 type endingRecorder struct {
 	*cistore.Store
 	check string
@@ -43,18 +44,15 @@ func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObse
 	return r.Store.Record(ctx, observation)
 }
 
-// failWebhookWritesOf mounts the listener's webhook handler over a store whose writes of check
-// fail (endingRecorder), and mountWebhook mounts it over the store itself again.
 func (h *harness) failWebhookWritesOf(check string) {
 	h.t.Helper()
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 func (h *harness) mountWebhook() {
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
-// subscribeTo listens for the settlements of pull request number of the harness's repository.
 func (h *harness) subscribeTo(number int64) *nats.Subscription {
 	h.t.Helper()
 	subject := fmt.Sprintf("notifications.github.%s.%s.pr.%d.checks", gitHubOwner, gitHubName, number)
@@ -66,12 +64,10 @@ func (h *harness) subscribeTo(number int64) *nats.Subscription {
 	return sub
 }
 
-// runAt is one check run of pull's head.
 func runAt(pull fakePull, id int64, name, status, conclusion, observedAt string) object {
 	return atHead(gitHubRepository, pull.sha, checkRun(id, name, status, conclusion, otherApp, observedAt))
 }
 
-// requests is every verify request the bucket holds, as the verify loop lists them (listing).
 func (h *harness) requests() []contracts.CIVerifyRequest {
 	h.t.Helper()
 	got := h.listing()
@@ -81,16 +77,11 @@ func (h *harness) requests() []contracts.CIVerifyRequest {
 	return got.Requests
 }
 
-// waitForRequest waits until the bucket holds a verify request of the harness's head past after,
-// the revision of an earlier one (zero for any), and answers it.
 func (h *harness) waitForRequest(after uint64) contracts.CIVerifyRequest {
 	h.t.Helper()
 	return h.waitForRequestOf(headSHA, after)
 }
 
-// waitForRequestOf is waitForRequest for the head at sha. The listener writes a request from its
-// summary loop, which runs on ciClock, so each try that finds none moves that clock on to the next
-// moment the loop arms within a debounce and a tick (drivenUntil), as settlement does.
 func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyRequest {
 	h.t.Helper()
 	writer, err := h.reconciler.Open()
@@ -111,9 +102,6 @@ func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyR
 	})
 }
 
-// waitForState waits until the head's record is one done holds of, and answers it. The record is
-// the summary loop's to write as well as the passes', and the loop writes only as ciClock moves, so
-// each read done does not hold of moves that clock on as settlement does (drivenUntil).
 func (h *harness) waitForState(why string, done func(cistore.State) bool) cistore.State {
 	h.t.Helper()
 	return drivenUntil(h, why, func() (cistore.State, bool) {
@@ -122,12 +110,6 @@ func (h *harness) waitForState(why string, done func(cistore.State) bool) cistor
 	})
 }
 
-// The listener could not write the creation of a queued run (it answered GitHub 503), and then
-// wrote the completion of another check: the record holds one finished check and nothing else,
-// which settled before verify. With verify on, the listener claims the ready head and asks; it
-// publishes nothing until a verify read that began after the request, and that read finds the
-// queued run in GitHub's answer, writes it, and the head stays open. Once GitHub finishes the run
-// and its webhook lands, the head settles after a verify read of its own.
 func TestARefusedCreationWebhookIsFoundByTheVerifyReadAndTheHeadStaysOpen(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -168,9 +150,6 @@ func TestARefusedCreationWebhookIsFoundByTheVerifyReadAndTheHeadStaysOpen(t *tes
 	}
 }
 
-// A verify read that fails, or that reads the check runs and then fails on the check suites,
-// answers nothing: the record's VerifiedRev stays as it was, the request stays for a later read,
-// and the head is not published.
 func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -188,12 +167,9 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 			h.post("check_run", webhookBody("check_run", run), "d1")
 			request := h.waitForRequest(0)
 
-			// GitHub's 502, which a later read may not meet: one failure, which ends no episode.
 			h.github.answerStatus(row.path, http.StatusBadGateway)
 			before := h.github.count()
 			h.verifyPass()
-			// The read reached the listing that failed, and every listing before it answered: the
-			// answer was cut there, not before GitHub was asked.
 			if asked := h.github.sincePath(before, row.path); len(asked) == 0 {
 				t.Fatalf("the verify pass never asked GitHub for %s", row.path)
 			}
@@ -209,9 +185,6 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 	}
 }
 
-// A verify read GitHub answers complete and empty -- no check run, no check suite -- is an answer
-// all the same: it writes the request's revision as VerifiedRev, the head settles on what the
-// record holds, and the request is deleted.
 func TestAnEmptyCompleteVerifyReadAnswersTheRequest(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -235,8 +208,6 @@ func TestAnEmptyCompleteVerifyReadAnswersTheRequest(t *testing.T) {
 	}
 }
 
-// With verify off, a head settles from its webhooks alone, as it did before verify, and the
-// listener writes no verify request.
 func TestWithVerifyOffAHeadSettlesFromItsWebhooksAndNoRequestIsWritten(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -253,10 +224,6 @@ func TestWithVerifyOffAHeadSettlesFromItsWebhooksAndNoRequestIsWritten(t *testin
 	}
 }
 
-// A ready head is published by the first verify pass that follows its request: the passes are
-// driven here, one per head, so the verdict is the order of events and not the time the runner
-// took. The time on the listener's clock from the pass's start to the publication is logged for
-// each head.
 func TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -280,9 +247,6 @@ func TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest(t *testing.T) 
 	}
 }
 
-// A verify read whose write of what GitHub answered fails writes no answer: the record holds no
-// verified_rev, the request stays, and nothing is published. A later answer -- here another
-// Dispatch process, whose writes land -- publishes.
 func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -313,18 +277,10 @@ func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 	}
 }
 
-// verifyGaveUp is the verify loop's ERROR line when it gives an episode up (permanentVerifyFailure).
 const verifyGaveUp = "ci verify gave up an episode: no later read of the head mends its failure"
 
-// verifyHeld is the verify loop's INFO line when it holds its answer on a check suite (judgeSuites).
 const verifyHeld = "ci verify held its answer: GitHub still runs a check suite of the head"
 
-// A GitHub that fails every read of a head for longer than ten minutes does not end it: each
-// failed answer is read again after a wait that doubles from verifyRetry up to verifyRetryMax, so
-// the head is read 0, 1, 3, 7, 15 and 23 minutes after the first read (the pass's clock moves 30
-// seconds at each pass here, and the listener's request stays), with no ERROR and no answer; and
-// the first read after GitHub answers again, at 31 minutes, writes the answer, and the head is
-// published.
 func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoes(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -339,7 +295,6 @@ func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoe
 	request := h.waitForRequest(0)
 	h.github.answerStatus(checkRunsPath, http.StatusBadGateway)
 
-	// reads is the clock's offset from start at each pass that read the head's check runs.
 	var reads []time.Duration
 	passesUntil := func(offset time.Duration) {
 		for ; clock.Sub(start) <= offset; clock = clock.Add(30 * time.Second) {
@@ -380,12 +335,6 @@ func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoe
 	}
 }
 
-// A failure no later read mends gives its episode up at once, and for good: here GitHub answers
-// the head's check runs 404. The first read logs one ERROR naming the head and deletes the
-// request; the episode's request, written again before every pass for 31 minutes, past each point
-// where a failure a later read may mend is read again, and after GitHub answers again, is deleted
-// unread each time. A new observation of the head starts a new episode, which is read afresh and
-// publishes.
 func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -398,8 +347,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	request := h.waitForRequest(0)
-	// The request's own value, as a listener of an earlier release wrote it again at each timeout.
-	js, err := h.bus.Conn.JetStream()
+	js, err := h.bus.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -434,8 +382,6 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 		if err != nil {
 			t.Fatalf("write the request again: %v", err)
 		}
-		// The loop lists from a watch that follows the bucket a moment behind its writes
-		// (cistore.VerifyWatch), so the pass is run once a listing holds the request.
 		h.waitForRequest(rewritten - 1)
 		h.verifyPass()
 		if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == rewritten }) {
@@ -450,7 +396,6 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	}
 	h.noSettlement(settlements, "after the verify loop gave the episode up")
 
-	// A new observation re-arms the record: the listener's next claim is a new episode.
 	lint := checkRun(2, "lint", "completed", "success", otherApp, "2026-11-22T00:06:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, run, lint)
 	h.post("check_run", webhookBody("check_run", lint), "d2")
@@ -464,8 +409,6 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	}
 }
 
-// A check-runs listing that names another page after maxPages writes no answer,
-// logs one ERROR and deletes the verify request.
 func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -492,7 +435,6 @@ func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T)
 	}
 }
 
-// The failures that end an episode at once are the ones every later read meets again.
 func TestPermanentVerifyFailuresAreTheOnesNoLaterReadMends(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -517,10 +459,6 @@ func TestPermanentVerifyFailuresAreTheOnesNoLaterReadMends(t *testing.T) {
 	}
 }
 
-// While another App's check suite of the head has not completed and has runs in it, the verify
-// read writes what it read and no answer, since no read shows that such an App has finished
-// creating its checks; once the suite completes, the next read answers the request and the head is
-// published.
 func TestAVerifyReadHoldsItsAnswerWhileAnotherAppsSuiteOfTheHeadHasNotCompleted(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -561,35 +499,21 @@ func TestAVerifyReadHoldsItsAnswerWhileAnotherAppsSuiteOfTheHeadHasNotCompleted(
 	}
 }
 
-// A GitHub Actions check suite GitHub leaves in_progress after every run of it on the head
-// completed holds the verify answer only until those runs are quiet: once 2 minutes
-// (actionsSuiteQuiet) have passed since its newest change -- the latest of its updated_at and its
-// runs' completed_at -- a read that finds no run of it unfinished and none added since the read
-// before answers, and logs the suite and its newest change on one INFO line. A run completed, or
-// the suite updated, within the quiet time holds the answer until a read after the quiet end; so
-// does a run GitHub still runs, a run GitHub added since the last read, and another App's suite
-// that has not completed.
 func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet(t *testing.T) {
 	t.Parallel()
 	const (
 		answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
-		// stuck is a GitHub Actions suite GitHub left in_progress after its one run completed, and
-		// stuckID is its id as a line names it.
-		stuck   = 129499110207
-		stuckID = "129499110207"
+		stuck        = 129499110207
+		stuckID      = "129499110207"
 	)
 	readAt := harnessStart
-	// at is the moment by after readAt, as GitHub writes it.
 	at := func(by time.Duration) string { return readAt.Add(by).Format(time.RFC3339) }
-	// suite is a check suite of the head with runs in it, of the App appID whose slug is slug.
 	suite := func(id int64, status string, appID int, slug string, runs int, updatedAt string) object {
 		listed := checkSuite(id, status, "", appID, updatedAt)
 		listed["app"] = object{"id": appID, "slug": slug}
 		listed["latest_check_runs_count"] = runs
 		return listed
 	}
-	// run is a check run of the App appID in the suite suiteID, which succeeded at completedAt
-	// where its status is completed.
 	run := func(id int64, name, status string, appID int, suiteID int64, completedAt string) object {
 		conclusion := ""
 		if status == "completed" {
@@ -599,8 +523,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		listed["check_suite"] = object{"id": suiteID}
 		return listed
 	}
-	// begin is one row's head: GitHub lists runs and suites for it, the reconciler's clock stands at
-	// readAt, and the webhook of posted, a completed run, has the listener ask for a verify read.
 	begin := func(t *testing.T, posted object, runs, suites []object) (*harness, contracts.CIVerifyRequest, func(time.Duration)) {
 		t.Helper()
 		h := newVerifyHarness(t, verdictAppID)
@@ -609,14 +531,18 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
 		h.github.setCheckSuites(gitHubRepository, headSHA, suites...)
 		h.post("check_run", webhookBody("check_run", posted), "d1")
+		if posted["app"].(object)["id"] == actionsApp {
+			// The listener saw the completion; Verify still sees an open suite in GitHub's listing.
+			local := suite(stuck, "completed", actionsApp, "github-actions", 1, posted["completed_at"].(string))
+			local["conclusion"] = "success"
+			h.post("check_suite", webhookBody("check_suite", local), "suite-completed")
+		}
 		return h, h.waitForRequest(0), advance
 	}
 	verified := func(h *harness) uint64 {
 		state, _, _ := h.record()
 		return state.VerifiedRev
 	}
-	// heldBy fails the row unless the verify loop has written no answer and answered past no suite,
-	// and its last held line names suite for reason; it answers that line.
 	heldBy := func(t *testing.T, h *harness, suite, reason string) map[string]any {
 		t.Helper()
 		if got := verified(h); got != 0 {
@@ -635,8 +561,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		}
 		return line
 	}
-	// answeredPastStuck fails the row unless the verify loop answered request and logged one line
-	// answering past the stuck suite, whose newest change is newest.
 	answeredPastStuck := func(t *testing.T, h *harness, request contracts.CIVerifyRequest, newest string) {
 		t.Helper()
 		if got := verified(h); got < request.Revision {
@@ -680,8 +604,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 
 		h.verifyPass()
 
-		// The quiet time ends 30 seconds after the read, before verifyRetry: the head is read
-		// again then.
 		if line := heldBy(t, h, stuckID, "the suite changed within the quiet time"); line["retry_in"] != "30s" {
 			t.Fatalf("the held line's retry_in is %v, want 30s, the rest of the quiet time", line["retry_in"])
 		}
@@ -730,9 +652,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.verifyPass()
 		heldBy(t, h, stuckID, "the suite changed within the quiet time")
 
-		// GitHub adds a third run, which completes 30 seconds after the first read. The next read,
-		// 3 minutes after the first and past the quiet end it set (1 minute after it), finds every
-		// run and the suite's unchanged updated_at more than 2 minutes old.
 		deploy := run(3, "deploy", "completed", actionsApp, stuck, at(30*time.Second))
 		h.github.setCheckRuns(gitHubRepository, headSHA, build, lint, deploy)
 		h.github.setCheckSuites(gitHubRepository, headSHA, suite(stuck, "in_progress", actionsApp, "github-actions", 3, at(-3*time.Minute)))
@@ -751,11 +670,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.verifyPass()
 		heldBy(t, h, stuckID, "the suite changed within the quiet time")
 
-		// GitHub adds a third run, which completes 30 seconds after the first read, and its webhook
-		// reaches the listener 3 minutes after that read, so the listener asks in a new episode. The
-		// run ids the first read found outlive its episode: the read of the new request, past the
-		// quiet end, finds every run and the suite's unchanged updated_at more than 2 minutes old,
-		// and still holds on the run it had not seen.
 		deploy := run(3, "deploy", "completed", actionsApp, stuck, at(30*time.Second))
 		h.github.setCheckRuns(gitHubRepository, headSHA, build, lint, deploy)
 		h.github.setCheckSuites(gitHubRepository, headSHA, suite(stuck, "in_progress", actionsApp, "github-actions", 3, at(-3*time.Minute)))
@@ -781,8 +695,6 @@ const (
 	namedPullPath        = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
 )
 
-// runningSuiteHarness starts the listener's real wait with finished runs but a suite GitHub
-// still runs. requests observes actual puts on the verify key, not the watch's listings.
 func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, settlements, requests *nats.Subscription) {
 	t.Helper()
 	h = newHarnessBeforeTheListener(t, verdictAppID)
@@ -801,8 +713,6 @@ func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, s
 	return h, settlements, requests
 }
 
-// advanceSummaryTo runs every summary pass due by until, waiting for each completed pass before
-// moving again. It then moves the idle clock to until without passing an armed summary decision.
 func (h *harness) advanceSummaryTo(until time.Time) {
 	h.t.Helper()
 	testwait.Until(h.t, "the listener's summary clock at "+until.String(), func() (time.Time, bool) {
@@ -883,9 +793,6 @@ func TestAMovedPullRequestRetiresItsRunningSuiteVerifyEpisode(t *testing.T) {
 	checkObsoleteRunningSuite(t, "open", head(8).sha)
 }
 
-// Each obsolete episode stops before its first timeout, then its successor asks at the listener's
-// real backoff. Past 31 minutes, the old ten-minute give-up and ERROR point, only three episodes
-// have asked or read GitHub, at the first take-up and after the five- and ten-minute stops.
 func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -894,75 +801,47 @@ func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 	if request.ClaimID == "" {
 		t.Fatal("the real listener wrote no claim ID")
 	}
-	started := h.ciClock.Now()
-	var stopped cistore.State
-	for episode, backoff := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
-		if episode > 0 {
-			previous := request
-			h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt))
-			request = h.waitForRequest(previous.Revision)
-			if request.Episode == previous.Episode || request.ClaimID == previous.ClaimID {
-				t.Fatalf("a successor reused its retired episode or claim: previous %+v, successor %+v", previous, request)
-			}
-		}
-		before, _, _ := h.record()
-		readAt := h.ciClock.Now()
+	before, _, _ := h.record()
+	readAt := h.ciClock.Now()
+	h.verifyPass()
 
-		h.verifyPass()
-
-		stopped, _, _ = h.record()
-		if stopped.Claim != nil || stopped.Generation <= request.Episode || stopped.SettledEmitted ||
-			stopped.VerifiedRev != 0 || stopped.VerifyStopped != before.Claim.Hash ||
-			stopped.VerifyStops != episode+1 || stopped.Hash() != before.Hash() {
-			t.Fatalf("the obsolete episode was not stopped without an answer or snapshot change: before %+v, after %+v", before, stopped)
-		}
-		if want := readAt.Add(backoff).UnixMilli(); stopped.VerifyRetryAt != want {
-			t.Fatalf("stop %d retries at %d, want %d", episode+1, stopped.VerifyRetryAt, want)
-		}
-		testwait.Until(t, "the retired request removed from the verify watch", func() (listed, bool) {
-			got := h.listing()
-			return got, got.Err == nil && !got.holdsHead(request.Head)
-		})
-		h.noSettlement(settlements, "after retiring an obsolete running-suite episode")
-		lines := h.lines(verifyRetired)
-		if len(lines) != episode+1 {
-			t.Fatalf("retirements logged = %d, want %d", len(lines), episode+1)
-		}
-		line := lines[episode]
-		if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["pr"] != pullNumber ||
-			line["sha"] != headSHA || number(t, line, "request") != int(request.Revision) ||
-			number(t, line, "episode") != int(request.Episode) || number(t, line, "stop_revision") == 0 ||
-			line["pull_state"] != pullState || line["pull_head_sha"] != pullSHA ||
-			line["pull_read_at"] != readAt.UTC().Format(time.RFC3339Nano) {
-			t.Fatalf("retirement logged incomplete or wrong evidence: %v", line)
-		}
+	stopped := h.requireProofStop(request)
+	if stopped.VerifyStopped != before.Claim.Hash || stopped.VerifyStops != 1 ||
+		stopped.VerifyRetryAt != 0 || stopped.Hash() != before.Hash() {
+		t.Fatalf("the obsolete episode did not stop without a retry or snapshot change: before %+v, after %+v", before, stopped)
 	}
-	h.advanceSummaryTo(started.Add(31 * time.Minute))
+	h.requireProofRequestGone(request)
+	h.noSettlement(settlements, "after retiring an obsolete running-suite episode")
+	lines := h.lines(verifyRetired)
+	if len(lines) != 1 {
+		t.Fatalf("retirements logged = %d, want one", len(lines))
+	}
+	line := lines[0]
+	if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["pr"] != pullNumber ||
+		line["sha"] != headSHA || number(t, line, "request") != int(request.Revision) ||
+		number(t, line, "episode") != int(request.Episode) || number(t, line, "stop_revision") == 0 ||
+		line["pull_state"] != pullState || line["pull_head_sha"] != pullSHA ||
+		line["pull_read_at"] != readAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("retirement logged incomplete or wrong evidence: %v", line)
+	}
+	h.advanceSummaryTo(readAt.Add(31 * time.Minute))
 	h.verifyPass()
 	h.noSettlement(settlements, "past the old give-up point with obsolete running suites")
-	if got := h.verifyRequestWrites(writes); got != 3 {
-		t.Fatalf("the listener wrote %d verify requests, want three episodes with one request each", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("the listener wrote %d verify requests, want the retired episode alone", got)
 	}
 	if errors := strings.Count(h.loopLogs.String(), "ERROR"); errors != 0 {
 		t.Fatalf("retired episodes logged %d listener errors:\n%s", errors, h.loopLogs.String())
 	}
-	if got := len(h.lines(verifyRetired)); got != 3 {
-		t.Fatalf("retirements logged = %d, want three", got)
+	if got := len(h.lines(verifyRetired)); got != 1 {
+		t.Fatalf("retirements logged = %d, want one", got)
 	}
-	h.assertRunningSuiteReads(3, 3)
+	h.assertRunningSuiteReads(1, 1)
 }
 
-// A verify request of a former head, which the listener's real claim waits on, ends its episode
-// with no answer and no read of GitHub, as the listener's protocol has Dispatch end an episode it
-// will not answer: Dispatch stops the episode on the record (cistore.Writer.RetireVerify) and
-// deletes the request, and the listener drops its wait with no give-up ERROR. The verify loop
-// marks nothing itself: the stop is a write of the record, which Dispatch's CI record watch marks
-// (api's TestEveryWriteAStateIsComputedFromMarksTheIssue, "a verify pass at a former head"). The
-// control is a verify loop that deletes the request unanswered with no stop, under which the
-// listener logs its give-up ERROR.
 func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	t.Parallel()
-	h, settlements, _ := runningSuiteHarness(t)
+	h, settlements, writes := runningSuiteHarness(t)
 	h.issueInRepository(gitHubRepository, 7)
 	request := h.waitForRequest(0)
 	if request.ClaimID == "" {
@@ -982,10 +861,242 @@ func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	if lines := h.lines(verifyFormerEnded); len(lines) != 1 || number(t, lines[0], "stop_revision") == 0 {
 		t.Fatalf("the end of the former head's episode logged %v, want one line naming its stop's revision", lines)
 	}
-	h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Minute))
-	h.noSettlement(settlements, "after the former head's episode ended")
+	h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
+	h.verifyPass()
+	h.noSettlement(settlements, "past the maximum backoff after the former head's episode ended")
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("the listener wrote %d requests for the former head; want the retired episode alone", got)
+	}
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || strings.Contains(h.loopLogs.String(), "ERROR") {
 		t.Fatalf("the listener gave the former head's episode up with an ERROR:\n%s", h.loopLogs.String())
+	}
+}
+
+func TestAFormerHeadThatReturnedBeforeRetirementKeepsItsClaim(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	standing, err := h.reconciler.openHead(h.ctx, h.pool, request.Head, time.Time{})
+	if err != nil || !standing.former {
+		t.Fatalf("observe A as a former head: %+v, %v", standing, err)
+	}
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	if row := h.ciRow(gitHubRepository, 7); row.read != headSHA {
+		t.Fatalf("the returned head was not stamped: %+v", row)
+	}
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.reconciler.verifyFormer(h.ctx, writer, request, retirementFields(request))
+	state, _, _ := h.record()
+	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+		!h.listing().holds(request.Head, request.Revision) {
+		t.Fatalf("the stale former-head read stranded the current, stamped head: record %+v", state)
+	}
+}
+
+func TestAHeadThatReturnedAfterRetirementIsUnreadAgain(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("A returned without a new check or a read of B, but its old read stamp survived: %+v", row)
+	}
+	h.exec(`update pull_request_heads set event_at = now() - interval '1 hour',
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	if len(h.lines(verifyReactivated)) != 1 {
+		t.Fatal("the ordinary pass did not reactivate the returned head")
+	}
+	if next := h.waitForRequest(request.Revision); next.Head != request.Head || next.ClaimID == request.ClaimID {
+		t.Fatalf("the returned head did not start a new episode: retired %+v, next %+v", request, next)
+	}
+}
+
+func TestANamedPullReadCannotRetireAHeadRestoredDuringTheRead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+	h.duringProofRead(namedPullPath, h.verifyPass, func() {
+		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+		h.requireFormerHead(gitHubRepository, 7, headSHA)
+		h.writeHeadAtSameSecond("", headSHA, false)
+		h.requireHeadAtSameSecond(headSHA)
+	})
+	state, _, _ := h.record()
+	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+		!h.listing().holds(request.Head, request.Revision) {
+		t.Fatalf("the stale named-pull answer retired a head restored during the read: record %+v", state)
+	}
+}
+
+func TestAStaleCarriageCannotStampARestoredRetiredHead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.reconciler.startRead = true
+	writer := h.interposeProofWriter()
+	interleaved := false
+	writer.afterCarries = func(carriage cistore.Carriage) {
+		if !carriage.Carried || carriage.Stopped {
+			t.Fatalf("the old take-up did not see the current, carried head: %+v", carriage)
+		}
+		interleaved = true
+		writer.afterCarries = nil
+		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+		h.requireFormerHead(gitHubRepository, 7, headSHA)
+		h.verifyPass()
+		h.requireProofStop(request)
+		h.writeHeadAtSameSecond(head(8).sha, head(9).sha, false)
+		h.requireHeadAtSameSecond(head(9).sha)
+		h.writeHeadAtSameSecond(head(9).sha, headSHA, false)
+		h.requireHeadAtSameSecond(headSHA)
+	}
+	h.pass()
+	if !interleaved {
+		t.Fatal("the ordinary pass never read the live carriage before the pushes")
+	}
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("the ordinary pass used pre-retirement carriage to stamp the returned head: %+v", row)
+	}
+}
+
+func TestAnEqualSecondSynchronizeDoesNotAcceptTheImmediatelyReplacedHead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+	h.requireHeadAtSameSecond(head(8).sha)
+	h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+	h.requireHeadAtSameSecond(head(8).sha)
+}
+
+func TestAnExplicitReopenClearsTheCIStampEvenIfTheCloseWasMissed(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.writeHeadAtSameSecond("", headSHA, true)
+	h.requireHeadAtSameSecond(headSHA)
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("an explicit reopen after a GitHub-only retirement kept its CI read stamp: %+v", row)
+	}
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	if len(h.lines(verifyReactivated)) != 1 {
+		t.Fatal("the ordinary pass did not reactivate the reopened head")
+	}
+	h.waitForRequest(request.Revision)
+}
+
+func TestASynchronizeClearsTheStampWhenThePushAwayWasMissed(t *testing.T) {
+	t.Parallel()
+	for _, repeated := range []bool{false, true} {
+		name := "first observed return"
+		if repeated {
+			name = "same before SHA as the previous return"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			request := h.waitForRequest(0)
+			if repeated {
+				h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+			}
+			h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+				ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+			var versionBefore int64
+			if err := h.pool.QueryRow(h.ctx, `select ci_head_version from pull_request_heads
+				where repo = $1 and number = 7`, gitHubRepository).Scan(&versionBefore); err != nil {
+				t.Fatalf("read the stamped head's version: %v", err)
+			}
+			h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+			h.verifyPass()
+			h.requireProofStop(request)
+			h.requireProofRequestGone(request)
+			h.requireHeadAtSameSecond(headSHA)
+			h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+			h.requireHeadAtSameSecond(headSHA)
+			if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+				t.Fatalf("an applied push back after a missed push away kept the retired head stamped: %+v", row)
+			}
+			var versionAfter int64
+			var readVersion *int64
+			if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_read_version from pull_request_heads
+				where repo = $1 and number = 7`, gitHubRepository).Scan(&versionAfter, &readVersion); err != nil ||
+				versionAfter != versionBefore+1 || readVersion != nil {
+				t.Fatalf("the return push changed head version %d to %d, stamp version %v, error %v; want one bump and no stamp",
+					versionBefore, versionAfter, readVersion, err)
+			}
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			h.pass()
+			if len(h.lines(verifyReactivated)) != 1 {
+				t.Fatal("the ordinary pass did not reactivate the head after the return push")
+			}
+			if next := h.waitForRequest(request.Revision); next.Head != request.Head || next.ClaimID == request.ClaimID {
+				t.Fatalf("the return push did not start a new episode: retired %+v, next %+v", request, next)
+			}
+		})
+	}
+}
+
+func TestARefusedSynchronizePreservesTheHeadVersionAndStamp(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(time.Second))
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+		ci_head_version = 7, ci_read_version = 7 where repo = $1 and number = 7`, gitHubRepository)
+	h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+	var sha, read string
+	var headVersion, readVersion int64
+	err := h.pool.QueryRow(h.ctx, `select head_sha, coalesce(ci_read_sha, ''), ci_head_version, coalesce(ci_read_version, 0)
+		from pull_request_heads where repo = $1 and number = 7`, gitHubRepository).Scan(&sha, &read, &headVersion, &readVersion)
+	if err != nil || sha != headSHA || read != headSHA || headVersion != 7 || readVersion != 7 {
+		t.Fatalf("a refused push changed the head or stamp: head %s version %d, stamp %s version %d, %v",
+			sha, headVersion, read, readVersion, err)
+	}
+}
+
+func TestAnUnversionedCIStampDoesNotHideTheHeadFromThePass(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.waitForRequest(0)
+	h.reconciler.startRead = true
+	for _, version := range []any{nil, int64(7)} {
+		h.exec(`update pull_request_heads set ci_head_version = $2, ci_read_sha = null
+			where repo = $1 and number = 7`, gitHubRepository, version)
+		h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+			ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+		h.pass()
+		if line := h.passLine(); line["listener_marks"] != true || number(t, line, "heads_unread") != 1 {
+			t.Fatalf("the pass trusted a stamp from the previous build: %v", line)
+		}
+		var headVersion, readVersion int64
+		if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_read_version from pull_request_heads
+			where repo = $1 and number = 7`, gitHubRepository).Scan(&headVersion, &readVersion); err != nil ||
+			headVersion <= 0 || headVersion != readVersion {
+			t.Fatalf("the fresh stamp did not record the head version: head %d, read %d, %v", headVersion, readVersion, err)
+		}
 	}
 }
 
@@ -999,10 +1110,6 @@ func TestAClaimlessVerifyRequestKeepsItsRunningSuiteHold(t *testing.T) {
 	checkHeldRunningSuite(t, true)
 }
 
-// A failed read of a head writes no hold, so a head Dispatch held and then cannot read still
-// alerts: the listener's ten-minute ERROR comes ten to twelve minutes after the last hold it found.
-// Dispatch holds the head on its running suite until minute five, when GitHub starts to answer 502
-// to the head's check-suite listing.
 func TestAHeadDispatchCannotReadAlertsTenMinutesAfterItsLastHold(t *testing.T) {
 	t.Parallel()
 	h, settlements, _ := runningSuiteHarness(t)
@@ -1036,13 +1143,8 @@ func TestAHeadDispatchCannotReadAlertsTenMinutesAfterItsLastHold(t *testing.T) {
 	}
 }
 
-// verifyHoldUnwritten is the WARN of a held answer whose hold changed no record
-// (cistore.Writer.MarkHeld answered false), which the listener then counts as no answer.
 const verifyHoldUnwritten = "ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request"
 
-// A hold that changes no record is logged at WARN. The record already carries a hold of a later
-// request of the head's stream, so Dispatch's hold of the listener's request writes nothing; in
-// the control row the record carries no hold, and Dispatch's lands with no WARN.
 func TestAHoldThatChangesNoRecordIsLogged(t *testing.T) {
 	t.Parallel()
 	for _, later := range []bool{false, true} {
@@ -1075,8 +1177,6 @@ func TestAHoldThatChangesNoRecordIsLogged(t *testing.T) {
 	}
 }
 
-// Each process remembers its own attempts. A replacement over the same store makes one read
-// at its first pass, then preserves the thirty-minute bound while the same request remains held.
 func TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads(t *testing.T) {
 	t.Parallel()
 	h, settlements, _ := runningSuiteHarness(t)
@@ -1102,8 +1202,6 @@ func TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads(t *testing.T) {
 	h.noSettlement(settlements, "while the replacement process keeps the running-suite hold")
 }
 
-// A handover starts the new process's bound at its own read, not its predecessor's.
-// A reads at minute zero, B at twenty, and a close at twenty-one is read by B at fifty.
 func TestAStaggeredHandoverStartsItsOwnCurrentnessReadBound(t *testing.T) {
 	t.Parallel()
 	h, settlements, _ := runningSuiteHarness(t)
@@ -1148,11 +1246,6 @@ func TestAStaggeredHandoverStartsItsOwnCurrentnessReadBound(t *testing.T) {
 	h.noSettlement(settlements, "after a staggered replacement retires the obsolete episode")
 }
 
-// Current heads keep the same request past the earlier ten-minute give-up, with the existing
-// whole reads each minute. Each read holds the answer and writes the hold on the record, so the
-// listener logs held lines and no ten-minute ERROR: GitHub still running the head's suite is no
-// failure of Dispatch's. An old request with no claim ID keeps that same behavior even when GitHub
-// says closed, and spends no named-pull read on a stop it cannot make.
 func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -1167,7 +1260,6 @@ func checkHeldRunningSuite(t *testing.T, claimless bool) {
 		h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 		wantWrites, wantPulls = 2, 0
 	} else {
-		// Even a row saying closed cannot retire a request whose own fresh read says current.
 		h.seedHead(gitHubRepository, 7, headSHA, "closed", longAgo)
 		h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	}
@@ -1208,8 +1300,6 @@ func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	h.assertRunningSuiteReads(32, wantPulls)
 }
 
-// A commit status listing GitHub refuses costs the verify answer the head's statuses alone, as it
-// costs the walk: the answer is written and the head is published.
 func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -1236,10 +1326,6 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 	}
 }
 
-// A rate limit a verify read meets writes no answer and counts as no failure of the head: the
-// request stays, nothing is published, and the episode is not brought nearer its end. A limit on
-// one installation's budget, which a check-runs listing meets, ends no pass: the answer reports
-// that the pass goes on to the next request, whose installation may be another.
 func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -1276,7 +1362,6 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	}
 }
 
-// countingLeases is a lease pool that counts the leases asked of it and grants none.
 type countingLeases struct {
 	mu    sync.Mutex
 	asked int
@@ -1295,9 +1380,6 @@ func (l *countingLeases) count() int {
 	return l.asked
 }
 
-// A verify pass that lists no request takes no lease, so a Dispatch whose listeners all run with
-// ENVOY_CI_VERIFY off takes no lease connection for the loop; a pass that lists one answers it
-// under the loop's lease, and a lease it cannot take answers nothing.
 func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -1323,18 +1405,63 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	}
 }
 
-// writeReadRequest writes the read request the listener's summary loop writes for a head it holds
-// on a run whose end may be lost (cistore's requestRead): the key `read.<record key>` and a value
-// naming the head. The loop writes it only once a record is quiet for ten minutes, which no test
-// waits out, so the test writes it as the loop does.
+func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	h := newVerifyHarnessOn(t, verdictAppID, hold.URL(), bus.WithRequestWait(time.Hour))
+	h.listHead()
+	callers, err := h.pool.Leases()
+	if err != nil {
+		t.Fatalf("the lease pool: %v", err)
+	}
+	leases, err := callers.For("CI verify test pass")
+	if err != nil {
+		t.Fatalf("reserve the pass's caller of the lease pool: %v", err)
+	}
+	probe, err := callers.For("CI verify test probe")
+	if err != nil {
+		t.Fatalf("reserve the probe's caller of the lease pool: %v", err)
+	}
+	h.reconciler.VerifyLeases = leases
+	writerClock := clocktest.New(h.ciClock.Now())
+	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() { requests.End(h.natsGiveUp) })
+	h.reconciler.Open = func() (Writer, error) {
+		return cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, cistore.WithWriterClock(writerClock))
+	}
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	h.waitForRequest(0)
+	held := hold.Hold("$KV." + bus.CIStateBucket + ".verify." + cistore.Key(gitHubOwner, gitHubName, "7", headSHA))
+	t.Cleanup(hold.Restore)
+	bound := writerClock.Now().Add(cistore.RecordWait)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		h.verifyPass()
+	}()
+	testwait.Receive(t, "the pass's delete of the request it answered, its answer withheld", held.Withheld())
+	writerClock.AwaitArmedAt(t, "the delete's RecordWait", bound)
+	if ran := duty.Exclusive(t.Context(), nil, probe, VerifyLease, time.Time{}, 0, func(context.Context) {}); ran {
+		t.Fatal("the probe took the ci-verify lease while the pass's delete waited, want it held by the pass")
+	}
+	writerClock.Set(bound)
+	testwait.Receive(t, "the verify pass to end once its delete's RecordWait passed", passed)
+	if ran := duty.Exclusive(t.Context(), nil, probe, VerifyLease, time.Time{}, 0, func(context.Context) {}); !ran {
+		t.Fatal("the probe could not take the ci-verify lease once the pass had ended, want it let go")
+	}
+	logs := h.logs.String()
+	if !strings.Contains(logs, "ci verify did not delete a verify request") || !strings.Contains(logs, context.DeadlineExceeded.Error()) {
+		t.Fatalf("the pass logged no delete that ended at its bound:\n%s", logs)
+	}
+}
+
 func (h *harness) writeReadRequest(pull fakePull) {
 	h.t.Helper()
 	h.writeReadRequestOf(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: fmt.Sprint(pull.number), SHA: pull.sha})
 }
 
-// writeReadRequestOf is writeReadRequest for a head of any repository, under the name the request
-// names it by: a listener's record written in another case than Dispatch's row asks under its own
-// name.
 func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 	h.t.Helper()
 	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
@@ -1347,7 +1474,6 @@ func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 	}
 }
 
-// readRequests is every read request the bucket holds, as the verify loop lists them.
 func (h *harness) readRequests() []contracts.CIReadRequest {
 	h.t.Helper()
 	writer, err := h.reconciler.Open()
@@ -1361,11 +1487,6 @@ func (h *harness) readRequests() []contracts.CIReadRequest {
 	return requests
 }
 
-// A read request is answered by a whole read of the head and deleted: the listener held the head
-// on a run whose completion webhook never came, the verify loop reads GitHub, writes the run ended
-// over the running one, and the head settles. The next pass line reports what the read requests
-// cost GitHub since the line before it (read_requests_read, read_request_requests), and the line
-// after that reports none.
 func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -1400,10 +1521,6 @@ func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 	}
 }
 
-// A read request of a head Dispatch's own row says is no longer the head of an open pull request
-// -- the pull request closed, or moved on to another commit after the listener asked -- is deleted
-// with no GitHub read: nothing waits on that head's settlement. The control is a request of a head
-// still open at its commit, which the same verify pass reads.
 func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -1414,10 +1531,6 @@ func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	for _, pull := range []fakePull{closed, moved, open} {
 		h.writeReadRequest(pull)
 	}
-	// The pull request moves on after the listener asked: its row learns another head. The verify
-	// loop takes the row's head as learned after the request where its event is later than the
-	// moment the bucket stored the request (openHead), so the event is that moment plus a minute:
-	// both sides of the comparison are the NATS server's stamp, and neither is the test's clock.
 	var asked time.Time
 	for _, request := range h.readRequests() {
 		if request.Head.SHA == moved.sha {
@@ -1444,16 +1557,8 @@ func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	}
 }
 
-// settleThroughVerify answers the listener's verify requests of the harness's head, one verify
-// pass for each, until it publishes a settlement, and answers that settlement. A read that writes
-// what the record lacked moves the record's snapshot, so the claim it answered gives way and the
-// listener asks again; three requests bound it. After each verify pass the summary loop brings one
-// of two things, a settlement or its next request, and each read that finds neither moves the
-// loop's clock on (drivenUntil).
 func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Summary {
 	h.t.Helper()
-	// answer is what the summary loop brought after a verify pass: a settlement waiting, or the
-	// listener's next request.
 	type answer struct {
 		Settled bool
 		Request contracts.CIVerifyRequest
@@ -1493,14 +1598,6 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 	return cistore.Summary{}
 }
 
-// A required commit status that lands a few seconds before its head's last check run completes --
-// as a repository's `ci` status from GitHub Actions does today -- reaches the settlement: the
-// listener drops `status` webhooks, and with ENVOY_CI_VERIFY on, the verify read
-// before each announcement takes the head's statuses where the token holds Commit statuses
-// (readWhole). The status it writes moves the record's snapshot, so the claim gives way, the
-// listener asks again for the new snapshot, and the settlement it then publishes names the status.
-// The control is the same head under a token without Commit statuses: the read takes no statuses,
-// and the settlement names none.
 func TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1542,11 +1639,6 @@ func TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement(t *testin
 	}
 }
 
-// The verify loop lists the read requests at most once a ReadRequestInterval: a listing makes a
-// watch of the read keys of its own, which walks the CI stream. A request written after a listing
-// waits for the listing a minute on, while each verify pass between lists the verify requests from
-// the process's one watch. The control is a listing at every verify pass, which answers the second
-// request at once.
 func TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -1584,8 +1676,6 @@ func TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute(t *testing.T) {
 	}
 }
 
-// storeRow stores repository's pull request number open at sha, its event at eventAt, held by
-// issue ("" for none), written straight to the table, so no writer's own spelling rule moves it.
 func (h *harness) storeRow(repository string, number int64, sha string, eventAt time.Time, issue string) {
 	h.t.Helper()
 	h.exec(`
@@ -1594,22 +1684,16 @@ func (h *harness) storeRow(repository string, number int64, sha string, eventAt 
 	`, repository, number, sha, eventAt, issue)
 }
 
-// storeFormer stores sha as a former head of repository's pull request number, as a `synchronize`
-// push that replaced it records one.
 func (h *harness) storeFormer(repository string, number int64, sha string) {
 	h.t.Helper()
 	h.exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`, repository, number, sha)
 }
 
-// requestVerify writes a verify request of head, as a listener holding the head's settlement
-// writes one, and answers it as the verify loop lists it.
 func (h *harness) requestVerify(head contracts.CIHead) contracts.CIVerifyRequest {
 	h.t.Helper()
 	return h.waitListed(head, h.mustPutVerifyRequest(h.ciBucket(), head, 1))
 }
 
-// requestVerifyClaimed is requestVerify for a request that names claimID, as a listener that mints
-// claim IDs writes one: only such a request's episode can be ended (cistore.Writer.RetireVerify).
 func (h *harness) requestVerifyClaimed(head contracts.CIHead, claimID string) contracts.CIVerifyRequest {
 	h.t.Helper()
 	value, err := json.Marshal(map[string]any{
@@ -1626,8 +1710,6 @@ func (h *harness) requestVerifyClaimed(head contracts.CIHead, claimID string) co
 	return h.waitListed(head, revision)
 }
 
-// requireNoVerifyRequest fails the test while the verify loop's listing still holds a request of
-// head: an answered or given-up request is deleted, and the listing lets it go at once.
 func (h *harness) requireNoVerifyRequest(head contracts.CIHead, why string) {
 	h.t.Helper()
 	if got := h.listing(); got.Err != nil || got.holdsHead(head) {
@@ -1635,28 +1717,10 @@ func (h *harness) requireNoVerifyRequest(head contracts.CIHead, why string) {
 	}
 }
 
-// Neither a read request nor a verify request of a former head of an open pull request -- a head a
-// `synchronize` push replaced -- is read from GitHub, nor is anything of it written: a request of a
-// head already replaced is deleted unread, and a verify request marks the issue that holds the
-// pull request first, so the check states settler publishes what the record holds there, and then
-// has its episode ended (cistore.Writer.RetireVerify) and is deleted; one that names no claim, an
-// episode no retirement may end, keeps its hold and is marked once. A push while GitHub answers
-// writes nothing, the final check being made under the lock of the pull request's head, also where
-// the rows could not be read before GitHub was asked, and where they cannot be read under the lock
-// though they were before; a push that comes while that lock is held waits until the record and
-// the answer are written. A permanent refusal at a current head marks the issue before the request
-// is deleted, and a verification that is answered marks nothing, its settlement being the
-// listener's. The controls are a verify loop that reads every request's head, under which the
-// first row reads H1; one that deletes the request with no retirement, under which the second row
-// deletes it; one that writes with no final check, under which the third and fourth rows write H1's
-// record; one that writes with no lock where the first read of the rows failed, under which the
-// fifth row writes it; one that writes where the read under the lock failed, under which the sixth
-// row writes it; and one that marks on every answer, under which the last row is marked.
 func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 	t.Parallel()
 	pull, pushed := head(51), head(5151)
 	asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "51", SHA: pull.sha}
-	// formerClaim is the claim a verify request of the former head names, so its episode can end.
 	const formerClaim = "former-head-claim"
 	arrange := func(t *testing.T) (*harness, string) {
 		t.Helper()
@@ -1669,7 +1733,6 @@ func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 			runAt(pull, 2, "test", "completed", "success", "2026-11-05T03:02:00Z"))
 		return h, issue
 	}
-	// lint is the record a webhook wrote, which a verify request is the answer to.
 	lint := runAt(pull, 1, "lint", "completed", "success", "2026-11-05T03:01:00Z")
 
 	t.Run("the requests of a head a push already replaced are not read", func(t *testing.T) {
@@ -1750,7 +1813,6 @@ func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 		h, issue := arrange(t)
 		h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
 		h.requestVerifyClaimed(asked, formerClaim)
-		// The newest mark once the push has committed, which the stand-in's goroutine reads.
 		var moved atomic.Int64
 		h.github.onRequest(runsOf(pull), func() {
 			if err := h.pushTo(gitHubRepository, pull.number, pull.sha, pushed.sha); err != nil {
@@ -1918,17 +1980,8 @@ func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 	})
 }
 
-// formerRequestNames is every name a request or the row of the test below spells the repository
-// by, each of which the stand-in answers a read of the former head under, so a read under any of
-// them is one the test counts.
 var formerRequestNames = []string{"acme/tools", "Acme/Tools"}
 
-// A read request and a verify request of a former head written in another case than the pull
-// request's row are judged by the row that wins across every case spelling of the repository
-// (authoritativeHead), read before anything of it is tested: neither the verify loop nor a pass
-// reads the former head from GitHub or writes anything of it, both requests are deleted, and the
-// verify request marks the issue that holds the pull request before it goes. The control is a match
-// of lower(repo) against names kept in their own case, which reads the former head.
 func TestARequestInAnotherCaseForAFormerHeadIsNotReadFromGitHub(t *testing.T) {
 	t.Parallel()
 	const number = 70

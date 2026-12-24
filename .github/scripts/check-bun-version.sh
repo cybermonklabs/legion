@@ -53,7 +53,9 @@
 #      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
 #      or whose row copies another Bun release (a row is a copy of an upstream image or a build
 #      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
-#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
+#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The
+#      row is the one place that says which Bun a base image carries, so a Bun raise keeps the
+#      `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -235,6 +237,11 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_bun_version holds only the files these three lists
+# keep, and the files this gate opens by path (PIN_FILE, CI_IMAGES, MISE_PATHS, MODULE.bazel), as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this gate
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 workflows = [
     path
@@ -359,7 +366,7 @@ for workflow in workflows:
     try:
         document = yaml.load(content, Loader=LineLoader)
     except yaml.YAMLError as error:
-        # One named line, never a traceback: this gate runs on every pull request, and a file
+        # One named line, never a traceback: this gate runs in every merge group, and a file
         # it cannot parse is that file's problem to report, not a crash for everyone.
         problems.append(f"::error file={workflow}::{workflow} is not valid YAML: {one_line(error)}")
         continue
@@ -587,7 +594,8 @@ for dockerfile in dockerfiles:
             if row is None:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
-                    f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
+                    f"{CI_IMAGES} holds — the row is the one place that says which Bun a base "
+                    f"image carries, so a FROM on {MIRROR_REGISTRY} names the digest of one of "
                     f"its rows, which image-publish.yaml's ci-images job copies"
                 )
                 continue
@@ -601,8 +609,9 @@ for dockerfile in dockerfiles:
             ):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
-                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "
-                    f"edit that row of {CI_IMAGES} to oven/bun:{pinned} and name its digest here"
+                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — add a row for "
+                    f"oven/bun:{pinned} to {CI_IMAGES} and name its digest here, and keep the row "
+                    f"this FROM names: a kept row may go once no pin or FROM names it"
                 )
         elif upper.startswith("RUN ") and installs_bun(stripped, pinned):
             problems.append(
@@ -625,19 +634,46 @@ for manifest in manifests:
             )
 
 # Rule 12. Bazel's Bun targets run the Bun bazel/bun/repositories.bzl's bun_toolchain fetches,
-# whose release is the content of its version_file. MODULE.bazel is Starlark, which Python's own
-# parser reads: the rule is the name a `use_repo_rule(<file>, "bun_toolchain")` is bound to.
+# whose release is the content of its version_file. MODULE.bazel and the files its include() calls
+# name are Starlark, which Python's own parser reads: in each file, the rule is the name a
+# `use_repo_rule(<file>, "bun_toolchain")` is bound to.
 MODULE = Path("MODULE.bazel")
-module_text = read_text(MODULE) if MODULE.is_file() else None
-if module_text is not None:
-    import ast
+import ast
 
+
+def module_files() -> list[Path]:
+    """MODULE.bazel and each file its include() calls name, each `//<package>:<file>` label as the
+    path `<package>/<file>`."""
+    files = [MODULE]
     try:
-        module = ast.parse(module_text)
-    except SyntaxError as error:
-        module = None
-        problems.append(f"::error file={MODULE}::{MODULE} cannot be read as Starlark: {one_line(error)}")
-    if module is not None:
+        module = ast.parse(read_text(MODULE) or "")
+    except SyntaxError:
+        return files
+    for node in ast.walk(module):
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "include"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            package, _, file = node.args[0].value.lstrip("@").removeprefix("//").partition(":")
+            files.append(Path(f"{package}/{file}" if package else file))
+    return files
+
+
+if MODULE.is_file():
+    calls = []
+    for path in module_files():
+        text = read_text(path) if path.is_file() else None
+        if text is None:
+            problems.append(f"::error file={path}::{MODULE} includes {path}, which is gone or is not text")
+            continue
+        try:
+            module = ast.parse(text)
+        except SyntaxError as error:
+            problems.append(f"::error file={path}::{path} cannot be read as Starlark: {one_line(error)}")
+            continue
         rule_names = set()
         for node in ast.walk(module):
             value = getattr(node, "value", None)
@@ -650,31 +686,31 @@ if module_text is not None:
                 and value.args[1].value == "bun_toolchain"
             ):
                 rule_names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-        calls = [
-            node
+        calls += [
+            (path, node)
             for node in ast.walk(module)
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) in rule_names
         ]
-        if len(calls) != 1:
-            problems.append(
-                f"{MODULE}:1: calls bazel/bun/repositories.bzl's bun_toolchain {len(calls)} times, "
-                f"not once — the Bun every Bazel Bun target runs is the one that call fetches"
-            )
-        for call in calls:
-            given = {keyword.arg: keyword.value for keyword in call.keywords}
-            version_file = given.get("version_file")
-            named = version_file.value if isinstance(version_file, ast.Constant) else None
-            if named != f"//:{PIN_FILE}":
-                problems.append(
-                    f"{MODULE}:{call.lineno}: bun_toolchain reads its release from "
-                    f"{one_line(named)}, not //:{PIN_FILE} — give it version_file = \"//:{PIN_FILE}\""
-                )
-        for number, line in enumerate(module_text.splitlines(), start=1):
+        for number, line in enumerate(text.splitlines(), start=1):
             if not line.lstrip().startswith("#") and any(marker in line for marker in BUN_INSTALLERS):
                 problems.append(
-                    f"{MODULE}:{number}: names a Bun archive of its own, which does not read "
+                    f"{path}:{number}: names a Bun archive of its own, which does not read "
                     f"{PIN_FILE} — Bazel's Bun comes from bun_toolchain"
                 )
+    if len(calls) != 1:
+        problems.append(
+            f"{MODULE}:1: calls bazel/bun/repositories.bzl's bun_toolchain {len(calls)} times, "
+            f"not once — the Bun every Bazel Bun target runs is the one that call fetches"
+        )
+    for path, call in calls:
+        given = {keyword.arg: keyword.value for keyword in call.keywords}
+        version_file = given.get("version_file")
+        named = version_file.value if isinstance(version_file, ast.Constant) else None
+        if named != f"//:{PIN_FILE}":
+            problems.append(
+                f"{path}:{call.lineno}: bun_toolchain reads its release from "
+                f"{one_line(named)}, not //:{PIN_FILE} — give it version_file = \"//:{PIN_FILE}\""
+            )
 for problem in problems:
     print(problem, file=sys.stderr)
 if problems:

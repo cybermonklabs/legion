@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A pull request linked to a Backlog issue cannot hold other work by rank. An older standing
+    review gives rank priority only when the worker verifies that only merges of the default
+    branch lead to the head. Ineligible upper layers do not lend rank for holds or appear in
+    stored stack lending. Queue and in-flight protection still apply, including an unread
+    queue place when the merge bot would not take the pull request.
+time: 2026-12-21T09:34:31.404836065Z
+custom:
+    Issue: pr11557

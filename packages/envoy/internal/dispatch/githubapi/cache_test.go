@@ -60,11 +60,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, api.GitHubProxyCaller)), client, cache)
 		}()
-		select {
-		case <-waiter.joined:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("reader %d did not wait in the cache for the shared answer", i)
-		}
+		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
 	}
 	free()
 	done.Wait()
@@ -418,8 +414,8 @@ func TestProxyCacheBoundsTheBytesItKeeps(t *testing.T) {
 // The web app reads a commit's check runs, then the workflow runs it joins them to by check suite.
 // A 200 that changes the check runs marks that commit's kept workflow runs stale, so their next
 // read asks GitHub with their ETag rather than answering from before the change, when a new run's
-// check would be keyed as an App's. An unchanged answer (a 304) leaves them fresh, and so does a
-// change of another commit's check runs.
+// check would be keyed without its workflow. An unchanged answer (a 304) leaves them fresh, and so
+// does a change of another commit's check runs.
 func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 	for _, changed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("check runs changed %v", changed), func(t *testing.T) {
@@ -561,19 +557,10 @@ func TestProxyCacheLetsACancelledWaiterLeave(t *testing.T) {
 		_, err := cache.read(waiter, key, nil, nil)
 		done <- err
 	}()
-	select {
-	case <-waiter.joined:
-	case <-time.After(10 * time.Second):
-		t.Fatal("caller did not join the shared read")
-	}
+	testwait.Receive(t, "the caller to join the shared read", waiter.joined)
 	cancel()
-	select {
-	case err := <-done:
-		if err != context.Canceled {
-			t.Fatalf("cancelled waiter: %v, want context.Canceled", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("cancelled waiter kept waiting")
+	if err := testwait.Receive(t, "the cancelled waiter to stop waiting", done); err != context.Canceled {
+		t.Fatalf("cancelled waiter: %v, want context.Canceled", err)
 	}
 }
 
@@ -631,11 +618,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, cache)
 		leaderDone <- response
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("first caller did not reach GitHub")
-	}
+	testwait.Receive(t, "the first caller to reach GitHub", entered)
 	waiter := &joinedCacheContext{Context: context.Background(), joined: make(chan struct{})}
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -643,25 +626,12 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, cache)
 		waiterDone <- response
 	}()
-	select {
-	case <-waiter.joined:
-	case <-time.After(10 * time.Second):
-		t.Fatal("second caller did not join the shared read")
-	}
+	testwait.Receive(t, "the second caller to join the shared read", waiter.joined)
 	cancel()
-	select {
-	case <-leaderDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("cancelled first caller kept waiting for GitHub")
-	}
+	testwait.Receive(t, "the cancelled first caller to stop waiting for GitHub", leaderDone)
 	release <- struct{}{}
-	select {
-	case got := <-waiterDone:
-		if got.Code != 200 || got.Body.String() != `{"state":"open"}` || len(fake.seen()) != 1 {
-			t.Fatalf("live caller after another leaves: status %d body %s, %d upstream reads; want 200 and 1 read", got.Code, got.Body.String(), len(fake.seen()))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("live caller did not receive the shared answer")
+	if got := testwait.Receive(t, "the live caller to receive the shared answer", waiterDone); got.Code != 200 || got.Body.String() != `{"state":"open"}` || len(fake.seen()) != 1 {
+		t.Fatalf("live caller after another leaves: status %d body %s, %d upstream reads; want 200 and 1 read", got.Code, got.Body.String(), len(fake.seen()))
 	}
 }
 
@@ -685,9 +655,19 @@ func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 	}
 }
 
-func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (l *stallingLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return l.Wait(ctx, scope)
+}
 
-func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*stallingLimits) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (*stallingLimits) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (*stallingLimits) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 
@@ -707,13 +687,8 @@ func TestProxyCacheBoundsASharedReadNoCallerEnds(t *testing.T) {
 	limits.stall.Store(true)
 	stalled := make(chan *httptest.ResponseRecorder, 1)
 	go func() { stalled <- cacheRequest(client, cache, path) }()
-	select {
-	case got := <-stalled:
-		if got.Code != http.StatusBadGateway || errorCode(t, got) != "GITHUB_UPSTREAM" {
-			t.Fatalf("stalled shared read: status %d body %s, want 502 GITHUB_UPSTREAM", got.Code, got.Body.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("a shared read stalled before GitHub outlived its bound, holding its path")
+	if got := testwait.Receive(t, "the shared read stalled before GitHub to end at its bound and release its path", stalled); got.Code != http.StatusBadGateway || errorCode(t, got) != "GITHUB_UPSTREAM" {
+		t.Fatalf("stalled shared read: status %d body %s, want 502 GITHUB_UPSTREAM", got.Code, got.Body.String())
 	}
 	limits.stall.Store(false)
 	if got := cacheRequest(client, cache, path); got.Code != http.StatusOK || len(fake.seen()) != 1 {
