@@ -249,7 +249,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.paneUser != nil {
 		host = *o.paneUser
 	}
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return plan{}, err
 	}

@@ -107,24 +107,23 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     )
 
 DAEMON_PROOFS = {
-    "behind-entry-fence.sh": "medium",
+    "behind-entry-fence.sh": "small",
     "child-adoption.sh": "medium",
     "conflict-accepting.sh": "medium",
     "conflict-merger.sh": "medium",
     "conflict-no-takeover.sh": "medium",
     "conflict-retro.sh": "medium",
-    "held-merge-close.sh": "medium",
+    "held-merge-close.sh": "small",
     "left-issue-reads.sh": "large",
     "merge-wait-readable.sh": "medium",
-    "parent-waits.sh": "large",
     "phase-entry-converge.sh": "medium",
     "production-check-look-id.sh": "large",
     "retro-after-close.sh": "large",
-    "sub-architect.sh": "medium",
+    "sub-architect.sh": "small",
     "task-copies.sh": "medium",
 }
 
-_DEADLINES = {"large": 840, "medium": 280}
+_DEADLINES = {"large": 840, "medium": 280, "small": 60}
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -155,6 +154,14 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    daemon_proof_test(
+        script = "parent-waits.sh",
+        size = "small",
+        deadline = 60,
+        parts = "--list-parts",
+        shard_count = 8,
+        tools = ["gh", "git", "tmux"],
+    )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",

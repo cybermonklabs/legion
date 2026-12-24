@@ -574,6 +574,11 @@ and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
 (see [Permission sets](../README.md#permission-sets)).
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
+The listener's user also has the [refusal-history grant](nats-permissions.md#listener-grant).
+It can request a read or write of its own machine's refusal records by key. A shared host
+user cannot create or update the bucket, and an edge listener has no access to it. The grant
+does not open the bucket or change which subjects the notification stream stores.
+
 ### The listener's broker check
 
 `listener.agentSecretsUrl`, `listener.agentSecretsAudience` and `listener.publicUrl` are what

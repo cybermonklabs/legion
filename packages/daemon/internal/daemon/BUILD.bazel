@@ -439,3 +439,12 @@ go_srcs(
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
 )
+
+# keep
+exports_files(
+    [
+        "issue_reconcile.go",
+        "outbox.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
