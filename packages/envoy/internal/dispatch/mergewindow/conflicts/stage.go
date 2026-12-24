@@ -199,7 +199,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			answer.Conflict = &StageConflict{Number: member.Number, Files: files, FileCount: count}
 			return answer, nil
 		}
-		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head[:12], member.Number)
+		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head, member.Number)
 		tip, err = g.squashMessage(ctx, tip, merged.tree, message)
 		if err != nil {
 			return StageAnswer{}, err

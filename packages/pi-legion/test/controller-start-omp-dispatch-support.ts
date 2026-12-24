@@ -1,6 +1,5 @@
-import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -17,14 +16,12 @@ import {
 import {
   deleteRelayCapturingStreams,
   ompNatsGuard,
-  type Request,
   STANDIN_STREAM_ID,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, headers as natsHeaders, StringCodec } from "nats";
-import { REQUEST_LABEL, REREAD_MARKER } from "../src/controller-open-records";
 import {
   type ControllerFixture,
   type DaemonController,
@@ -39,34 +36,6 @@ import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
-const REREAD_ARMS = ["off"] as const;
-const rereadArm = ((): (typeof REREAD_ARMS)[number] | undefined => {
-  const given = process.env.LEGION_TEST_CONTROLLER_REREAD;
-  if (given === undefined) return undefined;
-  if (!(REREAD_ARMS as readonly string[]).includes(given)) {
-    throw new Error(
-      `LEGION_TEST_CONTROLLER_REREAD is ${JSON.stringify(given)}, which is none of ` +
-        `${REREAD_ARMS.join(", ")}; leave it unset for the shipped shape`
-    );
-  }
-  return given as (typeof REREAD_ARMS)[number];
-})();
-
-const REREAD_OFF_EXTENSION = `import { existsSync } from "node:fs";
-const marker = ${JSON.stringify(REREAD_MARKER)};
-const reread = (message) =>
-  message?.role === "user" &&
-  Array.isArray(message.content) &&
-  typeof message.content[0]?.text === "string" &&
-  message.content[0].text.startsWith(marker);
-export default function rereadOff(pi) {
-  pi.on("context", (event) => {
-    if (!existsSync(process.env.LEGION_TEST_REREAD_OFF_FROM)) return undefined;
-    return { messages: event.messages.filter((message) => !reread(message)) };
-  });
-}
-`;
-
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
 const PEER_SESSION = "ses-peer-agent";
 
@@ -76,18 +45,18 @@ function useControllerDispatchServer(): () => Promise<string> {
   return async () => server;
 }
 
-interface RecordsFixture extends ControllerFixture {
+interface DispatchFixture extends ControllerFixture {
   readonly person: string;
   readonly server: () => Promise<string>;
 }
 
-function createRecordsFixture(fixture: RecordsFixture) {
+function createDispatchFixture(fixture: DispatchFixture) {
   return {
     dispatchListener: (nats: string) => dispatchListener(fixture, nats),
     startCaseDispatch: (directories: DispatchCliDirectories, base: string) =>
       startCaseDispatch(fixture, directories, base),
-    startRecordsController: (...args: FixtureArgs<Parameters<typeof startRecordsController>>) =>
-      startRecordsController(fixture, ...args),
+    startDispatchController: (...args: FixtureArgs<Parameters<typeof startDispatchController>>) =>
+      startDispatchController(fixture, ...args),
   };
 }
 
@@ -394,151 +363,7 @@ async function dispatchListener(
   };
 }
 
-function requestTexts(request: Request): string[] {
-  const messages = Array.isArray(request.body.messages) ? request.body.messages : [];
-  return messages.flatMap((message: unknown): string[] => {
-    const content =
-      typeof message === "object" && message !== null && "content" in message
-        ? message.content
-        : undefined;
-    if (typeof content === "string") return [content];
-    if (!Array.isArray(content)) return [JSON.stringify(message)];
-    return content.map((block: unknown) =>
-      typeof block === "object" &&
-      block !== null &&
-      "type" in block &&
-      block.type === "text" &&
-      "text" in block &&
-      typeof block.text === "string"
-        ? block.text
-        : JSON.stringify(block)
-    );
-  });
-}
-
-function rereadIn(request: Request): {
-  readonly rereads: readonly string[];
-  readonly rest: string;
-} {
-  const texts = requestTexts(request);
-  return {
-    rereads: texts.filter((each) => each.startsWith(REREAD_MARKER)),
-    rest: texts.filter((each) => !each.startsWith(REREAD_MARKER)).join("\n"),
-  };
-}
-
-interface PersonRequest {
-  readonly words: string;
-  readonly key: string;
-}
-
-interface ClosedRequest extends PersonRequest {
-  readonly outcome: string;
-}
-
-async function recordProof(entry: Readonly<Record<string, unknown>>): Promise<void> {
-  const file = process.env.LEGION_TEST_CONTROLLER_REREAD_RECORD;
-  if (file === undefined || file === "") return;
-  await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
-}
-
-function placesOutsideTheReread(rest: string, words: string): string[] {
-  return rest
-    .split(words)
-    .slice(0, -1)
-    .map((before) => `${before.slice(-300)}${words}`);
-}
-
-async function expectTheRecords(
-  request: Request,
-  open: PersonRequest,
-  closed: readonly ClosedRequest[],
-  when: string,
-  { only, closedShown }: { readonly only: boolean; readonly closedShown: boolean }
-): Promise<number> {
-  const { rereads, rest } = rereadIn(request);
-  const newest = rereads.at(-1);
-  const elsewhere = placesOutsideTheReread(rest, open.words);
-  await recordProof({
-    when: `the first model request ${when}`,
-    rereads: rereads.length,
-    newest: newest ?? null,
-    openWordsOutsideTheReread: elsewhere,
-    closedWordsOutsideTheReread: closed.flatMap((each) => placesOutsideTheReread(rest, each.words)),
-  });
-  if (newest === undefined) {
-    throw new Error(`the first model request ${when} holds no re-read of the open records`);
-  }
-  const [openPart = "", closedPart] = newest.split("\nRecords closed since ");
-  if (closedPart === undefined) {
-    throw new Error(`the newest re-read of the first model request ${when} read no records`);
-  }
-  expect(openPart).toContain(`- dispatch://${open.key} · `);
-  expect(openPart).toContain(open.words);
-  for (const each of closed) {
-    expect(openPart).not.toContain(`dispatch://${each.key} · `);
-    if (closedShown) {
-      expect(closedPart).toContain(`- dispatch://${each.key} · ${each.words}: closed at `);
-      expect(closedPart).toContain(each.outcome);
-    } else {
-      expect(closedPart).not.toContain(`dispatch://${each.key} · `);
-    }
-  }
-  if (only) {
-    expect(elsewhere).toEqual([]);
-    for (const each of closed) expect(rest).not.toContain(each.words);
-  }
-  return elsewhere.length;
-}
-
-async function fileRequest(
-  live: DispatchCliLive,
-  controller: string,
-  words: string
-): Promise<string> {
-  const filed = await live.runAs(controller, "issue", [
-    "--project",
-    DISPATCH_PROJECT,
-    "--title",
-    words,
-    "--label",
-    REQUEST_LABEL,
-    "--force",
-  ]);
-  if (filed.code !== 0) {
-    throw new Error(`dispatch issue exited ${filed.code}: ${filed.stdout}${filed.stderr}`);
-  }
-  const labelled = await live.asPerson<readonly { readonly key: string; readonly title: string }[]>(
-    "GET",
-    `/api/v1/issues?project=${DISPATCH_PROJECT}&label=${REQUEST_LABEL}`
-  );
-  const key = labelled.find((issue) => issue.title === words)?.key;
-  if (key === undefined) throw new Error(`no issue with the label is titled ${words}`);
-  return key;
-}
-
-async function closeRequest(
-  live: DispatchCliLive,
-  controller: string,
-  key: string,
-  outcome: string
-): Promise<void> {
-  const closed = await live.runAs(controller, "issue-update", [
-    "--issue",
-    key,
-    "--status",
-    "done",
-    "--reason",
-    outcome,
-  ]);
-  if (closed.code !== 0) {
-    throw new Error(
-      `dispatch issue-update exited ${closed.code}: ${closed.stdout}${closed.stderr}`
-    );
-  }
-}
-
-interface RecordsController {
+interface DispatchController {
   readonly session: DaemonController;
   readonly live: DispatchCliLive;
   readonly listener: DispatchListener;
@@ -554,7 +379,7 @@ function forwardToStack(upstream: string, request: globalThis.Request): Promise<
 }
 
 async function startCaseDispatch(
-  fixture: RecordsFixture,
+  fixture: DispatchFixture,
   directories: DispatchCliDirectories,
   base: string
 ): Promise<DispatchStack> {
@@ -567,14 +392,14 @@ async function startCaseDispatch(
   });
 }
 
-async function startRecordsController(
-  fixture: RecordsFixture,
+async function startDispatchController(
+  fixture: DispatchFixture,
   directories: DispatchCliDirectories,
   options: {
     readonly register?: NonNullable<StandinHooks["register"]>;
     readonly dispatchURL?: (stack: string) => Promise<string>;
   } = {}
-): Promise<RecordsController> {
+): Promise<DispatchController> {
   const { cleanup, person } = fixture;
   let stack: DispatchStack | undefined;
   const running = (): DispatchStack => {
@@ -608,7 +433,7 @@ async function startRecordsController(
         cleanup.push(() => running().stop());
         await live.asPerson("POST", "/api/v1/projects", {
           key: DISPATCH_PROJECT,
-          name: "Legion open records",
+          name: "Legion controller messaging",
         });
         return {
           LEGION_ROLE_PROFILE: "rebuilt",
@@ -634,20 +459,11 @@ async function startRecordsController(
   return { session, live, listener, controller, taken: session.turns.length };
 }
 
-export type { ClosedRequest, PersonRequest, RecordsFixture };
 export {
-  closeRequest,
-  createRecordsFixture,
+  createDispatchFixture,
   DISPATCH_PROJECT,
-  expectTheRecords,
-  fileRequest,
   forwardToStack,
   PEER_SESSION,
-  placesOutsideTheReread,
   RELAY_FAILURES_BEFORE_NOTICE,
-  REREAD_OFF_EXTENSION,
-  recordProof,
-  rereadArm,
-  rereadIn,
   useControllerDispatchServer,
 };

@@ -241,9 +241,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.dsn, r.st)
 	r.operatorTokenFile = r.secretFile("operator-token", testOperatorToken)
 	r.envoyToken = "role-profile-" + randomSuffix(t)
 	r.envoyTokenFile = r.secretFile("envoy-token", r.envoyToken)

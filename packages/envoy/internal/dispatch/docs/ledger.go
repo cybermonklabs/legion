@@ -301,7 +301,6 @@ func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastA
 	}
 	for _, room := range rooms {
 		row := l.owedRows[room]
-		row.queued = true
 		if setLastActor {
 			row.sourceSet, row.source = true, lastActor
 		}
@@ -850,7 +849,7 @@ func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
+		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
 			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
 		} else {

@@ -1,7 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import * as path from "node:path";
 import {
   dispatchCliLive,
   useDispatchCliDirectories,
@@ -11,21 +9,11 @@ import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import {
-  type ClosedRequest,
-  closeRequest,
-  createRecordsFixture,
+  createDispatchFixture,
   DISPATCH_PROJECT,
-  expectTheRecords,
-  fileRequest,
   PEER_SESSION,
-  type PersonRequest,
-  placesOutsideTheReread,
-  REREAD_OFF_EXTENSION,
-  recordProof,
-  rereadArm,
-  rereadIn,
   useControllerDispatchServer,
-} from "../test/controller-start-omp-records-support";
+} from "../test/controller-start-omp-dispatch-support";
 import {
   COLD_PANE_GUARD_MS,
   conversation,
@@ -38,7 +26,7 @@ import {
 const REQUEST_PERSON = "alice";
 const { skip, setup } = ompNatsGuard();
 const { cleanup, startDaemonController } = createControllerFixture();
-const { dispatchListener, startCaseDispatch } = createRecordsFixture({
+const { dispatchListener, startCaseDispatch } = createDispatchFixture({
   cleanup,
   person: REQUEST_PERSON,
   server: () => dispatchServer(),
@@ -46,12 +34,12 @@ const { dispatchListener, startCaseDispatch } = createRecordsFixture({
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
-const recordsDirectories = useDispatchCliDirectories();
+const dispatchDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip || !dispatchStackEnabled)(
-  "a person's requests are labelled issues on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and the ones closed since the last read with their outcomes",
+  "a daemon-launched controller receives Dispatch requests, peer messages and side turns",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let stack: DispatchStack | undefined;
@@ -64,12 +52,9 @@ test.skipIf(skip || !dispatchStackEnabled)(
       session: PEER_SESSION,
       person: REQUEST_PERSON,
       spec: "",
-      directories: recordsDirectories,
+      directories: dispatchDirectories,
     });
     const listener = await dispatchListener(setup().nats);
-    const rereadOff = path.join(recordsDirectories.state, "reread-off.ts");
-    const rereadOffFrom = path.join(recordsDirectories.state, "reread-off-from");
-    if (rereadArm === "off") await writeFile(rereadOff, REREAD_OFF_EXTENSION);
     const ready = newHold();
     let sid: string | undefined;
     const session = await startDaemonController(
@@ -80,22 +65,19 @@ test.skipIf(skip || !dispatchStackEnabled)(
         },
         listener: listener.route,
         fault: listener.fault,
-        config: ["compaction:", "  keepRecentTokens: 1"],
       },
       {
-        extensions: rereadArm === "off" ? [rereadOff] : [],
         environment: async (base) => {
-          stack = await startCaseDispatch(recordsDirectories, base);
+          stack = await startCaseDispatch(dispatchDirectories, base);
           cleanup.push(() => running().stop());
           await live.asPerson("POST", "/api/v1/projects", {
             key: DISPATCH_PROJECT,
-            name: "Legion open records",
+            name: "Legion controller messaging",
           });
           return {
             LEGION_ROLE_PROFILE: "rebuilt",
             DISPATCH_URL: running().url,
             DISPATCH_TOKEN: running().token,
-            LEGION_TEST_REREAD_OFF_FROM: rereadOffFrom,
           };
         },
       }
@@ -108,11 +90,10 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const controller = await session.until("the controller role's claim", () => sid);
     listener.hold(controller);
     const earlyWords = `REQUEST-DONE-${randomUUID().slice(0, 8)}: please look at the board.`;
-    const early = await live.asPerson<{ readonly id: string }>(
-      "POST",
-      `/api/v1/agents/${controller}/messages`,
-      { body: earlyWords, delivery: "steer" }
-    );
+    await live.asPerson("POST", `/api/v1/agents/${controller}/messages`, {
+      body: earlyWords,
+      delivery: "steer",
+    });
     const frame = await session.until(
       "Dispatch's early delivery",
       () => listener.held(controller)[0]
@@ -135,47 +116,19 @@ test.skipIf(skip || !dispatchStackEnabled)(
     session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
     expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
-    expect(rereadIn(start.request).rereads.at(-1)).toContain("- None is open.");
     start.reply("Start procedure done.");
     await settles("the startup turn to settle");
     afterStart.resolve();
 
-    const requests: PersonRequest[] = [];
-    for (const label of ["DONE", "DECLINED", "OPEN"]) {
-      const words =
-        label === "DONE"
-          ? earlyWords
-          : `REQUEST-${label}-${randomUUID().slice(0, 8)}: please look at the board.`;
-      const sent =
-        label === "DONE"
-          ? early
-          : await live.asPerson<{ readonly id: string }>(
-              "POST",
-              `/api/v1/agents/${controller}/messages`,
-              { body: words, delivery: "steer" }
-            );
-      const turn = await session.nextTurn(`the model request of the person's ${label} request`);
-      await recordProof({
-        when: `the model request of the person's ${label} request`,
-        message: sent.id,
-      });
-      expect(rereadIn(turn.request).rest).toContain(words);
-      const key = await fileRequest(live, controller, words);
-      requests.push({ words, key });
-      turn.reply(`Filed ${key}.`);
-      await settles(`the turn of the ${label} request to settle`);
-      if (label === "DONE") {
-        await session.until("the early request's direct delivery to settle", () =>
-          delivering.settled ? true : undefined
-        );
-        expect(delivering.answers).toEqual(["nak", "done"]);
-        listener.resume(controller);
-      }
-    }
-    const [done, declined, open] = requests;
-    if (done === undefined || declined === undefined || open === undefined) {
-      throw new Error("three requests were sent");
-    }
+    const earlyTurn = await session.nextTurn("the model request for the early Dispatch message");
+    expect(conversation(earlyTurn.request)).toContain(earlyWords);
+    earlyTurn.reply("Read the request.");
+    await settles("the early request's turn to settle");
+    await session.until("the early request's direct delivery to settle", () =>
+      delivering.settled ? true : undefined
+    );
+    expect(delivering.answers).toEqual(["nak", "done"]);
+    listener.resume(controller);
 
     const strayCard = `STRAY-CARD-${randomUUID().slice(0, 8)}`;
     expect(
@@ -244,95 +197,15 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const stored = JSON.stringify(
       await live.asPerson<unknown>("GET", `/api/v1/messages/${agentMessage.id}`)
     );
-    await recordProof({ when: "the agent's message, as Dispatch reads it", message: stored });
     expect(stored).not.toContain("The message was not sent");
-    const probe = `PROMPT-AFTER-PEERS-${randomUUID().slice(0, 8)}`;
-    session.deliver(probe);
-    const probed = await session.nextTurn("the daemon prompt's model request after the peers");
-    expect(rereadIn(probed.request).rest).toContain(probe);
-    const carriersBefore = placesOutsideTheReread(rereadIn(probed.request).rest, open.words).length;
-    await recordProof({ when: "the last model request before the compaction", carriersBefore });
-    probed.reply("Prompt answered.");
-    await settles("the daemon prompt's turn to settle");
-    expect(session.turns).toHaveLength(8);
 
-    const closed: ClosedRequest[] = [
-      { ...done, outcome: `done: the board shows it (${randomUUID().slice(0, 8)})` },
-      {
-        ...declined,
-        outcome: `declined: the project holds no such board (${randomUUID().slice(0, 8)})`,
-      },
-    ];
-    for (const each of closed) await closeRequest(live, controller, each.key, each.outcome);
+    expect(listener.sends.map((each) => each.target)).toEqual([controller, controller]);
 
-    if (rereadArm === "off") await writeFile(rereadOffFrom, "");
-    const summary = `SUMMARY-${randomUUID().slice(0, 8)}: the controller handled the turns before.`;
-    const asked = session.turns.length;
-    let compactionEnded = false;
-    const compacting = session.compact().finally(() => {
-      compactionEnded = true;
-    });
-    await session.until("the compaction to end", () => {
-      for (const turn of session.turns.slice(asked)) turn.reply(summary);
-      return compactionEnded ? true : undefined;
-    });
-    await compacting;
-    expect(session.turns.length).toBeGreaterThan(asked);
-    for (let index = asked; index < session.turns.length; index += 1) {
-      await session.nextTurn("a request of the compaction");
-    }
-    const afterCompaction = `PROMPT-AFTER-COMPACTION-${randomUUID().slice(0, 8)}`;
-    session.deliver(afterCompaction);
-    const compacted = await session.nextTurn("the first model request after the compaction");
-    expect(rereadIn(compacted.request).rest).toContain(afterCompaction);
-    expect(conversation(compacted.request)).toContain(summary);
-    const carriersAfter = await expectTheRecords(
-      compacted.request,
-      open,
-      closed,
-      "after the compaction",
-      { only: false, closedShown: true }
-    );
-    expect(carriersAfter).toBeLessThan(carriersBefore);
-    compacted.reply("Prompt after the compaction answered.");
-    await settles("the turn after the compaction to settle");
-
-    await session.restart(["--resume", controller]);
-    expect((await session.state()).sessionId).toBe(controller);
-    session.deliver(START_MESSAGE);
-    const resumed = await session.nextTurn("the first model request after the resume");
-    await expectTheRecords(resumed.request, open, closed, "after the resume", {
-      only: false,
-      closedShown: false,
-    });
-    resumed.reply("Start procedure done after the resume.");
-    await settles("the resumed start turn to settle");
-
-    await session.restart();
-    const fresh = (await session.state()).sessionId;
-    expect(typeof fresh === "string" && fresh !== controller).toBe(true);
-    session.deliver(START_MESSAGE);
-    const renewed = await session.nextTurn("the first model request of the new session");
-    await expectTheRecords(renewed.request, open, closed, "of the new session", {
-      only: true,
-      closedShown: true,
-    });
-    renewed.reply("Start procedure done in the new session.");
-    await settles("the new session's start turn to settle");
-
-    expect(listener.sends.map((each) => each.target)).toEqual([
-      controller,
-      controller,
-      controller,
-      controller,
-    ]);
-
-    if (typeof fresh !== "string") throw new Error("the replacement has no session id");
     const sideWords = `REQUEST-SIDE-${randomUUID().slice(0, 8)}: please check the board.`;
     const sideReply = `ACK-${randomUUID().slice(0, 8)}`;
     const side = await live.asPerson<{ readonly id: string }>(
       "POST",
-      `/api/v1/agents/${fresh}/messages`,
+      `/api/v1/agents/${controller}/messages`,
       { body: sideWords, delivery: "btw" }
     );
     const sideTurn = await session.nextTurn("the person's side turn");
@@ -349,7 +222,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const comment = await live.asPerson<{ readonly id: string }>(
       "POST",
       `/api/v1/issues/${issue.key}/comments`,
-      { body: commentWords, delivery: "btw", mentions: [{ target: `session:${fresh}` }] }
+      { body: commentWords, delivery: "btw", mentions: [{ target: `session:${controller}` }] }
     );
     const commentTurn = await session.nextTurn("the person's comment side turn");
     expect(conversation(commentTurn.request)).toContain(commentWords);
