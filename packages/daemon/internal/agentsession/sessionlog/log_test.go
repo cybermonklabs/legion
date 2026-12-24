@@ -136,7 +136,7 @@ func (tr *appendTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, b pgx.T
 }
 
 func (*appendTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-func (*appendTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)    {}
+func (*appendTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	t.Parallel()

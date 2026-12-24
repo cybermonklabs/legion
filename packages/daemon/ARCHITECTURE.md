@@ -19,11 +19,6 @@ The daemon is one pipeline, and each stage has one home:
 
 One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the shim and helpers each pane and pod runs.
 
-`cmd/legion-harness` alone links the model clients and serves Agent Client Protocol (ACP) sessions from its own Postgres event log.
-`legion-harness run` starts its gateway, driver and tool executor together; `legion-harness gateway`, `legion-harness driver` and `legion-harness executor` start them separately.
-The executor starts `cmd/legion-toolwrap` from beside `legion-harness` for each tool call.
-The worker image and release archive keep the three executables together.
-
 ## Invariants
 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
@@ -149,7 +144,7 @@ The worker image and release archive keep the three executables together.
 
 ### The pure cores and their runner
 
-- `internal/core` holds the pure cores, the workflow core (`core/workflow`), the composed step (`core/daemon`) and the harness session core (`core/agentsession`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so tests can exercise each step as a function of its state and event.
+- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so tests can exercise each step as a function of its state and event.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 

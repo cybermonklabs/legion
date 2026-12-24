@@ -1,8 +1,8 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
 
 ci_tools_excerpt(
     name = "quint_pin_row",
@@ -72,38 +72,6 @@ filegroup(
     visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
 )
 
-_AGENTSESSION_PARTS = {
-    "scripted": [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
-    "inductive-init": ["cpu:2"],
-    "inductive-false-init": ["cpu:2"],
-    "inductive-gateway": ["cpu:2"],
-    "inductive-driver": ["cpu:2"],
-    "inductive-driver-lease": ["cpu:2"],
-    "inductive-executor": ["cpu:2"],
-    "inductive-faults": ["cpu:2"],
-    "inductive-crash": ["cpu:2"],
-    "inductive-log": ["cpu:2"],
-    "inductive-start": ["cpu:2"],
-    "hold-one": [],
-    "hold-two": [],
-    "hold-three": [],
-    "hold-four": [],
-    "hold-five": [],
-    "hold-six": [],
-    "witness-one": [],
-    "witness-two": [],
-    "witness-three": [],
-    "witness-four": [],
-    "witness-five": [],
-    "fault-fence": ["cpu:3"],
-    "fault-log": ["cpu:3"],
-    "fault-cancel": ["cpu:3"],
-    "fault-starting": [],
-}
-
 # keep
 filegroup(
     name = "revocation_model_reads",
@@ -126,7 +94,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + ["agentsession/" + part for part in _AGENTSESSION_PARTS],
+    ] + AGENTSESSION_PART_IDS,
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -141,77 +109,7 @@ with_tools_test(
     ],
 )
 
-# A sample or fault part reserves one CPU per checker it runs at once (one CPU by default).
-# A proof obligation reserves two CPUs for Apalache; only the scripted checks run alone.
-[
-    with_tools_test(
-        name = "formal_model_agentsession_" + part.replace("-", "_"),
-        size = "small",
-        args = [
-            "--",
-            "bash",
-            "tests/models/matrix-leg.sh",
-            "part",
-            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-            "agentsession/" + part,
-        ],
-        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
-        deadline = 59,
-        tags = ["block-network"] + _AGENTSESSION_PARTS[part],
-        test = "//bazel/sh:checkout.sh",
-        tools = [
-            "git",
-            "go",  # Manifest validation inspects Go-replay modules on each formal leg.
-            "model_tools",
-            "source_tree",
-        ],
-    )
-    for part in _AGENTSESSION_PARTS
-]
-
-# The proved and sampled steps take the same branches. The preservation selectors cover each
-# branch of the proved step exactly once.
-deadline_test(
-    name = "agentsession_steps",
-    size = "small",
-    src = "agentsession/steps-agree.sh",
-    args = [
-        "$(rootpath agentsession/protocol.qnt)",
-        "$(rootpath agentsession/agentsession.qnt)",
-        "$(rootpath manifest.json)",
-    ],
-    data = [
-        "agentsession/agentsession.qnt",
-        "agentsession/protocol.qnt",
-        "manifest.json",
-        "//:bazel_pins",
-    ],
-)
-
-# Fails when a proof-control patch cannot apply or invalidates a registered fault patch.
-deadline_test(
-    name = "agentsession_proof_controls_apply",
-    size = "small",
-    src = "agentsession/proof-controls-applies.sh",
-    data = [
-        "manifest.json",
-        "//:bazel_pins",
-    ] + glob([
-        "agentsession/*.qnt",
-        "agentsession/faults/*.patch",
-        "agentsession/proof-controls/*.patch",
-    ]),
-    deadline = 30,
-)
-
-# keep
-exports_files(
-    [
-        "agentsession/agentsession.qnt",
-        "agentsession/protocol.qnt",
-    ],
-    visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
-)
+agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
 
 # keep
 exports_files(

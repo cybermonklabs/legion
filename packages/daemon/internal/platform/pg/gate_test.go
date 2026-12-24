@@ -416,9 +416,9 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 		"internal/store Open calls store.OpenGated":                            1,
 		"internal/store OpenGated calls pg.Open":                               1,
 		// The harness opens its own session database; its per-session epochs fence writers there.
-		"internal/agentsession/sessionlog Open calls pg.Open":                  1,
-		"cmd/legion openMergeHistoryStore calls store.OpenGated":               1,
-		mergeHistoryReader + " calls store.TransactWith READ ONLY":             1,
+		"internal/agentsession/sessionlog Open calls pg.Open":      1,
+		"cmd/legion openMergeHistoryStore calls store.OpenGated":   1,
+		mergeHistoryReader + " calls store.TransactWith READ ONLY": 1,
 	})
 }
 

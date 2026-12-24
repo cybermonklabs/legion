@@ -47,17 +47,6 @@ func (p *Pool) Write(ctx context.Context, fn func(ctx context.Context, tx Tx) er
 	return p.transact(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
-// WriteRow scans the write's single result before committing. The transaction
-// opening records the ID used to settle a lost commit reply.
-func (p *Pool) WriteRow(ctx context.Context, s Statement, dest any) error {
-	if s.kind != KindWrite {
-		return fmt.Errorf("%w: WriteRow needs a write, got %s", ErrStatementClass, s.kind)
-	}
-	return p.Write(ctx, func(ctx context.Context, tx Tx) error {
-		return tx.QueryRow(ctx, s).Scan(dest)
-	})
-}
-
 func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Context, tx Tx) error) error {
 	level, err := iso.level()
 	if err != nil {

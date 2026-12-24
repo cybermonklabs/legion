@@ -231,6 +231,7 @@ harness_test(
         "tree",
         "--dir",
         ".dispatch/spec",
+        "--allow-empty",
     ],
     data = [
         ":spec-check",

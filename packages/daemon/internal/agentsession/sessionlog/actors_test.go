@@ -325,7 +325,7 @@ func (tr *actorWriteTrace) TraceBatchStart(ctx context.Context, c *pgx.Conn, b p
 }
 
 func (*actorWriteTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-func (*actorWriteTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)    {}
+func (*actorWriteTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 func TestActorCheckInTheWriteTransaction(t *testing.T) {
 	t.Parallel()

@@ -114,7 +114,7 @@ With one slot, the faults start once both search stages have ended, so `W(1)` is
 Each checker takes the bound the runner gives it: the depth's `simulate.timeout` or its default; the `exhaustive` bounds; the `inductive` timeout; a family's `timeout`; the depth's `fuzz` on top of the `go test` bound for each fuzz target; and the runner's own bounds for the other commands.
 The runner gives `lake build` 30 minutes for the model's tree and 10 minutes for a fault's copy of the built tree. It gives the in-tree `go list` and `go env GOCACHE` 2 minutes, and `git apply` and `git apply --summary` 5 seconds each. Other commands such as `quint typecheck`, `quint test`, the axioms script, `go test -list` and `go test` take the 10-minute default.
 The rule searches the orders in which requests that are ready at the same instant can join the slot queue. It keeps the queue order, worker availability, completed prerequisites, and remaining command times in each search state. It uses the sum of the command caps when the search cannot finish within its state limit or the leg includes a family that has a deadline shared by several commands.
-`W(J)` assumes every command takes its full cap and no search finds a deciding trace. A shorter command can change later grants and lengthen the run. The rule does not include real host delays, such as copying into scratch trees or listing Go dependencies. The runner reports the total wall time of scratch-tree preparation separately.
+`W(J)` assumes every command takes its full cap and no search finds a deciding trace. A shorter command can change later grants and lengthen the run. The rule does not include real host delays, such as copying into scratch trees or listing Go dependencies.
 
 ## Commands
 
@@ -238,7 +238,6 @@ When `exhaustive` follows, a `hold` simulation can report `PASS` for the sample,
 If an interrupt or the model's limit stops TLC, a sample that still needs a TLC result does not produce a property `pass` event.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
 A temporal invariant counterexample must name the property directly, use `q_temporalProps`, or exactly match `<effective module>_S_<property>`. A suffix match from another property or module does not decide the check.
-Each `quint run` ends at `depths.<depth>.simulate.timeout` where the manifest sets one, and a run that reaches it gives `NORESULT`.
 
 A hold staged `inductive` is decided by the `inductive` stage alone.
 The stage runs one `quint verify <main> --main <module> --inductive-invariant <invariant> --invariants <each selected hold it decides, in manifest order> --apalache-version <pinned> --server-endpoint=localhost:<port> --verbosity=3`, with the main file and module that `depths.<depth>.inductive` resolves, in the baseline scratch tree, and the check takes one slot of `--jobs`.

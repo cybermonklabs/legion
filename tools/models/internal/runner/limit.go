@@ -67,7 +67,6 @@ func (s *session) runTimed(ctx context.Context, model selection.Model, depth man
 	}
 	s.clock = &clock{model: model.ID, began: start, log: log}
 	defer func() {
-		s.clock.logTrees()
 		if s.results.Began == nil {
 			s.results.Began, s.results.Stages = map[string]time.Time{}, map[string][]report.Stage{}
 		}
