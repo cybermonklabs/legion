@@ -13,6 +13,8 @@ go_library(
 
 go_test(
     name = "app_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "absent_fields_test.go",
         "literal_paths_test.go",
