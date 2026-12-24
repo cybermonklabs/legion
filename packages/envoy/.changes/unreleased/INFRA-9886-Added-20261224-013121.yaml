@@ -10,10 +10,11 @@ body: |-
   process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential, as before.
   `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything and
   without printing its value, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has
-  no directory above it closed to other users, that holds no `token` or an empty one, whose `token`
-  is neither a file nor a link whose every step is relative and stays inside the directory, or
-  whose `token` or directory another user cannot read or enter. A relative value is resolved from
-  the compose file's directory, as Compose resolves it.
+  no directory above it closed to other users, that holds a link whose target is absolute or has a
+  `..` component (in the container such a link can resolve to nothing or to something else), whose
+  `token`, as the host resolves it, is missing or empty, or whose `token` or a directory from it down
+  to that file another user cannot read or enter. A relative value is resolved from the compose
+  file's directory, as Compose resolves it.
 time: 2026-12-24T01:31:21Z
 custom:
     Issue: INFRA-9886

@@ -832,14 +832,14 @@ A hub without the auth service refuses the user `service`, so leave the setting 
   A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.
   `scripts/up-dispatch.sh` and the auto-deployer check that some directory above the token's directory, on its real path, has no search (`x`) bit for other users.
   They read mode bits only, so a group or ACL grant is not seen: when the writer and the user who starts Dispatch differ, open that directory to them through a group that holds only those two users.
-  `token` is a file, or a link whose every step is relative and stays inside the directory, as kubelet's `token -> ..data/token` is, with `..data` a relative link to a directory inside.
-  A link with an absolute target, even one into the directory on the host, resolves in the container to nothing or to something else, so the scripts refuse it.
+  Every link under the token's directory has a relative target with no `..` component, as kubelet's `token -> ..data/token` and `..data -> ..<timestamp>` do.
+  In the container the directory sits at another path, so a link with an absolute target, even one into the directory on the host, or with a `..` component can resolve there to nothing or to something else; with no such link, the host resolves `token` as the container does.
 
 - With `DISPATCH_NATS_TOKEN_DIR` unset or empty, Compose binds `/dev/null` at `/run/dispatch-nats`, and Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential.
 
 - Once it is set, Dispatch's `/healthz` answers `"nats": true`; read it again after the first token's expiry, which shows that the writer's replacements reach Dispatch.
 
-- `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has no directory above it closed to other users, that holds no `token` or an empty one, whose `token` link has an absolute target or leaves it, or whose `token` or directory another user cannot read or enter.
+- `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has no directory above it closed to other users, that holds a link whose target is absolute or has a `..` component, whose `token`, as the host resolves it, is missing or empty, or whose `token` or a directory from it down to that file another user cannot read or enter.
   They name the setting and print no value of it: a pasted token would otherwise appear in Docker's bind error, and a Dispatch that cannot read its token refuses to start, as does the image a deploy would roll back to.
   A direct `docker compose -f compose/dispatch.compose.yml up -d` runs no such check: a value pasted in place of the directory then appears in Docker's "bind source path does not exist" error and in `docker compose config`.
   `ENVOY_ACCOUNT_TOKEN_FILE` has the same exposure.

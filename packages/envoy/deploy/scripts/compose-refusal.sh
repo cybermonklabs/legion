@@ -27,7 +27,6 @@ service = json.load(sys.stdin)["services"]["dispatch"]
 if not (service.get("environment") or {}).get("NATS_SERVICE_TOKEN_FILE"):
     sys.exit()
 directory = next((v.get("source") or "" for v in service.get("volumes") or [] if v.get("target") == "/run/dispatch-nats"), "")
-token = os.path.join(directory, "token")
 if not os.path.isdir(directory):
     refuse("is not an existing directory")
 real_directory = os.path.realpath(directory)
@@ -36,33 +35,27 @@ while os.stat(above).st_mode & stat.S_IXOTH and above != os.path.dirname(above):
     above = os.path.dirname(above)
 if os.stat(above).st_mode & stat.S_IXOTH:
     refuse("has no directory above it closed to other users, so any user of this host could read the token")
-parts, resolved, hops = ["token"], [], 0
-while parts:
-    part = parts.pop(0)
-    if part in ("", "."):
-        continue
-    if part == "..":
-        if not resolved:
-            refuse("holds a token link that leaves it, which in the container resolves to nothing or to something else")
-        resolved.pop()
-        continue
-    step = os.path.join(real_directory, *resolved, part)
-    if not os.path.islink(step):
-        resolved.append(part)
-        continue
-    hops += 1
-    if hops > 40:
-        refuse("holds no file token, or an empty one")
-    target = os.readlink(step)
-    if os.path.isabs(target):
-        refuse("holds a token link with an absolute target, which in the container resolves to nothing or to something else")
-    parts = target.split("/") + parts
-token = os.path.join(real_directory, *resolved)
+for top, directories, files in os.walk(real_directory):
+    for name in directories + files:
+        if not os.path.islink(os.path.join(top, name)):
+            continue
+        target = os.readlink(os.path.join(top, name))
+        if os.path.isabs(target):
+            refuse("holds a link with an absolute target, which in the container resolves to nothing or to something else")
+        if ".." in target.split("/"):
+            refuse("holds a link whose target has a .. component, which can resolve outside it")
+token = os.path.join(real_directory, "token")
 if not os.path.isfile(token):
     refuse("holds no file token, or an empty one")
-for depth in range(len(resolved)):
-    if not os.stat(os.path.join(real_directory, *resolved[:depth])).st_mode & stat.S_IXOTH:
+opened = os.path.dirname(os.path.realpath(token))
+if not (opened + os.sep).startswith(real_directory + os.sep):
+    refuse("holds no file token, or an empty one")
+while True:
+    if not os.stat(opened).st_mode & stat.S_IXOTH:
         refuse("is not open to every user (mode 0755)")
+    if opened == real_directory:
+        break
+    opened = os.path.dirname(opened)
 if not os.stat(token).st_mode & stat.S_IROTH:
     refuse("holds a token that not every user can read (mode 0644)")
 with open(token, "rb") as held:

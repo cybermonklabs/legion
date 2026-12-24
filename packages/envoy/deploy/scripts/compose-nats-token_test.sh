@@ -65,6 +65,19 @@ token_dir() {
     relative-link-out) ln -sfn ../../outside-token "$dir/token" ;;
     dotdot-inside) mkdir -p "$dir/s" && chmod 0755 "$dir/s" && printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn s/../token.1 "$dir/token" ;;
     self-loop) ln -sfn token "$dir/token" ;;
+    stray-dotdot-link) printf 'a.b.c\n' >"$dir/token" && ln -sfn ../elsewhere "$dir/other" ;;
+    missing-link-step) ln -sfn nosuch/token "$dir/token" ;;
+    file-link-step) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn token.1/token "$dir/token" ;;
+    closed-link-step) mkdir -p "$dir/s" && chmod 0700 "$dir/s" && printf 'a.b.c\n' >"$dir/s/token" && chmod 0644 "$dir/s/token" && ln -sfn s/token "$dir/token" ;;
+    closed-kubelet)
+      mkdir -p "$dir/..2026_12_24_05_40_00.1" && printf 'a.b.c\n' >"$dir/..2026_12_24_05_40_00.1/token"
+      chmod 0644 "$dir/..2026_12_24_05_40_00.1/token" && chmod 0700 "$dir/..2026_12_24_05_40_00.1"
+      ln -sfn ..2026_12_24_05_40_00.1 "$dir/..data" && ln -sfn ..data/token "$dir/token"
+      ;;
+    missing-step) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn nosuch/../token.1 "$dir/token" ;;
+    file-step) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn token.1/../token.1 "$dir/token" ;;
+    closed-step) mkdir -p "$dir/s" && chmod 0700 "$dir/s" && printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn s/../token.1 "$dir/token" ;;
+    dot-leaves) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn ./../token.1 "$dir/token" ;;
     leaves-and-returns) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn "../${dir##*/}/token.1" "$dir/token" ;;
     absolute-later)
       mkdir -p "$dir/..data" && chmod 0755 "$dir/..data" && printf 'a.b.c\n' >"$dir/..data/t" && chmod 0644 "$dir/..data/t"
@@ -138,20 +151,29 @@ $(token_dir no-token)|holds no file token, or an empty one
 $(token_dir empty-token)|holds no file token, or an empty one
 $(token_dir blank-token)|holds no file token, or an empty one
 $(token_dir token-a-directory)|holds no file token, or an empty one
-$(token_dir token-outside)|holds a token link with an absolute target
-$(token_dir absolute-link-inside)|holds a token link with an absolute target
-$(token_dir absolute-data-link)|holds a token link with an absolute target
-$(token_dir relative-link-out)|holds a token link that leaves it
+$(token_dir token-outside)|holds a link with an absolute target
+$(token_dir absolute-link-inside)|holds a link with an absolute target
+$(token_dir absolute-data-link)|holds a link with an absolute target
+$(token_dir relative-link-out)|holds a link whose target has a .. component
 $(token_dir self-loop)|holds no file token, or an empty one
-$(token_dir leaves-and-returns)|holds a token link that leaves it
-$(token_dir absolute-later)|holds a token link with an absolute target
+$(token_dir dotdot-inside)|holds a link whose target has a .. component
+$(token_dir stray-dotdot-link)|holds a link whose target has a .. component
+$(token_dir missing-link-step)|holds no file token, or an empty one
+$(token_dir file-link-step)|holds no file token, or an empty one
+$(token_dir closed-link-step)|is not open to every user
+$(token_dir closed-kubelet)|is not open to every user
+$(token_dir missing-step)|holds a link whose target has a .. component
+$(token_dir file-step)|holds a link whose target has a .. component
+$(token_dir closed-step)|holds a link whose target has a .. component
+$(token_dir dot-leaves)|holds a link whose target has a .. component
+$(token_dir leaves-and-returns)|holds a link whose target has a .. component
+$(token_dir absolute-later)|holds a link with an absolute target
 $(token_dir closed-directory)|is not open to every user
 $(token_dir closed-link-directory)|is not open to every user
 $(token_dir unreadable-token)|holds a token that not every user can read
 $open_dir|has no directory above it closed to other users
 $good|
 $(token_dir kubelet-links)|
-$(token_dir dotdot-inside)|
 |"
 judged=0
 for docker in "$root/docker-2.40" "$root/docker-2.12"; do
@@ -173,6 +195,8 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
       fail "Compose ($docker): the check of DISPATCH_NATS_TOKEN_DIR=$value did not answer within 30 s (exit $?): a link loop it does not end hangs up-dispatch.sh and the deployer"
     if [[ -z "$why" ]]; then
       [[ -z "$refusal" ]] || fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is refused: $refusal"
+      [[ -z "$value" ]] || { [[ -s "$value/token" ]] && cat "$value/token" >/dev/null; } ||
+        fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is taken, but the kernel reads no token through it"
     elif [[ "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* || "$refusal" == *CANARY* || "$refusal" == *outside.token* ]] ||
       [[ "$refusal" == *"$value"* ]]; then
       fail "Compose ($docker): a DISPATCH_NATS_TOKEN_DIR that $why is answered '$refusal', where it is refused by its name alone"
@@ -192,7 +216,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 54 ]] || fail "UNKNOWN: judged $judged cases, want 54"
+[[ "$judged" == 72 ]] || fail "UNKNOWN: judged $judged cases, want 72"
 
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'

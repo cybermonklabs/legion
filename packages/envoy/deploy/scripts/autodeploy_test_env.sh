@@ -245,7 +245,7 @@ done <<EOF
 $token_canary|is not an existing directory
 $root/no-such-directory|is not an existing directory
 $root/empty-token-dir|holds no file token, or an empty one
-$root/absolute-link-dir|holds a token link with an absolute target
+$root/absolute-link-dir|holds a link with an absolute target
 EOF
 fresh_env
 with_line DISPATCH_NATS_TOKEN_DIR "DISPATCH_NATS_TOKEN_DIR=$root/nats-token-dir"
