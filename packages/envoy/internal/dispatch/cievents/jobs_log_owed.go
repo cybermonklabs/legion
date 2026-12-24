@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,9 +26,11 @@ const RefusalMarkStep = "github-rate-refusal"
 func init() { Register(JobLogOwedHandler()) }
 
 // JobLogOwedHandler is the handler of workflow_job messages, version 1, effect ci_job_log_owed. A job
-// that completed with the conclusion failure, or that ran the step RefusalMarkStep, is owed one read
-// of its log: one ci_job_logs_owed row a job, written once whatever number of deliveries or repair
-// answers name its completion, with a notice on JobLogOwedChannel. It changes no fact of the record.
+// that completed with the conclusion failure or timed_out, or cancelled after one of its steps ran,
+// or that ran the step RefusalMarkStep, is owed one read of its log: one ci_job_logs_owed row a job,
+// written once whatever number of deliveries or repair answers name its completion, with a notice
+// on JobLogOwedChannel. A job cancelled before any step ran has no log to read. It changes no fact
+// of the record.
 func JobLogOwedHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowJob, Effect: jobLogOwedEffect, Version: 1, Apply: applyJobLogOwed}
 }
@@ -37,7 +40,7 @@ func applyJobLogOwed(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 	if err != nil {
 		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
 	}
-	if !ok || in.state.status != "completed" || in.state.conclusion != "failure" && !ranRefusalMark(in.steps) {
+	if !ok || in.state.status != "completed" || !owesLogRead(in.state.conclusion, in.steps) {
 		return Applied{}, nil
 	}
 	if _, err := tx.Exec(ctx, `with owed as (
@@ -50,21 +53,28 @@ func applyJobLogOwed(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 	return Applied{}, nil
 }
 
-func ranRefusalMark(steps json.RawMessage) bool {
-	if !bytes.Contains(steps, []byte(RefusalMarkStep)) {
-		return false
+type stepRun struct {
+	Name       string `json:"name"`
+	Conclusion string `json:"conclusion"`
+}
+
+func owesLogRead(conclusion string, steps json.RawMessage) bool {
+	switch conclusion {
+	case "failure", "timed_out":
+		return true
+	case "cancelled":
+		return ranStep(steps, func(stepRun) bool { return true })
 	}
-	var ran []struct {
-		Name       string `json:"name"`
-		Conclusion string `json:"conclusion"`
-	}
+	return bytes.Contains(steps, []byte(RefusalMarkStep)) &&
+		ranStep(steps, func(step stepRun) bool { return step.Name == RefusalMarkStep })
+}
+
+func ranStep(steps json.RawMessage, which func(stepRun) bool) bool {
+	var ran []stepRun
 	if json.Unmarshal(steps, &ran) != nil {
 		return false
 	}
-	for _, step := range ran {
-		if step.Name == RefusalMarkStep && step.Conclusion != "" && step.Conclusion != "skipped" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ran, func(step stepRun) bool {
+		return which(step) && step.Conclusion != "" && step.Conclusion != "skipped"
+	})
 }

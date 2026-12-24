@@ -368,7 +368,7 @@ jobs:
           fi
       - name: github-rate-refusal
         if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
+        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
 
   # What the AWS provider's release does with the version pins.json names: build, finish the release
   # of a tag on this commit, or nothing; any other state fails here, before a build.
@@ -408,7 +408,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
       - name: github-rate-refusal
         if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
+        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
 
   # Builds and checks the plugin where aws-provider found a release to build or finish.
   aws-provider-build:
@@ -507,7 +507,7 @@ jobs:
           fi
       - name: github-rate-refusal
         if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
+        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
 
   # Builds the nats-hub image for linux/amd64 and linux/arm64 at the release commit and runs its
   # test, and hands nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel

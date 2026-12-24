@@ -139,13 +139,17 @@ _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH
 
 # _gh_read_mark <kind>: marks a refusal gh_wait_reset met, before it waits it out or gives up, for
 # Dispatch's job-log reader, which reads a passing job's log only where the job's last step,
-# github-rate-refusal, ran: the line the reader counts on stderr, and GITHUB_RATE_REFUSAL in the
-# job's environment, on which that step runs. A job its time limit cancels during the wait is read
-# where the step runs too. The token is the caller's, which this file does not know.
+# github-rate-refusal, ran: the line the reader counts, on stderr and in
+# $RUNNER_TEMP/github-rate-refusals, which that step prints, so the line reaches the log where a
+# caller keeps this helper's stderr to itself; and GITHUB_RATE_REFUSAL in the job's environment, on
+# which that step runs. A job its time limit cancels during the wait is read where the step runs
+# too. The token is the caller's, which this file does not know.
 _gh_read_mark() {
-  local class=primary
+  local class=primary line
   case $1 in secondary*) class=secondary ;; esac
-  printf 'github-rate-refusal class=%s credential=unknown\n' "$class" >&2
+  line="github-rate-refusal class=$class credential=unknown"
+  printf '%s\n' "$line" >&2
+  if [ -n "${RUNNER_TEMP:-}" ]; then printf '%s\n' "$line" >> "$RUNNER_TEMP/github-rate-refusals"; fi
   if [ -n "${GITHUB_ENV:-}" ]; then printf 'GITHUB_RATE_REFUSAL=1\n' >> "$GITHUB_ENV"; fi
 }
 

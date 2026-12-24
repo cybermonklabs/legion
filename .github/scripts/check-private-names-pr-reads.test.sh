@@ -26,8 +26,9 @@ echo "case: a spent GraphQL budget is waited out within the job's limit, and ref
 # Here the budget is back 3 s after the refusal, inside a one-minute job.
 clean_pr
 echo "1 3" > "$work/graphql-rate-limited"
-export GITHUB_ENV="$work/github-env"
-rm -f "$GITHUB_ENV"
+export GITHUB_ENV="$work/github-env" RUNNER_TEMP="$work/runner-temp"
+rm -rf "$GITHUB_ENV" "$RUNNER_TEMP"
+mkdir -p "$RUNNER_TEMP"
 run_pr_text_in_job 1
 check "a clean pull request whose first read meets a spent budget passes" "$(is "$status" 0)"
 check "says it waits for the reset, within the job's limit" \
@@ -40,7 +41,9 @@ check "marks the refusal it waited out, for the job-log reader" \
   "$(contains "$out" '^github-rate-refusal class=primary credential=unknown$')"
 check "and sets the flag the job's github-rate-refusal step runs on" \
   "$(is "$(cat "$GITHUB_ENV" 2> /dev/null)" GITHUB_RATE_REFUSAL=1)"
-rm -f "$GITHUB_ENV"
+check "and keeps the line for that step to print" \
+  "$(is "$(cat "$RUNNER_TEMP/github-rate-refusals" 2> /dev/null)" 'github-rate-refusal class=primary credential=unknown')"
+rm -f "$GITHUB_ENV" "$RUNNER_TEMP/github-rate-refusals"
 
 # GitHub's words for it are "API rate limit already exceeded"; neither the words nor the error's
 # type decide, since the rate_limit route does.
@@ -74,12 +77,12 @@ check "names the read it could not make, with gh's words" \
 check "asks that read once" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 1)"
 check "marks the refusal it could not wait for" \
   "$(contains "$out" '^github-rate-refusal class=primary credential=unknown$')"
-rm -f "$GITHUB_ENV"
+rm -f "$GITHUB_ENV" "$RUNNER_TEMP/github-rate-refusals"
 clean_pr
 run_pr_text_in_job 1
 check "a read GitHub answers leaves no refusal mark" \
-  "$(is "$(contains "$out" 'github-rate-refusal')|$([ -e "$GITHUB_ENV" ] && echo set || echo unset)" 'false|unset')"
-unset GITHUB_ENV
+  "$(is "$(contains "$out" 'github-rate-refusal')|$([ -e "$GITHUB_ENV" ] || [ -e "$RUNNER_TEMP/github-rate-refusals" ] && echo set || echo unset)" 'false|unset')"
+unset GITHUB_ENV RUNNER_TEMP
 
 echo "case: a comment list the script cannot read whole"
 clean_pr

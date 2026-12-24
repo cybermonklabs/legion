@@ -6,16 +6,21 @@
 //
 // A line counts only in the shape a client prints GitHub's answer, after the time GitHub writes
 // before it and any "##[error]" or "##[warning]": it starts with "gh: ", "GraphQL: ",
-// "HttpError: ", "GitHub API: ", "error: ", "fatal: " or "warning: ". A test or a fixture that
-// names the same words in another shape counts nothing. The classes are those of the done check
-// of GitHub's budgets: primary ("API rate limit exceeded for ..."), secondary ("exceeded a
-// secondary rate limit", "triggered an abuse detection mechanism", "SecondaryRateLimit"), graphql
-// (a "GraphQL: " line naming the rate limit or RATE_LIMITED, or "API rate limit already exceeded
-// for ..."), and git_transport (git's own words for an HTTP 429 from github.com, as
-// githubrate.GitTransportRefusalIn reads them). A script that met a refusal and carried on writes
-// a whole line of its own, "github-rate-refusal class=<class> credential=<credential>", which
-// counts as a refusal of that class, and runs the step cievents.RefusalMarkStep, so its passing
-// job is read too.
+// "HttpError: ", "GitHub API: ", "error: ", "fatal: " or "warning: ", or it is GraphQL's JSON
+// error. A test or a fixture that names the same words in another shape counts nothing, and
+// neither does a shell's trace ("+ "), a line of a diff ("+" or "-") or a line go test prints for a
+// test. The classes are those of
+// the done check of GitHub's budgets: primary ("API rate limit exceeded for ..."), secondary
+// ("exceeded a secondary rate limit", "triggered an abuse detection mechanism",
+// "SecondaryRateLimit"), graphql (a "GraphQL: " line naming the rate limit or RATE_LIMITED, "API
+// rate limit already exceeded for ...", or the words of the limit within a few lines after
+// "type": "RATE_LIMITED" or Octokit's GraphqlResponseError), and git_transport (git's own words for
+// an HTTP 429 from github.com, as githubrate.GitTransportRefusalIn reads them; curl's words count
+// only with a github.com URL). A script that met a refusal and carried on writes a whole line of
+// its own, "github-rate-refusal class=<class> credential=<credential>", to
+// $RUNNER_TEMP/github-rate-refusals, and the job's last step, cievents.RefusalMarkStep, prints that
+// file, so its passing job is read too; a mark line counts only in the output of a step whose
+// "##[group]Run " line names that file.
 //
 // Two kinds of section are skipped. The header GitHub prints before a run step's output, a group
 // that opens "##[group]Run ", holds the step's script and ends with its "shell: " line and
@@ -59,9 +64,13 @@ type Finding struct {
 var (
 	markLine     = regexp.MustCompile(`^github-rate-refusal class=(primary|secondary|graphql|git_transport)(?: credential=(\S+))?$`)
 	credentialID = regexp.MustCompile(`for (installation|user) ID (\d+)`)
+	graphQLType  = regexp.MustCompile(`"type":\s*"RATE_LIMITED"`)
 
 	gitRefusalMessage = regexp.MustCompile(`The requested URL returned error: 429\b|RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry|rate limited by '[^']*', please try again`)
 	gitRefusedURL     = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
+	gitOwnRefusal     = regexp.MustCompile(`RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry`)
+	quotedLine        = regexp.MustCompile(`^[+-]`)
+	goTestLine        = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 
 	answerPrefixes   = [][]byte{[]byte("gh: "), []byte("HttpError: "), []byte("GitHub API: ")}
 	gitPrefixes      = [][]byte{[]byte("error: "), []byte("fatal: "), []byte("warning: ")}
@@ -72,6 +81,10 @@ var (
 	primaryPhrase    = []byte("API rate limit exceeded for ")
 	graphQLWords     = [][]byte{[]byte("API rate limit"), []byte("RATE_LIMITED")}
 	bareInstallation = []byte("for installation.")
+
+	graphQLResponseError = []byte("GraphqlResponseError")
+	graphQLLines         = 8
+	markFile             = []byte("github-rate-refusals")
 
 	byteOrderMark = []byte("\uFEFF")
 	runGroup      = []byte("##[group]Run ")
@@ -122,13 +135,17 @@ func Classify(line []byte) (class, credential string, ok bool) {
 	return class, credentialOf(text), true
 }
 
+// gitTransportRefusal answers whether message is git's own refusal of an HTTP 429 from GitHub: the
+// URL it names is on github.com, or it names none and is git's "RPC failed; HTTP 429" or its retry
+// wording. curl's "The requested URL returned error: 429" with no URL may come from any host, and
+// counts only with a github.com URL.
 func gitTransportRefusal(message []byte) bool {
 	if !gitRefusalMessage.Match(message) {
 		return false
 	}
 	named := gitRefusedURL.FindSubmatch(message)
 	if named == nil {
-		return true
+		return gitOwnRefusal.Match(message)
 	}
 	parsed, err := url.Parse(string(named[1]))
 	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com")
@@ -173,13 +190,51 @@ func (t tally) add(h hit) {
 	}
 }
 
+// classifyIn classifies text, a log line past its time, where a mark line counts only in the output
+// of the step that prints $RUNNER_TEMP/github-rate-refusals (inMarkStep): a script prints its own
+// marks into that file, and a test that prints a mark elsewhere met no refusal. A shell's trace of
+// a command ("+ "), a line of a diff ("+" or "-") and a line go test prints for a test
+// ("    x_test.go:12: ") quote what a script, a file or a test holds, and count nothing. A line
+// that names GraphQL's RATE_LIMITED type, or Octokit's
+// GraphqlResponseError, with no words of the limit opens a window of graphQLLines lines in which
+// the line that holds them counts as a GraphQL refusal: gh prints GraphQL's errors as indented
+// JSON, the type and the message on lines of their own, and Octokit prints the message on the line
+// after the error's name. It answers the window left.
+func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
+	if markLine.Match(text) {
+		if !inMarkStep {
+			return hit{}, window
+		}
+		class, credential, _ := Classify(text)
+		return hit{class, credential}, window
+	}
+	stripped := text
+	for _, annotation := range annotations {
+		stripped = bytes.TrimPrefix(stripped, annotation)
+	}
+	if quotedLine.Match(stripped) || goTestLine.Match(stripped) {
+		return hit{}, max(window-1, 0)
+	}
+	opens := graphQLType.Match(stripped) || bytes.HasPrefix(stripped, graphQLResponseError)
+	if (opens || window > 0) && bytes.Contains(stripped, graphQLWords[0]) {
+		return hit{GraphQL, credentialOf(stripped)}, 0
+	}
+	if opens {
+		return hit{}, graphQLLines
+	}
+	if class, credential, ok := Classify(text); ok {
+		return hit{class, credential}, 0
+	}
+	return hit{}, max(window-1, 0)
+}
+
 // Scan reads log to its end and answers its findings, one a class, in the order of Primary,
 // Secondary, GraphQL and GitTransport. A line longer than 64 KiB is judged by its first 64 KiB. It
 // answers the findings of what it read with any error of the read.
 func Scan(log io.Reader) ([]Finding, error) {
 	found := tally{}
 	var header []hit
-	inHeader, headerShell, headerRead, inTestOutput := false, false, 0, false
+	inHeader, headerShell, headerRead, inTestOutput, inMarkStep, graphQLWindow := false, false, 0, false, false, 0
 	read := bufio.NewReaderSize(log, scanBuffer)
 	var err error
 	for {
@@ -199,12 +254,11 @@ func Scan(log io.Reader) ([]Finding, error) {
 		default:
 			if bytes.HasPrefix(text, runGroup) {
 				inHeader, headerShell, headerRead, header = true, false, 0, header[:0]
+				inMarkStep = bytes.Contains(text, markFile)
 			} else if inHeader && bytes.HasPrefix(text, shellLine) {
 				headerShell = true
 			}
-			if class, credential, ok := Classify(part); ok {
-				line = hit{class, credential}
-			}
+			line, graphQLWindow = classifyIn(text, inMarkStep && !inHeader, graphQLWindow)
 		}
 		ended := inHeader && bytes.HasPrefix(text, endGroup)
 		for more && err == nil {

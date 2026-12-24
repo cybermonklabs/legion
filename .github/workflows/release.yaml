@@ -1091,7 +1091,7 @@ jobs:
           exit 1
       - name: github-rate-refusal
         if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
+        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
 
   worker_image:
     needs: [legion_build, tree_tested]
@@ -1216,8 +1216,7 @@ jobs:
           printf '`%s`\n' "$REF" |
             "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "${after[@]}" "$RELEASE_TAG" '## Worker image' -
       - name: github-rate-refusal
-        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
+        run: if [ -f "$RUNNER_TEMP/github-rate-refusals" ]; then cat -- "$RUNNER_TEMP/github-rate-refusals"; fi
 
   finished:
     name: Release graph finished
