@@ -92,6 +92,15 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	if in.State == "running" && !bound {
 		projected.Payload.RequestID = nil
 	}
+	if fact.RequestID != nil && (in.State == "failed" || in.State == "ended" || in.State == "exhausted") {
+		current, err := currentWorkAttempt(ctx, tx, issue, in)
+		if err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+		if !current {
+			projected.Payload.RequestID = nil
+		}
+	}
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, projected); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
@@ -140,6 +149,24 @@ func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, i
 		       )))
 	`, issue.Key, *in.RequestIDOfSession, in.SessionAttempt, *in.SessionID, in.AgentKey, in.Role, issue.RunEpoch, issue.ModeEpoch)
 	return updated.RowsAffected() != 0, err
+}
+
+func currentWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineSessionFactRequest) (bool, error) {
+	var current bool
+	err := tx.QueryRow(ctx, `
+		select coalesce((
+		    select lower(f->>'session_attempt') = lower($3)
+		    from events e cross join lateral (values (e.payload->'payload')) fact(f)
+		    where e.issue_key = $1 and e.type = 'session.fact_recorded'
+		      and (e.payload->>'run_epoch')::bigint = $5
+		      and (e.payload->>'mode_epoch')::bigint = $6
+		      and lower(f->>'request_id') = lower($2) and f->>'role' = $4
+		      and (f->>'state' = 'starting' or (f->>'state' = 'running'
+		          and e.engine_payload->'payload'->>'request_id' is not null))
+		    order by e.seq desc limit 1
+		), true)
+	`, issue.Key, *in.RequestIDOfSession, in.SessionAttempt, in.Role, issue.RunEpoch, issue.ModeEpoch).Scan(&current)
+	return current, err
 }
 
 func committedWorkFactAnswer(result any) (engineevent.EngineHTTPAnswer, error) {
