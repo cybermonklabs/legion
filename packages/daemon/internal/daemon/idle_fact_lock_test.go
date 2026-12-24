@@ -226,7 +226,7 @@ func TestALeftPodCloseWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	}{
 		{name: "a pause committed while the close waits", beside: pauseLegion},
 		{name: "a turn started while the close waits", beside: turnStarts},
-		{name: "nothing changed", want: []string{"supervise:end_session", "issue_suspend"}},
+		{name: "nothing changed", want: []string{"issue_suspend"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

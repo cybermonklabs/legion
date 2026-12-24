@@ -282,7 +282,6 @@ func cutoverReleaseDatabaseState(t *testing.T, st *store.Store) string {
 	if err := st.Pool().QueryRow(t.Context(), `select jsonb_build_object(
 		'claims', (select jsonb_object_agg(token, xmin::text) from claims),
 		'outbox', (select jsonb_object_agg(id, xmin::text) from outbox),
-		'issue_releases', (select jsonb_object_agg(issue, xmin::text) from issue_releases),
 		'project_releases', (select jsonb_object_agg(id, xmin::text) from project_releases))::text`).Scan(&snapshot); err != nil {
 		t.Fatal(err)
 	}

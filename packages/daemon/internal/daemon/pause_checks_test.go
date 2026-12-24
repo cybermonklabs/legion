@@ -138,9 +138,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if deleted := r.rt.deletedPods(); len(deleted) != 0 {
 		t.Fatalf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
 	}
-	if releases := r.count(`select count(*) from issue_releases`); releases != 0 {
-		t.Fatalf("%d releases marked while the project is paused, want none", releases)
-	}
 
 	state := r.state()
 	if slices.Contains(state.Admission.Active, Z) || r.count(`select count(*) from slots where issue = $1`, Z) != 0 {

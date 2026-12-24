@@ -265,8 +265,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
 		}
 		rig.w.releaseMark.unmark()
-		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"supervise:end_session", "issue_suspend"}) {
-			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its stop and its suspension", queued)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_suspend"}) {
+			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its suspension", queued)
 		}
 	})
 

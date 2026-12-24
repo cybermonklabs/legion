@@ -37,7 +37,7 @@ func TestTheFullUpgradeKeepsChildStopsAndRetiresTheReadsNotices(t *testing.T) {
 	r := newSandboxCutoverUpgrade(t)
 	r.seedChild(cutoverLauncher, "launcher child", true)
 	r.seedChild(cutoverRoles, "roles child", false)
-	architect := r.seedClaim(cutoverRoot, claim.RoleArchitect, "idle", "")
+	architect := r.seedClaim(cutoverRoot, claim.RoleArchitect, "idle")
 	r.publisher.holds(architectTopic(t, cutoverRoot), "ses-"+string(architect))
 	r.enqueue(cutoverRoot, "notice", map[string]any{
 		"kind": "workspace-kept", "role": "architect", "reason": "The daemon did not delete the pod of LEGION-880.",
@@ -188,7 +188,7 @@ func cutoverLocator(issue string, token claim.Token, generation uint64) runtime.
 			PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}
 }
 
-func (r *sandboxCutoverUpgrade) seedClaim(issue string, role claim.Role, state, suspension string) claim.Token {
+func (r *sandboxCutoverUpgrade) seedClaim(issue string, role claim.Role, state string) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	session := "ses-" + string(token)
@@ -202,11 +202,11 @@ func (r *sandboxCutoverUpgrade) seedClaim(issue string, role claim.Role, state, 
 		}
 	}
 	r.exec(`insert into claims (token, project, tree, tree_epoch, issue, role, generation, serving_generation,
-		state, suspended_by, session, session_file, locator, plugin_contract, last_start_row, last_turn_start, last_turn_end,
+		state, session, session_file, locator, plugin_contract, last_start_row, last_turn_start, last_turn_end,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at, activity_at)
-		values ($1, 'legion', $2, 1, $3, $4, 1, 3, $5, $6, $7, $8, $9::jsonb, $10,
-			nextval(pg_get_serial_sequence('outbox', 'id')), $11, $12, 0, 0, 0, 0, $12, $12)`,
-		string(token), cutoverRoot, issue, string(role), state, suspension, session, file, locator,
+		values ($1, 'legion', $2, 1, $3, $4, 1, 3, $5, $6, $7, $8::jsonb, $9,
+			nextval(pg_get_serial_sequence('outbox', 'id')), $10, $11, 0, 0, 0, 0, $11, $11)`,
+		string(token), cutoverRoot, issue, string(role), state, session, file, locator,
 		api.DaemonAPIVersion(), r.turn, r.turn.Add(time.Minute))
 	if _, err := r.st.HoldSessions(r.t.Context(), "legion", token, supervise.RecordedHolds(session, file)); err != nil {
 		r.t.Fatalf("seed session holds for %s: %v", token, err)
@@ -233,11 +233,11 @@ func (r *sandboxCutoverUpgrade) seedChild(issue, title string, launcher bool) {
 	r.seedIssue(issue, title, true)
 	payload := map[string]any{"tree": cutoverRoot, "generation": 3, "treeGeneration": 2, "podUid": cutoverPod(issue), "turnStart": r.turn}
 	if launcher {
-		r.seedClaim(issue, claim.RolePlanner, "suspended", "daemon")
+		r.seedClaim(issue, claim.RolePlanner, "failed")
 		payload["role"], payload["launcher"], payload["close"] = "", true, true
 	} else {
-		r.seedClaim(issue, claim.RoleArchitect, "idle", "")
-		r.seedClaim(issue, claim.RolePlanner, "idle", "")
+		r.seedClaim(issue, claim.RoleArchitect, "idle")
+		r.seedClaim(issue, claim.RolePlanner, "idle")
 		payload["role"], payload["closeRoles"] = "architect", []string{"architect", "planner"}
 	}
 	r.enqueue(issue, "issue_bundle", payload)
