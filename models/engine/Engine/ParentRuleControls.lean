@@ -153,7 +153,8 @@ theorem returnedChildGetsFreshDuty :
   let decided := withEngine committed { committed.fleet.engine with
     parentEffects := put committed.fleet.engine.parentEffects fresh (some .takeWork) }
   have before : Step authoring .dispatch (.base (.engine (.commitParentChoice duty))) oldDecision :=
-    engineStep (.commitParentChoice _ _ _ parent rfl current rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+    engineStep (.commitParentChoice authoring.fleet.engine duty (author .takeWork) parent rfl current rfl rfl rfl
+      ⟨rfl, rfl⟩ rfl rfl (by decide))
       trivial trivial trivial trivial
   have detach : Step oldDecision .dispatch (.base (.engine (.engine (.reparented 1)))) away :=
     engineStep (.engine _ _ _ _ (.reparent _ 1 2 child parent 0 rfl rfl (by decide) rfl) rfl)
