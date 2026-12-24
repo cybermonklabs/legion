@@ -368,6 +368,38 @@ func (w *checkWriter) RawPoolIntoAField(ctx context.Context, db *store.Pool) err
 	return w.write(ctx, pool)
 }
 
+type handlerCheckWriter struct {
+	check func(context.Context, execer) error
+}
+
+func NewHandlerCheckWriter(check func(context.Context, execer) error) *handlerCheckWriter {
+	return &handlerCheckWriter{check: check}
+}
+
+func (w *handlerCheckWriter) RawPoolIntoAnExceptedFieldFromAHandler(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.check(ctx, pool)
+}
+
+type blankCheckWriter struct {
+	check func(context.Context, execer) error
+}
+
+func NewBlankCheckWriter(check func(context.Context, execer) error) *blankCheckWriter {
+	return &blankCheckWriter{check: check}
+}
+
+func (w *blankCheckWriter) RawPoolIntoAFieldWithABlankReason(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.check(ctx, pool)
+}
+
 type tupleWriter struct {
 	write func(context.Context, execer) error
 }

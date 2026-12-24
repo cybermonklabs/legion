@@ -534,7 +534,7 @@ func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockF
 				return true
 			}
 			how, at := s.rawEscape(parents, e)
-			if how == "" || strings.TrimSpace(reasons[s.fieldSite(at)]) != "" {
+			if how == "" {
 				return true
 			}
 			origin := originOf(e)
@@ -545,8 +545,17 @@ func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockF
 			if source == nil {
 				source = fn
 			}
-			out = append(out, guardDiagnostic{source, origin, fmt.Sprintf("raw pgx value %s (%s) escapes the trace at %s: %s",
-				types.ExprString(e), types.TypeString(t, qualifier), s.line(fn.source, at), how)})
+			reason, excepted := reasons[s.fieldSite(at)]
+			excepted = excepted && !reached[source]
+			if excepted && strings.TrimSpace(reason) != "" {
+				return true
+			}
+			why := fmt.Sprintf("raw pgx value %s (%s) escapes the trace at %s: %s",
+				types.ExprString(e), types.TypeString(t, qualifier), s.line(fn.source, at), how)
+			if excepted {
+				why = "missing reason for " + why
+			}
+			out = append(out, guardDiagnostic{source, origin, why})
 			return true
 		})
 	}
