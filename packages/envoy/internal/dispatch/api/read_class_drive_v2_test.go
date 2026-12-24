@@ -199,4 +199,8 @@ func init() {
 		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
 		status:     http.StatusForbidden,
 	}
+	readRowDrives["GET /api/v2/projects/{key}/labels"] = rowDrive{
+		target:    "/api/v2/projects/$project/labels",
+		statement: statementOf(`\bunnest\(i\.labels\)`),
+	}
 }
