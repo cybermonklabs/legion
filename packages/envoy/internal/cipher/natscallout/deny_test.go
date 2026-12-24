@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A deny list narrows a direction and never opens one: a grant whose publish allow list is empty
-// is refused even with a publish deny entry beside it, since the user it would encode may publish
-// to every subject the deny does not name.
 func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -27,8 +24,9 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	userKey, err := user.PublicKey()
 	require.NoError(t, err)
 	grant := natsgrant.Permissions{Subscribe: []string{"_INBOX.>"}, PublishDeny: []string{"notifications.dispatch.>"}}
-	encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"},
-		Decision{Name: "session/ses_a", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil)
+	now := time.Now()
+	encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"}, now,
+		Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(time.Hour)}, nil)
 	require.NoError(t, err)
 	response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 	require.NoError(t, err)
@@ -36,10 +34,6 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	require.Empty(t, response.Jwt)
 }
 
-// A grant's deny entries reach the user the service admits, and the server applies them: a
-// connection allowed every notification topic but denied Dispatch's lane is refused a publish there
-// in nats-server's own words, and still publishes elsewhere. The control is the same grant without
-// the deny, whose publish on Dispatch's lane is served, so the refusal is the deny's.
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -73,11 +67,6 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
 			require.NoError(t, nc.Flush())
 
-			// other is the allowed publish, sent after the one on Dispatch's lane, which the first
-			// row's grant denies, on the same connection. The server delivers one connection's
-			// messages to one subscriber in the order it read them, so anything it delivered of
-			// the publish on Dispatch's lane arrives before other, and the reads up to other
-			// hold it.
 			ctx := testwait.Context(t)
 			var got []string
 			for len(got) == 0 || got[len(got)-1] != "other" {

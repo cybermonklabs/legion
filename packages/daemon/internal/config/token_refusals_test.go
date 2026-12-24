@@ -14,22 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// fakeToken is a made-up token of a real shape, none of them a credential: shape names it, and
-// mixed is whether it holds an upper-case letter, a "_", a "/" or a "+", which no lower-case
-// grammar (the role grammar, a DNS name's, a bucket's) takes.
 type fakeToken struct {
 	shape, text string
 	mixed       bool
 }
 
-// fakeTokens are the tokens the tests of a refusal's text paste where a word, a name or a path
-// goes: a 32-hex API key that starts with a letter, a short lower-case base36 token and a 40-hex
-// token, each of lower case, and a `ghp_` token of 36 base62 characters, a 40-character base64
-// token, an `sk-ant-api03-` token and a `glpat-` token of 20 characters, each of mixed case. The
-// `glpat-` token, 26 characters of [A-Za-z0-9-], is the one of mixed case an owner takes
-// (repositoryShape, 39 characters at most), and its run of letters and digits shows only in lower
-// case, which tokenShaped reads too. Each prefix is joined at run time, as cmd/legion's
-// ghFakeToken is, so the source holds no literal of a credential's shape for a leak check to stop.
 func fakeTokens() []fakeToken {
 	return []fakeToken{
 		{shape: "32-hex", text: "deadbeefcafe0123456789abcdef0123"},
@@ -42,19 +31,11 @@ func fakeTokens() []fakeToken {
 	}
 }
 
-// fakeHexRun and fakeAlphanumericRun are a token's two runs as the tests check their own fake
-// tokens: a run of 8 or more hex digits, and a run of 10 or more letters and digits that holds a
-// digit. They are written here, not read from the code under test, so a check of a fake token's
-// shape holds whatever tokenShaped answers, and a test whose guard stops finding a run fails on
-// its rows, never on its fixture.
 var (
 	fakeHexRun          = regexp.MustCompile(`[0-9a-f]{8,}`)
 	fakeAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
 )
 
-// holdsFakeRun reports whether text, as written, holds fakeHexRun or a fakeAlphanumericRun that
-// holds a digit; a caller reads a token of mixed case in lower case by passing strings.ToLower of
-// it.
 func holdsFakeRun(text string) bool {
 	if fakeHexRun.MatchString(text) {
 		return true
@@ -64,7 +45,6 @@ func holdsFakeRun(text string) bool {
 	})
 }
 
-// holdsNoPiece fails t when err's text holds any 8-character piece of token.
 func holdsNoPiece(t *testing.T, err error, token string) {
 	t.Helper()
 	for i := 0; i+8 <= len(token); i++ {
@@ -74,25 +54,6 @@ func holdsNoPiece(t *testing.T, err error, token string) {
 	}
 }
 
-// A token pasted where a role's name or a type goes is named by its line, its place or its field,
-// never as written. Two shapes fit the role grammar (claim.IsRoleName, `^[a-z][a-z0-9-]{0,31}$`): a
-// 32-hex API key that starts with a letter, and a short lower-case base36 token; each reader
-// refuses them for holding a token's run (tokenShaped). The others fall outside the grammar and
-// hold no such run, so the grammar check is the only guard against them: a `ghp_` token of 36
-// base62 characters, a 40-character base64 token, an `sk-ant-api03-` token and a `glpat-` token,
-// each of mixed case, and a 40-hex token, which is longer than the grammar's 32 characters. Every
-// reader of a role's name or a type is tried: the three role-keyed settings, a role `roles`
-// defines, a role's type, `role_types`, a hook's `roles`, a project's `default_steps`, an
-// experiment's `roles`, and a project's `production_check`, which takes the tester's name or `off`
-// and names another word only when it has a key's shape (keyShape). A `default_steps` entry is
-// judged before it is parsed as a step, so an entry no step's grammar takes (a 32-hex key that
-// starts with a digit, or a role and a token in one entry) is named by its number too. The control
-// is a role of the grammar that no token is (`ghost`), named as written by the check across keys.
-//
-// It reads the refusal's text for each 8-character piece of the token, not whether a guard ran or
-// which error was returned. The leak this test exists for was a guard that ran, on a path the
-// printer had already passed: a check that a guard was called would have passed then too. Keep it
-// on the text whatever the readers become.
 func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 	for _, token := range fakeTokens() {
 		if token.mixed && holdsFakeRun(token.text) {
@@ -106,13 +67,10 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 		return strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO: {default_steps: [implementer, "+role+"]}\n", 1)
 	}
 	for _, token := range fakeTokens() {
-		// The first line after minimalFile is line 18; the line of the DEMO project is line 7.
 		for name, reader := range map[string]struct{ body, place string }{
 			"worker_backends":             {minimalFile + "worker_backends: {" + token.text + ": omp}\n", " at line 18 "},
 			"role_config_files":           {minimalFile + "role_config_files: {" + token.text + ": [/etc/a.yml]}\n", " at line 18 "},
 			"worker_stall_backstop_hours": {minimalFile + "worker_stall_backstop_hours: {" + token.text + ": 6}\n", " at line 18 "},
-			"roles":                       {minimalFile + "roles: {" + token.text + ": {type: testing, prompt_file: checker.md}}\n", " at line 18 "},
-			"a role's type":               {minimalFile + "roles: {checker: {type: " + token.text + ", prompt_file: checker.md}}\n", "roles.checker.type "},
 			"role_types":                  {minimalFile + "role_types: [security, " + token.text + "]\n", "role_types entry 2 "},
 			"a hook's roles":              {minimalFile + hookOf(token.text), "hooks[0].roles entry 1 "},
 			"default_steps":               {stepsOf(token.text), "projects.DEMO.default_steps entry 2 "},
@@ -149,62 +107,21 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 		})
 	}
 	want := `worker_backends names "ghost", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`
-	if _, err := Load(rolesFile(t, "worker_backends: {ghost: omp}\n"), noEnv); err == nil || err.Error() != want {
+	if _, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {ghost: omp}\n"), noEnv); err == nil || err.Error() != want {
 		t.Fatalf("Load of a role of the grammar = %v, want it named as written: %q", err, want)
 	}
 }
 
-// A token pasted where any other word, name or path goes is named by its line, its place or its
-// field, never as written, as TestATokenThatFitsTheRoleGrammarIsNeverPrinted holds for a role's
-// name: a word of a few a key takes (a hook's `on`, a backend, an experiment's `mode`, `unit` and a
-// variant's `plan`, a role's `github_app`, `controller`, `runtime.tmux.take_over`, dispatch_url's
-// scheme, a watched workflow's event), named as written only where it has a key's shape
-// (shapelessWord); a word the reader holds to a pattern a token misses or fits (`project`, a Slack
-// channel, a canary issue, a repository, the leak check's digest, a variant's name, a bucket, a
-// ServiceAccount, a claim, a metadata member), named only where it has a key's shape; a
-// repository, written where the reader takes one or as a name it already took (a list's entry
-// twice, a rename's pair, two renames that cannot stand together), and an owner of a rename, each
-// named only where it holds no token's run in any case; a watched workflow, named only where it
-// has an entry's shape, whichever of its refusals the token meets, the token beside a repository
-// or a file the reader refuses or beside an event it refuses for another fault; an
-// exchange_audience that is the audience itself, named only where it has an audience's shape, a
-// Workload Identity pool's among them only where the project before `.svc.id.goog` is a project
-// id's, and a session database writer audience's only where its pool id and provider id hold no
-// token's run, as a writer audience that a broker's token carries too is, and a broker audience
-// that is the metadata's workload_pool, named only where the pool has an audience's shape; a word
-// that is no move of a hook's `moves`, a name two hooks or two volumes carry, a mount's volume and
-// a label named twice, each by its place; and a path that fits no grammar of its key (an overlay,
-// an `instructions`, an NFS export, a mount path), never named. A key whose
-// grammar takes a lower-case token as a name (a variant's name, a bucket, a ServiceAccount, a
-// claim) is tried with the tokens of mixed case alone, which that
-// grammar refuses; a row whose token stands where the reader takes a repository's name, an owner,
-// a watched workflow's file, a writer audience's id or a Workload Identity pool's project is tried
-// with the tokens that place takes (takes), of mixed case among them where it takes capitals,
-// since any other is refused as no such value first, as the rows of parseRepository, of a watched
-// workflow's form and of a metadata workload pool show. A repository's name, an owner and a
-// workflow's file each take a token of mixed case whose token's run shows only in lower case (for
-// an owner, the `glpat-` token alone), so each such row tries the case tokenShaped reads in lower
-// case; the test fails where none does.
-//
-// It reads the refusal's text for each 8-character piece of the token, as its sibling does.
 func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	project := func(entry string) string {
 		return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {"+entry+"}\n", 1)
 	}
 	hooks := func(hooks string) string { return minimalFile + "hooks: [" + hooks + "]\n" }
 	pod := func(lines string) string { return kubernetesFile + "    pod:\n" + lines }
-	// asName, asOwner and asFile are the tokens GitHub serves as a repository's name and as an
-	// owner, and a watched workflow takes as its file; asWriterID the tokens a writer audience
-	// takes as its pool id and its provider id (ompsessions.ValidWriterAudience); asPool the
-	// tokens metadata.workload_pool takes before `.svc.id.goog` (workloadPool).
 	asName := ghrepo.IsName
 	asOwner := func(token string) bool { return repositoryShape.MatchString(token + "/a") }
 	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
-	// Some token of mixed case whose token's run shows only in lower case fits each place below,
-	// so its rows try what tokenShaped reads in any case. The check reads the token's runs with the
-	// test's own patterns (holdsFakeRun), so a tokenShaped that stopped reading the lower case, or
-	// that found no run, fails those rows, not this check.
 	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
 			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
@@ -216,8 +133,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 		return "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/" + pool + "/providers/" + provider
 	}
 	asWriterID := func(token string) bool { return ompsessions.ValidWriterAudience(writerAudience(token, token)) }
-	// writerAudienceBeside is a session database whose writer_audience is writer and a broker whose
-	// audience is brokerAudience.
 	writerAudienceBeside := func(writer, brokerAudience string) string {
 		return withSessionStore("    session_store: cloudsql-iam\n" +
 			"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam," +
@@ -225,11 +140,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 			"      audience: \"" + brokerAudience + "\"\n")
 	}
-	// asExperimentName is the tokens an experiment's or a variant's name takes; asDNSName those a
-	// ServiceAccount's or a claim's name takes; asLogin those a service account's email takes before
-	// its "@"; asScheme those url.Parse takes as a URL's scheme. asVariable, asChannel and asIssue
-	// are the tokens whose upper case (upper) a provider_keys variable, a Slack channel id after a
-	// "C" and an issue key before "-7" take, each a grammar of capitals.
 	asExperimentName := experimentNamePattern.MatchString
 	asDNSName := func(token string) bool { return serviceAccountName("", token) == nil }
 	asLogin := func(token string) bool {
@@ -244,40 +154,24 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	asVariable := func(token string) bool { return providerVarName.MatchString("AGENT_SECRETS_" + upper(token)) }
 	asChannel := func(token string) bool { return slackChannelPattern.MatchString("C" + upper(token)) }
 	asIssue := func(token string) bool { return claim.IsIssueKey(upper(token) + "-7") }
-	// sessionLogin is a cloudsql-iam session database whose impersonate_service_account's name is
-	// account and whose user is another login.
 	sessionLogin := func(account string) string {
 		return withSessionStore("    session_store: cloudsql-iam\n" +
 			"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam," +
 			" impersonate_service_account: " + account + "@example-project.iam.gserviceaccount.com}\n")
 	}
-	// routeVolume is a pod volume named name, a ConfigMap projecting one item at path, mounted at
-	// /etc/legion-route.
 	routeVolume := func(name, path string) string {
 		return pod("      volumes: [{name: " + name + ", config_map: {name: overlays, items: [{key: a, path: " + path + "}]}}]\n" +
 			"      volume_mounts: [{volume: " + name + ", mount_path: /etc/legion-route}]\n")
 	}
 	for _, token := range fakeTokens() {
-		// The first line after minimalFile is line 18; the line of the DEMO project is line 7.
 		for name, reader := range map[string]struct {
 			body, place string
-			// kubernetes rows load as `legion config check` does: kubernetesFile's App keys are
-			// commands that fail.
-			kubernetes bool
-			// mixedOnly rows are tried with the tokens of mixed case alone: the key's grammar
-			// takes a lower-case token.
-			mixedOnly bool
-			// takes, where set, holds the tokens the row is tried with: the row's token stands
-			// where the reader takes a repository's name, an owner, a file, a writer audience's id
-			// or a Workload Identity pool's project (asName, asOwner, asFile, asWriterID, asPool).
-			takes func(token string) bool
+			kubernetes  bool
+			mixedOnly   bool
+			takes       func(token string) bool
 		}{
 			"a hook's moves": {body: hooks("{name: nudge, on: work_back, every: 1, roles: [implementer], moves: [" + token.text + "], prompt: Look again.}"),
 				place: "hooks[0].moves entry 1 "},
-			"a role's github_app": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: checker.md, github_app: " + token.text + "}}\n",
-				place: "roles.checker.github_app at line 18 "},
-			"a role's model": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: checker.md, model: -" + token.text + "}}\n",
-				place: "roles.checker.model begins with a hyphen or holds white space, a control character or a format character"},
 			"a hook's name twice": {body: hooks("{name: " + token.text + ", on: work_back, every: 1, roles: [implementer], prompt: A.}, {name: " + token.text + ", on: work_back, every: 1, roles: [tester], prompt: B.}"),
 				place: "hooks[1].name is the name hooks[0] already carries"},
 			"a hook's on": {body: hooks("{name: nudge, on: " + token.text + ", every: 1, roles: [implementer], prompt: A.}"),
@@ -408,7 +302,7 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"an experiment's name twice": {body: experimentsFile("{"+token.text+": {variants: [{name: only}]}, "+token.text+": {variants: [{name: other}]}}", ""),
 				place: "projects.DEMO.experiments[1] names the experiment projects.DEMO.experiments[0] names", takes: asExperimentName},
 			"a refusal of an experiment the token names": {body: experimentsFile("{"+token.text+": {mode: bogus, variants: [{name: only}]}}", ""),
-				place: `projects.DEMO.experiments[0].mode must be off, on, or random (got "bogus")`, takes: asExperimentName},
+				place: `projects.DEMO.experiments[0].mode must be off, on, random, or hash (got "bogus")`, takes: asExperimentName},
 			"two experiments that set plan, one the token names": {body: experimentsFile("{"+token.text+": {unit: issue, variants: [{name: a, plan: default}]}, beta: {unit: issue, variants: [{name: b, plan: owner}]}}", ""),
 				place: "projects.DEMO.experiments[0] and projects.DEMO.experiments.beta both set plan", takes: asExperimentName},
 			"on_variant's list of variants, one the token names": {body: experimentsFile("{alpha: {mode: on, on_variant: other, variants: [{name: "+token.text+"}, {name: only}]}}", ""),
@@ -494,10 +388,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			})
 		}
 	}
-	// A project's key, a quantity and a variant's weight take no token of fakeTokens: a project's
-	// key is at most 10 capitals and digits, and the other two are numbers. Each is tried with a
-	// short value of its own grammar that holds a token's run (8 hex digits, or 10 letters and
-	// digits that hold a digit), built here.
 	for _, key := range []string{"DEAD" + "BEEF", "A1B2C3" + "D4E5"} {
 		projects := func(lines string) string {
 			return strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO: {}\n"+lines, 1)
@@ -556,11 +446,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// An access key id pasted where a provider_keys variable goes is named by the entry's place in
-// every refusal of the loader, one whose base32 part holds no digit included: such an id holds no
-// run of 8 hex digits and no run of 10 letters and digits that holds a digit, only a run of 20
-// letters, and providerVarName takes it, since a variable holds capitals. The id is made up, and
-// joined so that no scanner of this file reads one in it.
 func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testing.T) {
 	const pasted = "AKIA" + "QWERTYUIOPASDFGH"
 	for name, reader := range map[string]struct {
@@ -598,27 +483,16 @@ func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testin
 	}
 }
 
-// A token pasted where a file boot reads goes, `instructions` (the daemon's and the controller's),
-// `plan_guidance`, a hook's `prompt_file`, a role's `prompt_file`, or the `instructions` of a
-// project's memory block or of a variant, loads, since the loader reads none of those files, and
-// the read is refused naming the key, never the path nor the read's error, which repeats it; a
-// token pasted where a hook's name goes is named by the hook's place, while the path beside it,
-// written in a path's shape, is named; and a token an experiment and its variant take as their
-// names is named by neither in the read of the variant's file. It reads the refusal's text for
-// each 8-character piece of the token, as
-// TestATokenThatFitsTheRoleGrammarIsNeverPrinted does.
 func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 	hook := func(name, promptFile string) string {
 		return minimalFile + "hooks: [{name: " + name + ", on: work_back, every: 1, roles: [implementer], prompt_file: " + promptFile + "}]\n"
 	}
-	// variantRead is ReadVariantInstructions of the one variant of the one experiment block declares.
 	variantRead := func(t *testing.T, block string) error {
 		experiment := loadedConfig(t, experimentsFile(block, "")).Projects["DEMO"].Experiments[0]
 		variant := experiment.Variants[0]
 		_, err := ReadVariantInstructions(experiment.Name, variant.Name, variant.InstructionsPath)
 		return err
 	}
-	// blocked is a path under a regular file, where no directory can be made.
 	blocked := func(t *testing.T) string {
 		file := filepath.Join(t.TempDir(), "file")
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -626,14 +500,11 @@ func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 		}
 		return file
 	}
-	// occupied makes path a directory that holds one, onto which no copy can be renamed.
 	occupied := func(t *testing.T, path string) {
 		if err := os.MkdirAll(filepath.Join(path, "held"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// declared is the name of the last experiment block declares and its first variant, as the
-	// declared list carries them (Config.ExperimentsDeclared), the list boot writes the copies of.
 	declared := func(t *testing.T, block string) (string, Variant) {
 		list := loadedConfig(t, experimentsFile(block, "")).ExperimentsDeclared()
 		experiment := list[len(list)-1]
@@ -643,8 +514,6 @@ func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 		for name, reader := range map[string]struct {
 			read  func(t *testing.T) error
 			place string
-			// takes, where set, holds the tokens the row is tried with: an experiment's and a
-			// variant's name take a lower-case token alone.
 			takes func(token string) bool
 		}{
 			"instructions": {read: func(t *testing.T) error {
@@ -659,10 +528,6 @@ func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 				_, err := ReadHookPrompt(0, loadedConfig(t, hook("nudge", token.text)).Hooks[0])
 				return err
 			}, place: "hook nudge prompt_file names a file that could not be read: it does not exist"},
-			"a role's prompt_file": {read: func(t *testing.T) error {
-				_, err := ReadRolePrompt(loadedConfig(t, minimalFile+"roles: {checker: {type: testing, prompt_file: "+token.text+"}}\n").Roles[0])
-				return err
-			}, place: "roles.checker.prompt_file names a file that could not be read: it does not exist"},
 			"a hook's name": {read: func(t *testing.T) error {
 				_, err := ReadHookPrompt(0, loadedConfig(t, hook(token.text, "missing.md")).Hooks[0])
 				return err
@@ -732,7 +597,6 @@ func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// loadedConfig is the configuration Load reads of body, which the test means to load.
 func loadedConfig(t *testing.T, body string) Config {
 	t.Helper()
 	cfg, err := Load(writeConfigFile(t, body), noEnv)

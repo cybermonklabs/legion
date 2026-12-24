@@ -17,35 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// ids is the value of a flag that can be given more than once, each value in the order given.
 type ids []string
 
 func (v *ids) String() string      { return strings.Join(*v, " ") }
 func (v *ids) Set(id string) error { *v = append(*v, id); return nil }
 
-// runPrint is "spec-check print --approved <approved.json> --id <id> [--id <id>...] --dir <dir>":
-// it writes the current approved document of each node named, and of each current check that
-// serves a statement named, into the spec files of dir, each node at its place by
-// specgraph.Layout.Place with the bound of one file, notes.MaxFileSize. It holds the lock of dir
-// for the whole run (lockSpecDir), and waits at most printLockWait for another run that holds it.
-// Under the lock, it first removes what a killed run of print left beside dir (cleanLeftovers).
-// It writes nothing, and answers 2, with one line for each refusal on stderr: when the approved
-// spec does not hold an id or removed it; when another run holds the lock after the wait; when
-// dir holds a file whose documents the reader cannot say for certain, Place refuses a node, or
-// the run would lose or change a node that it does not name, or would write a name that is no
-// spec file of dir, or when the files that the run would leave fail judgment or name a models
-// selector the caller's manifest does not hold (planPrint). It also refuses a file it cannot read
-// or arguments it does not take. It changes the files in one step (writeDir). If that step fails,
-// it answers 2 with dir as it was. Else it changes the files, prints "wrote <id> to
-// <dir>/<file>:<line>" for each node of the run, and answers 0, or 1 when it kept beside dir an
-// entry that another program made or changed there, or whose move back or removal the system
-// refused, which a person must compare with dir: in the old directory of this run (finishOld) or
-// in a directory that a killed run left (cleanLeftovers). The line names what it kept, where, and
-// each cause with its entries.
-//
-// The documents do not pass through runnerlog.Say: they go into the files byte for byte (R2: "A
-// change copies that output into the files, and no agent types it"). Each is its node's document
-// as the approved spec holds it, which ReadApproved has checked is the document Print writes.
 func runPrint(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("print", flag.ContinueOnError)
 	approvedFlag := flags.String("approved", "", "the approved spec, in the form of approved.json")
@@ -62,23 +38,13 @@ func runPrint(args []string, stdout, stderr io.Writer) int {
 	return printApproved(stdout, stderr, osFileSystem{}, path, a, named, *dirFlag, printBounds{limit: notes.MaxFileSize, wait: printLockWait})
 }
 
-// printLockWait is how long print waits for another run of print that holds the lock of its
-// directory, before it refuses: a run takes a few seconds at most.
 const printLockWait = 10 * time.Second
 
-// printBounds are the bounds of one run of print: limit, the bound of one file, and wait, how long
-// it waits for the lock of its directory. print passes notes.MaxFileSize and printLockWait; the
-// tests of print pass smaller ones, so each case of the rule fits in a small directory and a test
-// of the lock does not wait ten seconds.
 type printBounds struct {
 	limit int64
 	wait  time.Duration
 }
 
-// printApproved is print once its arguments are read: it writes the current approved document of
-// each node named, from the approved spec a that it read from path, into the spec files of dirArg,
-// within the bounds b, and answers print's exit status. Each change that it makes in the file
-// system goes through fsys.
 func printApproved(stdout, stderr io.Writer, fsys fileSystem, path string, a specgraph.Approved, named []string, dirArg string, b printBounds) int {
 	refused := false
 	for _, id := range named {
@@ -105,8 +71,6 @@ func printApproved(stdout, stderr io.Writer, fsys fileSystem, path string, a spe
 	}
 	wrote := false
 	defer func() { lock.release(wrote) }()
-	// The directory that the lock holds, which writeDir exchanges: a --dir that is a symbolic link
-	// stays a link to it.
 	held, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		say(stderr, "%s: %s", dir, err)
@@ -145,23 +109,10 @@ func printApproved(stdout, stderr io.Writer, fsys fileSystem, path string, a spe
 	return 0
 }
 
-// planPrint is one run of print over the spec directory dir, which set read: it places each node
-// of the run in its order (printRun) with Layout.Place and limit, then judges the result. after is
-// the files that the run leaves (nil when it refuses the run before the judgment); wrote is the
-// line of each node it placed; refusals is each line that refuses the run, empty for a run that
-// print writes. It refuses, in this order: a directory that holds a file whose documents
-// ReadLayout cannot say for certain (Layout.Uncounted), each by name; a node that Place refuses;
-// then, together, each name of after that is no spec file of dir (a name that IsFile refuses, or
-// the name of an entry of another kind that set rejected), each node that the files held before
-// the run and that after does not hold as it was, apart from the nodes of the run, each node of
-// the run that after does not hold as the run writes it (keepsEachNode), and each problem that the
-// judgment of tree (judgeFiles) finds in after.
-// planPrint changes no file: it places the nodes and judges the files in memory, and printApproved
-// writes after with writeDir only when refusals is empty.
 func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, limit int64) (after map[string][]byte, wrote, refusals []string) {
-	current, _ := a.Current() // ReadApproved refused every document that would be a problem here
+	current, _ := a.Current()
 	run := printRun(current, named)
-	layout, _ := specgraph.ReadLayout(set.Files) // the judgment below names each problem of the files
+	layout, _ := specgraph.ReadLayout(set.Files)
 	for _, name := range slices.Sorted(maps.Keys(layout.Uncounted)) {
 		refusals = append(refusals, fmt.Sprintf("print would write into %s, and the reader cannot say which documents %s holds: %s. Correct that file, then run print again",
 			dir, filepath.Join(dir, name), layout.Uncounted[name]))
@@ -217,12 +168,6 @@ func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, 
 	return after, wrote, nil
 }
 
-// wayOut is the words that end the refusal of a not-printed problem p of the files that a run of
-// print would leave, tree, when the run does not name the node that p is about: print changes only
-// the nodes of its run, so a run that names each node of p's file writes that file in its printed
-// form. It is "" when the run names that node, or p is about no node. Each id of the way out is
-// whole, since the writer types it: a line cuts a long value of the input, but not a value that
-// the line tells the reader to type.
 func wayOut(dir string, p specgraph.Problem, run []specgraph.Node, tree specgraph.Tree) string {
 	if p.Node == "" || p.Node == "-" || slices.ContainsFunc(run, func(n specgraph.Node) bool { return n.NodeID() == p.Node }) {
 		return ""
@@ -243,8 +188,6 @@ func wayOut(dir string, p specgraph.Problem, run []specgraph.Node, tree specgrap
 		specgraph.Cut(p.Node), file, strings.Join(ids, " "))
 }
 
-// heldNodes is each node of each document of l, by the reader of yaml.v3: the nodes that the files
-// hold before a run of print.
 func heldNodes(l specgraph.Layout) []specgraph.Node {
 	var nodes []specgraph.Node
 	for _, name := range slices.Sorted(maps.Keys(l.Files)) {
@@ -257,11 +200,6 @@ func heldNodes(l specgraph.Layout) []specgraph.Node {
 	return nodes
 }
 
-// keepsEachNode is one line for each id whose nodes in after, the tree of the files that a run of
-// print would leave, are not the nodes that the files held before the run (before) with each node
-// of run in place of the nodes of its id: a node of the run that after does not hold as the run
-// writes it, a node that the files held and the run does not name that after does not hold as it
-// was, and a node that neither held. Nodes are the same when they are the same but for their Pos.
 func keepsEachNode(dir string, before, run []specgraph.Node, after specgraph.Tree) []string {
 	want := map[string][]specgraph.Node{}
 	for _, node := range before {
@@ -305,7 +243,6 @@ func keepsEachNode(dir string, before, run []specgraph.Node, after specgraph.Tre
 	return lines
 }
 
-// placeRefusal is the line that refuses a run of print for the refusal err of Place.
 func placeRefusal(dir string, err error) string {
 	var refused *specgraph.PlaceError
 	if !errors.As(err, &refused) {
@@ -323,12 +260,6 @@ func placeRefusal(dir string, err error) string {
 	}
 }
 
-// printRun is the nodes of one run of print, from the current approved tree: each node named and,
-// for a named statement, each current check that serves it, each once. Their order: the components
-// and interfaces, by their depth in the tree of components, then by id; then the terms, by id; then
-// the statements, by their depth in the tree of statements, then by id, each followed by its checks
-// of the run, by id, also when the run does not hold the statement. So each parent comes before
-// its children and each statement before its checks.
 func printRun(current specgraph.Tree, named []string) []specgraph.Node {
 	type entry struct {
 		group, depth int

@@ -19,30 +19,20 @@ import (
 
 type agentSecretsEnvReadSite struct {
 	file, function, receiver string
-	// A direct argument to recipient, or the sole value in variable's short declaration.
-	recipient string
-	arg       int // Zero-based.
-	variable  string
-	// A dynamic os.Getenv key is allowed only in the named diagnostic loop.
-	rangeValue, rangeExpr string
+	recipient                string
+	arg                      int
+	variable                 string
+	rangeValue, rangeExpr    string
 }
 
 var agentSecretsEnvReadExceptions = []agentSecretsEnvReadSite{
-	// exec: take one snapshot of the inherited environment for the command.
 	{file: "cmd/cipher/main.go", function: "cmdExec", variable: "environ"},
-	// register --exec: start the requested child.
-	{file: "cmd/cipher/register.go", function: "cmdRegister", recipient: "syscall.Exec", arg: 2},
-	// result-grant: strip OIDC request variables.
+	{file: "cmd/cipher/register.go", function: "cmdRegister", recipient: "withServiceRequester", arg: 0},
 	{file: "cmd/cipher/result_grant.go", function: "cmdResultGrant", recipient: "slices.DeleteFunc", arg: 0},
-	// renew --sign-in: start the detached renewer.
 	{file: "cmd/cipher/signin_renewer.go", function: "detachedRenewerCommand", recipient: "renewerCommand", arg: 1},
-	// whoami and self can start the same binary's renew --sign-in.
 	{file: "cmd/cipher/signin_renewer.go", function: "startRenewer", receiver: "keptSignIn", recipient: "firstStageCommand", arg: 2},
-	// Run gcloud without a lent access token.
 	{file: "internal/cipher/secretstore/gcp/gcloud.go", function: "gcloudEnv", recipient: "slices.DeleteFunc", arg: 0},
-	// Give the curl probe only the environment curlEnviron permits.
 	{file: "tlstimeout/record.go", function: "probeCurl", recipient: "curlEnviron", arg: 0},
-	// Report SDK diagnostic names, never their values. awsAddressesSet accounts for the literal names.
 	{file: "internal/cipher/secretstore/aws/failure.go", function: "awsSettingsNamed", rangeValue: "name",
 		rangeExpr: "append(awsVariableName.FindAllString(err.Error(), -1), awsAddressSettings...)"},
 }
@@ -108,8 +98,6 @@ func checkAgentSecretsEnvReads(root, inventory, listing string, exceptions []age
 	return fmt.Errorf("%s: names read by agent-secrets differ from the sorted inventory: add %q; remove %q", inventory, add, remove)
 }
 
-// Check bindings against source in the listed module packages. Outside imports supply package
-// names, not declarations; the AST walk still sees candidates that go/types cannot check.
 func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnvReadSite) ([]string, error) {
 	var roots []string
 	for _, path := range strings.Fields(listing) {
@@ -133,7 +121,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 			unread = errors.Join(unread, err)
 			return
 		}
-		// goFiles can only return paths below root.
 		rel, _ := filepath.Rel(filepath.Clean(root), at)
 		rel = filepath.ToSlash(rel)
 		importPath := agentSecretsModule
@@ -172,7 +159,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 				Selections: map[*ast.SelectorExpr]*types.Selection{},
 				Types:      map[ast.Expr]types.TypeAndValue{},
 			}
-			// Missing types from outside packages must not stop checking the remaining bindings.
 			config := types.Config{Importer: importSource, Error: func(error) {}}
 			_ = types.NewChecker(&config, fset, pkg.pkg, &pkg.info).Files(pkg.files)
 			pkg.checking = false
@@ -306,8 +292,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 				reader = src.readerSelector(e, ancestors, envImports)
 				obj = src.object(e)
 				if obj == nil {
-					// An unchecked outside call can leave even a qualified function argument
-					// unbound. Look it up to report an escape, not to approve one.
 					if id, ok := e.X.(*ast.Ident); ok {
 						if name, ok := src.binding(id, ancestors).(*types.PkgName); ok {
 							obj = name.Imported().Scope().Lookup(e.Sel.Name)
@@ -320,7 +304,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 					return true
 				}
 				obj = src.binding(e, ancestors)
-				// A selector is checked as a unit for readers, but its receiver may be a slice.
 				if selector == nil {
 					label = e.Name
 					params = functions[obj]
@@ -338,7 +321,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 				return true
 			}
 			if params != nil {
-				// A generic reader may have explicit type arguments between it and its call.
 				switch index := parent.(type) {
 				case *ast.IndexExpr:
 					if index.X == use {
@@ -381,8 +363,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 
 	keys.propagateSliceChanges()
 
-	// Start with primitive and callback reads. When one reads a formal parameter, visit each
-	// caller for that slot. Each new forwarding slot joins the worklist once, even in cycles.
 	pending := []agentSecretsKeyParameter{}
 	forwarded := map[agentSecretsKeyParameter]bool{}
 	takeKey := func(site agentSecretsReadUse, arg ast.Expr, all bool) {
@@ -393,8 +373,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 			}
 			return
 		}
-		// Exported library helpers can have callers outside the cipher closure. An uncalled
-		// private function provides no call site at which to account for its dynamic read.
 		if ok && (exported[parameter.params] || len(functionUses[parameter.params]) != 0) {
 			if !forwarded[parameter] {
 				forwarded[parameter] = true
@@ -444,17 +422,12 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 	return slices.Sorted(maps.Keys(names)), errors.Join(problems...)
 }
 
-// agentSecretsPlatforms are the platforms agent-secrets is built for.
 var agentSecretsPlatforms = [][2]string{
 	{"darwin", "amd64"}, {"darwin", "arm64"},
 	{"linux", "amd64"}, {"linux", "arm64"},
 	{"windows", "amd64"}, {"windows", "arm64"},
 }
 
-// builtPlainly reports whether a build with no tags of its own and no cgo compiles the Go file at
-// path for one of agentSecretsPlatforms, by its //go:build line. A file that only a build with a
-// tag of its own compiles, as the exec tests' hooked build (cmd/cipher/backoff_test_hook.go,
-// cipher_test_backoff) is, is no read of the agent-secrets that users run.
 func builtPlainly(path string) (bool, error) {
 	source, err := os.ReadFile(path)
 	if err != nil {
@@ -501,10 +474,10 @@ type agentSecretsSourceFile struct {
 
 type agentSecretsReadUse struct {
 	src       agentSecretsSourceFile
-	expr, use ast.Expr // Parenthesized or instantiated uses can enclose the reader expression.
+	expr, use ast.Expr
 	call      *ast.CallExpr
 	label     string
-	offset    int // One for a method expression with an explicit receiver argument.
+	offset    int
 }
 
 func (site agentSecretsReadUse) direct() bool {
@@ -528,11 +501,11 @@ type agentSecretsSourceExpr struct {
 
 type agentSecretsKeyInputs struct {
 	parameters   map[types.Object]agentSecretsKeyParameter
-	ranges       map[types.Object]agentSecretsSourceExpr // Value variable to the slice it ranges over.
-	literals     map[types.Object]agentSecretsSourceExpr // Variable to its literal slice initializer.
+	ranges       map[types.Object]agentSecretsSourceExpr
+	literals     map[types.Object]agentSecretsSourceExpr
 	changed      map[types.Object]bool
 	sliceFormals map[agentSecretsKeySlot]types.Object
-	sliceCallers map[types.Object][]types.Object // Formal slice to the slice bindings passed into it.
+	sliceCallers map[types.Object][]types.Object
 }
 
 func agentSecretsStringSlice(typ types.Type) bool {
@@ -599,8 +572,6 @@ func (k agentSecretsKeyInputs) collect(src agentSecretsSourceFile, node ast.Node
 	}
 }
 
-// A slice binding is usable only if every use is read-only or forwards to a checked formal.
-// Assigning it to an alias, taking a slice view, or passing it outside scan scope is not proof.
 func (k agentSecretsKeyInputs) collectSliceUse(src agentSecretsSourceFile, obj types.Object, use ast.Expr, parent ast.Node, ancestors []ast.Node, functions map[types.Object]*ast.FieldList) {
 	if k.changed[obj] {
 		return
@@ -614,8 +585,6 @@ func (k agentSecretsKeyInputs) collectSliceUse(src agentSecretsSourceFile, obj t
 			return
 		}
 	case *ast.IndexExpr:
-		// A string element does not alias the slice. collect already checks writes
-		// and address-taking through a bound index expression.
 		if n.X == use && src.object(use) == obj {
 			return
 		}
@@ -631,7 +600,7 @@ func (k agentSecretsKeyInputs) collectSliceUse(src agentSecretsSourceFile, obj t
 					return
 				case "append":
 					if slot > 0 && n.Ellipsis.IsValid() {
-						return // The expanded source is read, not written.
+						return
 					}
 				case "copy":
 					if slot == 1 {
@@ -650,7 +619,6 @@ func (k agentSecretsKeyInputs) collectSliceUse(src agentSecretsSourceFile, obj t
 	k.changed[obj] = true
 }
 
-// A formal that can be written or escape invalidates slices passed into it, even through cycles.
 func (k agentSecretsKeyInputs) propagateSliceChanges() {
 	var pending []types.Object
 	for formal := range k.sliceCallers {
@@ -668,8 +636,6 @@ func (k agentSecretsKeyInputs) propagateSliceChanges() {
 	}
 }
 
-// A key is a literal or constant, a formal parameter, or a value ranged over a string slice.
-// A slice is a literal (possibly held in a variable) or a formal slice or variadic parameter.
 func (k agentSecretsKeyInputs) resolve(input agentSecretsSourceExpr, all bool, packages map[string]*agentSecretsSourcePackage) ([]string, agentSecretsKeyParameter, bool) {
 	if input.expr == nil {
 		return nil, agentSecretsKeyParameter{}, false
@@ -711,8 +677,6 @@ func (k agentSecretsKeyInputs) resolve(input agentSecretsSourceExpr, all bool, p
 	return nil, agentSecretsKeyParameter{}, false
 }
 
-// binding also looks in the enclosing scopes when an incomplete outside type stopped go/types
-// before it recorded this use. It never falls back to a package-level name past a local binding.
 func (f agentSecretsSourceFile) binding(id *ast.Ident, ancestors []ast.Node) types.Object {
 	info := &f.pkg.info
 	if obj := info.Uses[id]; obj != nil {
@@ -734,8 +698,6 @@ func (f agentSecretsSourceFile) binding(id *ast.Ident, ancestors []ast.Node) typ
 	return nil
 }
 
-// Only a resolved use can select a constant or prove that a function value stays in scope.
-// The lexical fallback in binding is for finding candidates, not allowing them.
 func (f agentSecretsSourceFile) object(expr ast.Expr) types.Object {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
@@ -756,7 +718,7 @@ func (f agentSecretsSourceFile) readerSelector(e *ast.SelectorExpr, ancestors []
 	if pkg, ok := obj.(*types.PkgName); ok {
 		path = pkg.Imported().Path()
 	} else if obj != nil {
-		return "" // A local value shadows the imported package name.
+		return ""
 	}
 	switch symbol := path + "." + e.Sel.Name; symbol {
 	case "os.Getenv", "os.LookupEnv", "syscall.Getenv", "os.Environ", "syscall.Environ", "os.ExpandEnv":
@@ -792,7 +754,7 @@ func agentSecretsEnclosingFunc(ancestors []ast.Node) *ast.FuncDecl {
 	for _, ancestor := range slices.Backward(ancestors) {
 		switch n := ancestor.(type) {
 		case *ast.FuncLit:
-			return nil // An anonymous function cannot use an enclosing declaration's exception.
+			return nil
 		case *ast.FuncDecl:
 			return n
 		}
@@ -836,8 +798,6 @@ func (f agentSecretsSourceFile) wholeEnvSite(call *ast.CallExpr, ancestors []ast
 	return agentSecretsEnvReadSite{}, false
 }
 
-// Only the first condition in the diagnostic range may read its loop value as a key.
-// The exception also keys the exact range expression, so it cannot cover a different source.
 func (f agentSecretsSourceFile) dynamicKeySite(call *ast.CallExpr, ancestors []ast.Node) (agentSecretsEnvReadSite, bool) {
 	fn := agentSecretsEnclosingFunc(ancestors)
 	arg, isIdent := ast.Unparen(call.Args[0]).(*ast.Ident)
