@@ -50,6 +50,50 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 	return tag.RowsAffected() == 1, nil
 }
 
+type HeldCheckStateSeqs struct {
+	sets   map[[2]string]int64
+	states map[[3]string]int64
+}
+
+func (h HeldCheckStateSeqs) Carries(repo, head, check string, seq int64) bool {
+	set, ok := h.sets[[2]string{repo, head}]
+	if !ok || set < seq {
+		return false
+	}
+	if check == "" {
+		return true
+	}
+	state, ok := h.states[[3]string{repo, head, check}]
+	return ok && state >= seq
+}
+
+func (s *Postgres) HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue string) (HeldCheckStateSeqs, error) {
+	held := HeldCheckStateSeqs{sets: map[[2]string]int64{}, states: map[[3]string]int64{}}
+	var repo, head, check string
+	var seq int64
+	rows, err := tx.Query(ctx, `select repo, head, dispatch_seq from check_state_sets where issue = $1`, issue)
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&repo, &head, &seq}, func() error {
+			held.sets[[2]string{repo, head}] = seq
+			return nil
+		})
+	}
+	if err != nil {
+		return HeldCheckStateSeqs{}, fmt.Errorf("read the sets of checks %s holds: %w", issue, err)
+	}
+	rows, err = tx.Query(ctx, `select repo, head, check_id, dispatch_seq from check_states where issue = $1`, issue)
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&repo, &head, &check, &seq}, func() error {
+			held.states[[3]string{repo, head, check}] = seq
+			return nil
+		})
+	}
+	if err != nil {
+		return HeldCheckStateSeqs{}, fmt.Errorf("read the check states %s holds: %w", issue, err)
+	}
+	return held, nil
+}
+
 func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error) {
 	held := HeadStates{States: map[string]HeldCheckState{}}
 	err := tx.QueryRow(ctx, `select checks from check_state_sets where issue = $1 and repo = $2 and head = $3`,

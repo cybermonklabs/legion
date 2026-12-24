@@ -3,8 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -35,25 +33,6 @@ func (r *busRig) stateEvent(key string, serial int64, check string) busEvent {
 	})
 }
 
-func (r *busRig) catchUpSeqs(key string) []int64 {
-	r.t.Helper()
-	var seqs []int64
-	for _, id := range textRows(r.t, r.st.Pool(), `select event_id from processed_events where source = $1 and event_id like $2`,
-		catchUpSource, "check-states-catch-up:"+key+":%") {
-		parts := strings.Split(id, ":")
-		if len(parts) != 4 {
-			r.t.Fatalf("the catch-up's processed_events row %q is not check-states-catch-up:<issue>:<sequence>:<boot>", id)
-		}
-		seq, err := strconv.ParseInt(parts[2], 10, 64)
-		if err != nil {
-			r.t.Fatalf("the catch-up's processed_events row %q names no sequence: %v", id, err)
-		}
-		seqs = append(seqs, seq)
-	}
-	slices.Sort(seqs)
-	return seqs
-}
-
 func seqsOf(events ...busEvent) []int64 {
 	seqs := make([]int64, 0, len(events))
 	for _, event := range events {
@@ -81,7 +60,7 @@ func TestARestartCatchesUpOnlyTheStateEventsTheLiveConsumerDidNotApply(t *testin
 		before := statesCursor(t, r.st.Pool(), key)
 
 		r.restart(nil)
-		applied := r.catchUpSeqs(key)
+		applied := catchUpSeqs(t, r.st.Pool(), key)
 		if got, want := heldStates(t, r.st.Pool(), key, statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes", "k4=yes"}; !slices.Contains(applied, missed.Seq) || !slices.Equal(got, want) {
 			t.Fatalf("the restart's catch-up applied the state events at %v and %s holds %v, want %d among them and %v held: the catch-up applies the event the live consumer never received",
 				applied, key, got, missed.Seq, want)
@@ -110,13 +89,13 @@ func TestARestartCatchesUpOnlyTheStateEventsTheLiveConsumerDidNotApply(t *testin
 		}
 
 		r.restart(nil)
-		applied := r.catchUpSeqs(key)
+		applied := catchUpSeqs(t, r.st.Pool(), key)
 		if got, want := heldStates(t, r.st.Pool(), key, statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes"}; !slices.Contains(applied, missed.Seq) || !slices.Equal(got, want) {
 			t.Fatalf("the restart's catch-up applied the state events at %v and %s holds %v, want %d among them and %v held: the catch-up applies the event the live consumer missed",
 				applied, key, got, missed.Seq, want)
 		}
-		if want := seqsOf(missed, after); before != first.Seq || !slices.Equal(applied, want) {
-			t.Fatalf("the cursor before the restart stood at %d and the catch-up applied %v, want %d and %v: the live consumer raises the cursor over its contiguous run and stops below the gap",
+		if want := seqsOf(missed); before != first.Seq || !slices.Equal(applied, want) {
+			t.Fatalf("the cursor before the restart stood at %d and the catch-up applied %v, want %d and %v: the live consumer raises the cursor over its contiguous run and stops below the gap, and the catch-up applies no event the held states carry",
 				before, applied, first.Seq, want)
 		}
 		if got := statesCursor(t, r.st.Pool(), key); got != after.Seq {
@@ -148,13 +127,13 @@ func TestARestartCatchesUpOnlyTheStateEventsTheLiveConsumerDidNotApply(t *testin
 		late := statesCursor(t, r.st.Pool(), key)
 
 		r.restart(nil)
-		applied := r.catchUpSeqs(key)
+		applied := catchUpSeqs(t, r.st.Pool(), key)
 		if got, want := heldStates(t, r.st.Pool(), key, statesHeadOne), []string{"k1=yes", "k2=yes", "k3=yes"}; !slices.Equal(got, want) || statesCursor(t, r.st.Pool(), key) != after.Seq {
 			t.Fatalf("after the restart %s holds %v at cursor %d, want %v at %d", key, got, statesCursor(t, r.st.Pool(), key), want, after.Seq)
 		}
-		if want := seqsOf(after); late != refused.Seq || !slices.Equal(applied, want) {
-			t.Fatalf("the cursor after the redelivered %d applied stood at %d and the restart's catch-up applied %v, want %d and %v: the cursor rises over the contiguous run, and %d, applied out of order, applies again",
-				refused.Seq, late, applied, refused.Seq, want, after.Seq)
+		if late != refused.Seq || len(applied) != 0 {
+			t.Fatalf("the cursor after the redelivered %d applied stood at %d and the restart's catch-up applied %v, want %d and none: the cursor rises over the contiguous run, and the held states carry %d, applied out of order",
+				refused.Seq, late, applied, refused.Seq, after.Seq)
 		}
 	})
 }

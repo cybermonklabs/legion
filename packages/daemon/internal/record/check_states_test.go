@@ -53,6 +53,41 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 	}
 }
 
+func TestTheHeldCheckStatesCarryAnEventOnlyWhenNoRowWouldTakeIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	var held HeldCheckStateSeqs
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.PutCheckSet(ctx, tx, "ACME-1", checkStatesRepo, checkStatesH1, []string{"k1", "k2"}, 9)
+		must(t, err)
+		_, err = records.PutCheckState(ctx, tx, HeldCheckState{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k1", State: "yes", Seq: 7})
+		must(t, err)
+		_, err = records.PutCheckState(ctx, tx, HeldCheckState{Issue: "ACME-2", Repo: checkStatesRepo, Head: checkStatesH3, Check: "k1", State: "yes", Seq: 20})
+		must(t, err)
+		held, err = records.HeldCheckStateSeqs(ctx, tx, "ACME-1")
+		must(t, err)
+	})
+	for _, event := range []struct {
+		what, head, check string
+		seq               int64
+		carried           bool
+	}{
+		{"a state of k1 at the held state's own sequence", checkStatesH1, "k1", 7, true},
+		{"a state of k1 below the held state", checkStatesH1, "k1", 5, true},
+		{"a state of k1 above the held state and below the held set", checkStatesH1, "k1", 8, false},
+		{"a state of k2, which holds no state", checkStatesH1, "k2", 5, false},
+		{"a set alone at the held set's sequence", checkStatesH1, "", 9, true},
+		{"a set alone above the held set", checkStatesH1, "", 10, false},
+		{"a state at a head ACME-1 holds no set of, which another issue holds", checkStatesH3, "k1", 1, false},
+	} {
+		if got := held.Carries(checkStatesRepo, event.head, event.check, event.seq); got != event.carried {
+			t.Errorf("%s at %d: carried = %t, want %t", event.what, event.seq, got, event.carried)
+		}
+	}
+}
+
 func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -184,16 +219,16 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	if got := cursor(); got != 0 {
 		t.Fatalf("the cursor with no value = %d, want 0", got)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 7)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 7, 0)) })
 	if got := cursor(); got != 7 {
 		t.Fatalf("the cursor raised from no value = %d, want 7", got)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 3)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 3, 0)) })
 	if got := cursor(); got != 7 {
 		t.Fatalf("the cursor after a raise to 3 = %d, want 7: it is never lowered", got)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.SetCheckStatesSeq(ctx, tx, issue.Key, -1)
+		return records.SetCheckStatesSeq(ctx, tx, issue.Key, -1, 0)
 	}); err == nil {
 		t.Fatal("SetCheckStatesSeq took -1, want a negative sequence refused")
 	}
@@ -226,7 +261,7 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 				must(t, records.RaiseCheckStatesSerial(ctx, tx, issue.Key, step.seq, step.serial))
 				return
 			}
-			must(t, records.SetCheckStatesSerial(ctx, tx, issue.Key, step.seq, step.serial))
+			must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, step.seq, step.serial))
 		})
 		if got, held := cursor(), heldSerial(); got != step.wantCursor || held != step.wantSerial {
 			t.Fatalf("%s: the cursor and serial = %d, %d; want %d, %d", step.what, got, held, step.wantCursor, step.wantSerial)

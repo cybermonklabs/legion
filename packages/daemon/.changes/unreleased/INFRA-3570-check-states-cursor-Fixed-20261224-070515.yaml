@@ -4,21 +4,23 @@ body: |-
   applied since the last boot. Only the boot's catch-up of check states raised
   `issues.check_states_seq`, so each boot read every state event since the last finished catch-up
   and applied each one again as one exclusive fact, and a project with a long run behind it stayed
-  not Ready for tens of minutes while it did. Now the fact that applies a state event raises the
-  cursor to that event's sequence in the same transaction, when every earlier state event of the
-  issue is applied: Dispatch numbers an issue's state events 1, 2, 3 (`serial`), and the new column
-  `issues.check_states_serial` (migration `20261224064840_check_states_serial`) holds the highest
-  serial at and below which every one is applied. An event the live consumer never received leaves
-  the cursor below it, so the next boot applies it and each state event after it; an event it
-  applied after a later one (a nak and a redelivery) raises the cursor to itself only, the issue's
-  later live state events raise nothing until a boot's catch-up records a serial again, and that
-  boot applies them all again. The column starts at 0 on every issue, and the boot's catch-up
-  records the serial of each state event it applies, unless an earlier state event of its read
-  failed, so the live consumer raises an issue's cursor from the issue's first state event, or once
-  a boot's catch-up applied one of its state events.
-  The first boot of this release still applies every state event since the last finished catch-up,
-  and an issue that had no state event since then is raised live only after a later boot applies
-  one of its state events, so that boot applies again what the live consumer applied before it.
+  not Ready for tens of minutes while it did. Three changes:
+  - The fact that applies a state event raises the cursor to that event's sequence in the same
+    transaction, when every earlier state event of the issue is applied: Dispatch numbers an
+    issue's state events 1, 2, 3 (`serial`), and the new column `issues.check_states_serial`
+    (migration `20261224064840_check_states_serial`) holds the highest serial at and below which
+    every one is applied. An event the live consumer never received leaves the cursor below it. An
+    event it applied after a later one (a nak and a redelivery) raises the cursor to itself only,
+    and the issue's later live state events raise nothing until a boot's catch-up records a serial
+    again.
+  - The boot's catch-up submits no fact for a state event whose set of checks and check state the
+    daemon already holds at that event's sequence or a later one: applying it would change no row,
+    since the store keeps the newer row. It moves the cursor past such an event, and records its
+    serial, in the commit of the page's cursor. So a boot applies only the state events whose rows
+    it does not hold yet, the first boot of this release included.
+  - One issue's page that runs past its deadline no longer cancels the other issues' readers: they
+    finish their pages in the same attempt, and the attempt then ends with the same transient
+    error, so the boot's readiness reads that issue again.
 time: 2026-12-24T07:05:15Z
 custom:
     Issue: INFRA-3570
