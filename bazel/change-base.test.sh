@@ -9,8 +9,8 @@ done < <(compgen -e GIT_)
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 change_base=$script_dir/change-base.sh
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/../.github/scripts/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/sh/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
