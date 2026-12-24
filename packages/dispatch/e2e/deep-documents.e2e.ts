@@ -20,7 +20,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
 import { evaluateAsJsonText } from "./json-text";
-import { drawnShape, shapeDifferences as drawnDifferences, shapeOf } from "./nesting-layout";
+import { shapeDifferences as drawnDifferences, drawnShape, shapeOf } from "./nesting-layout";
 import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
 import { settledState } from "./settled";
 import {
@@ -77,7 +77,9 @@ const ROW_BUDGET_MS =
   ENGINE_MS +
   3 * SERVER_MS +
   2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS) +
-  2 * LOAD_MS + 2 * CALL_MS + CLOSE_MS +
+  2 * LOAD_MS +
+  2 * CALL_MS +
+  CLOSE_MS +
   ENGINE_MS +
   SAMPLES * (2 * LOAD_MS + CALL_MS + CLOSE_MS) +
   LOAD_MS +

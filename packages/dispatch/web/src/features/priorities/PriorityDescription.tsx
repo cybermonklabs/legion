@@ -139,17 +139,15 @@ function save(held: Held, send: Latest["send"]): void {
   if (markdown !== held.base) write(held, send, markdown);
 }
 
-function draw(held: Held, markdown: string, tree: DisplayTree | undefined, undoable = false): void {
-  if (tree === undefined) held.handle.setMarkdown(markdown, { undoable });
-  else held.handle.setDocumentJSON(tree as DocumentJSON);
-  held.fromTree = tree !== undefined;
-}
-
-function take(held: Held, markdown: string, tree: DisplayTree | undefined): void {
-  if (held.handle.getMarkdown() !== markdown) draw(held, markdown, tree);
-  held.base = held.handle.getMarkdown();
-  held.made = held.base;
-  held.from = markdown;
+function draw(
+  handle: EditorHandle,
+  markdown: string,
+  tree: DisplayTree | undefined,
+  undoable = false
+): boolean {
+  if (tree === undefined) handle.setMarkdown(markdown, { undoable });
+  else handle.setDocumentJSON(tree as DocumentJSON);
+  return tree !== undefined;
 }
 
 function redraw(
@@ -161,7 +159,7 @@ function redraw(
   held.base = held.handle.getMarkdown();
   held.from = markdown;
   try {
-    draw(held, markdown, tree);
+    held.fromTree = draw(held.handle, markdown, tree);
     held.base = held.handle.getMarkdown();
     held.made = held.base;
   } catch (error) {
@@ -232,8 +230,9 @@ export function PriorityDescription({
       follow(current, latest.current, setFailure);
     });
   };
-  const latest = useRef({ description, kept, reading, send, setKept, writes });
-  latest.current = { description, kept, reading, send, setKept, writes };
+  const current = { description, kept, reading, send, setKept, writes };
+  const latest = useRef(current);
+  latest.current = current;
   const { createEditor } = useContext(DocumentRuntime);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
@@ -294,18 +293,20 @@ export function PriorityDescription({
         void created.destroy();
         return;
       }
+      const { description: from, reading: tree } = latest.current;
+      const fromTree = created.getMarkdown() !== from && draw(created, from, tree);
+      const base = created.getMarkdown();
       const current: Held = {
-        base: "",
-        from: "",
-        fromTree: false,
+        base,
+        from,
+        fromTree,
         handle: created,
-        made: "",
+        made: base,
         madeOn: new Map(),
         sent: [],
         timer: undefined,
       };
-      take(current, latest.current.description, latest.current.reading);
-      seen.current = latest.current.description;
+      seen.current = from;
       held.current = current;
       doc.on("update", onUpdate);
       setEditor(created);
@@ -334,8 +335,9 @@ export function PriorityDescription({
   }, [createEditor, login, mountEditor, queryClient]);
 
   useLayoutEffect(() => {
-    editor?.reveal();
-    if (editor !== undefined) onReveal?.(editor);
+    if (!editor) return;
+    editor.reveal();
+    onReveal?.(editor);
   }, [editor, onReveal]);
 
   useEffect(() => {
@@ -392,7 +394,7 @@ export function PriorityDescription({
       void onSave(text, over, known ?? over);
       return;
     }
-    draw(current, text, undefined, true);
+    current.fromTree = draw(current.handle, text, undefined, true);
     write(current, send, current.handle.getMarkdown(), known ?? current.made);
   };
 
