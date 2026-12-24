@@ -2,11 +2,14 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(
+# Each cluster_test_parts_<group> list is the parts of the Bazel target whose parts flag is
+# --parts=<group> (BUILD.bazel), one shard for each, in the list's order. Bazel refuses a target
+# of more than 50 shards, so a group that would pass 50 parts is split into a new list and a new
+# target.
+# shellcheck disable=SC2034 # read by name, in group_parts
+readonly -a cluster_test_parts_copy=(
   refusals
   path
-  typing
-  open-docs
   units
   daemons
   waits
@@ -21,6 +24,33 @@ readonly -a cluster_test_parts=(
   copy-resumes
   restore
   copy-pod
+  incluster-up
+  reuse
+  reuse-foreign
+  migrate-order
+  migrate-failed
+  migrate-absent
+  start-sites
+  layout-split
+  layout-samples
+  stand-ins
+  stand-ins-days
+  stand-ins-refusals
+  stand-ins-legion-file-store
+  sign-in
+  merge-group-cancel
+  copy-rank-migrate
+  rolling-updates
+  errexit-gaps
+  all-flags
+  hub-store
+  hub-claims
+  bus-allow-batched
+)
+# shellcheck disable=SC2034 # read by name, in group_parts
+readonly -a cluster_test_parts_run=(
+  typing
+  open-docs
   replay-mix
   replay-mix-pod
   replay-mix-fault-delay
@@ -32,68 +62,110 @@ readonly -a cluster_test_parts=(
   replay-mix-rollback-after-ddl
   replay-mix-creds
   run-job
-  incluster-up
   incluster-replay-mix-fleet
-  reuse
-  reuse-foreign
   tenfold
   tenfold-reuse
   tenfold-github-fake
   github-fake-heads
   tenfold-seed
-  migrate-order
-  migrate-failed
-  migrate-absent
-  start-sites
-  layout-split
-  layout-samples
   layout-json
-  stand-ins
-  stand-ins-days
-  stand-ins-refusals
-  stand-ins-legion-file-store
-  sign-in
   background
   prewindow
   rollout-split
-  merge-group-cancel
   replay-prepare-migrate
-  copy-rank-migrate
-  rolling-updates
-  errexit-gaps
   render-refusals
-  all-flags
   run-job-files-sum
   replay-mix-window-pods
   disturbed-pods
   apply-render-refusals
-  hub-store
-  hub-claims
-  bus-allow-batched
   render
   ci-lane
 )
+cluster_test_groups=("${!cluster_test_parts_@}")
+readonly -a cluster_test_groups=("${cluster_test_groups[@]#cluster_test_parts_}")
+
+group_parts() {
+  local group list
+  for group; do
+    list="cluster_test_parts_${group}[@]"
+    printf '%s\n' "${!list}"
+  done
+}
+
+# The part functions are read from the source, not from bash, so that a listing, which every
+# shard runs before its part and which ends before any part is defined, checks them too.
+membership_problems() {
+  local self=${BASH_SOURCE[0]} dir file name group part
+  local -a files=("$self") in=()
+  local -A defined=() groups_of=()
+  dir=$(dirname -- "$self")
+  # shellcheck disable=SC2016 # this file's source lines, matched as written
+  while IFS= read -r file; do
+    files+=("$dir/$file")
+  done < <(sed -n 's|^source "\$here/\([^"/]*\)"$|\1|p' "$self")
+  while IFS= read -r name; do
+    defined[${name//_/-}]=1
+  done < <(sed -n 's/^part_\([[:alnum:]_]*\)[[:space:]]*().*/\1/p' "${files[@]}")
+  for group in "${cluster_test_groups[@]}"; do
+    while IFS= read -r part; do
+      groups_of[$part]+=" $group"
+    done < <(group_parts "$group")
+  done
+  for part in "${!defined[@]}"; do
+    [ -n "${groups_of[$part]-}" ] ||
+      printf 'part %s (part_%s) is in no group: list it in one cluster_test_parts_<group>\n' "$part" "${part//-/_}"
+  done
+  for part in "${!groups_of[@]}"; do
+    read -ra in <<<"${groups_of[$part]}"
+    ((${#in[@]} == 1)) ||
+      printf 'part %s is listed %s times, in groups %s: list it once, in one group\n' "$part" "${#in[@]}" "${in[*]}"
+    [ -n "${defined[$part]-}" ] ||
+      printf 'part %s is in group %s, but no part_%s() is defined\n' "$part" "${in[*]}" "${part//-/_}"
+  done
+}
+mapfile -t cluster_test_problems < <(membership_problems | sort)
+if [ "${#cluster_test_problems[@]}" -gt 0 ]; then
+  printf 'cluster.test.sh: %s\n' "${cluster_test_problems[@]}" >&2
+  exit 1
+fi
+
 readonly cluster_test_part=${1-}
-if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
+if [ "$#" -eq 1 ] && [[ $cluster_test_part == --parts || $cluster_test_part == --parts=* ]]; then
+  listed_groups=("${cluster_test_groups[@]}")
+  if [ "$cluster_test_part" != --parts ]; then
+    listed_groups=()
+    for group in "${cluster_test_groups[@]}"; do
+      [ "--parts=$group" != "$cluster_test_part" ] || listed_groups=("$group")
+    done
+    if [ "${#listed_groups[@]}" -eq 0 ]; then
+      printf 'cluster.test.sh: %s names no group; the groups: %s\n' "$cluster_test_part" "${cluster_test_groups[*]}" >&2
+      exit 2
+    fi
+  fi
+  mapfile -t listed_parts < <(group_parts "${listed_groups[@]}")
   # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, and a wait
   # still polling past it gives up: a part that follows another in its shard can fail for time
   # alone, so each part runs in a shard of its own.
-  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != "${#cluster_test_parts[@]}" ]; then
-    printf 'cluster.test.sh: %s parts in %s shards: give cluster_test (BUILD.bazel) a shard_count of %s, one shard for each part\n' \
-      "${#cluster_test_parts[@]}" "$TEST_TOTAL_SHARDS" "${#cluster_test_parts[@]}" >&2
+  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != "${#listed_parts[@]}" ]; then
+    printf 'cluster.test.sh: %s lists %s parts in %s shards: give the target of parts = "%s" (BUILD.bazel) a shard_count of %s, one shard for each part\n' \
+      "$cluster_test_part" "${#listed_parts[@]}" "$TEST_TOTAL_SHARDS" "$cluster_test_part" "${#listed_parts[@]}" >&2
     exit 1
   fi
-  printf '%s\n' "${cluster_test_parts[@]}"
+  printf '%s\n' "${listed_parts[@]}"
   exit 0
 fi
+mapfile -t all_parts < <(group_parts "${cluster_test_groups[@]}")
 part_known=false
-for part_name in "${cluster_test_parts[@]}"; do
+for part_name in "${all_parts[@]}"; do
   [ "$part_name" != "$cluster_test_part" ] || part_known=true
 done
 if [ "$#" -ne 1 ] || ! "$part_known"; then
   {
-    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\nParts:\n'
-    printf '%s\n' "${cluster_test_parts[@]}"
+    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\n'
+    for group in "${cluster_test_groups[@]}"; do
+      printf 'Parts of group %s, which --parts=%s lists:\n' "$group" "$group"
+      group_parts "$group"
+    done
     printf '%s\n' 'Run all parts, each in its own process:' \
       'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
   } >&2
@@ -205,7 +277,7 @@ own_steps() {
   done < <(pgrep -f -- "$cluster step --namespace $ns ")
 }
 
-part_processes_gone() {
+marked_processes_gone() {
   local action=$1 proc pid cmdline pending=0
   grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ >"$scan" || true
   while IFS= read -r proc; do
@@ -238,10 +310,10 @@ cleanup() {
     kill -TERM -- "$pid" 2>/dev/null || true
   done < <(own_steps)
   local mark=$CLUSTER_TEST_MARK scan=$tmp/cleanup-processes check_pid=$BASHPID
-  if ! part_processes_gone term >/dev/null; then
+  if ! marked_processes_gone term >/dev/null; then
     local action=wait now=${EPOCHREALTIME/[.,]/} deadline
     deadline=$((10#$now + cleanup_term_seconds * 1000000))
-    until part_processes_gone "$action" >/dev/null; do
+    until marked_processes_gone "$action" >/dev/null; do
       now=${EPOCHREALTIME/[.,]/}
       if ((10#$now >= deadline)); then action=kill; fi
       "$real_sleep" 0.1 || true
@@ -1896,15 +1968,15 @@ for slug in fake-replay-tar-zst-part00 fake-replay-tar-zst-part01 fake-seed-dump
   head -c 3000 /dev/urandom >"$fake/parts/$slug"
 done
 
-part_entry() {
+manifest_entry() {
   jq -n --arg f "$1" --arg s "$2" --arg sha "$(sha256sum <"$fake/parts/$2" | cut -d' ' -f1)" --argjson b "$(stat -c %s "$fake/parts/$2")" \
     '{file: $f, slug: $s, version: 1, bytes: $b, sha256: $sha}'
 }
 
 write_manifest() {
-  jq -n --argjson b0 "$(part_entry fake-replay.tar.zst.part00 fake-replay-tar-zst-part00)" \
-    --argjson b1 "$(part_entry fake-replay.tar.zst.part01 fake-replay-tar-zst-part01)" \
-    --argjson s0 "$(part_entry fake-seed.dump.part00 fake-seed-dump-part00)" \
+  jq -n --argjson b0 "$(manifest_entry fake-replay.tar.zst.part00 fake-replay-tar-zst-part00)" \
+    --argjson b1 "$(manifest_entry fake-replay.tar.zst.part01 fake-replay-tar-zst-part01)" \
+    --argjson s0 "$(manifest_entry fake-seed.dump.part00 fake-seed-dump-part00)" \
     --arg tar "$(cat "$fake/parts/fake-replay-tar-zst-part00" "$fake/parts/fake-replay-tar-zst-part01" | sha256sum | cut -d' ' -f1)" \
     --arg dump "$(sha256sum <"$fake/parts/fake-seed-dump-part00" | cut -d' ' -f1)" \
     '{schema: 1, project: "FAKE", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
@@ -2216,10 +2288,10 @@ write_typing_bundle() {
 }
 
 readonly cluster_test_static_parts=" start-sites all-flags "
-part_end_check() {
+check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
-  part_processes_gone term >/dev/null || true
-  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" part_processes_gone wait
+  marked_processes_gone term >/dev/null || true
+  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone wait
   if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
     fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
   fi
@@ -6642,4 +6714,4 @@ source "$here/test-standins.sh"
 source "$here/test-prewindow.sh"
 
 "part_${cluster_test_part//-/_}"
-part_end_check "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"
+check_part_end "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"

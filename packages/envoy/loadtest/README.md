@@ -475,6 +475,7 @@ For the generator examples, run the local setup first to build its binary.
 
 Run the tests from `packages/envoy`, as CI does.
 The cluster and VM tests run one part at a time; `--parts` lists them.
+The cluster test's parts are in groups: each list `cluster_test_parts_<group>` in `cluster.test.sh` holds the parts of one Bazel target, which lists them with `--parts=<group>` and runs each in a shard of its own (`cluster_copy_test` runs `copy`, `cluster_run_test` runs `run`).
 `go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash

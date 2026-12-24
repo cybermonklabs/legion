@@ -1379,13 +1379,10 @@ go_test(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
-tool_harness_test(
-    name = "cluster_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = glob(
+filegroup(
+    name = "cluster_harness_data",
+    srcs = glob(
         ["cluster/**"],
         exclude = ["cluster/*.test.sh"],
     ) + [
@@ -1394,10 +1391,37 @@ tool_harness_test(
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "cluster_copy_test",
+    size = "small",
+    src = "cluster/cluster.test.sh",
+    data = [":cluster_harness_data"],
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts",
-    shard_count = 69,
+    parts = "--parts=copy",
+    shard_count = 38,
+    tags = ["x86_64"],
+    tools = [
+        "helm",
+        "tar",
+    ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "cluster_run_test",
+    size = "small",
+    src = "cluster/cluster.test.sh",
+    data = [":cluster_harness_data"],
+    deadline = 60,
+    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+    parts = "--parts=run",
+    shard_count = 31,
     tags = ["x86_64"],
     tools = [
         "helm",
