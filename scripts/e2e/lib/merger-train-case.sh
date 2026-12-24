@@ -76,6 +76,22 @@ where m.repo = :'repo' and m.confirmed_at is not null and m.staging is not null 
 SQL
 }
 
+train_case_finalization_deliveries() {
+  docker exec -i "$rig_postgres_id" psql -X -U legion -d dispatch -tA -v ON_ERROR_STOP=1 -v issue="$issue" <<'SQL'
+select coalesce(json_agg(d order by d.seq, d.session_id, d.report_id), '[]')
+from (
+  select e.seq, 'dispatch-' || e.id as event_id, r.session_id, e.published_destinations,
+         extract(epoch from e.published_at) as published_at,
+         w.report_id, extract(epoch from (w.payload->>'recorded_at')::timestamptz) as reported_at,
+         coalesce(e.payload->'payload', e.payload) as payload
+  from events e join engine_session_recipients r on r.event_id = e.id
+  left join work_reports w on w.issue_key = e.issue_key and w.payload#>>'{author,session}' = r.session_id
+     and w.state <> 'awaiting_receipt'
+  where e.issue_key = :'issue' and e.type = 'pull_request.finalized'
+) d;
+SQL
+}
+
 train_case_direct_control() {
   local -
   set +x
@@ -137,6 +153,8 @@ EOF
   architect_a2_issue_events | jq -es '.' >"$run_dir/issue-events.json"
   architect_a2_waits merger
   train_case_journal "$number" >"$run_dir/journal.json"
+  train_case_finalization_deliveries >"$run_dir/finalization-deliveries.json" ||
+    { printf 'UNKNOWN: Dispatch finalization delivery records could not be read\n'; return 3; }
   timeout 120 gh api --paginate --slurp "repos/$repo/issues/$number/timeline?per_page=100" |
     jq -e 'add | arrays' >"$run_dir/timeline.json"
   train_github_read "repos/$repo/commits/$head/check-runs?check_name=merge-bot&filter=all&per_page=100" >"$run_dir/checks.json"
@@ -147,9 +165,11 @@ EOF
     --slurpfile timeline "$run_dir/timeline.json" --slurpfile checks "$run_dir/checks.json" \
     --slurpfile engine "$run_dir/engine-events.json" --slurpfile events "$run_dir/issue-events.json" \
     --slurpfile waits "$run_dir/merger-waits.json" --slurpfile journal "$run_dir/journal.json" \
+    --slurpfile deliveries "$run_dir/finalization-deliveries.json" \
     --slurpfile transcript "$run_dir/merger-transcript.json" \
     '{$issue,$repo,$base,$app_login,$worker_login,$app_id,pull:$pull[0],record:$record[0],timeline:$timeline[0],
-      checks:$checks[0],engine:$engine[0],events:$events[0],waits:$waits[0],journal:$journal[0],transcript:$transcript[0]}' >"$run_dir/observations.json"
+      checks:$checks[0],engine:$engine[0],events:$events[0],waits:$waits[0],journal:$journal[0],
+      deliveries:$deliveries[0],transcript:$transcript[0]}' >"$run_dir/observations.json"
   bash "$judge" --judge "$run_dir/observations.json" >"$run_dir/judge.txt" || status=$?
   cat "$run_dir/judge.txt"
   if [[ $expect == held ]]; then

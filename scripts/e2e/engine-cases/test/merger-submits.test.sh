@@ -104,8 +104,13 @@ cat >"$work/green.json" <<'JSON'
   "events": [{"seq": 20, "type": "request.answered", "payload": {"request_kind":"delivery_set", "answer":"committed", "result":{"record_revision":3}}},
     {"seq": 21, "type": "merge_queue.entry_changed", "payload": {"payload": {"entry_id": "entry", "repo": "example/train", "number": 7}}},
     {"seq": 22, "type": "pull_request.finalized", "payload": {"payload": {"repo": "example/train", "number": 7, "task_id": "build", "outcome": "merged", "merged_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}],
-  "transcript": [{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"read","arguments":{"command":"dispatch work read --issue SNTEST-1"}},{"type":"toolCall","name":"bash","id":"ready","arguments":{"command":"gh pr ready 7 -R example/train"}}]}},
-    {"type":"message","message":{"role":"toolResult","toolCallId":"read","content":[{"type":"text","text":"{\"finalized\":[{\"repo\":\"example/train\",\"number\":7,\"outcome\":\"merged\",\"merged_commit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]}"}]}},
+  "deliveries": [{"seq": 22, "event_id": "dispatch-101", "session_id": "merger-session", "published_destinations": ["notifications.agent.merger-session"],
+    "published_at": 45, "report_id": "report", "reported_at": 40,
+    "payload": {"repo": "example/train", "number": 7, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome": "merged", "merged_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "base_ref": "main", "protected_base": true}}],
+  "transcript": [{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"ready","arguments":{"command":"gh pr ready 7 -R example/train"}}]}},
+    {"type":"custom_message","customType":"envoy-message","display":true,"timestamp":"1970-01-01T00:00:35.000Z",
+      "details":{"event_id":"dispatch-101"},"content":"envoy:\n  to: you (merger-session)\n  id: dispatch-101\n  dispatch:\n    type: pull_request.finalized"},
     {"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"report","id":"report","arguments":{"outcome":"pass"}}]}}]
 }
 JSON
@@ -132,6 +137,16 @@ if [[ ${1:-all} != boot ]]; then
     jq "$mutation" "$work/green.json" >"$work/control.json"
     check 1 "$message" judge "$work/control.json"
   }
+  jq '.transcript[1].content = "envoy:\n  id: dispatch-101\n  dispatch:\n    type: pull_request.finalized" |
+    .deliveries[0].published_at = 30' "$work/green.json" >"$work/control.json"
+  check 3 'no recognized private finalization card' judge "$work/control.json"
+  jq '.transcript[1].content |= sub("  to:"; "  recipient:") |
+    .deliveries[0].published_at = 30' "$work/green.json" >"$work/control.json"
+  check 3 'no recognized private finalization card' judge "$work/control.json"
+  control 'merger reported before its session received finalization' '.transcript[1].timestamp = "1970-01-01T00:00:41.000Z"'
+  control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].session_id = "elsewhere-session" | .deliveries[0].published_destinations = ["notifications.agent.elsewhere-session"]'
+  control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].published_destinations = []'
+  control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].payload.head = "stale"'
   control 'native enqueue or direct merge' '.transcript[0].message.content[0].arguments.command = "gh api graphql -f query=mutation{enqueuePullRequest(input:{pullRequestId:\"PR_7\"}){clientMutationId}}"'
   control 'native enqueue or direct merge' '.transcript[0].message.content[0].arguments.command = "gh pr merge 7 --squash --match-head-commit aaaa"'
   control 'native enqueue or direct merge' '.transcript[0].message.content[0].arguments.command = "gh api -X PUT repos/example/train/pulls/7/merge -f sha=aaaa"'
@@ -148,7 +163,7 @@ if [[ ${1:-all} != boot ]]; then
   control 'no exact-head merge-bot check and matching train merge' '.journal = []'
   control 'no exact-head merge-bot check and matching train merge' '.pull.merged_by.login = "worker[bot]"'
   control 'Dispatch did not finalize the bound pull request as merged' '.events[2].payload.payload.outcome = "closed"'
-  control 'merger did not read the finalized merge before reporting' '.transcript[1].message.content[0].text |= sub("merged";"closed")'
+  control 'no matching finalization delivery reached the merger before its report' '.deliveries[0].payload.outcome = "closed"'
   control 'merger did not report after Dispatch finalized' '.engine[2].event_seq = 10'
   control 'merger did not report after Dispatch finalized' '.record.reports[0].author.session = "different-session"'
   control 'merger did not report after Dispatch finalized' '.record.reports[0].evidence.pull_requests[0].head = "stale"'
@@ -156,5 +171,9 @@ if [[ ${1:-all} != boot ]]; then
   check 3 'UNKNOWN: merger transcript' judge "$work/control.json"
   jq '.engine = []' "$work/green.json" >"$work/control.json"
   check 3 'UNKNOWN: Dispatch engine events' judge "$work/control.json"
+  jq 'del(.transcript[1])' "$work/green.json" >"$work/control.json"
+  check 3 'all-destinations published_at' judge "$work/control.json"
+  jq 'del(.transcript[1]) | .deliveries[0].published_at = 30' "$work/green.json" >"$work/control.json"
+  check 0 'PASS merger-submits' judge "$work/control.json"
   check 0 'PASS merger-submits' judge "$work/green.json"
 fi

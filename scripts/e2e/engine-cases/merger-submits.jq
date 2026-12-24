@@ -13,25 +13,17 @@ def attempted_merge: any(.transcript[]? | calls(.); command | merge_attempt);
 def marked_ready:
   any(.transcript[]? | calls(.); command |
     test("(^|[[:space:];|])gh[[:space:]]+pr[[:space:]]+ready([[:space:]]|$)|markPullRequestReadyForReview[[:space:]]*\\("));
-def read_call: .name == "dispatch_work_read" or
-  (.name == "bash" and (command | test("\\bdispatch[[:space:]]+work[[:space:]]+read\\b"))) or
-  (.name == "dispatch" and (.arguments.command == "work read" or .arguments.op == "work read"));
-def report_call: .name == "report" or (.name == "legion" and .arguments.op == "report") or
-  (.name == "bash" and (command | test("\\bdispatch[[:space:]]+work[[:space:]]+report\\b"))) or
-  (.name == "dispatch" and (.arguments.command == "work report" or .arguments.op == "work report"));
-def read_then_report($pr):
-  reduce .transcript[] as $msg ({ids: [], read: false, report: false};
-    if $msg.message.role == "toolResult" then
-      if ($msg.message.isError != true and ($msg.message.toolCallId as $id | .ids | index($id) != null)) and
-        any($msg.message.content[]? | select(.type == "text") | .text | fromjson? |
-          (.finalized // .) | if type == "array" then .[] else . end; merged($pr))
-      then .read = true else . end
-    else
-      reduce calls($msg) as $call (.;
-        if ($call | read_call) then .ids += [$call.id]
-        elif ($call | report_call) and .read then .report = true
-        else . end)
-    end) | .report;
+def private_receipts($event; $session):
+  [.transcript[] | select(.type == "custom_message" and .customType == "envoy-message") |
+    (.content | if type == "string" then split("\n") else [] end) as $lines |
+    select(.details.event_id == $event or ($lines | index("  id: " + $event)) != null) |
+    if .display == true and $lines[0] == "envoy:" and $lines[1] == ("  to: you (" + $session + ")") and
+      ($lines | index("  id: " + $event)) != null and
+      ($lines | index("  dispatch:")) != null and ($lines | index("    type: pull_request.finalized")) != null
+    then [try (.timestamp | capture("^(?<second>[0-9-]+T[0-9:]+)(?<ms>\\.[0-9]{3})Z$") |
+      (((.second + "Z") | fromdateiso8601) + (("0" + .ms) | tonumber))) catch empty][0]
+    else null
+    end];
 
 if $view == "attempts" then attempted_merge else
 . as $run | .pull as $pr | .record as $record
@@ -67,6 +59,9 @@ if $view == "attempts" then attempted_merge else
         | ($run | engine_events("merge_queue.entry_changed")) as $queue
         | ($run | engine_events("pull_request.finalized")) as $finalizations
         | ($run | issue_events("pull_request.finalized") | map(select(.payload | merged($pr) and .task_id == "build"))) as $final_issues
+        | [$record.reports[]? | select(.request_id == $merger.request_id and .session_attempt == $merger.current_attempt and
+            .author.session == $sessions[0] and .evidence.end_commit == $pr.merge_commit_sha and
+            any(.evidence.pull_requests[]?; member($pr) and .head == $pr.head.sha))] as $reports
         | if (any($run.waits[]?; . as $wait | .attempt_id == $merger.current_attempt and
             .state == "woken" and .delivered_at != null and .delivered_at < .deadline and
             (.ends_on | length) == 1 and
@@ -82,12 +77,30 @@ if $view == "attempts" then attempted_merge else
           elif (any($run | engine_events("work.report_recorded") | .[]; .event_seq > $finalizations[0].event_seq and
               .payload.request_id == $merger.request_id and .payload.session_attempt == $merger.current_attempt and
               .payload.late == false and (.payload.outcome == "pass" or .payload.outcome == "done")) | not) or
-            (any($record.reports[]?; .request_id == $merger.request_id and .session_attempt == $merger.current_attempt and
-              .author.session == $sessions[0] and .evidence.end_commit == $pr.merge_commit_sha and
-              any(.evidence.pull_requests[]?; member($pr) and .head == $pr.head.sha)) | not)
+            ($reports | length) == 0
           then fail("the merger did not report after Dispatch finalized the exact merge")
-          elif ($run | read_then_report($pr) | not) then fail("the merger did not read the finalized merge before reporting")
-          else {code: 0, verdict: "PASS merger-submits: ready and bound, queue wake, train merge, Dispatch finalization, and merger report"}
+          elif ($run.deliveries | type) != "array" then unknown("Dispatch finalization delivery records are unread")
+          else
+            [$run.deliveries[] | . as $delivery |
+              select(.seq == $final_issues[0].seq and .session_id == $sessions[0] and
+                (.published_destinations | index("notifications.agent." + $sessions[0])) != null and
+                (.payload | merged($pr) and .head == $pr.head.sha and .base_ref == $run.base and .protected_base == true) and
+                any($reports[]; .report_id != null and .report_id == $delivery.report_id))] | first as $delivery
+            | if $delivery == null then fail("no matching finalization delivery reached the merger before its report")
+              elif ($delivery.event_id | type) != "string" or ($delivery.reported_at | type) != "number"
+              then unknown("Dispatch finalization event ID or merger report time is unread")
+              else ($run | private_receipts($delivery.event_id; $sessions[0])) as $receipts
+                | ($receipts | min) as $received
+                | if any($receipts[]; . == null) then unknown("no recognized private finalization card for \($delivery.event_id) in \($sessions[0])")
+                  elif $received != null and $received > $delivery.reported_at
+                  then fail("the merger reported before its session received finalization")
+                  elif ($received != null and $received + 0.001 <= $delivery.reported_at) or
+                    ($received == null and ($delivery.published_at | type) == "number" and
+                     $delivery.published_at < $delivery.reported_at)
+                  then {code: 0, verdict: "PASS merger-submits: ready and bound, queue wake, train merge, Dispatch finalization delivery, and merger report"}
+                  else unknown("no session receipt before the report; all-destinations published_at=\($delivery.published_at), reported_at=\($delivery.reported_at), destinations=\($delivery.published_destinations | tojson)")
+                  end
+              end
           end
       end
   end
