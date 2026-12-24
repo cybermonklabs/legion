@@ -1,0 +1,408 @@
+File split-fallback-partition-6859.tsv: text/tab-separated-values, version 1, 51,480 bytes.
+Document token: sha256:20821362d77bcad56980a282f2b84179568fa4d36b2f06b5d39678222df69744
+
+part	added	removed	file	reason
+B+D	5	3	docs/site/src/content/docs/dispatch/running-dispatch.md	B: roll-sizing line; D: concurrent drop/build bound lines
+B	1	1	docs/site/src/content/docs/dispatch/server/processes.md	start-up connection budget and pool measurements (R1, R5 measurements)
+C	1	1	packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsearch-records.json	caller-share ledger, its key or its /metrics series (R4)
+C	1	1	packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fsearch-records.json	caller-share ledger, its key or its /metrics series (R4)
+A+B+C+D	45	0	packages/envoy/.changes/unreleased/INFRA-7287-Added-20261203-044616.yaml	one changelog entry: split its paragraphs by part
+D	1	1	packages/envoy/.changes/unreleased/pr8185-Removed-20261209-041006.yaml	migration runner: declared statement bounds, drop bound
+A	1	0	packages/envoy/cmd/dispatch-seed/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	34	0	packages/envoy/cmd/dispatch-seed/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	9	2	packages/envoy/cmd/dispatch-seed/settle.go	every test database and seed/census session under the role default
+A	20	10	packages/envoy/cmd/dispatch-seed/term_statistics.go	lock statement through a lock-wait helper (call-site conversion)
+A	4	2	packages/envoy/cmd/dispatch-seed/write_legion.go	lock statement through a lock-wait helper (call-site conversion)
+C	1	0	packages/envoy/cmd/dispatch/BUILD.bazel	caller-share ledger wiring or caller key (R4)
+B	1	0	packages/envoy/cmd/dispatch/boot_config.go	start-up connection budget and pool measurements (R1, R5 measurements)
+B	1	0	packages/envoy/cmd/dispatch/boot_config_core.go	start-up connection budget and pool measurements (R1, R5 measurements)
+C	191	0	packages/envoy/cmd/dispatch/caller_share_test.go	caller-share ledger wiring or caller key (R4)
+D	7	1	packages/envoy/cmd/dispatch/census.go	every test database and seed/census session under the role default
+D	94	0	packages/envoy/cmd/dispatch/census_statement_timeout_test.go	per-path bound or role-default test (c-statement-timeout)
+B	2	0	packages/envoy/cmd/dispatch/config_check_test.go	start-up connection budget and pool measurements (R1, R5 measurements)
+B	50	0	packages/envoy/cmd/dispatch/connection_budget.go	start-up connection budget and pool measurements (R1, R5 measurements)
+B	311	0	packages/envoy/cmd/dispatch/connection_budget_start_test.go	start-up connection budget and pool measurements (R1, R5 measurements)
+A+B+C+D	408	0	packages/envoy/cmd/dispatch/doc.go	server doc: lock-wait section (A), connection budget (B), caller share (C), role default and per-path bounds (D)
+D	3	2	packages/envoy/cmd/dispatch/graph_cost_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/cmd/dispatch/legion_observations_process_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+B+D	3	0	packages/envoy/cmd/dispatch/operating_limits_test.go	B: two ListenerConnections rows; D: IndexBuildStatementTimeout row
+B	48	0	packages/envoy/cmd/dispatch/pool_metrics.go	start-up connection budget and pool measurements (R1, R5 measurements)
+B	189	0	packages/envoy/cmd/dispatch/pool_metrics_test.go	start-up connection budget and pool measurements (R1, R5 measurements)
+C	1	1	packages/envoy/cmd/dispatch/request_series_test.go	caller-share ledger wiring or caller key (R4)
+C	1	1	packages/envoy/cmd/dispatch/settings_projects_test.go	caller-share ledger wiring or caller key (R4)
+B	6	0	packages/envoy/cmd/dispatch/settings_storage.go	start-up connection budget and pool measurements (R1, R5 measurements)
+B	6	0	packages/envoy/cmd/dispatch/settings_storage_test.go	start-up connection budget and pool measurements (R1, R5 measurements)
+C	13	1	packages/envoy/cmd/dispatch/startup_http.go	caller-share ledger wiring or caller key (R4)
+B	1	0	packages/envoy/cmd/dispatch/startup_preflight.go	start-up connection budget and pool measurements (R1, R5 measurements)
+C	4	0	packages/envoy/cmd/dispatch/startup_services.go	caller-share ledger wiring or caller key (R4)
+C	2	0	packages/envoy/cmd/dispatch/startup_state.go	caller-share ledger wiring or caller key (R4)
+B	6	0	packages/envoy/infra/BUILD.bazel	infra component budget render (R2)
+B	71	1	packages/envoy/infra/docs/gcp-dispatch-inputs.md	infra component budget inputs (R2)
+B	3	0	packages/envoy/infra/gcp/BUILD.bazel	infra component budget render (R2)
+B	45	0	packages/envoy/infra/gcp/dispatch.go	infra component budget render (R2)
+B	3	0	packages/envoy/infra/gcp/dispatch_cluster_only_test.go	infra component budget render (R2)
+B	143	0	packages/envoy/infra/gcp/dispatch_connection_budget.go	infra component budget render (R2)
+B	292	0	packages/envoy/infra/gcp/dispatch_connection_budget_test.go	infra component budget render (R2)
+B	81	0	packages/envoy/infra/gcp/dispatch_connections_test.go	infra component budget render (R2)
+B	4	0	packages/envoy/infra/gcp/dispatch_kube.go	infra component budget render (R2)
+B	8	0	packages/envoy/infra/gcp/dispatch_test.go	infra component budget render (R2)
+B	8	0	packages/envoy/infra/gcp/export_test.go	infra component budget render (R2)
+B	3	1	packages/envoy/infra/gcp/writer_hold.go	infra component budget render (R2)
+B	23	1	packages/envoy/infra/provider/provider_test.go	infra component budget render (R2)
+A	1	0	packages/envoy/internal/dispatch/access/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	28	0	packages/envoy/internal/dispatch/access/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	7	4	packages/envoy/internal/dispatch/access/store.go	lock statement through a lock-wait helper (call-site conversion)
+C	3	0	packages/envoy/internal/dispatch/accesslog/BUILD.bazel	caller-share ledger, its key or its /metrics series (R4)
+C	137	64	packages/envoy/internal/dispatch/accesslog/accesslog.go	caller-share ledger, its key or its /metrics series (R4)
+C	28	28	packages/envoy/internal/dispatch/accesslog/accesslog_test.go	caller-share ledger, its key or its /metrics series (R4)
+C	26	1	packages/envoy/internal/dispatch/accesslog/accesslogtest/accesslogtest.go	caller-share ledger, its key or its /metrics series (R4)
+C	1	1	packages/envoy/internal/dispatch/accesslog/github_calls_test.go	caller-share ledger, its key or its /metrics series (R4)
+C	3	3	packages/envoy/internal/dispatch/accesslog/metrics_test.go	caller-share ledger, its key or its /metrics series (R4)
+C	237	0	packages/envoy/internal/dispatch/accesslog/shares.go	caller-share ledger, its key or its /metrics series (R4)
+C	536	0	packages/envoy/internal/dispatch/accesslog/shares_test.go	caller-share ledger, its key or its /metrics series (R4)
+A+C	20	0	packages/envoy/internal/dispatch/api/BUILD.bazel	A: lockwaits dep + api_source_guards_test part; C: multitracer dep (caller_share_test)
+C	2	2	packages/envoy/internal/dispatch/api/access_log_test.go	accesslog handler takes the ledger argument (nil in tests)
+A	2	1	packages/envoy/internal/dispatch/api/agent_artifacts.go	lock statement through a lock-wait helper (call-site conversion)
+A	1	1	packages/envoy/internal/dispatch/api/agent_interrupts.go	lock statement through a lock-wait helper (call-site conversion)
+D	3	2	packages/envoy/internal/dispatch/api/as_of_cost_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	18	3	packages/envoy/internal/dispatch/api/as_of_meaning_cost_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	4	1	packages/envoy/internal/dispatch/api/as_of_relations_test.go	lock statement through a lock-wait helper (call-site conversion)
+D	9	3	packages/envoy/internal/dispatch/api/ask_read_stored_count_test.go	count tracer skips a bound batch [INFERENCE: A or D]
+D	2	1	packages/envoy/internal/dispatch/api/audited_reads_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	1	1	packages/envoy/internal/dispatch/api/background_timing_test.go	accesslog handler takes the ledger argument (nil in tests)
+C	1	1	packages/envoy/internal/dispatch/api/broker_token.go	caller-share ledger wiring or caller key (R4)
+C	60	0	packages/envoy/internal/dispatch/api/broker_token_test.go	caller-share ledger wiring or caller key (R4)
+C	1	1	packages/envoy/internal/dispatch/api/caller_introspection_test.go	caller-share ledger wiring or caller key (R4)
+C	683	0	packages/envoy/internal/dispatch/api/caller_share_test.go	caller-share ledger wiring or caller key (R4)
+C	1	1	packages/envoy/internal/dispatch/api/credential_requests.go	caller-share ledger wiring or caller key (R4)
+D	2	1	packages/envoy/internal/dispatch/api/decision_entries_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/api/document_search_backfill_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	4	1	packages/envoy/internal/dispatch/api/document_search_oracle_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	2	6	packages/envoy/internal/dispatch/api/document_socket.go	caller-share ledger wiring or caller key (R4)
+C	7	14	packages/envoy/internal/dispatch/api/document_socket_test.go	caller-share ledger wiring or caller key (R4)
+D	9	1	packages/envoy/internal/dispatch/api/duplicate_titles_test.go	per-path statement bound
+D	9	9	packages/envoy/internal/dispatch/api/expert_press_trace_test.go	per-path statement bound
+C	1	1	packages/envoy/internal/dispatch/api/handler_errors_test.go	accesslog handler takes the ledger argument (nil in tests)
+D	7	1	packages/envoy/internal/dispatch/api/id_prefix_test.go	per-path statement bound
+D	4	1	packages/envoy/internal/dispatch/api/inbox_approval_gate_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	18	4	packages/envoy/internal/dispatch/api/inbox_dismiss.go	lock statement through a lock-wait helper (call-site conversion)
+D	3	2	packages/envoy/internal/dispatch/api/inbox_dismissed_narrowing_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	3	1	packages/envoy/internal/dispatch/api/inbox_dismissed_scale_seed_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	9	2	packages/envoy/internal/dispatch/api/inbox_read.go	lock statement through a lock-wait helper (call-site conversion)
+D	5	1	packages/envoy/internal/dispatch/api/issue_as_of_candidates_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/api/issue_list_equality_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	2	2	packages/envoy/internal/dispatch/api/issue_parent.go	lock statement through a lock-wait helper (call-site conversion)
+D	9	0	packages/envoy/internal/dispatch/api/issue_queries.go	per-path statement bound
+A	2	1	packages/envoy/internal/dispatch/api/issue_read_cost_test.go	lock statement through a lock-wait helper (call-site conversion)
+D	12	5	packages/envoy/internal/dispatch/api/issue_read_count_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	14	7	packages/envoy/internal/dispatch/api/live_events_horizon_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	86	0	packages/envoy/internal/dispatch/api/lock_wait_functions_test.go	lock-wait test of its package (c-lock-waits)
+A	272	0	packages/envoy/internal/dispatch/api/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	9	1	packages/envoy/internal/dispatch/api/message_delivery.go	lock statement through a lock-wait helper (call-site conversion)
+A	1	1	packages/envoy/internal/dispatch/api/messages.go	lock statement through a lock-wait helper (call-site conversion)
+C	102	1	packages/envoy/internal/dispatch/api/oidc_actor_test.go	caller-share ledger wiring or caller key (R4)
+A	4	0	packages/envoy/internal/dispatch/api/own_dismiss.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/api/present_ask_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	7	2	packages/envoy/internal/dispatch/api/priority_fixture_test.go	per-path statement bound
+D	55	48	packages/envoy/internal/dispatch/api/priority_list_corpus_test.go	per-path statement bound
+D	2	1	packages/envoy/internal/dispatch/api/priority_list_equality_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/api/priority_page_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	14	1	packages/envoy/internal/dispatch/api/priority_queries.go	per-path statement bound
+D	5	1	packages/envoy/internal/dispatch/api/priority_read_corpus_test.go	per-path statement bound
+D	3	2	packages/envoy/internal/dispatch/api/priority_speed_seed_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	1	1	packages/envoy/internal/dispatch/api/priority_speed_test.go	lock statement through a lock-wait helper (call-site conversion)
+A	25	9	packages/envoy/internal/dispatch/api/rank_across_projects_rig_test.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/api/rank_across_projects_scale_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	3	3	packages/envoy/internal/dispatch/api/reference_reads_test.go	accesslog handler takes the ledger argument (nil in tests)
+D	2	1	packages/envoy/internal/dispatch/api/references_linked_into_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	19	1	packages/envoy/internal/dispatch/api/related_terms.go	per-path statement bound
+A	2	4	packages/envoy/internal/dispatch/api/relay_comment_intent.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	4	packages/envoy/internal/dispatch/api/relay_message_intent.go	lock statement through a lock-wait helper (call-site conversion)
+A	1	1	packages/envoy/internal/dispatch/api/reply_blocks.go	lock statement through a lock-wait helper (call-site conversion)
+C	3	2	packages/envoy/internal/dispatch/api/route_api_v2_search-records+get.go	caller-share ledger wiring or caller key (R4)
+D	4	3	packages/envoy/internal/dispatch/api/search_as_of_oracle_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/api/search_as_of_phrase_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	3	2	packages/envoy/internal/dispatch/api/search_as_of_reads_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/api/search_bm25_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	13	7	packages/envoy/internal/dispatch/api/search_index_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	256	0	packages/envoy/internal/dispatch/api/search_meaning_bound_test.go	per-path bound or role-default test (c-statement-timeout)
+D	5	2	packages/envoy/internal/dispatch/api/search_meaning_test.go	per-path statement bound
+D	2	1	packages/envoy/internal/dispatch/api/search_meaning_unindexed_kinds_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	10	1	packages/envoy/internal/dispatch/api/search_oracle_test.go	per-path statement bound
+C	1	1	packages/envoy/internal/dispatch/api/search_record_test.go	accesslog handler takes the ledger argument (nil in tests)
+D	2	1	packages/envoy/internal/dispatch/api/search_text_versions_rule_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	51	9	packages/envoy/internal/dispatch/api/server.go	caller-share ledger wiring or caller key (R4)
+C	3	0	packages/envoy/internal/dispatch/api/server_test.go	caller-share ledger wiring or caller key (R4)
+A	1	2	packages/envoy/internal/dispatch/api/session_moves.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	1	packages/envoy/internal/dispatch/api/spec_terms.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	2	packages/envoy/internal/dispatch/api/state.go	lock statement through a lock-wait helper (call-site conversion)
+D	176	0	packages/envoy/internal/dispatch/api/statement_bounds_test.go	per-path bound or role-default test (c-statement-timeout)
+D	7	1	packages/envoy/internal/dispatch/api/suggestion_outcomes.go	per-path statement bound
+D	2	1	packages/envoy/internal/dispatch/api/suggestion_outcomes_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	24	0	packages/envoy/internal/dispatch/api/testdata/projected-token-claims.json	caller-share ledger wiring or caller key (R4)
+C	4	4	packages/envoy/internal/dispatch/api/v2_me.go	caller-share ledger wiring or caller key (R4)
+D	2	1	packages/envoy/internal/dispatch/api/write_advice_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	1	0	packages/envoy/internal/dispatch/asof/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	4	1	packages/envoy/internal/dispatch/asof/indexes_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	1	1	packages/envoy/internal/dispatch/auth/forwarded_address_context_test.go	caller-share ledger wiring or caller key (R4)
+A	1	0	packages/envoy/internal/dispatch/boardrank/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	6	2	packages/envoy/internal/dispatch/boardrank/lock.go	lock statement through a lock-wait helper (call-site conversion)
+A	27	0	packages/envoy/internal/dispatch/boardrank/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	1	0	packages/envoy/internal/dispatch/cievents/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	26	0	packages/envoy/internal/dispatch/cievents/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	7	2	packages/envoy/internal/dispatch/cievents/runs.go	lock statement through a lock-wait helper (call-site conversion)
+D	1	0	packages/envoy/internal/dispatch/cmd/seed-issue-shape/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/cmd/seed-issue-shape/seed_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	1	0	packages/envoy/internal/dispatch/dashboard/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	18	4	packages/envoy/internal/dispatch/dashboard/dashboard.go	lock statement through a lock-wait helper (call-site conversion)
+A	20	0	packages/envoy/internal/dispatch/dashboard/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	2	0	packages/envoy/internal/dispatch/delivery/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	1	1	packages/envoy/internal/dispatch/delivery/changes.go	lock statement through a lock-wait helper (call-site conversion)
+A	11	4	packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go	for-update read held in constants the lockwaits analyzer folds
+A	5	1	packages/envoy/internal/dispatch/delivery/ci_merged_heads.go	lock statement through a lock-wait helper (call-site conversion)
+D	3	1	packages/envoy/internal/dispatch/delivery/day_runs_refused_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	12	1	packages/envoy/internal/dispatch/delivery/deliveryseed/deliveryseed.go	per-path statement bound
+A	1	2	packages/envoy/internal/dispatch/delivery/deploys.go	lock statement through a lock-wait helper (call-site conversion)
+A	1	1	packages/envoy/internal/dispatch/delivery/groups.go	lock statement through a lock-wait helper (call-site conversion)
+A	58	0	packages/envoy/internal/dispatch/delivery/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	1	1	packages/envoy/internal/dispatch/delivery/parent_pull_requests.go	lock statement through a lock-wait helper (call-site conversion)
+A	7	3	packages/envoy/internal/dispatch/delivery/pull_request_heads.go	lock statement through a lock-wait helper (call-site conversion)
+D	4	3	packages/envoy/internal/dispatch/delivery/run_jobs_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	10	6	packages/envoy/internal/dispatch/delivery/stored_attribution.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/delivery/unowned_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	10	2	packages/envoy/internal/dispatch/delivery/window_reconcile.go	lock statement through a lock-wait helper (call-site conversion)
+A	21	4	packages/envoy/internal/dispatch/delivery/window_refresh_test.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/delivery/window_rows_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	5	1	packages/envoy/internal/dispatch/deliveryaudit/BUILD.bazel	operator audit scripts run unbounded under the role default
+D	12	7	packages/envoy/internal/dispatch/deliveryaudit/README.md	operator audit scripts run unbounded under the role default
+D	8	0	packages/envoy/internal/dispatch/deliveryaudit/comments.sql	operator audit scripts run unbounded under the role default
+D	128	0	packages/envoy/internal/dispatch/deliveryaudit/statement_timeout_test.go	per-path bound or role-default test (c-statement-timeout)
+D	1	0	packages/envoy/internal/dispatch/deliveryaudit/testdata/comments-psql.csv	operator audit scripts run unbounded under the role default
+D	5	0	packages/envoy/internal/dispatch/deliveryaudit/testdata/trace-psql.csv	operator audit scripts run unbounded under the role default
+D	8	0	packages/envoy/internal/dispatch/deliveryaudit/trace.sql	operator audit scripts run unbounded under the role default
+D	1	0	packages/envoy/internal/dispatch/deliveryrank/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	8	1	packages/envoy/internal/dispatch/deliveryrank/load_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A+D	3	0	packages/envoy/internal/dispatch/docs/BUILD.bazel	A: lock_waits_test.go (+testdb dep); D: statement_bounds_test.go
+A	12	4	packages/envoy/internal/dispatch/docs/append_round_trips_test.go	lock statement through a lock-wait helper (call-site conversion)
+D	38	14	packages/envoy/internal/dispatch/docs/block_index.go	per-path statement bound
+D	7	2	packages/envoy/internal/dispatch/docs/block_index_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	11	2	packages/envoy/internal/dispatch/docs/conditional_edit_queue.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	1	packages/envoy/internal/dispatch/docs/copied_asks.go	lock statement through a lock-wait helper (call-site conversion)
+D	4	1	packages/envoy/internal/dispatch/docs/decision_retirement_probe_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	5	1	packages/envoy/internal/dispatch/docs/decision_step.go	lock statement through a lock-wait helper (call-site conversion)
+A	11	4	packages/envoy/internal/dispatch/docs/decision_step_test.go	lock statement through a lock-wait helper (call-site conversion)
+D	13	3	packages/envoy/internal/dispatch/docs/excerpt_writes_test.go	follows replaceVersionRefs change of the whole-version bound
+D	40	16	packages/envoy/internal/dispatch/docs/load_fold_test.go	load test of per-path bounds under the role default
+A	42	0	packages/envoy/internal/dispatch/docs/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	8	1	packages/envoy/internal/dispatch/docs/mutation.go	per-path statement bound
+A	4	2	packages/envoy/internal/dispatch/docs/new_document.go	lock statement through a lock-wait helper (call-site conversion)
+A	5	2	packages/envoy/internal/dispatch/docs/persistence.go	lock statement through a lock-wait helper (call-site conversion)
+D	106	18	packages/envoy/internal/dispatch/docs/reference_excerpts.go	whole-version index bound
+A	1	1	packages/envoy/internal/dispatch/docs/room_appends.go	lock statement through a lock-wait helper (call-site conversion)
+A+D	6	3	packages/envoy/internal/dispatch/docs/settlement.go	A: revision fence via b.QueueLockWait; D: withWholeVersionBound + wholeVersionBeginQuery
+D	586	0	packages/envoy/internal/dispatch/docs/statement_bounds_test.go	per-path bound or role-default test (c-statement-timeout)
+A+D	2	0	packages/envoy/internal/dispatch/embedqueue/BUILD.bazel	A: lock_waits_test.go (+testdb dep); D: statement_bounds_test.go
+A	16	9	packages/envoy/internal/dispatch/embedqueue/counts.go	counts lock split from the bound and sent through ExecLockWait
+D	1	1	packages/envoy/internal/dispatch/embedqueue/coverage_embedder_change_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	13	4	packages/envoy/internal/dispatch/embedqueue/coverage_foreign_rows_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	2	packages/envoy/internal/dispatch/embedqueue/coverage_oracle_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	28	16	packages/envoy/internal/dispatch/embedqueue/coverage_scale_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	2	packages/envoy/internal/dispatch/embedqueue/coverage_stale_statistics_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	8	0	packages/envoy/internal/dispatch/embedqueue/coverage_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	1	1	packages/envoy/internal/dispatch/embedqueue/coverage_visibility_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	20	0	packages/envoy/internal/dispatch/embedqueue/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	46	36	packages/envoy/internal/dispatch/embedqueue/queue.go	per-path statement bound
+D	46	0	packages/envoy/internal/dispatch/embedqueue/statement_bounds_test.go	per-path bound or role-default test (c-statement-timeout)
+D	171	30	packages/envoy/internal/dispatch/eventidtest/parse.go	migration lint accepts the role migration's format('alter role %I ...')
+D	28	0	packages/envoy/internal/dispatch/eventidtest/parse_test.go	migration lint accepts the role migration's format('alter role %I ...')
+A	1	0	packages/envoy/internal/dispatch/events/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+D	57	41	packages/envoy/internal/dispatch/events/horizon.go	migration lint accepts the role migration's format('alter role %I ...')
+A	59	0	packages/envoy/internal/dispatch/events/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+C	1	1	packages/envoy/internal/dispatch/githubapi/proxy_test.go	accesslog handler takes the ledger argument (nil in tests)
+A	4	1	packages/envoy/internal/dispatch/goingrun/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	3	1	packages/envoy/internal/dispatch/goingrun/interaction.go	skip-locked row lock held in a constant the analyzer folds
+A	7	3	packages/envoy/internal/dispatch/goingrun/lease.go	lock statement through a lock-wait helper (call-site conversion)
+A	26	0	packages/envoy/internal/dispatch/goingrun/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	5	1	packages/envoy/internal/dispatch/goingrun/run.go	lock statement through a lock-wait helper (call-site conversion)
+D	6	0	packages/envoy/internal/dispatch/graphcensus/BUILD.bazel	per-path statement bound
+D	10	1	packages/envoy/internal/dispatch/graphcensus/backfill.go	per-path statement bound
+D	86	0	packages/envoy/internal/dispatch/graphcensus/backfill_analyze_bound_test.go	per-path bound or role-default test (c-statement-timeout)
+D	6	7	packages/envoy/internal/dispatch/graphcensus/backfill_ask_event_reads_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	9	2	packages/envoy/internal/dispatch/graphcensus/backfill_asks.go	lock statement through a lock-wait helper (call-site conversion)
+D	4	1	packages/envoy/internal/dispatch/graphcensus/backfill_block_rows_materialized_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/graphcensus/backfill_event_reads_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	12	4	packages/envoy/internal/dispatch/graphcensus/backfill_fence.go	lock statement through a lock-wait helper (call-site conversion)
+D	5	2	packages/envoy/internal/dispatch/graphcensus/backfill_walk_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	5	2	packages/envoy/internal/dispatch/graphcensus/census.go	per-path statement bound
+D	2	1	packages/envoy/internal/dispatch/graphcensus/census_node_side_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	79	0	packages/envoy/internal/dispatch/graphcensus/census_statement_timeout_test.go	per-path bound or role-default test (c-statement-timeout)
+A	33	0	packages/envoy/internal/dispatch/graphcensus/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	82	0	packages/envoy/internal/dispatch/graphcensus/object_read_bound_test.go	per-path bound or role-default test (c-statement-timeout)
+D	49	45	packages/envoy/internal/dispatch/graphcensus/priority_members_test.go	per-path statement bound
+D	67	41	packages/envoy/internal/dispatch/graphcensus/projects_backfill.go	per-path statement bound
+A+D	3	0	packages/envoy/internal/dispatch/graphstore/BUILD.bazel	A: lock_waits_test.go (+testdb dep); D: statement_bounds_test.go
+D	4	0	packages/envoy/internal/dispatch/graphstore/append.go	per-path statement bound
+D	2	1	packages/envoy/internal/dispatch/graphstore/index_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	5	2	packages/envoy/internal/dispatch/graphstore/interaction.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	1	packages/envoy/internal/dispatch/graphstore/lens_catalogue.go	lock statement through a lock-wait helper (call-site conversion)
+A	94	0	packages/envoy/internal/dispatch/graphstore/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	5	3	packages/envoy/internal/dispatch/graphstore/node_write_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	21	8	packages/envoy/internal/dispatch/graphstore/pointer_check.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/graphstore/project_check_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	3	1	packages/envoy/internal/dispatch/graphstore/reasoning.go	lock statement through a lock-wait helper (call-site conversion)
+A	10	6	packages/envoy/internal/dispatch/graphstore/scope.go	lock statement through a lock-wait helper (call-site conversion)
+D	121	0	packages/envoy/internal/dispatch/graphstore/statement_bounds_test.go	per-path bound or role-default test (c-statement-timeout)
+A	1	0	packages/envoy/internal/dispatch/legion/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+D	1	0	packages/envoy/internal/dispatch/legion/legionbench/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/legion/legionbench/facts_read_farm_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	18	1	packages/envoy/internal/dispatch/legion/legionbench/legionbench.go	per-path statement bound
+A	27	0	packages/envoy/internal/dispatch/legion/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	1	0	packages/envoy/internal/dispatch/legion/metrics/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	4	1	packages/envoy/internal/dispatch/legion/metrics/issue_sessions_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	9	2	packages/envoy/internal/dispatch/legion/metrics/read_bounds_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/legion/metrics/statement_timing_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	7	4	packages/envoy/internal/dispatch/legion/store.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	0	packages/envoy/internal/dispatch/legionfacts/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	1	1	packages/envoy/internal/dispatch/legionfacts/feeds.go	lock statement through a lock-wait helper (call-site conversion)
+A	19	0	packages/envoy/internal/dispatch/legionfacts/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	40	15	packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go	oracle counts the lock wait batch statements
+D	4	1	packages/envoy/internal/dispatch/legionfacts/pass_reads_bound_test.go	per-path bound or role-default test (c-statement-timeout)
+D	25	12	packages/envoy/internal/dispatch/legionfacts/plans_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/legionfacts/read_open_bench_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	15	8	packages/envoy/internal/dispatch/legionfacts/scope_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	1	0	packages/envoy/internal/dispatch/mergebot/mergebotstore/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	28	0	packages/envoy/internal/dispatch/mergebot/mergebotstore/lock_waits_internal_test.go	lock-wait test of its package (c-lock-waits)
+A	6	1	packages/envoy/internal/dispatch/mergebot/mergebotstore/staging.go	lock statement through a lock-wait helper (call-site conversion)
+A	6	1	packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_half_facts.go	lock statement through a lock-wait helper (call-site conversion)
+A	1	0	packages/envoy/internal/dispatch/mergewindow/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	1	1	packages/envoy/internal/dispatch/mergewindow/check_write_budget.go	lock statement through a lock-wait helper (call-site conversion)
+A	5	0	packages/envoy/internal/dispatch/mergewindow/evaluator_state.go	lock statement through a lock-wait helper (call-site conversion)
+A	24	0	packages/envoy/internal/dispatch/mergewindow/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	1	0	packages/envoy/internal/dispatch/outbox/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	3	2	packages/envoy/internal/dispatch/outbox/order_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	1	0	packages/envoy/internal/dispatch/prioritystore/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	19	0	packages/envoy/internal/dispatch/prioritystore/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	1	1	packages/envoy/internal/dispatch/prioritystore/rank.go	lock statement through a lock-wait helper (call-site conversion)
+A	1	0	packages/envoy/internal/dispatch/processes/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	19	0	packages/envoy/internal/dispatch/processes/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A+B	15	3	packages/envoy/internal/dispatch/processes/processes.go	A: LockRegistry via ExecLockWait; B: Registration.PoolStat for pool metrics
+A+D	2	0	packages/envoy/internal/dispatch/refs/BUILD.bazel	A: lock_waits_test.go (+testdb dep); D: statement_bounds_test.go
+D	12	3	packages/envoy/internal/dispatch/refs/backlink_comment_blocks_cost_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	23	6	packages/envoy/internal/dispatch/refs/backlink_comment_cost_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	29	5	packages/envoy/internal/dispatch/refs/backlink_count_statement_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	23	18	packages/envoy/internal/dispatch/refs/backlink_counts.go	per-path statement bound
+D	7	1	packages/envoy/internal/dispatch/refs/blocks.go	per-path statement bound
+D	1	1	packages/envoy/internal/dispatch/refs/edges_six_readers_test.go	per-path statement bound
+D	2	2	packages/envoy/internal/dispatch/refs/excerpt_oracle_test.go	per-path statement bound
+A+D	16	4	packages/envoy/internal/dispatch/refs/excerpts.go	A: excerpts lock via b.QueueLockWait; D: RecordExcerpts bound + BatchQueryer
+D	22	16	packages/envoy/internal/dispatch/refs/graph.go	per-path statement bound
+A	5	2	packages/envoy/internal/dispatch/refs/item_blocks.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/refs/item_windows_owed_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	0	packages/envoy/internal/dispatch/refs/kept_counts.go	per-path statement bound
+A	75	0	packages/envoy/internal/dispatch/refs/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	30	29	packages/envoy/internal/dispatch/refs/question_blocks_cache_test.go	per-path statement bound
+D	10	1	packages/envoy/internal/dispatch/refs/refs.go	BatchQueryer + per-path bound
+D	307	0	packages/envoy/internal/dispatch/refs/statement_bounds_test.go	per-path bound or role-default test (c-statement-timeout)
+D	15	1	packages/envoy/internal/dispatch/refs/statement_reads_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	8	1	packages/envoy/internal/dispatch/refs/visibility_census_test.go	recording queryer takes BatchQueryer
+C	1	0	packages/envoy/internal/dispatch/routes/BUILD.bazel	caller-share ledger, its key or its /metrics series (R4)
+C	114	0	packages/envoy/internal/dispatch/routes/access_log_test.go	caller-share ledger, its key or its /metrics series (R4)
+C	1	1	packages/envoy/internal/dispatch/routes/client_address.go	caller-share ledger, its key or its /metrics series (R4)
+C	29	22	packages/envoy/internal/dispatch/routes/router.go	caller-share ledger, its key or its /metrics series (R4)
+C	1	1	packages/envoy/internal/dispatch/searchorigin/origin_test.go	accesslog handler takes the ledger argument (nil in tests)
+D	1	0	packages/envoy/internal/dispatch/sessionanswers/BUILD.bazel	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/sessionanswers/answers_fixture_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	3	2	packages/envoy/internal/dispatch/sessionanswers/sessionanswers_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	2	1	packages/envoy/internal/dispatch/store/README.md	pgmigrate declared bounds, drop bound
+A	20	2	packages/envoy/internal/dispatch/store/accessrule/BUILD.bazel	new go_test for accessrule lock-wait test
+A	3	1	packages/envoy/internal/dispatch/store/accessrule/access_rule.go	lock statement through a lock-wait helper (call-site conversion)
+A	26	0	packages/envoy/internal/dispatch/store/accessrule/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	10	0	packages/envoy/internal/dispatch/store/accessrule/main_test.go	TestMain for accessrule lock-wait test
+A	9	2	packages/envoy/internal/dispatch/store/cursor_fill.go	lock statement through a lock-wait helper (call-site conversion)
+D	3	2	packages/envoy/internal/dispatch/store/embedding_project_key_fill_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	6	2	packages/envoy/internal/dispatch/store/github_link_flow.go	lock statement through a lock-wait helper (call-site conversion)
+A	5	1	packages/envoy/internal/dispatch/store/github_snippets.go	lock statement through a lock-wait helper (call-site conversion)
+A	573	0	packages/envoy/internal/dispatch/store/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	1	1	packages/envoy/internal/dispatch/store/machine_login_revocations.go	lock statement through a lock-wait helper (call-site conversion)
+D	13	0	packages/envoy/internal/dispatch/store/migrations/20261223150000_role_statement_timeout.down.sql	per-path bound or role-default test (c-statement-timeout)
+D	35	0	packages/envoy/internal/dispatch/store/migrations/20261223150000_role_statement_timeout.up.sql	per-path bound or role-default test (c-statement-timeout)
+B	2	2	packages/envoy/internal/dispatch/store/operating_limits.go	start-up connection budget and pool measurements (R1, R5 measurements)
+A	38	22	packages/envoy/internal/dispatch/store/ownerlock.go	lock statement through a lock-wait helper (call-site conversion)
+B+A	80	23	packages/envoy/internal/dispatch/store/pool.go	B: ListenerConnections/HealthRetirementConnections, ConnectionsPerProcess doc, Pool.Stats; A: TakeGraphQLSlot via ExecLockWait
+B	7	2	packages/envoy/internal/dispatch/store/pool_sizes_test.go	start-up connection budget and pool measurements (R1, R5 measurements)
+B	99	0	packages/envoy/internal/dispatch/store/pool_stats_test.go	start-up connection budget and pool measurements (R1, R5 measurements)
+D	4	1	packages/envoy/internal/dispatch/store/question_map_revisions_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+C	1	1	packages/envoy/internal/dispatch/store/request_time_test.go	caller-share ledger wiring or caller key (R4)
+D	349	0	packages/envoy/internal/dispatch/store/role_statement_timeout_test.go	per-path bound or role-default test (c-statement-timeout)
+A	9	2	packages/envoy/internal/dispatch/store/search_items.go	lock statement through a lock-wait helper (call-site conversion)
+A	2	2	packages/envoy/internal/dispatch/store/search_items_worker.go	lock statement through a lock-wait helper (call-site conversion)
+D	83	74	packages/envoy/internal/dispatch/store/session_settings_test.go	each-session helper shared with the role-default test
+D	5	2	packages/envoy/internal/dispatch/store/session_titles_scale_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A+D	204	0	packages/envoy/internal/dispatch/store/statement_timeout.go	A: RoleStatementTimeout const, Save/Restore, LiftDefault, ExecLockWait*, QueueLockWait, WriteBatch.QueueLockWait, recordDefault, readBeforeBound, queueAround; D: StatementTimeoutConfig, ReadOnlyConfig, QueueBoundedRead, QueueStatementTimeout, WriteBatch.QueueStatementTimeout
+A	10	4	packages/envoy/internal/dispatch/store/store.go	connections record the session default (recordDefaultStatementTimeout)
+A+D	3	0	packages/envoy/internal/dispatch/store/storetest/BUILD.bazel	A: lockwait.go, statement_timeout.go srcs; D: fixture_timeout_test.go
+D	50	0	packages/envoy/internal/dispatch/store/storetest/fixture_timeout_test.go	every test database and seed/census session under the role default
+A	140	0	packages/envoy/internal/dispatch/store/storetest/lockwait.go	test support for lock waits (role default scaled per test, warm-up, first-statement marking)
+A	20	12	packages/envoy/internal/dispatch/store/storetest/sent.go	test support for lock waits (role default scaled per test, warm-up, first-statement marking)
+A	38	0	packages/envoy/internal/dispatch/store/storetest/sent_test.go	test support for lock waits (role default scaled per test, warm-up, first-statement marking)
+A	124	0	packages/envoy/internal/dispatch/store/storetest/statement_timeout.go	test support for lock waits (role default scaled per test, warm-up, first-statement marking)
+D	27	10	packages/envoy/internal/dispatch/store/storetest/storetest.go	every test database and seed/census session under the role default
+D	45	0	packages/envoy/internal/dispatch/store/text_tree_partition_repair_test.go	per-path statement bound
+D	11	4	packages/envoy/internal/dispatch/store/text_tree_partitions.go	per-path statement bound
+D	2	1	packages/envoy/internal/dispatch/store/text_versions_plan_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+D	5	1	packages/envoy/internal/dispatch/store/text_versions_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	2	0	packages/envoy/internal/dispatch/textversions/BUILD.bazel	adds the package lock-wait test (+testdb for Warm)
+A	34	0	packages/envoy/internal/dispatch/textversions/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+D	6	4	packages/envoy/internal/dispatch/textversions/reread_bench_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	1	1	packages/envoy/internal/dispatch/textversions/restore.go	lock statement through a lock-wait helper (call-site conversion)
+D	2	1	packages/envoy/internal/dispatch/textversions/specvectors_test.go	test setup: vacuum/analyze off the role default (ExecSetupMaintenance)
+A	7	0	packages/envoy/internal/explaintest/batch.go	test support for lock waits (role default scaled per test, warm-up, first-statement marking)
+A	1	0	packages/envoy/internal/lint/BUILD.bazel	lockwaits analyzer, its registration and the lint packages it needs
+A	2	0	packages/envoy/internal/lint/analyzers.bzl	lockwaits analyzer, its registration and the lint packages it needs
+A	2	0	packages/envoy/internal/lint/lint.go	lockwaits analyzer, its registration and the lint packages it needs
+A	35	0	packages/envoy/internal/lint/lockwaits/BUILD.bazel	lockwaits analyzer, its registration and the lint packages it needs
+A	856	0	packages/envoy/internal/lint/lockwaits/lockwaits.go	lockwaits analyzer, its registration and the lint packages it needs
+A	153	0	packages/envoy/internal/lint/lockwaits/lockwaits_test.go	lockwaits analyzer, its registration and the lint packages it needs
+A	159	0	packages/envoy/internal/lint/lockwaits/sql.go	lockwaits analyzer, its registration and the lint packages it needs
+A	593	0	packages/envoy/internal/lint/lockwaits/statements.go	lockwaits analyzer, its registration and the lint packages it needs
+A	35	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/jackc/pgx/v5/pgx.go	lockwaits analyzer, its registration and the lint packages it needs
+A	77	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/exempt.go	lockwaits analyzer, its registration and the lint packages it needs
+A	127	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/helpers.go	lockwaits analyzer, its registration and the lint packages it needs
+A	17	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/lock_waits_test.go	lock-wait test of its package (c-lock-waits)
+A	51	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/planted.go	lockwaits analyzer, its registration and the lint packages it needs
+A	33	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/spellings.go	lockwaits analyzer, its registration and the lint packages it needs
+A	14	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/dashboard/dashboard.go	lockwaits analyzer, its registration and the lint packages it needs
+A	9	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/dashboard/dashboard_test.go	lockwaits analyzer, its registration and the lint packages it needs
+A	16	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/legion/store.go	lockwaits analyzer, its registration and the lint packages it needs
+A	34	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/store/ownerlock.go	lockwaits analyzer, its registration and the lint packages it needs
+A	49	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/store/statement_timeout.go	lockwaits analyzer, its registration and the lint packages it needs
+A	14	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/dispatch/store/storetest/storetest.go	lockwaits analyzer, its registration and the lint packages it needs
+A	16	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/other/other.go	lockwaits analyzer, its registration and the lint packages it needs
+A	15	0	packages/envoy/internal/lint/lockwaits/testdata/src/github.com/sjawhar/envoy/internal/pgmigrate/lock.go	lockwaits analyzer, its registration and the lint packages it needs
+A	19	0	packages/envoy/internal/lint/ownerlocks/ownerlocks.go	lockwaits analyzer, its registration and the lint packages it needs
+A	3	1	packages/envoy/internal/lint/ownerlocks/ownerlocks_test.go	lockwaits analyzer, its registration and the lint packages it needs
+A	9	0	packages/envoy/internal/lint/ownerlocks/testdata/src/github.com/sjawhar/envoy/internal/lint/lockrule/lockrule.go	lockwaits analyzer, its registration and the lint packages it needs
+A	7	0	packages/envoy/internal/lint/ownerlocks/testdata/src/github.com/sjawhar/envoy/internal/linter/linter.go	lockwaits analyzer, its registration and the lint packages it needs
+A	4	1	packages/envoy/internal/lint/sessiontopics/BUILD.bazel	lockwaits analyzer, its registration and the lint packages it needs
+D	1	1	packages/envoy/internal/lint/storereads/storereads.go	storereads learns BatchQueryer, which the bounded refs reads take
+D	20	0	packages/envoy/internal/lint/storereads/testdata/src/github.com/sjawhar/envoy/internal/dispatch/refs/refs.go	storereads learns BatchQueryer, which the bounded refs reads take
+D	1	0	packages/envoy/internal/lint/storereads/testdata/src/github.com/sjawhar/envoy/internal/dispatch/refs/visibility_census_test.go	storereads learns BatchQueryer, which the bounded refs reads take
+C	81	13	packages/envoy/internal/metrics/metrics.go	caller-share ledger, its key or its /metrics series (R4)
+C	36	0	packages/envoy/internal/metrics/metrics_test.go	caller-share ledger, its key or its /metrics series (R4)
+C	10	0	packages/envoy/internal/oidc/discovery.go	caller-share ledger, its key or its /metrics series (R4)
+C	7	1	packages/envoy/internal/oidc/issuers.go	caller-share ledger, its key or its /metrics series (R4)
+D	2	1	packages/envoy/internal/pgmigrate/baseline.go	migration runner: declared statement bounds, drop bound
+D	2	0	packages/envoy/internal/pgmigrate/baseline_test.go	migration runner: declared statement bounds, drop bound
+D	10	5	packages/envoy/internal/pgmigrate/doc.go	migration runner: declared statement bounds, drop bound
+D	6	2	packages/envoy/internal/pgmigrate/identity.go	migration runner: declared statement bounds, drop bound
+D	67	15	packages/envoy/internal/pgmigrate/lock.go	migration runner: declared statement bounds, drop bound
+D	147	0	packages/envoy/internal/pgmigrate/lock_test.go	migration runner: declared statement bounds, drop bound
+D	48	13	packages/envoy/internal/pgmigrate/nontransactional.go	migration runner: declared statement bounds, drop bound
+D	74	7	packages/envoy/internal/pgmigrate/nontransactional_test.go	migration runner: declared statement bounds, drop bound
+D	1	0	packages/envoy/internal/pgmigrate/operating_limits.go	migration runner: declared statement bounds, drop bound
+D	64	2	packages/envoy/internal/pgmigrate/scan.go	migration runner: declared statement bounds, drop bound
+D	22	1	packages/envoy/internal/pgmigrate/set.go	migration runner: declared statement bounds, drop bound
+D	71	0	packages/envoy/internal/pgmigrate/set_test.go	migration runner: declared statement bounds, drop bound
+A+D	72	0	packages/envoy/internal/testpg/testdb/testdb.go	A: WithRoleStatementTimeout, Warm; D: ExecSetupMaintenance (or land whole file in A)
+D	11	3	packages/envoy/loadtest/seedfinish.go	every test database and seed/census session under the role default
+D	7	3	scripts/dispatch/README.md	operator audit scripts run unbounded under the role default
