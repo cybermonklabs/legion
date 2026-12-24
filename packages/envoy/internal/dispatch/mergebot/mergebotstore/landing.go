@@ -99,6 +99,21 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 					return err
 				}
 			}
+		} else if err := delivery.LockPullRequestHead(ctx, tx, repo, a.Layers[0].Number); err != nil {
+			return err
+		}
+		changes, err := stagingQueueChanges(ctx, tx, repo, a.Staging, mergebot.QueueMerged)
+		if err != nil {
+			return err
+		}
+		changes = slices.DeleteFunc(changes, func(change queueChange) bool {
+			return !slices.ContainsFunc(a.Layers, func(layer mergebot.MergeLayer) bool {
+				return layer.Number == change.number && layer.Head == change.head
+			})
+		})
+		finalized, err = s.appendQueueChanges(ctx, tx, repo, changes, nil)
+		if err != nil {
+			return err
 		}
 		for i, stored := range a.Layers {
 			layer := layers[i]
@@ -305,7 +320,22 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 	if err := revokeStagingTx(ctx, tx, repo, staging, reason); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if previous != "" {
+		return tx.Commit(ctx)
+	}
+	changes, err := stagingQueueChanges(ctx, tx, repo, staging, mergebot.QueueLeft)
+	if err != nil {
+		return err
+	}
+	written, err := s.appendQueueChanges(ctx, tx, repo, changes, nil)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.publishQueueChanges(written)
+	return nil
 }
 
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {

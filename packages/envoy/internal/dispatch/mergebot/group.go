@@ -80,6 +80,10 @@ func Build(in Input) Group {
 		stackNotProven := in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
 		if !readiness.Ready || stackNotProven {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
+			if readiness.Reason == LeftOutIssueResultsNotPassed {
+				out.Failing = in.Results[number].Failing
+				out.Refusals = in.Results[number].Refusals
+			}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
 			}

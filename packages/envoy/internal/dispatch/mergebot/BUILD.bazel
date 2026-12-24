@@ -23,6 +23,7 @@ go_library(
         "outcome_watch.go",
         "outcomes.go",
         "queue.go",
+        "queue_events.go",
         "ready.go",
         "results_reads.go",
         "size.go",

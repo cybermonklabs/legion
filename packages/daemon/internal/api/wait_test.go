@@ -655,6 +655,28 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if err != nil || requestID != mergerRequest || state != "running" {
 		t.Fatalf("stored session selectors = (%q, %q, %v), want (%q, running)", requestID, state, err, mergerRequest)
 	}
+	for _, predicate := range []record.WaitPredicate{
+		{Type: "merge_queue.entry_changed", RequestID: mergerRequest},
+		{Type: "issue.close_basis", ID: "not-an-id-bearing-event"},
+	} {
+		invalid := req
+		invalid.EndsOn = []record.WaitPredicate{predicate}
+		refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", invalid, nil),
+			http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
+	}
+	for i, predicate := range []record.WaitPredicate{
+		{Type: "merge_queue.entry_changed"},
+		{Type: "merge_queue.entry_changed", ID: "entry-42"},
+		{Type: "issue.close_basis"},
+	} {
+		typed := req
+		typed.WaitID = fmt.Sprintf("typed-%d", i)
+		typed.EndsOn = []record.WaitPredicate{predicate}
+		res := h.request(http.MethodPost, "/legion/v1/claims/wait", typed, nil)
+		if res.Code != http.StatusOK {
+			t.Fatalf("declare %+v: HTTP %d: %s", predicate, res.Code, res.Body)
+		}
+	}
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("architect declaration: %d: %s", response.Code, response.Body)

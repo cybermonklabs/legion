@@ -81,8 +81,8 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store     *store.Store
-	Publisher Publisher
+	Store            *store.Store
+	Publisher        Publisher
 	HoldPublishTypes []string
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
@@ -1214,6 +1214,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
 	want := newWanted()
+	var explicitEvents []int64
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
 			continue
@@ -1230,14 +1231,21 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		event.item = item
 		resolvable = append(resolvable, event)
+		if event.event.Type == "merge_queue.entry_changed" || event.event.Type == "pull_request.finalized" {
+			explicitEvents = append(explicitEvents, event.event.ID)
+		}
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
+	var explicitRecipients map[int64][]string
 	if err := deps.lanes.statement(func() error {
 		var err error
 		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		if err == nil && len(explicitEvents) != 0 {
+			explicitRecipients, err = engineSessionRecipients(ctx, deps.Store.Pool, explicitEvents)
+		}
 		return err
 	}); err != nil {
 		return nil, err
@@ -1247,12 +1255,34 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
+		if err == nil {
+			to.addSessions(explicitRecipients[event.event.ID], "publish typed event to")
+		}
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
 	return resolved, nil
+}
+
+func engineSessionRecipients(ctx context.Context, db store.Queryer, ids []int64) (map[int64][]string, error) {
+	rows, err := db.Query(ctx, `select event_id,session_id from engine_session_recipients
+		where event_id=any($1) order by event_id,session_id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := make(map[int64][]string)
+	for rows.Next() {
+		var id int64
+		var session string
+		if err := rows.Scan(&id, &session); err != nil {
+			return nil, err
+		}
+		found[id] = append(found[id], session)
+	}
+	return found, rows.Err()
 }
 
 // destinations separates selection from mention effects, so a write answer cannot settle an

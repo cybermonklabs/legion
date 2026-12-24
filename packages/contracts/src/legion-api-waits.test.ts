@@ -53,6 +53,18 @@ test("a session fact wait names an exact Dispatch request and state", () => {
   expect(LegionWaitEnd.safeParse(review).success).toBe(false);
 });
 
+test("a merger can wait on any of its issue's entries or name one, but close basis has no selector", () => {
+  for (const predicate of [
+    { type: "merge_queue.entry_changed" },
+    { type: "merge_queue.entry_changed", id: "example:repo:9:head" },
+    { type: "issue.close_basis" },
+  ]) {
+    expect(LegionWaitEnd.parse(predicate)).toEqual(predicate);
+  }
+  expect(LegionWaitEnd.safeParse({ type: "issue.close_basis", id: "unused" }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ type: "merge_queue.entry_changed", state: "running" }).success).toBe(false);
+});
+
 test("an architect wait has no legacy task, while an A1 wait keeps a named task", () => {
   const wait = {
     id: "request-report",

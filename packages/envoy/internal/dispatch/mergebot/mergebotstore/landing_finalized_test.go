@@ -77,6 +77,11 @@ func TestAJournalledMergeStaysMergedWhenGitHubLaterClosesThePullRequest(t *testi
 	if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.RecordOutcomes(ctx, []mergebot.Outcome{{
+		Repo: staging.Repo, Number: layer.Number, Head: layer.Head, Kind: mergebot.OutcomeLeftOther, At: later,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := pool.QueryRow(ctx, `select h.state,f.outcome,f.merged_commit from pull_request_heads h
 		join work_pr_finalized f on f.repo=lower(h.repo) and f.number=h.number where f.issue_key=$1`, issue).
 		Scan(&state, &outcome, &mergedCommit); err != nil || state != "merged" || outcome != "merged" || mergedCommit != commit {
@@ -88,4 +93,52 @@ func TestAJournalledMergeStaysMergedWhenGitHubLaterClosesThePullRequest(t *testi
 		Scan(&finalized, &obligations); err != nil || finalized != 1 || obligations != 1 {
 		t.Fatalf("after close: %d events, %d obligations (%v); want one each", finalized, obligations, err)
 	}
+}
+
+func TestLeavingTheQueueRecordsOneUnprotectedOutcomeAndStillAllowsAnOrdinaryClose(t *testing.T) {
+	t.Parallel()
+	st, pool := openStore(t)
+	ctx := t.Context()
+	const issue, repo, number = "PFNL-2", "acme/widgets", 42
+	if _, err := pool.Exec(ctx, `insert into projects(key,name,default_assignee,default_repo) values ('PFNL','Finalization','alice','acme/widgets');
+		insert into issues(key,project_key,number,title,created_by,rank,mode) values
+		('PFNL-2','PFNL',2,'Finalization','{"kind":"system","id":"test"}','U','a2')`); err != nil {
+		t.Fatal(err)
+	}
+	broker := events.NewBroker()
+	now := time.Now()
+	head := delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: "open",
+		IssueKey: new(issue), AttributionComplete: true, EventAt: &now,
+	}
+	if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	left := mergebot.Outcome{Repo: repo, Number: number, Head: head.HeadSHA, Kind: mergebot.OutcomeLeftOther, At: now.Add(time.Second)}
+	for range 2 {
+		if err := st.RecordOutcomes(ctx, []mergebot.Outcome{left}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assert := func(wantState, wantOutcome string, wantEvents int) {
+		t.Helper()
+		var state, outcome string
+		var protected bool
+		var n int
+		err := pool.QueryRow(ctx, `select h.state, f.outcome, f.protected_base,
+			(select count(*) from events where issue_key=$3 and type='pull_request.finalized')
+			from pull_request_heads h join work_pr_finalized f on f.repo=lower(h.repo) and f.number=h.number
+			where f.repo=$1 and f.number=$2 and f.issue_key=$3`, repo, number, issue).Scan(&state, &outcome, &protected, &n)
+		if err != nil || state != wantState || outcome != wantOutcome || protected || n != wantEvents {
+			t.Fatalf("head = %q; outcome = %q, protected = %t, events = %d (%v); want %q, %q, false, %d",
+				state, outcome, protected, n, err, wantState, wantOutcome, wantEvents)
+		}
+	}
+	assert("open", "left_queue", 1)
+	later := left.At.Add(time.Second)
+	head.State, head.FromEvent, head.EventAt = "closed", true, &later
+	if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	assert("closed", "closed_unmerged", 2)
 }

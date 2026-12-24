@@ -109,8 +109,25 @@ func TestASharedListenerKeepsEngineFramesOutOfAnIssueWatch(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, privIntruder, "notifications.dispatch.>"), http.StatusOK, "the broad Dispatch watch")
 	rig.storeEvent(t, contracts.DispatchEngineProjectSubject("INFRA", "rank.committed"))
 	rig.storeEvent(t, contracts.DispatchEngineSubject("INFRA", "INFRA-1", "issue.status_changed"))
+	rig.storeEvent(t, contracts.DispatchEngineSubject("INFRA", "INFRA-1", "merge_queue.entry_changed"))
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
+}
+
+func TestAnIssueSubjectCannotRelayAnEngineQueueEnvelope(t *testing.T) {
+	t.Parallel()
+	relay := &sessionRelays{}
+	engine := contracts.DispatchEngineSubject("INFRA", "INFRA-1", "merge_queue.entry_changed")
+	for _, topic := range []string{engine, infraEvent} {
+		data, err := json.Marshal(listenerwire.Envelope{Topic: topic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := relay.privateWithholds("observer", bus.SessionMessage{Subject: infraEvent, Data: data})
+		if topic == engine && got != frameDrops(withheldEngineFeed) || topic == infraEvent && got != framePasses() {
+			t.Fatalf("envelope topic %s on %s: %+v", topic, infraEvent, got)
+		}
+	}
 }
 
 func TestThePrivateFrameVerdict(t *testing.T) {

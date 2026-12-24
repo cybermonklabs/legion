@@ -130,6 +130,16 @@ type LeftOut struct {
 	Behind       int
 	Fact         string
 	OwnReadiness string
+	Failing      []string       `json:"-"`
+	Refusals     []CheckRefusal `json:"-"`
+}
+
+type CheckRefusal struct {
+	CheckID   string `json:"check_id"`
+	Reason    string `json:"reason"`
+	RequestID string `json:"request_id,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // OwnReadinessReady means Ready found no reason to exclude the layer on its own.

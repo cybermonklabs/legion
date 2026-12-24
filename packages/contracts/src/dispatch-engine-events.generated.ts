@@ -30,6 +30,14 @@ type TaskKey = string;
 
 type CommitKey = string;
 
+type MergeQueueRefusal = {
+  readonly "issue_key": IssueKey;
+  readonly "task_id": (TaskKey | null);
+  readonly "check_id": string;
+  readonly "reason": string;
+  readonly "request_id": (UUID | null);
+};
+
 type DefectReporter = ({
   readonly "session": SessionKey;
   readonly "agent_key": AgentKey;
@@ -792,17 +800,12 @@ export type ArchitectEngineEvent =
   readonly "repo": RepositoryKey;
   readonly "number": number;
   readonly "candidate_commit": (CommitKey | null);
-  readonly "refusals": ReadonlyArray<{
-    readonly "issue_key": IssueKey;
-    readonly "task_id": TaskKey;
-    readonly "check_id": RecordKey;
-    readonly "reason": string;
-    readonly "request_id": (UUID | null);
-  }>;
+  readonly "refusals": ReadonlyArray<MergeQueueRefusal>;
 } }
   | { readonly type: "pull_request.finalized"; readonly payload: {
   readonly "repo": RepositoryKey;
   readonly "number": number;
+  readonly "head"?: CommitKey;
   readonly "task_id": (TaskKey | null);
   readonly "outcome": ("merged" | "closed_unmerged" | "left_queue" | "unread");
   readonly "unread_reason": (string | null);

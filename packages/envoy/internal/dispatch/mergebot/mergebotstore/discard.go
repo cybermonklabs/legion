@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, reason string) (bool, error) {
@@ -34,9 +36,21 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	if _, err := tx.Exec(ctx, `update merge_bot_stagings set ended_at=coalesce(ended_at,clock_timestamp()),verdict='not_ready' where repo=$1 and id=$2`, repo, id); err != nil {
 		return false, err
 	}
+	var written []model.Event
+	if !discarded && !ended {
+		changes, err := stagingQueueChanges(ctx, tx, repo, id, mergebot.QueueLeft)
+		if err != nil {
+			return false, err
+		}
+		written, err = s.appendQueueChanges(ctx, tx, repo, changes, nil)
+		if err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	s.publishQueueChanges(written)
 	return true, nil
 }
 

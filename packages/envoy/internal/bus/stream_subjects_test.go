@@ -32,6 +32,7 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 		{[]string{"notifications.agent.>", "notifications.github.>"}, "notifications.team.deploy", false},
 		{streamCarriedSubjects, "notifications.dispatch.engine.INFRA.project.rank.committed", true},
 		{streamCarriedSubjects, "notifications.dispatch.engine.INFRA.INFRA-1.issue.status_changed", true},
+		{streamCarriedSubjects, "notifications.dispatch.engine.INFRA.INFRA-1.merge_queue.entry_changed", true},
 		{nil, "notifications.github.pr.1", false},
 	} {
 		if got := subjectsCapture(tc.subjects, tc.topic); got != tc.want {

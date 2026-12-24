@@ -16,7 +16,13 @@ if ! (cd "$root/packages/daemon" && go test -p 1 -json -count=1 -run '^TestEngin
   printf 'FAIL v-engine-wait-order: %s\n' "$log" >&2
   exit 1
 fi
-if ! jq -e -s 'any(.[]; .Action == "pass" and ((.Test // "") | startswith("TestEngineWaitOrder"))) and all(.[]; .Action != "skip" or .Test == null)' "$log" >/dev/null; then
+if ! jq -e -s '
+  any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/merger-any-entry") and
+  any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/merger-exact-entry") and
+  any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/close-basis-a1") and
+  any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/close-basis-a2") and
+  all(.[]; .Action != "skip" or .Test == null)
+' "$log" >/dev/null; then
   printf 'UNKNOWN v-engine-wait-order: no complete wait-order test result in %s\n' "$log" >&2
   exit 3
 fi

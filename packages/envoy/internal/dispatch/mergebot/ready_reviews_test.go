@@ -40,13 +40,13 @@ func runReviewsRows(t *testing.T, rows []reviewsRow) {
 			evaluation := mergewindow.Evaluate(s, nil)
 			g := mergebot.Build(mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
 				Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50})
-			if row.want == notAdmitted {
+			if row.want.Reason == notAdmitted.Reason {
 				if len(g.Members) != 0 || len(g.LeftOut) != 0 || len(evaluation.Admissions) != 0 {
 					t.Fatalf("the window admits %+v and the group holds %v and leaves out %+v, want no admission and neither", evaluation.Admissions, botMembers(g), g.LeftOut)
 				}
 				return
 			}
-			if row.want == (mergebot.LeftOut{}) {
+			if row.want.Reason == "" {
 				if members := botMembers(g); len(members) != 1 || members[0] != 7 || len(g.LeftOut) != 0 {
 					t.Fatalf("the group holds %v and leaves out %+v, want #7 and nothing left out; the window admits %+v", members, g.LeftOut, evaluation.Admissions)
 				}

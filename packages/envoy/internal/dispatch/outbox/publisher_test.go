@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -366,6 +367,89 @@ func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) 
 	}
 	if foundEngine != 1 || foundOwner != 1 {
 		t.Fatalf("published %d engine and %d project issue projections; want one each", foundEngine, foundOwner)
+	}
+}
+
+func TestFinalizedDeliveryReachesOnlyTheOpenBoundMerger(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	const repo, owner = "acme/widgets", "T-1"
+	seedIssue(t, database, owner, nil)
+	ctx := t.Context()
+	for _, sql := range []string{
+		`insert into issues(key,project_key,number,title,created_by,rank)
+			values ('T-2','TT',2,'Second issue','{"kind":"user","id":"alice"}','V')`,
+		`update projects set default_repo='acme/widgets' where key='TT'`,
+		`update issues set mode='a2' where key in ('T-1','T-2')`,
+		`insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue) values ('acme/widgets',42,'T-1','build','T-1')`,
+		`insert into work_session_requests(request_id,issue_key,task_id,role,state,session_id,run_epoch,mode_epoch)
+			select f.id::uuid,i.key,f.task,'merger',f.state,f.session,i.run_epoch,i.mode_epoch from (values
+			('00000000-0000-4000-8000-000000000042','T-1','build','wanted','bound-merger'),
+			('00000000-0000-4000-8000-000000000043','T-1','build','reported','closed-merger'),
+			('00000000-0000-4000-8000-000000000044','T-1','other','wanted','wrong-task-merger'),
+			('00000000-0000-4000-8000-000000000045','T-2','build','wanted','foreign-merger')
+			) f(id,issue,task,state,session) join issues i on i.key=f.issue`,
+		`insert into repository_protected_bases(repo,base_ref,source) values ('acme/widgets','main','manual')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head, commit := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if err := delivery.UpsertPullRequestHead(ctx, database.Pool, broker, delivery.PullRequestHead{
+		Repo: repo, Number: 42, HeadSHA: head, MergeCommitSHA: commit, BaseRef: "main",
+		State: "merged", IssueKey: new(owner), AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := database.Pool.QueryRow(ctx, `select id from events where issue_key=$1 and type='pull_request.finalized'`, owner).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	var obligations int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_finalized'`, owner).
+		Scan(&obligations); err != nil || obligations != 1 {
+		t.Fatalf("architect obligations = %d (%v), want one", obligations, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update work_session_requests set session_id='replacement-merger'
+		where request_id='00000000-0000-4000-8000-000000000042'`); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, events.NewBroker())
+	defer stop()
+	waitFor(t, "the finalized event is published", func() bool { return publishedAt(t, database, id) != nil })
+	var deliveries int
+	for _, item := range publisher.all() {
+		if item.EventID != fmt.Sprintf("dispatch-%d", id) || !strings.HasPrefix(item.Topic, "notifications.agent.") {
+			continue
+		}
+		if item.Topic != "notifications.agent.bound-merger" {
+			t.Fatalf("finalized event reached %s", item.Topic)
+		}
+		deliveries++
+		var event struct {
+			Payload struct {
+				Payload struct {
+					Repo, Head, Outcome string
+					Number              int
+					MergedCommit        string `json:"merged_commit"`
+					Protected           bool   `json:"protected_base"`
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatal(err)
+		}
+		actual := event.Payload.Payload
+		if actual.Repo != repo || actual.Number != 42 || actual.Head != head || actual.Outcome != "merged" ||
+			actual.MergedCommit != commit || !actual.Protected {
+			t.Fatalf("wrong merger finalization: %s", item.Payload)
+		}
+	}
+	if deliveries != 1 {
+		t.Fatalf("bound merger got %d finalized events, want one", deliveries)
 	}
 }
 

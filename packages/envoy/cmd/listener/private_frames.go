@@ -25,6 +25,9 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if contracts.IsDispatchEngineTopic(msg.Subject) {
 		return frameDrops(withheldEngineFeed)
 	}
+	if topic, _, err := exactFrameTopic(msg.Data); err == nil && contracts.IsDispatchEngineTopic(topic) {
+		return frameDrops(withheldEngineFeed)
+	}
 	if m.private == nil {
 		return framePasses()
 	}

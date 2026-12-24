@@ -2501,21 +2501,22 @@
             "candidate_commit": { "anyOf": [{ "$ref": "#/$defs/CommitKey" }, { "type": "null" }] },
             "refusals": {
               "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["issue_key", "task_id", "check_id", "reason", "request_id"],
-                "properties": {
-                  "issue_key": { "$ref": "#/$defs/IssueKey" },
-                  "task_id": { "$ref": "#/$defs/TaskKey" },
-                  "check_id": { "$ref": "#/$defs/RecordKey" },
-                  "reason": { "type": "string" },
-                  "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }
-                }
-              }
+              "items": { "$ref": "#/$defs/MergeQueueRefusal" }
             }
           }
         }
+      }
+    },
+    "MergeQueueRefusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue_key", "task_id", "check_id", "reason", "request_id"],
+      "properties": {
+        "issue_key": { "$ref": "#/$defs/IssueKey" },
+        "task_id": { "anyOf": [{ "$ref": "#/$defs/TaskKey" }, { "type": "null" }] },
+        "check_id": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" },
+        "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }
       }
     },
     "pull_request.finalized.engine": {
@@ -2598,6 +2599,7 @@
           "properties": {
             "repo": { "$ref": "#/$defs/RepositoryKey" },
             "number": { "type": "integer", "minimum": 1 },
+            "head": { "$ref": "#/$defs/CommitKey" },
             "task_id": { "anyOf": [{ "$ref": "#/$defs/TaskKey" }, { "type": "null" }] },
             "outcome": { "enum": ["merged", "closed_unmerged", "left_queue", "unread"] },
             "unread_reason": { "anyOf": [{ "type": "string" }, { "type": "null" }] },

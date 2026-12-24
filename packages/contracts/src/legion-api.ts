@@ -176,6 +176,8 @@ export const LegionWaitEnd = z
       "work.obligation_opened",
       "review.ready_changed",
       "evidence.standing_changed",
+      "merge_queue.entry_changed",
+      "issue.close_basis",
       "session.fact_recorded",
     ]),
     id: nonEmptyString.optional(),
@@ -188,8 +190,10 @@ export const LegionWaitEnd = z
         ? id === undefined && request_id !== undefined && state !== undefined
         : request_id === undefined &&
           state === undefined &&
-          (type === "work.obligation_opened" || id !== undefined),
-    { error: "A session fact needs request_id and state; other waits use id." }
+          (type === "issue.close_basis"
+            ? id === undefined
+            : type === "work.obligation_opened" || type === "merge_queue.entry_changed" || id !== undefined),
+    { error: "Session facts require request_id and state. Review and evidence events require id. Close basis takes no selector." }
   );
 
 const legionWaitView = z.object({

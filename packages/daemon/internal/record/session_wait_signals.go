@@ -26,4 +26,6 @@ const engineWaitMatches = `exists (
 		and ((s.event_type = 'session.fact_recorded'
 			and s.match_id = (lower(p->>'request_id') || ':' || (p->>'state')))
 		or (s.event_type <> 'session.fact_recorded'
-			and s.match_id = p->>'id' and s.event_seq > w.declared_event_seq))))`
+			and (s.match_id = p->>'id' or (p->>'id' is null
+				and s.event_type in ('merge_queue.entry_changed', 'issue.close_basis')))
+			and s.event_seq > w.declared_event_seq))))`

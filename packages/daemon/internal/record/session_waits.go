@@ -19,7 +19,10 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	issue, found, err := ReadEngineIssue(ctx, tx, w.Issue)
-	if err != nil || !found || issue.Mode != "a2" ||
+	closeBasisOnly := len(w.EndsOn) != 0 && !slices.ContainsFunc(w.EndsOn, func(p WaitPredicate) bool {
+		return p.Type != "issue.close_basis"
+	})
+	if err != nil || !found || (issue.Mode != "a2" && (issue.Mode != "a1" || !closeBasisOnly)) ||
 		issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
 		return EngineWait{}, false, err
 	}
@@ -116,7 +119,8 @@ const matchingEngineWaitObligations = `from jsonb_array_elements(w.ends_on) p
 const newlyOpenedEngineWaitObligation = `o.first_open_event_seq > w.declared_event_seq`
 
 const currentEngineWaitRun = `i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
-	and i.mode_epoch = w.mode_epoch and i.mode = 'a2'`
+	and i.mode_epoch = w.mode_epoch and (i.mode = 'a2' or (i.mode = 'a1'
+		and w.ends_on @> '[{"type":"issue.close_basis"}]'::jsonb))`
 
 // ResolveEngineWait locks the same attempt first as registration. A queued timer cannot end
 // a newer wait, and an event committed while a wait registers is visible to the next read.
