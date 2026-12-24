@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// beforeRefsOneSource is a schema before 20261221081135_refs_one_source_owed, which the queues,
-// their relay and the seed's cursor follow, for a test that stores its text before them.
-const beforeRefsOneSource = 20261217112821
+// This schema has the serving release's tables but none of the one-source repair queues.
+const beforeRefsOneSource = 20261224031500
 
 // Every delete from refs_forms_owed relays what it removes into refs_one_source_owed, whoever
 // sends it: the release before settles a source's row of the first queue as soon as it has indexed

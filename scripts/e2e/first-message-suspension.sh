@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a retained message does not lift an operator or controller suspension.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

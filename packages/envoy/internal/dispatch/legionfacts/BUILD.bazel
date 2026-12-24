@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags farm
+
 go_library(
     name = "legionfacts",
     srcs = [
@@ -35,6 +37,7 @@ go_library(
 
 go_test(
     name = "legionfacts_test",
+    size = "medium",  # keep
     srcs = [
         "admission_block_test.go",
         "admission_page_timing_farm_test.go",
@@ -54,6 +57,7 @@ go_test(
         "kept_bounds_test.go",
         "kept_farm_test.go",
         "later_page_loss_test.go",
+        "lock_waits_test.go",
         "main_pass_oracle_test.go",
         "measurement_farm_test.go",
         "narrow_read_test.go",
@@ -90,6 +94,8 @@ go_test(
         "stored_numbers_test.go",
         "stored_repo_test.go",
         "title_stands_test.go",
+        "touched_scope_crossover_farm_test.go",
+        "touched_scope_farm_test.go",
         "tree_scope_agreement_test.go",
         "warm_pass_oracle_test.go",
         "warm_reads_farm_test.go",
@@ -102,8 +108,8 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
@@ -125,6 +131,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",

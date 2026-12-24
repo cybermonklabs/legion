@@ -15,12 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The silence repairs weigh whether a worker is owed a turn on the row of its standing step
-// (record.StepRowOf), not another place of the same role. Task a's tester stands at planned step
-// 2, whose row holds no completion, beside completed rows of steps 1 and 3. Those completions do
-// not clear the standing step's owed turn. The planned reviewer step has no row, so its empty
-// step row still owes a turn. A worker with no open run uses its role's own claim (StepWorker).
-// Making StepRowOf return the first row of the role instead of matching the step is the control.
+// PhaseWorkerOwedTurn reads the completion on the row of the worker's standing step
 func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -34,8 +29,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 		at       phase.Phase
 		role     claim.Role
 		position int
-		// want is the row the worker is weighed on, given the step it works.
-		want func(step record.RunningStep) record.PhaseRow
+		want     func(step record.RunningStep) record.PhaseRow
 	}{
 		{phase.Testing, claim.RoleTester, 2, func(record.RunningStep) record.PhaseRow { return rows[1] }},
 		{phase.Reviewing, claim.RoleReviewer, 4, func(step record.RunningStep) record.PhaseRow {
@@ -64,9 +58,6 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 	}
 }
 
-// A merger's terminating fact is read at its task's merging phase, even while another task keeps
-// the aggregate issue at implementing. Another task's merged pull request finishes no merge, and
-// the merging task's own merged pull request finishes no implementing step.
 func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	m := mergingTasks(t)
@@ -122,11 +113,9 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
-// The silence reader matches the swept claim to its stored open run, then reads that task's
-// scope and step row. Both tasks run implementer steps, under distinct numbered claims rather
-// than their plan keys. For each sweep the other task's row is completed: picking its run or row
-// loses the owed turn, while picking the role's own claim finds neither swept worker.
-func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
+// Two tasks run implementer steps under distinct numbered claims. The record read follows
+// the requested claim to its own run, using its completion rather than the other task's.
+func TestThePhaseWorkerRecordReadsEachWorkersOwnTaskAndStepRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -151,22 +140,22 @@ func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 				}
 				read, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, want.Claim)
 				if err != nil || read == nil {
-					t.Fatalf("the silence reading of %s = %+v (%v), want its own incomplete step", want.Claim, read, err)
+					t.Fatalf("read phase worker %s = %+v (%v), want its own incomplete step", want.Claim, read, err)
 				}
 				place := want.Ref.Place()
 				if read.scope.Task() != place.Task || read.scope.taskID != want.Ref.Task() ||
 					read.scope.walk.Place.StepPlace(read.scope.Task()) != place || read.scope.run != want.Ref {
-					t.Fatalf("the silence reading of %s selects scope %+v, want task %s at %+v on run %+v",
+					t.Fatalf("read phase worker %s selects scope %+v, want task %s at %+v on run %+v",
 						want.Claim, read.scope, place.Task, place, want.Ref)
 				}
 				if read.entry.Ref != want.Ref || read.entry.Claim != want.Claim ||
 					read.entry.Entry.Entry != want.Entry.Entry || read.entry.Entry.Task != want.Entry.Task {
-					t.Fatalf("the silence reading of %s selects run %+v, want its stored run %+v", want.Claim, read.entry, want)
+					t.Fatalf("read phase worker %s selects run %+v, want its stored run %+v", want.Claim, read.entry, want)
 				}
 				row, err := engine.phaseRowOn(ctx, tx, read.scope.issue, read.scope.walk, claim.RoleImplementer)
 				if err != nil || row.StepTask != place.Task || row.StepPlace != place.Place ||
 					row.HandoffCommit != "head-"+place.Task || !row.CompletedAt.IsZero() {
-					t.Fatalf("the silence reading of %s selects row %+v (%v), want task %s's incomplete step %d",
+					t.Fatalf("read phase worker %s selects row %+v (%v), want task %s's incomplete step %d",
 						want.Claim, row, err, place.Task, place.Place)
 				}
 				for _, run := range runs {
@@ -175,12 +164,12 @@ func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 					}
 					completed, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, run.Claim)
 					if err != nil || completed != nil {
-						t.Fatalf("the silence reading of completed worker %s = %+v (%v), want no owed turn", run.Claim, completed, err)
+						t.Fatalf("read completed worker %s = %+v (%v), want no owed work", run.Claim, completed, err)
 					}
 				}
 				own := wakeTokenOf(t, root.Key, claim.RoleImplementer)
 				if read, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, own); err != nil || read != nil {
-					t.Fatalf("the silence reading of unrelated role-own claim %s = %+v (%v), want none", own, read, err)
+					t.Fatalf("read unrelated claim %s = %+v (%v), want none", own, read, err)
 				}
 				return nil
 			})

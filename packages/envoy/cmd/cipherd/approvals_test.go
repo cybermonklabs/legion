@@ -12,20 +12,9 @@ import (
 	"testing"
 )
 
-// approvalsEntries is the file of scrubbed real grant-log entries the binary counts
-// (testdata/README.md): a wait of two names, a session's wait, its own revoke and its next wait,
-// written out of order, a line whose message is not the grant log's, and the pair of lines the
-// dev broker wrote for a request that expired undecided.
 const approvalsEntries = "testdata/approvals-entries.json"
 
-// TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass: the built binary, in an empty
-// environment, so with no configuration, no database and no listener, counts approvalsEntries and
-// prints the totals, the classes with their scope-unverified parts, the waits without recorded
-// scope metadata and the names, in class and name order.
-//
-// The named reverts: read every entry whatever its message, and the line that is not the grant
-// log's is a fifth wait; order the lines as the file holds them, and the wait after the session's
-// own revoke is read beside the grant the revoke has not yet ended.
+// If this test fails because it is brittle, delete it.
 func TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)
@@ -82,7 +71,6 @@ func TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass(t *testing.T) {
 
 var approvalsNumber = regexp.MustCompile(`-?[0-9]+`)
 
-// approvalsNumbers reads only a row's numeric values, not its explanatory prose.
 func approvalsNumbers(t *testing.T, values string) []int {
 	t.Helper()
 	var numbers []int
@@ -160,7 +148,6 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 	if err := os.WriteFile(null, []byte(`null`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A grant-log line of a day after the period whose lifetime is a string, not a number.
 	outside := filepath.Join(dir, "outside.json")
 	if err := os.WriteFile(outside, []byte(`[{"timestamp": "2026-12-05T10:00:00Z", "jsonPayload": {"message": "broker: grant log", "kind": "request.created",
 		"request_id": "00000000-0000-4000-8000-000000000001", "lifetime_seconds": "900"}}]`), 0o600); err != nil {

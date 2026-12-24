@@ -17,15 +17,6 @@ function firstTextDecorations(doc: EditorState["doc"], identifier: string): Deco
   return first === undefined ? DecorationSet.empty : DecorationSet.create(doc, [first]);
 }
 
-/**
- * Gives the document's first text block that holds words `elementtiming={identifier}`, so the host
- * reads the paint of the document's first words from Element Timing. Element Timing reports only
- * an element that owns its painted text nodes, and inside the editor only a decoration can put an
- * attribute on such an element: one written into the editor's DOM is an edit to ProseMirror.
- * Without an identifier it marks nothing. `onFirstText` is told whether the document holds a text
- * block with words, once as the editor is built and again each time that changes: a document with
- * no words paints no text, and its host marks its own empty state in its place.
- */
 export function firstTextTimingPlugin(
   identifier: string | undefined,
   onFirstText?: (hasWords: boolean) => void

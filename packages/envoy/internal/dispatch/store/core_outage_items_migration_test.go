@@ -8,27 +8,18 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// coreOutageItemsVersion is the migration that holds the Legion outage route's state: each
-// project's outage items (core_outage_items) and each obligation join or end applied to one
-// (core_outage_effects).
 const coreOutageItemsVersion = 20261217230838
 
-// insertOutageItem writes the outage item (project, item) straight into core_outage_items, as the
-// route's create transaction does, open unless ended.
 func insertOutageItem(ctx context.Context, store *Store, project string, item int64, ended bool) error {
 	_, err := store.Pool.Exec(ctx, `insert into core_outage_items (project, item, assignee, dispatch_issue, ended) values ($1, $2, 'alice@example.com', $3, $4)`, project, item, fmt.Sprintf("%s-%d", project, item), ended)
 	return err
 }
 
-// insertOutageEffect writes the effect (project, item, effect) of operation straight into
-// core_outage_effects, as the route's write batch does.
 func insertOutageEffect(ctx context.Context, store *Store, project string, item, effect int64, operation string) error {
 	_, err := store.Pool.Exec(ctx, `insert into core_outage_effects (project, item, effect, operation) values ($1, $2, $3, $4)`, project, item, effect, operation)
 	return err
 }
 
-// runCoreOutageItemsDown runs 20261217230838_core_outage_items.down.sql on store's database, as an
-// operator does by hand, and returns its error.
 func runCoreOutageItemsDown(t *testing.T, store *Store) error {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/20261217230838_core_outage_items.down.sql")
@@ -39,7 +30,6 @@ func runCoreOutageItemsDown(t *testing.T, store *Store) error {
 	return err
 }
 
-// coreOutageItemsVersionRecorded is whether schema_migrations records the migration's version.
 func coreOutageItemsVersionRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
@@ -49,11 +39,6 @@ func coreOutageItemsVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
-// TestTheCoreOutageItemsMigrationCreatesItsTables: neither table is there before the migration;
-// after it a project holds one open outage item at a time, refused by name
-// (core_outage_one_open_per_project) for a second, and takes the next once the first has ended,
-// while another project opens its own; an effect names an item that exists and an operation the
-// route writes.
 func TestTheCoreOutageItemsMigrationCreatesItsTables(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -101,9 +86,6 @@ func TestTheCoreOutageItemsMigrationCreatesItsTables(t *testing.T) {
 	}
 }
 
-// TestTheCoreOutageItemsDownMigrationRefusesRowsAndDropsEmptyTables: while either table holds a row
-// the down migration refuses, naming why, and changes nothing; on empty tables it drops both and
-// deletes the version row, so the next migrate applies it again.
 func TestTheCoreOutageItemsDownMigrationRefusesRowsAndDropsEmptyTables(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

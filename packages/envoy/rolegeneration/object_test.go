@@ -10,8 +10,6 @@ import (
 	"google.golang.org/api/googleapi"
 )
 
-// ParseURI reads gs://<bucket>/<name>, the name holding any further slashes, and refuses every
-// other form.
 func TestParseURIReadsABucketAndAName(t *testing.T) {
 	t.Parallel()
 	for uri, want := range map[string][2]string{
@@ -25,14 +23,12 @@ func TestParseURIReadsABucketAndAName(t *testing.T) {
 		}
 	}
 	for _, uri := range []string{"", "gs://", "gs://b", "gs://b/", "gs:///n", "gs:/b/n", "b/n", "s3://b/n", "https://storage.googleapis.com/b/n", "GS://b/n"} {
-		if bucket, name, err := rolegeneration.ParseURI(uri); err == nil {
-			t.Errorf("ParseURI(%q) = %q, %q; want a refusal", uri, bucket, name)
+		if bucket, name, err := rolegeneration.ParseURI(uri); !errors.Is(err, rolegeneration.ErrInvalidURI) {
+			t.Errorf("ParseURI(%q) = %q, %q, %v; want ErrInvalidURI", uri, bucket, name, err)
 		}
 	}
 }
 
-// A creation against an existing object answers Cloud Storage's 412 as an error that is both
-// ErrPrecondition and the client's *googleapi.Error, and leaves the object as it was.
 func TestCreateOfAnExistingObjectIsAPreconditionFailure(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -52,8 +48,6 @@ func TestCreateOfAnExistingObjectIsAPreconditionFailure(t *testing.T) {
 	}
 }
 
-// Replace refuses a lower generation, and a copy with no object generation to match, before any
-// request.
 func TestReplaceRefusesALowerGenerationBeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

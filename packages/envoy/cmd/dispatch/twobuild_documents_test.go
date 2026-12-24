@@ -1,16 +1,6 @@
 //go:build twobuild
 
-// The stored-document half of the two-build suite: each build reading, editing and keeping the
-// references of the other's documents, over the API and the document socket, the list of terms
-// of The Spec that this build reads after the other build's moves, and what the previous build
-// writes to a document this build deleted and leaves of its asks (twobuild_harness_test.go holds
-// the harness both halves start their builds with).
-
 package main
-
-// The two-build suite's stored-document half reads this tree's side of what each build holds
-// (documentSides, whose tree is ../../internal/dispatch); the previous build's side is the copy
-// packages/envoy/scripts/build-dispatch-build.sh writes outside the checkout.
 
 import (
 	"bytes"
@@ -30,8 +20,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
@@ -39,6 +30,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -47,21 +39,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ───── stored documents ─────────────────────────────────────────────────────
-
-// referenceServerURL is DISPATCH_SERVER_URL for the document rows: the origin the reference
-// fixtures' dashboard links name (text/testdata), so both builds read those links as references.
 const referenceServerURL = "https://dispatch.test"
 
-// referenceEnv is what both builds' processes start with in the document rows, and a restart of
-// either takes again: DISPATCH_SERVER_URL at referenceServerURL.
 func referenceEnv() map[string]string {
 	return map[string]string{"DISPATCH_SERVER_URL": referenceServerURL}
 }
 
-// documentSide is one build as a writer or a reader of documents: its process, the corpus and
-// reference fixtures of its own tree, its block manifest, and what its page presents on a
-// document socket.
 type documentSide struct {
 	name     string
 	process  *dispatchProcess
@@ -71,7 +54,6 @@ type documentSide struct {
 	page     pageParameters
 }
 
-// documentSides is the previous build's side and the current build's, each from its own tree.
 func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 	t.Helper()
 	tree := filepath.Join("..", "..", "internal", "dispatch")
@@ -92,20 +74,16 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   filepath.Join(tree, "pmdoc", "testdata", "corpus"),
 			fixtures: filepath.Join(tree, "text", "testdata"),
 			manifest: currentManifest,
-			// The current page sends schema_creatable (packages/proof-editor/src/transport.ts, createDocumentConnection).
-			page: currentManifest.page(true),
+			page:     currentManifest.page(true),
 		},
 	}
 }
 
-// elementVersions are the two numbers the manifest may give an element: the schema version that
-// first reads it and the one that first creates it, each 1 where it names none (numbers).
 type elementVersions struct {
 	Since          *int `json:"since"`
 	CreatableSince *int `json:"creatable_since"`
 }
 
-// numbers is the element's since and creatable_since, each 1 where the manifest names none.
 func (e elementVersions) numbers() (since, creatableSince int) {
 	since, creatableSince = 1, 1
 	if e.Since != nil {
@@ -117,7 +95,6 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 	return since, creatableSince
 }
 
-// manifestElement is a node or a mark of the manifest: its name and its two numbers.
 type manifestElement struct {
 	elementVersions
 	Name string `json:"name"`
@@ -137,12 +114,9 @@ type manifestType struct {
 	Name       string                       `json:"name"`
 	Content    string                       `json:"content"`
 	Attributes map[string]manifestAttribute `json:"attributes"`
-	// Parents are the typed blocks this type stands in, at the end of that block's own content; a
-	// type that names none is a block of its own wherever a block stands.
-	Parents []string `json:"parents"`
+	Parents    []string                     `json:"parents"`
 }
 
-// blockManifest is a build's pmdoc/schema/blocks.json.
 type blockManifest struct {
 	Version int               `json:"version"`
 	Nodes   []manifestElement `json:"nodes"`
@@ -163,9 +137,6 @@ func readManifest(t *testing.T, path string) blockManifest {
 	return manifest
 }
 
-// declared is every element the manifest declares, by name: a node or a mark by its own name
-// after "node " or "mark ", a typed block by its name, an attribute as <block>.<attribute>, and an
-// enum choice as <block>.<attribute>=<choice>.
 func (m blockManifest) declared() map[string]elementVersions {
 	declared := map[string]elementVersions{}
 	for _, node := range m.Nodes {
@@ -186,9 +157,6 @@ func (m blockManifest) declared() map[string]elementVersions {
 	return declared
 }
 
-// creatable is R for the manifest: the highest since among the elements an editor of its version
-// may create (creates), by the rule the page states (schemaCreatable in
-// packages/dispatch/web/src/features/doc/schema-creatable.ts) and pmdoc.SchemaCreatable computes.
 func (m blockManifest) creatable() int {
 	creatable := 0
 	for _, element := range m.declared() {
@@ -199,30 +167,20 @@ func (m blockManifest) creatable() int {
 	return creatable
 }
 
-// creates reports whether a build of the manifest may create an element of these numbers: one
-// whose creatable_since, 1 where the manifest names none, is at most the manifest's version.
 func (m blockManifest) creates(element elementVersions) bool {
 	_, creatableSince := element.numbers()
 	return creatableSince <= m.Version
 }
 
-// pageParameters is what a build's page presents when it opens a document socket
-// (packages/proof-editor/src/transport.ts, createDocumentConnection): the query its provider's
-// websocket carries, and the token its provider authenticates with, which is the schema version
-// alone.
 type pageParameters struct {
-	query url.Values
-	token string
-	// version is the schema_version the page presents and creatable the schema_creatable, 1 for
-	// a page that sends none: every element of a manifest before them has since 1.
+	query     url.Values
+	token     string
 	version   int
 	creatable int
 }
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
 
-// page is what a page built with this manifest presents: schema_version, and schema_creatable
-// when that build's page sends it.
 func (m blockManifest) page(sendsCreatable bool) pageParameters {
 	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
 	creatable := 1
@@ -233,9 +191,6 @@ func (m blockManifest) page(sendsCreatable bool) pageParameters {
 	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
 }
 
-// pageSendsCreatable reports whether a built web app's scripts name schema_creatable, the
-// parameter a page sends from the build that adds the fleet columns on. A page of a build that
-// predates them sends schema_version alone.
 func pageSendsCreatable(t *testing.T, web string) bool {
 	t.Helper()
 	scripts, err := filepath.Glob(filepath.Join(web, "assets", "*.js"))
@@ -254,9 +209,6 @@ func pageSendsCreatable(t *testing.T, web string) bool {
 	return false
 }
 
-// createDocument creates an issue in project whose spec is markdown, through p, and returns its key
-// and its spec's id. It is forced past the duplicate check: the rows create many issues of one
-// shape on purpose.
 func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown string) (string, string) {
 	t.Helper()
 	created := p.call(t, http.MethodPost, "/api/v1/issues",
@@ -271,20 +223,16 @@ func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown s
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-// appendParagraph appends paragraph at the end of the document through p, an edit that versions
-// the document in the request's own transaction.
 func appendParagraph(t *testing.T, p *dispatchProcess, artifactID, paragraph string) {
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
 }
 
-// paragraphEdit is the body of an edit that appends paragraph at the end of a document.
 func paragraphEdit(t *testing.T, paragraph string) string {
 	t.Helper()
 	return jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph + "\n"}}})
 }
 
-// withParagraph is render with paragraph appended as the document's last block.
 func withParagraph(render, paragraph string) string {
 	switch {
 	case render == "":
@@ -296,33 +244,21 @@ func withParagraph(render, paragraph string) string {
 	}
 }
 
-// The Hocuspocus frames a document socket's admission is read from (ygo provider/websocket), and
-// the sync frame that carries a y-protocols sync message.
 const (
 	hocuspocusSync          = 0
 	hocuspocusAuth          = 2
 	hocuspocusAuthToken     = 0
 	hocuspocusAuthDenied    = 1
 	hocuspocusAuthenticated = 2
-	// writableScope is the scope an Authenticated frame names for a socket that may write, and
-	// readOnlyScope the one it names for a socket that may not.
-	writableScope = "read-write"
-	readOnlyScope = "readonly"
+	writableScope           = "read-write"
+	readOnlyScope           = "readonly"
 )
 
-// fleetNumbers are the numbers the document socket's admission reads off the live registry rows
-// (docs.readSchemaFleet): the lowest schema_version and the highest schema_creatable among the
-// live server processes. A process of a build that predates those columns registers neither, and
-// the zeros its row holds are what it counts as, so one live process of such a build puts the
-// lowest version at 0. live is how many live rows the numbers were read from.
 type fleetNumbers struct {
 	minVersion, maxCreatable int
 	live                     int
 }
 
-// fleet reads the live rows' numbers now. It fails when the registry holds no live row: the
-// processes a row of this suite started are in it, and numbers read off an empty registry would
-// say every page is read-only for a reason no build has.
 func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	t.Helper()
 	var numbers fleetNumbers
@@ -339,24 +275,6 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	return numbers
 }
 
-// admittedScope is the scope reader admits a socket with writer's page parameters in, by the rule
-// the page admission states (docs.schemaFleet.admits): the page creates no more than every live
-// process reads and no more than the highest any of them creates, and it reads at least what they
-// create and what the document holds. fleet is what those live processes register. The document
-// is one the writer created, so the highest since it holds is at most the writer's own schema
-// version.
-//
-// While a process of a build that predates the fleet columns is live, the lowest version in the
-// fleet is 0, which no page's schema_creatable is at or under, so a reader of this build admits
-// every page read-only until that process is gone.
-//
-// A reader that predates the admission - its manifest names no nodes - knows no fleet: it
-// compares the page's token, which is the page's schema version alone, with its own version, and
-// answers read-only when they differ (the socket's token in
-// packages/proof-editor/src/transport.ts, createDocumentConnection).
-// So a release that raises the manifest version makes every page of the newer build read-only on
-// a process of the older one until the older build is gone, whatever the elements are creatable
-// from.
 func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 	if len(reader.manifest.Nodes) == 0 {
 		if writer.page.token == strconv.Itoa(reader.manifest.Version) {
@@ -371,21 +289,21 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 	return readOnlyScope
 }
 
-// documentSocket is a document socket as a page's provider holds it: authenticated with the
-// page's token, reading every frame the room sends until the connection ends. answered closes once
-// the room has sent its first sync step 2, its answer to a sync step 1 (awaitRoomAnswer).
 type documentSocket struct {
 	artifactID string
 	scope      string
 	connection *gws.Conn
-	answered   chan struct{}
+	answered   chan bool
 	ended      chan struct{}
 	endErr     error
 }
 
-// openDocumentSocket opens server's socket for the document with page's parameters, authenticates
-// as the page's provider does, and returns once the server has answered with the socket's scope.
 func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
+	t.Helper()
+	return openDocumentSocketUntil(t, t, server, artifactID, page)
+}
+
+func openDocumentSocketUntil(t, owner *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
 	connection, response, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
@@ -398,8 +316,8 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		}
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan struct{}), ended: make(chan struct{})}
-	t.Cleanup(func() {
+	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
+	owner.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
 	})
@@ -409,23 +327,18 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		encoder.WriteVarUint(hocuspocusAuthToken)
 		encoder.WriteVarString(page.token)
 	})
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("authenticate the document socket: %v", err)
-	}
 	scopes := make(chan string, 1)
-	// read counts the messages the socket has read, which the wait for the answer names when it
-	// gives up: none, or messages of other kinds than the answer.
-	var read atomic.Int64
 	go func() {
 		roomAnswered := false
 		defer close(socket.ended)
+		defer close(socket.answered)
+		defer close(scopes)
 		for {
 			_, message, err := connection.ReadMessage()
 			if err != nil {
 				socket.endErr = err
 				return
 			}
-			read.Add(1)
 			decoder := encoding.NewDecoder(message)
 			if _, err := decoder.ReadVarString(); err != nil {
 				continue
@@ -437,7 +350,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 			if kind == hocuspocusSync {
 				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
 					roomAnswered = true
-					close(socket.answered)
+					socket.answered <- true
 				}
 				continue
 			}
@@ -463,26 +376,18 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 			}
 		}
 	}()
-	answer := testwait.Until(t, "the server to answer the document socket's authentication for "+artifactID, func() (string, bool) {
-		select {
-		case answer := <-scopes:
-			return answer, true
-		case <-socket.ended:
-			t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
-		default:
-		}
-		return fmt.Sprintf("no answer to the authentication among the %d messages the socket has read, and the socket is open", read.Load()), false
-	})
+	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
+		t.Fatalf("authenticate the document socket: %v", err)
+	}
+	answer := testwait.Receive(t, "the server to answer the document socket's authentication for "+artifactID, scopes)
+	if answer == "" {
+		t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
+	}
 	socket.scope = strings.TrimPrefix(answer, "scope ")
 	return socket
 }
 
-// awaitRoomAnswer sends the socket's room a sync step 1 naming no state, as a page's provider does
-// once its socket is authenticated, and waits for the room's sync step 2 in answer: the room has
-// then loaded the document and serves the socket, so a close the server makes as it loads the room
-// or takes the socket's first frames has come before it. It fails the test when the socket closes
-// before the answer.
-func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
+func (s *documentSocket) askRoomForState(t *testing.T) {
 	t.Helper()
 	ask := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(s.artifactID)
@@ -492,17 +397,13 @@ func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
 	if err := s.connection.WriteMessage(gws.BinaryMessage, ask); err != nil {
 		t.Fatalf("send the room of document %s a sync step 1: %v", s.artifactID, err)
 	}
-	testwait.Until(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", func() (string, bool) {
-		select {
-		case <-s.answered:
-			return "answered", true
-		default:
-		}
-		if s.closed() {
-			t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
-		}
-		return "no sync step 2 from the room yet, and the socket is open", false
-	})
+}
+
+func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
+	t.Helper()
+	if !testwait.Receive(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", s.answered) {
+		t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
+	}
 }
 
 func (s *documentSocket) closed() bool {
@@ -514,7 +415,6 @@ func (s *documentSocket) closed() bool {
 	}
 }
 
-// corpusFiles is every markdown file of a corpus directory, by name.
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -533,63 +433,53 @@ func corpusFiles(t *testing.T, dir string) []string {
 	return files
 }
 
-// A document either build wrote reads and edits on the other. For each writer X and each file of
-// X's own corpus: a document created on X and settled answers /text on Y and takes an append edit
-// there, and X then renders it as its first render with the appended paragraph after it; on Y, a
-// document socket opened with X's page parameters is admitted writable, its room answers its sync
-// step 1, and it is still open once every socket's room has answered. A version X wrote holding
-// every typed block X creates and Y reads is approved, the answer to its ask block makes Y write
-// the next version, and the approval is carried to it: Y's version keeps each block X wrote, those
-// Y reads but does not create yet included (typedBlocksMarkdown). A body holding every reference
-// form of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it,
-// but for the edges a Y from before the unknown-kind guard drops and the rows D10's grammar change
-// makes Y add, each of which it logs (requireRefsKept); a body holding the forms only X's table
-// holds has every row X wrote back, its blocks' edges included, within two block-index intervals
-// of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads no tab address and X does, each
-// trigger that owes X a document Y re-indexed is shown needed on its own: a version Y writes, Y's
-// rebuild-refs' delete from refs, and Y's block index's delete from
-// block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
-// so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	// Finish the shared lane template before taking the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
-	env := referenceEnv()
+	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
+	var directions, projects [2]string
+	var running sync.WaitGroup
+	var afterCorpus [2]func(*testing.T)
 	for index, writer := range sides {
 		reader := sides[1-index]
-		t.Run(writer.name+" writes, "+reader.name+" reads", func(t *testing.T) {
-			project := uniqueProjectKey(t, "DOC")
-			writer.process.createProject(t, project, "Two builds")
-			t.Run("corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, project)
+		directions[index] = writer.name + " writes, " + reader.name + " reads"
+		projects[index] = uniqueProjectKey(t, "DOC")
+		writer.process.createProject(t, projects[index], "Two builds")
+	}
+	for index, writer := range sides {
+		reader := sides[1-index]
+		running.Go(func() {
+			t.Run(directions[index]+" corpus", func(t *testing.T) {
+				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
 			})
-			t.Run("approval carry", func(t *testing.T) {
-				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
-			})
-			t.Run("references", func(t *testing.T) {
-				requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+		})
+		running.Go(func() {
+			t.Run(directions[index], func(t *testing.T) {
+				project := projects[index]
+				t.Run("approval carry", func(t *testing.T) {
+					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
+				})
+				t.Run("references", func(t *testing.T) {
+					afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+				})
 			})
 		})
 	}
+	running.Wait()
+	for index, requireRebuiltEdges := range afterCorpus {
+		if requireRebuiltEdges != nil {
+			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
+		}
+	}
 }
 
-// A move that the previous build makes changes no definition of the list of terms of The Spec
-// that this build reads. The previous build knows no root of The Spec: its move takes no lock of a
-// list and writes the issue and its events alone. This build orders each definition of a root's
-// list by when it joined the list, the later of its approval and the event of the move that
-// brought it under the root, and both builds write that event (api/spec_terms.go,
-// approvedSpecTexts). The row: through this build the person approves lease outside the root
-// first, then another definition under the root; the previous build then moves the first issue
-// under the root, and moves the keeper to a level inside the root. This build's list keeps the
-// definition approved under the root, and its read of the moved issue names that definition.
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	// The lane template is resolved; reserve the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	project := uniqueProjectKey(t, "XST")
 	root := project + "-1"
@@ -642,8 +532,6 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 	}
 }
 
-// corpusSkipped are the corpus files this row leaves out, each with why. A corpus file is
-// markdown for the parsers' fixtures, which a server does not have to be able to store.
 var corpusSkipped = map[string]string{
 	"requirements-tasks-and-checks.md":               "its plan tasks and checks point at blocks of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
 	"task-form-typed-check.md":                       "its check points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
@@ -652,12 +540,6 @@ var corpusSkipped = map[string]string{
 	"footnote-definition-ask-opening-with-a-list.md": "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 }
 
-// corpusSkips reports whether this row leaves a corpus document out: by name, for the five
-// above, or by what the document HOLDS, for the one class a name cannot be trusted for. A
-// document carrying U+0000 is refused by either build at the create (NUL_CHARACTER, decodeJSON),
-// and the corpus gains such documents as the parsers gain fixtures, so this reads the markdown
-// rather than its file name: a fixture added under any name is covered, and one named nul-
-// something that holds no NUL is written through both builds like any other.
 func corpusSkips(file string, markdown []byte) bool {
 	if _, skipped := corpusSkipped[file]; skipped {
 		return true
@@ -665,17 +547,10 @@ func corpusSkips(file string, markdown []byte) bool {
 	return bytes.ContainsRune(markdown, 0)
 }
 
-// corpusSkippedWhereTheReaderLacksTheFix are the corpus files this row leaves out only where this
-// build writes and the previous build reads, and only while the previous build's own corpus does
-// not hold the file, each with why. A previous build whose corpus holds the file carries the fix
-// the file tests, so the next release's run writes the file through both builds again, with no
-// edit here.
 var corpusSkippedWhereTheReaderLacksTheFix = map[string]string{
 	"hard-breaks-before-inline-html.md": "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
 }
 
-// skipsWhereTheReaderLacksTheFix is the reason this row leaves file out of the pairing of writer
-// and reader (corpusSkippedWhereTheReaderLacksTheFix), and whether it does.
 func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, reader documentSide, file string) (string, bool) {
 	t.Helper()
 	reason, listed := corpusSkippedWhereTheReaderLacksTheFix[file]
@@ -693,112 +568,115 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 	}
 }
 
-// requireCorpusCrossesBuilds creates every corpus document of the writer's on the writer, then
-// waits for each to settle before any build reads it: while two builds serve, an ask block's state
-// reaches its markdown at its document's settlement alone, which keeps it in step with the ask's
-// row for the earlier build's pages (docs' rollWindowAskAttributes), since this build gives a
-// server attribute no written default (pmdoc's writtenDefault) and the earlier build writes the
-// default `state="open"` into every ask block it renders. So the writer's first render, taken once
-// the document has settled, is the document as the roll window keeps it, and the reader's append
-// changes nothing else in it. The documents are all created before the first wait, so their
-// settle delays run together.
 func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
 	fleet := builds.fleet(t)
 	type corpusDocument struct{ file, artifactID string }
-	var created []corpusDocument
 	files := corpusFiles(t, writer.corpus)
-	for _, file := range files {
-		markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+	phase := time.Now()
+	created := make([]corpusDocument, len(files))
+	const workers = 3
+	t.Run("write corpus", func(t *testing.T) {
+		for worker := range workers {
+			t.Run(strconv.Itoa(worker), func(t *testing.T) {
+				t.Parallel()
+				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
+				artifacts := "/api/v1/issues/" + holder + "/artifacts"
+				for index := worker; index < len(files); index += workers {
+					file := files[index]
+					markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
+					if err != nil {
+						t.Fatalf("read %s: %v", file, err)
+					}
+					if corpusSkips(file, markdown) {
+						continue
+					}
+					if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
+						t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
+						continue
+					}
+					name := fmt.Sprintf("corpus-%d.md", index)
+					artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
+					if version != 1 {
+						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
+					}
+					created[index] = corpusDocument{file: file, artifactID: artifactID}
+				}
+			})
 		}
-		if corpusSkips(file, markdown) {
-			continue
-		}
-		if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
-			t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
-			continue
-		}
-		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))
-		created = append(created, corpusDocument{file: file, artifactID: artifactID})
+	})
+	created = slices.DeleteFunc(created, func(document corpusDocument) bool { return document.artifactID == "" })
+	t.Logf("created the corpus documents in %s", time.Since(phase))
+	phase = time.Now()
+	ids := make([]string, len(created))
+	for i := range created {
+		ids[i] = created[i].artifactID
 	}
-	for _, document := range created {
-		waitForSettlementOwed(t, builds.database, document.artifactID, false)
+	if len(ids) == 0 {
+		t.Fatalf("no corpus documents were created from %s", writer.corpus)
 	}
-	var sockets []*documentSocket
-	for _, document := range created {
-		file, artifactID := document.file, document.artifactID
-		first := writer.process.documentText(t, artifactID)
-		reader.process.documentText(t, artifactID)
+	testwait.Until(t, "every corpus document to settle (pending settlements)", func() (int, bool) {
+		var pending int
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, ids).Scan(&pending); err != nil {
+			t.Fatalf("count corpus documents still owed a settlement: %v", err)
+		}
+		return pending, pending == 0
+	})
+	t.Logf("settled the corpus documents in %s", time.Since(phase))
+	phase = time.Now()
+	sockets := make([]*documentSocket, len(created))
+	scope := admittedScope(writer, reader, fleet)
+	if !t.Run("read and edit corpus", func(group *testing.T) {
+		for worker := range workers {
+			group.Run(strconv.Itoa(worker), func(row *testing.T) {
+				row.Parallel()
+				for index := worker; index < len(created); index += workers {
+					document := created[index]
+					file, artifactID := document.file, document.artifactID
+					first := writer.process.documentText(row, artifactID)
+					reader.process.documentText(row, artifactID)
 
-		paragraph := "Appended on the " + reader.name + " to " + file + "."
-		appendParagraph(t, reader.process, artifactID, paragraph)
-		if got, want := writer.process.documentText(t, artifactID), withParagraph(first, paragraph); got != want {
-			t.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
-				file, reader.name, writer.name, got, want)
-		}
+					paragraph := "Appended on the " + reader.name + " to " + file + "."
+					appendParagraph(row, reader.process, artifactID, paragraph)
+					if got, want := writer.process.documentText(row, artifactID), withParagraph(first, paragraph); got != want {
+						row.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
+							file, reader.name, writer.name, got, want)
+					}
 
-		socket := openDocumentSocket(t, reader.process, artifactID, writer.page)
-		if want := admittedScope(writer, reader, fleet); socket.scope != want {
-			t.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
-				file, reader.name, writer.name, writer.page, socket.scope, want)
+					socket := openDocumentSocketUntil(row, t, reader.process, artifactID, writer.page)
+					if socket.scope != scope {
+						row.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
+							file, reader.name, writer.name, writer.page, socket.scope, scope)
+					}
+					socket.askRoomForState(row)
+					sockets[index] = socket
+				}
+			})
 		}
-		sockets = append(sockets, socket)
+	}) {
+		return
 	}
-	// A close the server makes as it loads a socket's room, or as it takes the socket's first
-	// frames, comes before the room's answer to the socket's sync step 1, so once every room has
-	// answered, a socket still open was not closed on its admission. A close on a server timer after
-	// that (the re-check of the writable sockets against the live fleet, every
-	// processes.LiveWindow) is twobuild_transition_test.go's row, which waits a whole re-check out.
+	t.Logf("read and edited the corpus and started room sync in %s", time.Since(phase))
+	phase = time.Now()
 	for _, socket := range sockets {
 		socket.awaitRoomAnswer(t)
 	}
+	t.Logf("received the remaining room answers in %s", time.Since(phase))
 	for _, socket := range sockets {
 		if socket.closed() {
 			t.Errorf("the %s closed the socket it admitted for document %s: %v", reader.name, socket.artifactID, socket.endErr)
 		}
 	}
 	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
-		len(files), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
 }
 
-// typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
 func typedBlockID(name string) string { return "tb-" + name }
 
-// typedBlocksMarkdown is a document holding one block of every typed block the writer creates and
-// the reader reads (writerCreatesReaderReads), each with its id and every attribute the writer
-// creates and the reader reads that a writer sets at its default. The reader's build reads the
-// document and writes its next version when it takes the answer to an ask block. An ask block
-// (the ask type) is given two choices, First and Second. A build creates an element its manifest
-// declares at a creatable_since no later than the manifest's version, and reads one its manifest
-// declares at a since no later than that version, so what is written is read off both manifests,
-// whichever commit each build is.
-//
-// An element the reader reads but does not create yet is written too. A build refuses a write that
-// creates an element it reads but does not create yet, and not a write that keeps such an element
-// the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
-// the writer wrote. That is the order of releases this row exists for, where one release reads an
-// element before the next creates it: a build reads the decision and the reading at its version V
-// and creates them from V+1, so a writer at V+1 writes them for a reader at V. An element the
-// writer does not create, or the reader does not read, is left out: the writer would refuse the
-// create, or the reader could not read the document at all, which is the point of the manifest's
-// own staging tests and not of this row.
-//
-// Where each block stands is the manifest's to say. A type that names no parents is a block of
-// the document's own, in manifest order. A type that names parents, as the reading names the
-// decision and the ask, stands only at the end of a block of one of them, so it is written there:
-// in the block of the first of its parents the document writes, after that block's own content,
-// in manifest order among that parent's other such types. A parent's fence is one colon longer
-// than the longest fence inside it, which is how markdown closes the inner block before the outer
-// one. A type none of whose parents the document writes fails the test, as does one the document
-// reaches through no block of its own. So a document of types that name no parents, as every
-// manifest before the reading's is, is each type's three-colon block in manifest order, under the
-// document's heading.
 func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	t.Helper()
 	byWriter, byReader := writer.declared(), reader.declared()
-	// writerCreatesReaderReads is the rule above, for an element by its name in
-	// blockManifest.declared.
 	writerCreatesReaderReads := func(name string) bool {
 		writing, writerDeclares := byWriter[name]
 		reading, readerDeclares := byReader[name]
@@ -811,8 +689,6 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 			written = append(written, typed)
 		}
 	}
-	// own are the types written as blocks of the document's own, and inside the types written at
-	// the end of each parent's block.
 	var own []manifestType
 	inside := map[string][]manifestType{}
 	for _, typed := range written {
@@ -827,7 +703,6 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 		inside[typed.Parents[at]] = append(inside[typed.Parents[at]], typed)
 	}
 	placed := 0
-	// block is typed's block, the blocks inside it included, and the length of its fence.
 	var block func(typed manifestType) (string, int)
 	block = func(typed manifestType) (string, int) {
 		placed++
@@ -885,74 +760,12 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	return strings.Join(blocks, "\n")
 }
 
-// The typed-block document of the approval-carry row holds a typed block or an attribute only
-// where the writer of the pair may write it for the reader (typedBlocksMarkdown's
-// writerCreatesReaderReads). The manifest here is a small one of its own, apart from the shipped
-// one, and stages two elements as the release that adds an element stages it: the typed block role
-// and the attribute tone of note, read from 13 and created only from 14. mood, read and created
-// from 13, is created at the version that first reads it, and a manifest before 13 declares none of
-// the three. Each pair of versions must write exactly the opening lines it lists. A helper that
-// writes what the writer may not create yet writes role and tone at a writer of 13; one that holds
-// the reader to creating them leaves them out at a reader of 13, which reads them and only edits
-// beside them; and one that asks the reader to declare the type alone writes mood for a reader of
-// 12.
-func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads(t *testing.T) {
-	t.Parallel()
-	empty := json.RawMessage(`""`)
-	versions := func(since, creatableSince int) elementVersions {
-		return elementVersions{Since: new(since), CreatableSince: new(creatableSince)}
-	}
-	manifest := func(version int) blockManifest {
-		note := manifestType{Name: "note", Content: "paragraph+", Attributes: map[string]manifestAttribute{
-			"title": {Kind: "string", Default: empty},
-		}}
-		if version < 13 {
-			return blockManifest{Version: version, Types: []manifestType{note}}
-		}
-		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(13, 13), Kind: "string", Default: empty}
-		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(13, 14), Kind: "string", Default: empty}
-		role := manifestType{elementVersions: versions(13, 14), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
-			"type": {Kind: "string", Default: empty},
-		}}
-		return blockManifest{Version: version, Types: []manifestType{note, role}}
-	}
-	created := []string{":::note{#tb-note mood title}"}
-	staged := []string{":::note{#tb-note mood title tone}", ":::role{#tb-role type}"}
-	for _, pair := range []struct {
-		writer, reader int
-		openers        []string
-	}{
-		{writer: 13, reader: 13, openers: created},
-		{writer: 13, reader: 14, openers: created},
-		{writer: 14, reader: 13, openers: staged},
-		{writer: 14, reader: 14, openers: staged},
-		{writer: 13, reader: 12, openers: []string{":::note{#tb-note title}"}},
-	} {
-		markdown := typedBlocksMarkdown(t, manifest(pair.writer), manifest(pair.reader))
-		var openers []string
-		for line := range strings.Lines(markdown) {
-			if line = strings.TrimSuffix(line, "\n"); strings.HasPrefix(line, ":::") && line != ":::" {
-				openers = append(openers, line)
-			}
-		}
-		if !slices.Equal(openers, pair.openers) {
-			t.Errorf("a writer at version %d and a reader at %d: the typed-block document opens %q, want %q:\n%s",
-				pair.writer, pair.reader, openers, pair.openers, markdown)
-		}
-	}
-}
-
-// servedReview is a review as GET /api/v1/artifacts/{id}/reviews lists it, newest first.
 type servedReview struct {
 	Version int         `json:"version"`
 	State   string      `json:"state"`
 	Actor   model.Actor `json:"actor"`
 }
 
-// requireApprovalCarriedAcrossBuilds has the writer create a version holding every typed block of
-// its manifest and approve it, and the reader answer its decision block, which writes the next
-// version and carries the approval to it in the approver's name. It answers the document, the
-// version approved and the version the approval was carried to.
 func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSide, project string) (artifactID string, approved, carried int) {
 	if !slices.ContainsFunc(writer.manifest.Types, func(typed manifestType) bool { return typed.Name == "ask" }) {
 		t.Fatalf("the %s's manifest declares no ask block, the block an approval is carried by", writer.name)
@@ -968,13 +781,6 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	reader.process.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		`{"selected":["First"],"expected_edited_at":null}`, http.StatusOK)
 
-	// The carried approval is in the approver's name, and its whole actor crosses the builds, the
-	// proven flag included: neither build may lose the mark when it carries the other's review.
-	// Every release from legion-envoy-v30.44.0 on stores model.Actor.Proven (main's #4281), and
-	// no pair the harness makes holds a build older than that: dispatch_twobuild_previous_test pairs
-	// this tree with the newest release before it, which only moves forward, and
-	// dispatch_twobuild_same_test pairs it with its own build. So the comparison holds every field
-	// of the actor, the flag too.
 	reviews := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
 		var reviews []servedReview
@@ -986,18 +792,9 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	return artifactID, approval.Version, reviews[0].Version
 }
 
-// A carry the previous build writes, on a database this build migrated, is recorded as a carry:
-// the previous build's insert of the carried review names no carries_version, so the row takes
-// the column's default, and the insert trigger of migration 20261130181700 gives it the version of
-// the approval it carries, the one the person approved; this build's reviews read then
-// serves that version. This build writes and approves a version holding a decision block, and the
-// previous build's answer to the block writes the next version and carries the approval, as
-// requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
-// (dispatch_twobuild_same_test), its insert names the version itself, and the read is the same.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	// The lane template is resolved; reserve the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
@@ -1023,8 +820,6 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testi
 	t.Fatalf("the %s's reviews read lists no review of version %d", current.name, carried)
 }
 
-// waitForBlockAsk waits for the ask settlement indexed from the ask block blockID of the
-// issue's documents, and returns its id.
 func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
 	t.Helper()
 	var id string
@@ -1042,8 +837,6 @@ func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string)
 	return id
 }
 
-// blockAsk is an ask as an issue's asks list it: its id, and the decision block it was indexed
-// from, nil for an ask no block made.
 type blockAsk struct {
 	ID      string  `json:"id"`
 	BlockID *string `json:"block_id"`
@@ -1056,8 +849,6 @@ func (a blockAsk) String() string {
 	return a.ID + " from block " + *a.BlockID
 }
 
-// referenceTables is a build's two reference tables of text/testdata: the bodies of its text table
-// and the links of its href table.
 type referenceTables struct {
 	texts []struct {
 		Body   string   `json:"body"`
@@ -1075,39 +866,6 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 	return tables
 }
 
-// referencesMarkdown is two bodies holding every reference form of the writer's text/testdata that
-// stands alone as a document body: each body of its text table, and each link of its href table as
-// the dashboard writes it and as its dispatch:// form, a paragraph each. shared holds the forms the
-// reader's own tables hold too - a text row whose body the reader's text table holds, a link whose
-// href its href table holds - and writerOnly the rest, the forms only the writer reads, or nothing
-// where the reader's tables hold every one. Five kinds of text row are left out, each logged:
-//   - A row that names an origin of its own: its links are references only to a server at that
-//     origin, and both builds serve referenceServerURL here.
-//   - A row that opens a typed block (a line that starts with `:::`): the table holds the opening
-//     line alone, so the text reader is tested on an attribute's value. A document must close
-//     the block, and the writer's manifest must declare the attribute. The row carries neither,
-//     so the writer refuses it as a document (`typed block "callout" is unclosed at document
-//     level`).
-//   - A row that nests blocks past the bound a document is held to (nestsPastTheBound): the
-//     server refuses such a document whole.
-//   - A row that starts with a byte order mark: a reader drops the one mark a whole text starts
-//     with, and only there, so written as a paragraph after the heading the mark is that
-//     paragraph's first character, and the row is not the form it holds as a body of its own.
-//     Behind such a mark a fence row's closing fence opens a block that nothing closes, which
-//     would swallow every row written after it.
-//   - A row the writer's table lists with no reference (a negative) and the reader's text table
-//     does not hold. A negative both tables hold stays in shared, where each build must read it as
-//     no reference. One only the writer holds is no form only the writer reads, which is what
-//     writerOnly is for: the writer writes no edge for it, so a rewrite has none to drop and the
-//     writer's index none to write back, and a reader whose grammar is a later one can read a
-//     reference in it. The previous build's `No tab` row ends with `dispatch://CORE-49/decisions`,
-//     a negative there, which this build reads as the issue (D10, text.parseDispatch), and this
-//     build's own row stands in its place with the other negatives alone. Only a negative is left
-//     out on this account: every row that names a reference stays in writerOnly, so the check of
-//     the forms only the writer reads is as strict for them as it was.
-//
-// Every other row must stand alone. A writer that refuses one fails the row, so a refused row is
-// never dropped without a trace.
 func referencesMarkdown(t *testing.T, writer, reader string) (shared, writerOnly string) {
 	t.Helper()
 	written, read := readReferenceTables(t, writer), readReferenceTables(t, reader)
@@ -1153,14 +911,11 @@ func referencesMarkdown(t *testing.T, writer, reader string) (shared, writerOnly
 	return shared, writerOnly
 }
 
-// hrefRow is a row of a build's text/testdata/dispatch-href-references.json: a dashboard link's
-// path and the reference that build reads it as.
 type hrefRow struct {
 	Href string `json:"href"`
 	Ref  string `json:"ref"`
 }
 
-// hrefTable is the href table of a build's text/testdata.
 func hrefTable(t *testing.T, fixtures string) []hrefRow {
 	t.Helper()
 	var hrefs []hrefRow
@@ -1168,7 +923,6 @@ func hrefTable(t *testing.T, fixtures string) []hrefRow {
 	return hrefs
 }
 
-// readFixture decodes the JSON file name of a build's text/testdata into into.
 func readFixture(t *testing.T, fixtures, name string, into any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(fixtures, name))
@@ -1180,24 +934,14 @@ func readFixture(t *testing.T, fixtures, name string, into any) {
 	}
 }
 
-// hrefReadApart is an href the writer's and the reader's href tables both hold and map to
-// different references: the reference grammar changed between the two builds. writerRow and
-// readerRow are the refs rows the two references name (`kind id`, as documentRefs reads them), and
-// d10 is whether the two readings are D10's (decisionsReadings).
 type hrefReadApart struct {
 	href, writerRef, readerRef string
 	writerRow, readerRow       string
 	d10                        bool
 }
 
-// decisionsPage is D10's href form, the Decisions tab of an issue: `/issues/KEY/decisions`, with
-// or without a fragment.
 var decisionsPage = regexp.MustCompile(`^/issues/([A-Z][A-Z0-9]*-[1-9][0-9]*)/decisions(#.*)?$`)
 
-// decisionsReadings reports whether href is the Decisions tab of an issue (decisionsPage) and
-// readings are exactly the two readings of it D10 names, in either order: the issue KEY,
-// `dispatch://KEY/decisions`, in a build that carries D10, and the issue's decisions document,
-// `dispatch://KEY/artifact/decisions-md`, in a build before it.
 func decisionsReadings(href string, readings ...string) bool {
 	match := decisionsPage.FindStringSubmatch(href)
 	if match == nil || len(readings) != 2 {
@@ -1207,12 +951,6 @@ func decisionsReadings(href string, readings ...string) bool {
 	return (readings[0] == issue && readings[1] == document) || (readings[0] == document && readings[1] == issue)
 }
 
-// hrefsReadApart is each href the reader's own href table maps to another reference than the
-// writer's table does, keyed by both refs rows it reads as: the writer's reading and the reader's.
-// Either build rewrites a body holding that href with its own reading, and so does either build's
-// block-index pass that re-indexes it (awaitReferencesSettled). The one such href is D10's grammar
-// change: the Decisions tab's `/issues/KEY/decisions` reads as the issue KEY in a build that
-// carries it, and as the document KEY/decisions-md in a build before it.
 func hrefsReadApart(t *testing.T, writer, reader documentSide) map[string]hrefReadApart {
 	t.Helper()
 	writerRefs := map[string]string{}
@@ -1235,8 +973,6 @@ func hrefsReadApart(t *testing.T, writer, reader documentSide) map[string]hrefRe
 	return apart
 }
 
-// refRow is the refs row the reference ref names, `kind id`, as documentRefs reads it; side's href
-// table maps href to ref.
 func refRow(t *testing.T, side documentSide, href, ref string) string {
 	t.Helper()
 	parsed, ok := text.ParseRef(ref, text.Origins{})
@@ -1246,8 +982,6 @@ func refRow(t *testing.T, side documentSide, href, ref string) string {
 	return parsed.Kind + " " + text.TargetID(parsed)
 }
 
-// documentReading is, for D10's href, the refs row of the reading that names the decisions
-// document: the reading of a build before D10, which only that reading of the href writes.
 func (href hrefReadApart) documentReading() string {
 	if strings.HasPrefix(href.writerRow, "artifact ") {
 		return href.writerRow
@@ -1255,8 +989,6 @@ func (href hrefReadApart) documentReading() string {
 	return href.readerRow
 }
 
-// otherReading is, for a refs row that is one build's reading of an href the two builds read
-// apart, the row the other build reads that href as.
 func (href hrefReadApart) otherReading(row string) string {
 	if row == href.writerRow {
 		return href.readerRow
@@ -1264,7 +996,6 @@ func (href hrefReadApart) otherReading(row string) string {
 	return href.writerRow
 }
 
-// opensTypedBlock reports whether a line of body starts with the `:::` of a typed block's fence.
 func opensTypedBlock(body string) bool {
 	for line := range strings.Lines(body) {
 		if strings.HasPrefix(line, ":::") {
@@ -1274,11 +1005,6 @@ func opensTypedBlock(body string) bool {
 	return false
 }
 
-// nestsPastTheBound reports whether a line of body opens more blocks inside one another than a
-// document may hold (heavybodies.MaxNesting, pmdoc's own bound): a quote marker opens one, and a
-// list marker opens a list and its first item. The server refuses such a document whole
-// (`opens a block inside 100 blocks`), where a comment, an ask and a message store the row's text
-// as it is, so the table holds rows that nest past the bound on purpose.
 func nestsPastTheBound(body string) bool {
 	for line := range strings.Lines(body) {
 		opened := 0
@@ -1310,7 +1036,6 @@ func nestsPastTheBound(body string) bool {
 	return false
 }
 
-// documentRefs is every refs row the document is the source of, as `kind id`, sorted.
 func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	t.Helper()
 	return queryRows(t, builds, "read the document's refs", `
@@ -1320,10 +1045,6 @@ func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	`, artifactID)
 }
 
-// documentBlockEdges is the target of every edge the document's blocks hold (block_refs), as
-// `kind id`, once per edge, sorted. A block's id is left out, so the list reads the same however a
-// build numbers the blocks of one text, and still counts an edge one block lost while another
-// kept its own to the same target.
 func documentBlockEdges(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	t.Helper()
 	return queryRows(t, builds, "read the document's block edges", `
@@ -1333,7 +1054,6 @@ func documentBlockEdges(t *testing.T, builds *twoBuilds, artifactID string) []st
 	`, artifactID)
 }
 
-// queryRows is the one text column query answers for args, in the order it answers them.
 func queryRows(t *testing.T, builds *twoBuilds, what, query string, args ...any) []string {
 	t.Helper()
 	rows, err := builds.database.Pool.Query(context.Background(), query, args...)
@@ -1348,15 +1068,6 @@ func queryRows(t *testing.T, builds *twoBuilds, what, query string, args ...any)
 	return read
 }
 
-// awaitReferencesSettled waits until the document owes no pass that rewrites its refs rows
-// (testwait.Until). Every version either build writes owes the document's scope a re-index
-// (refs_grammar_owed, migration 20261103205041). The block-index tick of whichever build takes it
-// next drains that row by owing the document a block index (docs' reindexScope), and a batch of
-// the same build indexes the document's latest version whole, its references with that build's
-// own grammar (indexOwedDocument). So the rows after a write stand only once that queue holds no
-// row naming the document and its block index is at its latest version with no store mark owed
-// (document_block_versions). A wait of fixed length reads the rows before a tick that is due, or
-// between a tick of the one build and one of the other.
 func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
@@ -1376,11 +1087,6 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 	})
 }
 
-// waitForSettled waits until the document owes no settlement. The write that appends an update
-// records a doc_settlements_pending row in its own transaction, so the row is there when the
-// edit's call returns, and the settlement that covers the update deletes it in the transaction
-// that commits the version it writes (migration 0063): a rewrite the settlement makes is in the
-// refs rows by then.
 func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	testwait.Eventually(t, "the document's settlement to have run", func() bool {
@@ -1393,28 +1099,7 @@ func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	})
 }
 
-// requireReferencesKeptAcrossBuilds creates the reference forms of X's text/testdata on X as two
-// bodies, split by Y's own tables (referencesMarkdown), appends a paragraph to each on Y, and
-// checks each body's refs rows:
-//   - the forms Y's tables hold too, after the rewrite and after its settlement and every pass it
-//     owed have rewritten them, as this row always has (waitForSettled, awaitReferencesSettled,
-//     requireRefsKept);
-//   - the forms only X's table holds, every row X wrote, its blocks' edges included, back within
-//     two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack), where Y may drop
-//     the rows of those forms on its rewrite. When Y's tables hold every form of X's, as the
-//     current build's hold the previous build's, that body is empty and skipped.
-//
-// Then, where Y is the previous build and reads no tab address while X does, it shows each trigger
-// that owes X a document Y re-indexed needed on its own (requireEachTriggerOwesTheDocument).
-//
-// This changes main's row, which held one body of every form to requireRefsKept. No old binary can
-// keep an edge of a form it cannot parse: its rewrite re-extracts the body and deletes every edge
-// of a kind it knows that it did not find, so the current build's new forms of the issue and
-// artifact kinds the previous build knows were 8 of 102 rows lost on CI. The guarantee for the
-// forms the reader reads is unchanged, and a new one is added for the rest: the writer's forms
-// drain (docs.Service.RunRefsFormsReconciliation) indexes the text again and writes them back,
-// read here while both builds' loops run, with no hook a real deploy lacks.
-func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
+func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
 	shared, writerOnly := referencesMarkdown(t, writer.fixtures, reader.fixtures)
 	key, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
 	written := documentRefs(t, builds, artifactID)
@@ -1424,42 +1109,47 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 	apart := hrefsReadApart(t, writer, reader)
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
 	requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+" rewrote the body", writer.name, reader)
+	var rewritten documentEdgesWritten
+	var triggers formsTriggerDocuments
+	if writerOnly != "" {
+		rewritten = rewriteWriterOnlyReferences(t, builds, writer, reader, project, writerOnly)
+		if reader.process == builds.previous() && readsTabAddresses(t, writer.fixtures) && !readsTabAddresses(t, reader.fixtures) {
+			triggers = seedFormsTriggerDocuments(t, builds, writer, reader, project, key)
+		}
+	}
 	waitForSettled(t, builds, artifactID)
+	wakeTwoBuildBlockIndex(t, builds.database)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
 	if writerOnly == "" {
 		t.Logf("the %s's tables hold every reference form of the %s's: no body of forms only the %s reads", reader.name, writer.name, writer.name)
-		return
+		return nil
 	}
-	requireWriterOnlyReferencesBack(t, builds, writer, reader, project, writerOnly)
-	switch {
-	case reader.process != builds.previous():
-		t.Logf("the %s is not the previous build, whose rebuild-refs the trigger rows run", reader.name)
-	case !readsTabAddresses(t, writer.fixtures) || readsTabAddresses(t, reader.fixtures):
-		t.Logf("the tab addresses are not a form only the %s reads: no trigger row", writer.name)
-	default:
-		requireEachTriggerOwesTheDocument(t, builds, writer, reader, project, key)
+	requireWriterOnlyReferencesBack(t, builds, writer, reader, rewritten)
+	if triggers.versionOwed.id == "" {
+		return nil
+	}
+	return func(t *testing.T) {
+		requireEachTriggerOwesTheDocument(t, builds, writer, reader, triggers)
 	}
 }
 
-// requireWriterOnlyReferencesBack creates markdown, the forms only the writer's table holds, on the
-// writer, appends a paragraph on the reader, and waits through the shared wait until the
-// document's edges are the ones the writer wrote again: every refs row back, and no row of a kind
-// the writer wrote that it did not write, which would mean the writer's index of the reader's text
-// read one form as another target, and its blocks' edges as the writer wrote them. Until then the
-// reader's rewrite may have dropped rows of the kinds it extracts, which is logged; the wait runs
-// once the rewrite's settlement has run (waitForSettled), so a settlement that rewrites the
-// document after the edit has dropped them too.
-func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) {
+func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) documentEdgesWritten {
 	_, artifactID := createDocument(t, writer.process, project, "Every reference form only the writer reads", markdown)
-	written, writtenBlocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
+	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
-	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written); len(lost) > 0 {
+	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written.refs); len(lost) > 0 {
 		t.Logf("after the %s rewrote the body of the forms only the %s reads, it dropped %d of the %d rows the %s wrote:\n%s",
-			reader.name, writer.name, len(lost), len(written), writer.name, refRowsText(lost))
+			reader.name, writer.name, len(lost), len(written.refs), writer.name, refRowsText(lost))
 	}
+	return written
+}
+
+func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
+	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettled(t, builds, artifactID)
+	wakeTwoBuildBlockIndex(t, builds.database)
 	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, blocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
@@ -1475,8 +1165,6 @@ func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, re
 		len(written), len(writtenBlocks), writer.name, reader.name)
 }
 
-// readsTabAddresses reports whether a build's text table holds the row naming an issue's plan tab,
-// the form the trigger rows write (formsOnlyMarkdown): a build whose table holds it reads it.
 func readsTabAddresses(t *testing.T, fixtures string) bool {
 	t.Helper()
 	for _, row := range readReferenceTables(t, fixtures).texts {
@@ -1487,29 +1175,19 @@ func readsTabAddresses(t *testing.T, fixtures string) bool {
 	return false
 }
 
-// formsOnlyMarkdown is a document whose every reference is a form a build that reads no tab
-// address cannot read: issue key's plan tab and its verification tab as dispatch:// addresses, a
-// paragraph each. Such a build writes no edge for it, and its re-index of a text the writer indexed
-// deletes every edge the writer wrote.
 func formsOnlyMarkdown(key string) string {
 	return "# Forms only the writer reads\n\nThe plan: dispatch://" + key + "/plan.\n\nThe verification: dispatch://" + key + "/verification.\n"
 }
 
-// issueTwiceMarkdown names issue key twice, as a bare key in one paragraph and as its plan tab in
-// another. A build that reads no tab address keeps the document's refs row to the issue, which the
-// bare key still finds, and its block index drops the second paragraph's edge alone.
 func issueTwiceMarkdown(key string) string {
 	return "# The issue twice\n\nThe issue is " + key + ".\n\nIts plan: dispatch://" + key + "/plan.\n"
 }
 
-// documentEdgesWritten is a document's refs rows and its blocks' edges as the writer indexed them.
 type documentEdgesWritten struct {
 	id           string
 	refs, blocks []string
 }
 
-// writtenEdges reads document artifactID's edges as they stand, which the caller has just had the
-// writer index.
 func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEdgesWritten {
 	t.Helper()
 	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
@@ -1519,14 +1197,12 @@ func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEd
 	return written
 }
 
-// back reports whether the document's edges are the ones the writer wrote.
 func (written documentEdgesWritten) back(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	return slices.Equal(documentRefs(t, builds, written.id), written.refs) &&
 		slices.Equal(documentBlockEdges(t, builds, written.id), written.blocks)
 }
 
-// formsOwed reports whether refs_forms_owed holds document artifactID.
 func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	t.Helper()
 	var owed bool
@@ -1538,48 +1214,30 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	return owed
 }
 
-// requireEachTriggerOwesTheDocument shows each trigger that owes the writer (X, this build) a
-// document the reader (Y, the previous build, which reads no tab address) re-indexed needed on its
-// own, each through a re-index the other two do not see:
-//   - A version Y writes (migration 20261117025904): Y creates a document holding forms only X
-//     reads, so no edge of them exists for Y to delete, and only its version owes it. X's edges for
-//     that text, its own and its blocks', must appear.
-//   - Y's rebuild-refs' delete from refs (20261117025906): with both processes stopped, so nothing
-//     else re-indexes or drains, Y's rebuild-refs re-indexes every source's references alone,
-//     writing no version and no block edge, and the document holding forms only X reads must be
-//     owed when it returns.
-//   - Y's block index's delete from block_refs (20261117025907): a document naming one issue as a
-//     bare key in one block and as its plan tab in another keeps its refs row through that
-//     rebuild, so it is not owed, and Y alone, started again, indexes the blocks rebuild-refs
-//     marked owed with no version, dropping the second block's edge; the document must then be
-//     owed.
-//
-// X, started again, must then write both documents' edges back. A run with any one of the three
-// triggers removed fails its own step, where today's rewrite row passes with either of the first
-// two removed. The rows stop and restart both builds' processes, and so run last.
-func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) {
+type formsTriggerDocuments struct {
+	onlyForms, twice, versionOwed documentEdgesWritten
+}
+
+func seedFormsTriggerDocuments(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) formsTriggerDocuments {
+	t.Helper()
 	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
 	onlyForms := writtenEdges(t, builds, twin)
 	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
 	twice := writtenEdges(t, builds, issueTwice)
-
-	// A version alone: the reader creates the same text the writer indexed in twin.
 	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
 	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
-	// The waits on a build's block index here (this one, the wait for the writer's documents to owe
-	// nothing, the reader's below and the writer's last) wait with Until, which has no minute: a
-	// block index drains every docs.BlockIndexReconcileInterval (30 s), a document owed stays owed
-	// until the writer's pass on that interval indexes it (RunRefsFormsReconciliation), and after
-	// rebuild-refs its first passes take every text that rebuild re-indexed and every document it
-	// marked owed a block index, which can take longer than Eventually's minute.
+	return formsTriggerDocuments{onlyForms: onlyForms, twice: twice, versionOwed: versionOwed}
+}
+
+func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, documents formsTriggerDocuments) {
+	onlyForms, twice, versionOwed := documents.onlyForms, documents.twice, documents.versionOwed
+	twin, issueTwice := onlyForms.id, twice.id
 	testwait.Until(t, "the "+writer.name+" to write its edges of the forms only it reads for the document the "+reader.name+" created holding them, owed by its version alone",
 		func() (bool, bool) {
 			back := versionOwed.back(t, builds)
 			return back, back
 		})
 
-	// Nothing runs from here until the reader starts again: the settlements of the writer's two
-	// documents have written their versions, and the reader holds no room of them.
 	waitForSettled(t, builds, twin)
 	waitForSettled(t, builds, issueTwice)
 	testwait.Until(t, "the "+writer.name+"'s documents to owe nothing", func() (string, bool) {
@@ -1626,8 +1284,6 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		})
 }
 
-// rebuildRefsOnPrevious runs the previous build's `envoy-dispatch rebuild-refs` against the pair's
-// database, as an operator runs it during a roll, and returns what it printed.
 func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -1644,8 +1300,6 @@ func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
 	return string(output)
 }
 
-// refRowsMoved is what got lacks of written, and what it holds of a kind written holds a row of
-// that written does not.
 func refRowsMoved(got, written []string) (lost, added []string) {
 	kinds := map[string]bool{}
 	for _, row := range written {
@@ -1663,26 +1317,6 @@ func refRowsMoved(got, written []string) (lost, added []string) {
 	return lost, added
 }
 
-// requireRefsKept fails unless got holds every row of written that the reader owes it: every edge
-// of a kind it extracts from the body, and, from a reader that keeps edges to the node kinds it
-// does not know, those edges too. Whether it keeps them is read from its manifest: the guard that
-// keeps one (refs.replaceRefs) ships with the node list this release added to the block manifest,
-// so a build whose manifest names its nodes carries it. A reader from before that guard deletes
-// every edge of the source it rewrites, so each edge of a kind it extracts none of is logged as
-// dropped rather than failed: the protection binds from the release after the one that carries it
-// (see "Two builds at once" in docs/site/src/content/docs/dispatch/server/processes.md).
-// The edges are gone until a build that knows those kinds rewrites the body. The kinds the
-// reader extracts are the kinds its rewrite left a row of.
-// It may add rows, but only of a kind that written holds no row of: a kind it extracts and the
-// writer does not, such as `block` from a `#b-` link when the writer is a build before the block
-// graph. A row it adds of a kind the writer wrote means the two builds read one reference form as
-// different targets, unless that row is one build's reading of an href the two builds read apart
-// (apart, hrefsReadApart): that is D10's grammar change, which is logged. D10's href stands in the
-// rows by the reading of whichever build last indexed the body - the writer's own write, the
-// reader's rewrite, or the block-index pass of either build that re-indexes it after each - so the
-// row of written that is its document reading (`artifact KEY/decisions-md`, which only a build
-// before D10 writes from it, documentReading) is kept while the issue reading's row is held. No
-// other row of written is kept by another row. It returns the edges the reader dropped.
 func requireRefsKept(t *testing.T, got, written []string, apart map[string]hrefReadApart, when, writer string, reader documentSide) []string {
 	t.Helper()
 	keepsUnknownKinds := len(reader.manifest.Nodes) > 0
@@ -1742,8 +1376,6 @@ func requireRefsKept(t *testing.T, got, written []string, apart map[string]hrefR
 	return dropped
 }
 
-// refRowsText is rows one per line, each row longer than 120 bytes cut to its first 120 and its
-// length: the text tables hold target ids of about 2 KB.
 func refRowsText(rows []string) string {
 	var text strings.Builder
 	for _, row := range rows {
@@ -1755,12 +1387,6 @@ func refRowsText(rows []string) string {
 	return text.String()
 }
 
-// ───── document removal and restore ─────────────────────────────────────────
-
-// removalCase is one request of the delete table: what it is, the document or id it names, the
-// header and body it is sent with, the answer the build must give, and what the build leaves of
-// the document: removed (no row of it in any table removalFingerprint reads) or the row as it stood
-// (the same fingerprint as before the request), and whether its delete mark stands after.
 type removalCase struct {
 	what    string
 	id      string
@@ -1772,17 +1398,12 @@ type removalCase struct {
 	marked  bool
 }
 
-// agentRemovalHeader and agentRemovalBody are a delete an agent sends: the agent token, and the
-// session it acts as.
 const agentRemovalBody = `{"actor":{"kind":"session","id":"two-builds-agent"}}`
 
 func agentRemovalHeader() http.Header {
 	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 }
 
-// seedRemovalRow runs statement over the document id through the database both builds serve, as
-// the row a case needs: a comment or an ask that points at an untouched document, or the delete
-// mark a build of the marked delete left.
 func seedRemovalRow(t *testing.T, builds *twoBuilds, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := builds.database.Pool.Exec(context.Background(), statement, args...); err != nil {
@@ -1790,23 +1411,12 @@ func seedRemovalRow(t *testing.T, builds *twoBuilds, what, statement string, arg
 	}
 }
 
-// removalCases makes, through p, one fresh document for each case of the delete table under the
-// open issue open, the closed issue closed (made here and closed once its document stands) and
-// the project, and answers the table with what the build serving it - this build where current,
-// legion-envoy-v36.7.0 where not - answers each case: only a person removes a document, and only an
-// untouched document of an open issue, whole; everything else is refused with that release's
-// code. The one answer the two builds give differently is the delete of a document a database
-// holds marked deleted, which only a build of the marked delete writes: this build answers it 204
-// and leaves it as it stands, mark and all, and legion-envoy-v36.7.0, which reads no mark, removes
-// the untouched document whole, its mark with it.
 func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, open, spec, label string, current bool) []removalCase {
 	t.Helper()
 	person := asUser(dispatchTestLogin)
 	untouched := makeTypedDocument(t, p, label, open, "Untouched by "+label+".md")
 	agents := makeTypedDocument(t, p, label, open, "Asked of an agent by "+label+".md")
 	written, _ := uploadVersionedDocument(t, p, open, "Written by "+label+".md", "# Written\n\nWords somebody wrote.\n")
-	// Two untouched documents that something points at, and nothing else: a comment anchored in
-	// one, and an ask written back as a question block of the other. Each is refused for that alone.
 	commented := makeTypedDocument(t, p, label, open, "Commented by "+label+".md")
 	seedRemovalRow(t, builds, "a comment anchored in "+commented.id, `
 		insert into comments (issue_key, author, body, anchor)
@@ -1851,10 +1461,6 @@ func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 	}
 }
 
-// removalFingerprint is what the database holds of the document id, read in one statement: its
-// row's name, slug, kind and owner, the count of its rows in artifact_versions, doc_updates,
-// document_search, comments, asks and artifact_deletions, the count of refs rows written from it,
-// and its delete count. A document no table names reads removedFingerprint.
 func removalFingerprint(t *testing.T, builds *twoBuilds, id string) string {
 	t.Helper()
 	var held string
@@ -1875,13 +1481,8 @@ func removalFingerprint(t *testing.T, builds *twoBuilds, id string) string {
 	return held
 }
 
-// removedFingerprint is removalFingerprint of a document no table names.
 const removedFingerprint = "|0|0|0|0|0|0|0|0"
 
-// requireRemovalAnswers sends each case of the table through p at /api/version and fails the test
-// unless p gives the case's answer and leaves the document as the case says: removed, with no row
-// of it in any table removalFingerprint reads, or exactly as it stood before the request; and its
-// delete mark standing only where the case keeps it.
 func requireRemovalAnswers(t *testing.T, builds *twoBuilds, p *dispatchProcess, version string, cases []removalCase) {
 	t.Helper()
 	for _, c := range cases {
@@ -1906,11 +1507,6 @@ func requireRemovalAnswers(t *testing.T, builds *twoBuilds, p *dispatchProcess, 
 	}
 }
 
-// requireNoDeletionState fails the test unless the database holds no row of artifact_deletions
-// but those of seeded, the documents the test marked itself as a build of the marked delete marks
-// them, and no artifact.restored event: what a rollback to legion-envoy-v36.7.0, which reads
-// neither, must find. The first count reads a table this tree's migrations made, so a zero is a
-// count and not a missing table.
 func requireNoDeletionState(t *testing.T, builds *twoBuilds, when string, seeded ...string) {
 	t.Helper()
 	var marks, restores int
@@ -1925,26 +1521,9 @@ func requireNoDeletionState(t *testing.T, builds *twoBuilds, when string, seeded
 	}
 }
 
-// This build answers every delete as legion-envoy-v36.7.0 does and serves no restore, while both
-// builds serve one database. The delete table (removalCases) runs through this build at /api/v1
-// and /api/v2, and through the previous build too where it serves no restore (legion-envoy-v36.7.0,
-// or this tree built as the previous build): each case gets the same status and code from each
-// build; only an untouched document of an open issue is removed, with no row of it left, and its
-// name then takes a new upload through the previous build, which both builds read back
-// (requirePreviousUploadIsNew), and one through this build; every refused document is left
-// exactly as it stood; and no case writes a delete mark. A document a database holds marked
-// deleted is the one case the builds answer differently, as removalCases says. Every restore
-// this build answers is 409 RESTORE_NOT_AVAILABLE and writes nothing, of a live document and of a
-// removed one's id (404 ARTIFACT_NOT_FOUND) alike. The expected answers are legion-envoy-v36.7.0's
-// own, which the previous build gives in the same run where it is that release. Beside a release
-// of the marked delete as the previous build, which answers its deletes otherwise, the table runs
-// through this build alone. The row fails at a build that marks a document instead of removing it,
-// takes a session's delete or a written or pointed-at document's, changes a document it refuses, or
-// restores one.
 func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	// The lane template is resolved; reserve the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -1988,9 +1567,6 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 	}
 	requireNoDeletionState(t, builds, "after the "+builds.currentName()+"'s deletes and restores", seeded...)
 
-	// The previous build's answer to the restore of a live document says which build it is: 200
-	// from a release of the marked delete, 409 RESTORE_NOT_AVAILABLE from this tree built as the
-	// previous build, and any other answer from legion-envoy-v36.7.0, which serves no such route.
 	previousIsThisTree := false
 	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); answer.status {
 	case http.StatusOK:
@@ -2010,12 +1586,6 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 	requireNoDeletionState(t, builds, "after the "+builds.previousName()+"'s deletes", seeded...)
 }
 
-// requirePreviousUploadIsNew uploads a document through the previous build under name, the name of
-// the document removedID that this build removed from issue, and fails the test unless the upload
-// answers 201 with a new document at version 1, which both builds then read. legion-envoy-v37.0.0
-// and v36.7.0 find an upload's document by its name or slug and read no delete mark, so the upload
-// makes a new document only where the removal left no row of the removed one: beside a build that
-// marks a document deleted instead, it writes the next version of the marked document, under its id.
 func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, removedID string) {
 	t.Helper()
 	const words = "Written by the previous build after the removal."
@@ -2045,15 +1615,94 @@ func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, re
 	}
 }
 
-// documentUpload is the JSON upload of markdown under name.
+func pageDeleteHeader(capabilities ...string) http.Header {
+	header := asUser(dispatchTestLogin)
+	header.Set(contracts.DispatchWebBuildHeader, "/assets/index-twobuild-page.js")
+	for _, capability := range capabilities {
+		header.Add(contracts.DispatchWebCapabilitiesHeader, capability)
+	}
+	return header
+}
+
+// This build's delete writes no mark, so a rollback from a release of the marked delete lands on a
+// build that adds no row to artifact_deletions and raises no count that release left there. A
+// delete of a written document answers 409 ARTIFACT_NOT_UNTOUCHED and leaves the document as it
+// stood: no row of artifact_deletions where it had none, and the count as it stands where a
+// release of the marked delete deleted and restored the document before the rollback. The
+// delete-mark test hook stands in for that earlier delete and restore, since this build serves no
+// delete that marks. Each document is deleted at /api/v1 and /api/v2 by a person who names no
+// page, as the CLI does, by a page that names its build and the document-delete capability, and by
+// an earlier page, which names its build alone. The deletes run through this build, and through
+// the previous build too where it answers a restore of a live document 409
+// RESTORE_NOT_AVAILABLE, as a build that serves no restore does: where this build serves the
+// marked delete behind a flag that is off, that leg is the only one that judges the build a
+// rollback lands on. Beside a release of the marked delete, which answers that restore 200, and
+// beside a build before the restore route, whose router answers it 404 NOT_FOUND (no route), they
+// run through this build alone; any other answer fails the row, so that leg never drops out unseen.
+// The row fails at a build whose delete writes or raises a mark.
+func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	previous, current := builds.previous(), builds.current()
+	project := uniqueProjectKey(t, "NMRK")
+	current.createProject(t, project, "Documents whose delete writes no mark")
+	issue, _ := createDocument(t, current, project, "Written documents a delete leaves standing", "The spec.\n")
+	written, _ := uploadVersionedDocument(t, current, issue, "Written.md", "# Written\n\nWords somebody wrote.\n")
+	restored, _ := uploadVersionedDocument(t, current, issue, "Written, deleted and restored.md", "# Restored\n\nWords somebody wrote before a delete.\n")
+	for _, action := range []string{"mark", "clear"} {
+		current.call(t, http.MethodPost, "/api/v1/artifacts/"+restored+"/_test/delete-mark", `{"action":"`+action+`"}`, http.StatusNoContent)
+	}
+	var count int
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select delete_count from artifact_deletions where artifact_id = $1 and deleted_at is null and deleted_by is null
+	`, restored).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("after the delete-mark hook's mark and clear, document %s holds an unmarked row of artifact_deletions with delete count %d (%v), want 1", restored, count, err)
+	}
+
+	var cases []removalCase
+	for _, document := range []struct{ what, id string }{
+		{"a written document", written},
+		{"a written document deleted and restored before", restored},
+	} {
+		for _, caller := range []struct {
+			what   string
+			header http.Header
+		}{
+			{"a person who names no page", asUser(dispatchTestLogin)},
+			{"a page that holds the document-delete capability", pageDeleteHeader(contracts.WebCapabilityDocumentDelete)},
+			{"an earlier page", pageDeleteHeader()},
+		} {
+			cases = append(cases, removalCase{what: caller.what + "'s delete of " + document.what, id: document.id,
+				header: caller.header, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"})
+		}
+	}
+	servers := []*dispatchProcess{current}
+	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
+	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE":
+		servers = append(servers, previous)
+	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND":
+		t.Logf("the %s answers the restore of a live document with %s: a release of the marked delete, or a build before the restore route, so the deletes run through the %s alone",
+			builds.previousName(), answer, builds.currentName())
+	default:
+		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that serves no restore (409 RESTORE_NOT_AVAILABLE), serves the marked delete (200) or predates the restore route (404 NOT_FOUND)",
+			builds.previousName(), answer)
+	}
+	for _, server := range servers {
+		for _, version := range []string{"v1", "v2"} {
+			requireRemovalAnswers(t, builds, server, version, cases)
+		}
+	}
+	requireNoDeletionState(t, builds, "after the deletes of written documents", restored)
+}
+
 func documentUpload(t *testing.T, name, markdown string) string {
 	t.Helper()
 	return jsonBody(t, map[string]string{"name": name, "content": markdown})
 }
 
-// uploadVersionedDocument uploads markdown as the issue's document name through p: a new document, or the
-// next version of the document the name finds. It answers the document's id and the number of
-// the version the upload wrote.
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
 	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
@@ -2064,9 +1713,6 @@ func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, mark
 	return id, version
 }
 
-// uploadedDocument reads an upload's answer: the id of the document it wrote and the number of the
-// version it wrote, each zero where the answer names none, and the error of a body that is not
-// JSON of that shape.
 func uploadedDocument(body []byte) (id string, version int, err error) {
 	var answer struct {
 		Artifact struct {

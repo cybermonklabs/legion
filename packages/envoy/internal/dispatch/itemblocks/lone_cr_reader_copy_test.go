@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A body whose lone carriage returns, read as line endings, make a line pmdoc's parse refuses - the
-// leaf directive `::x` - is read by that parse with those CRs as text, a reading that holds no ask
-// block. The browser reader reads them as line endings and draws the ask block, so the body check
-// reads its own copy of the body that way (readerCopy) and refuses the body naming the block it
-// names in the same body written with line feeds.
 func TestLoneCRFallbackStillNeedsTheBodyReaderCopy(t *testing.T) {
 	t.Parallel()
 	const body = "a\r::x\r\r:::ask{#b1}\rWhich one?\r\r- A: first\r- B: second\r:::\r"

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The merge window and the merge bot now omit only the bot's own `merge-bot` from a pull
+  request's readiness: a run of App 5341240, or a `merge-bot` that no rule pins to an App. A
+  `merge-bot` that the rules take from another App is a check the bot does not post, so its failed,
+  running or missing run keeps the pull request from being ready, as any pinned check's does.
+  Before, readiness dropped `merge-bot` by name from every App. The window's decision journal
+  records that App's concluded runs, and `merge-bot-check verdict-time` takes them as facts of a
+  verdict. `MergeBotApp` moves from `mergebot` to `mergewindow`.
+time: 2026-12-23T08:46:19Z
+custom:
+  Issue: INFRA-7964

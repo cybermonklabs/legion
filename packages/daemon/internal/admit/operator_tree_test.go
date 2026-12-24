@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The operator can run a tree of its own under the key of a root waiting for its slot: the root's
-// promotion waits on the operator's lifetime (TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission).
-// That tree's claims and pod carry the root's tokens and names, so when the waiting root leaves the
-// workflow — a person parks it, or someone moves it to a running tree's status and admission releases
-// it — the workflow's record goes to done and nothing acts on the operator's tree: no suspend, no
-// IssueSuspend, no linger close. Set back to todo with the label, the root waits again behind the
-// operator's lifetime.
 func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, actor, status string }{
@@ -60,8 +53,6 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 				t.Fatalf("LEGION-OPS's lifecycle = %s, cleanup started %t; want the operator's, untouched", authority, cleanup)
 			}
 
-			// The running tree finishes, freeing its slot; then the root is set back to todo with the
-			// label: it waits again, behind the operator's lifetime, and starts nothing.
 			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-OPS", Rank: "B", HandedOver: true}, engine)
 			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Admitted || got.Generation != 2 {

@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// lateReviewState gives task "a" one attesting testing step, waiting for attestation, on a line that
-// gives the reviewer no place; task "b" has a reviewer step at the same place number, its reviewer
-// run under claim "c", and, where withOtherRow, b's reviewer row requesting changes at head "h".
-// doc.go rule 14b: a late review is judged on "the reviewer's run of T's place" and "row is of that
-// place": T's run and T's row, not another task's.
 func lateReviewState(withOtherRow bool) workflow.State {
 	s := workflow.State{
 		Issue: "LEG-7", Generation: 1, Attests: true,
@@ -32,14 +27,11 @@ func lateReviewState(withOtherRow bool) workflow.State {
 	return s
 }
 
-// The reviewer's pass on task "a" at head "h", of its entry 1.
 func passOnA() workflow.Report {
 	return workflow.Report{Key: "k", Claim: "c", Role: workflow.Reviewer, Task: "a",
 		Generation: 1, Serving: 1, Entry: 1, Commit: "h", Verdict: workflow.VerdictPass}
 }
 
-// Another task's reviewer row must not change how a report on task "a" is judged: rule 14b reads
-// T's run and T's row only.
 func TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow(t *testing.T) {
 	withRow, withRowEffects := workflow.Step(lateReviewState(true), workflow.NewReport(1, passOnA()))
 	without, withoutEffects := workflow.Step(lateReviewState(false), workflow.NewReport(1, passOnA()))

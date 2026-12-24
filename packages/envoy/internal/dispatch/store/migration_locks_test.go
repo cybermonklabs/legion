@@ -88,12 +88,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
 	}
 
-	// allMigrations is in version order, so pending keeps that order.
+	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
+	// this change's migrations: it runs only on a version table that records nothing, and the older
+	// release's database records every file it covers.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
 	for _, m := range allMigrations {
-		if olderFixtureKeeps(m, older, olderBodies) {
+		if m.Baseline != nil || olderFixtureKeeps(m, older, olderBodies) {
 			continue
 		}
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
@@ -160,15 +162,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
-		"20261221081135_refs_one_source_owed": {},
-		"20261221081136_refs_forms_one_source_relay_trigger": {
+		"20261224033128_refs_one_source_owed": {},
+		"20261224033129_refs_forms_one_source_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
 		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
 		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
-		"20261221081137_refs_one_source_seed_cursor": {},
+		"20261224033130_refs_one_source_seed_cursor": {},
 		// The ask block trigger: create trigger on document_blocks, three times.
-		"20261221081138_document_blocks_asks_refs_forms_trigger": {
+		"20261224033131_document_blocks_asks_refs_forms_trigger": {
 			"document_blocks": {"ShareRowExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
@@ -197,6 +199,26 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212070554_delivery_rank_setting_trigger": {},
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
+		},
+		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
+		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
+		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
+		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
+		// costs).
+		"20261222023259_duty_holds_token_write": {
+			"duty_holds": {"AccessExclusiveLock"},
+		},
+		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
+		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
+		// upsert.
+		"20261222194400_github_rate_limits_shared_until": {
+			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		"20261223003600_github_rate_limits_shared_started_at": {
+			"github_rate_limits": {"AccessExclusiveLock"},
 		},
 	}
 

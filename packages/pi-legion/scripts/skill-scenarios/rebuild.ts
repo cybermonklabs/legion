@@ -80,17 +80,8 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  /** Main's tip at the case's moment, from GitHub's record of the pushes to main (case-patch.ts
-   *  mainAt). */
   mainAt: (at: string) => Promise<string>;
-  /** The parser build check at `commit` (parser-build.ts checkParserBuild): `built: false` only
-   *  where Go's compiler completes and rejects the program, which refuses the case. Unsupported
-   *  glue declarations and all other failures (a checkout or fetch, a signal, a module download,
-   *  the toolchain) throw as rig errors that stop the stage with no `parser` row. A rerun builds
-   *  those cases again. */
   parser: (commit: string) => Promise<ParserBuildCheck>;
-  /** The block schema file at `commit` (block-schema.ts BLOCK_SCHEMA_FILE), as text, from
-   *  `directory`, the repository `fetchCommits` fetched the commit into (`git show`). */
   blockSchema: (commit: string, directory: string) => Promise<string>;
   dispatch: (
     env: Environment,
@@ -98,45 +89,15 @@ type RebuildDependencies = {
     at: string,
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
-  /** One read of production Dispatch in the present, at no cut (dispatch-capture.ts presentRead):
-   *  its status and body. A catch-up case's capture (catch-up-capture.ts) reads with it the
-   *  routes that keep no history: its acts' versions and the daemon's recorded observations. */
   present: (env: Environment, route: string) => Promise<PresentAnswer>;
-  /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
-   *  (sessionStoreRead), so the stage's own process holds no whole transcript of the session
-   *  store; psql holds one, since it receives the query's one value whole through libpq before it
-   *  prints a line, and so does the session archive's reader, for a session the store holds no
-   *  row of. */
   transcript: (sessionPath: string) => AsyncIterable<string>;
-  /** GitHub's id of the repository the name `<owner>/<repo>` resolves to, which for a renamed
-   *  repository's earlier name is the repository it is now (githubRepositoryId). */
   repositoryId: (name: string) => Promise<number>;
-  /** The public leak check, for a case without `world.scan` (credential-scans.ts
-   *  `scanWithLeakGuard`). */
   scan: (file: string) => Promise<ScanResult>;
-  /** The credentials form, for a case whose `world.scan` is `credentials` (credential-scans.ts
-   *  `scanForCredentials`). */
   scanCredentials: (file: string) => Promise<CredentialScan>;
   staging: Staging;
-  // Return only after all runs have ended, including on failure.
   runJobs: (object: string) => Promise<void>;
 };
 
-/** A row of the stage's record, `rebuild.jsonl`, beside the case's id. A read Dispatch serves no
- * answer of at the case's time is an `uncaptured` row, its reason the code of that refusal; a plans
- * read the stage served in part (planning-capture.ts `plansAtTheCut`) is a `partial` row naming each member it left out
- * whose time the capture cannot read; a read the stage holds out of the bundle is a `withheld` row
- * (bet-992.ts withheldRead), its reason why. A scan row's `rules` are the ids of the credentials
- * form's rules that matched (credential-scans.ts `scanForCredentials`), and no other name: a
- * refusal under the rule bet-992 is a scan row of its own, `policy: "bet-992"` with the read that
- * refused the case (bet-992.ts bet992Refusal). A catch-up case whose time is not its moment is a
- * `moment` row naming both and the earliest act (catch-up-capture.ts caseMoment), and one whose
- * catch-up cannot be written as of its moment a `catch-up` row with the reason (CatchUpRefusal).
- * A read of Dispatch's present that stops a catch-up case's capture is a `present` row naming its
- * route and the reason (catch-up-capture.ts PresentReadFailure). A catch-up case whose commit is
- * not main at its moment is a `commit` row naming both, and one whose main at its moment cannot be
- * read a `commit` row with the reason: `refused` where GitHub's record of main cannot tell it
- * (case-patch.ts MainAtRefusal), `unavailable` where the read failed. */
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
   | { event: "dispatch"; result: "uncaptured"; path: string; reason: string }
@@ -163,7 +124,6 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** The refusal of a case of `repository`, a repository other than REPOSITORY. */
 const otherRepository = (repository: string) =>
   new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
 
@@ -171,14 +131,8 @@ function checkRepository(repository: string): void {
   if (repository !== REPOSITORY) throw otherRepository(repository);
 }
 
-/** A repository's name as GitHub writes one, `<owner>/<repo>`, of no other characters. */
 const GITHUB_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-/** Refuses a case whose issue Dispatch reads, as of the case's time, in a repository other than
- * REPOSITORY (`resolved`, the read's `resolved_repo`), but for an earlier name of it: a name that
- * GitHub resolves to the repository REPOSITORY is, by its id (`repositoryId`), as it resolves
- * `sjawhar/legion`, REPOSITORY's name before its rename. GitHub's answer alone takes a name, never
- * a list of names; a read of GitHub that fails refuses the case, naming the name it read. */
 async function checkResolvedRepository(
   resolved: string | null,
   repositoryId: RebuildDependencies["repositoryId"]
@@ -197,8 +151,6 @@ async function checkResolvedRepository(
   if ((await idOf(resolved)) !== (await idOf(REPOSITORY))) throw otherRepository(resolved);
 }
 
-/** The time a session store's entry names, in nanoseconds; one that is no RFC 3339 time is the
- * store's fault. */
 function entryInstant(time: string): bigint {
   const instant = parseInstant(time);
   if (instant === undefined) throw new Error("the session store has a non-RFC 3339 entry time");
@@ -214,10 +166,6 @@ const EntryPatches = z.object({
   ),
 });
 
-/** The case's task, the text of the transcript's entry `selected` at the case's time `cut`, read
- * from `transcript` one line at a time as transcript.ts entriesUpTo walks it (every line parsed and
- * held to SessionEntry, each entry after the cut then passed over), with the patches of a custom
- * task message's entry applied, and its text read as transcript.ts contentText reads one. */
 async function readTask(
   transcript: AsyncIterable<string>,
   selected: string,
@@ -255,16 +203,6 @@ async function readTask(
 
 const WHOAMI = "/api/v1/whoami";
 
-/**
- * The answer `GET /api/v1/whoami` gives a read-only token cut at `at`, as the capture's own is,
- * with no identity in it, neither the rebuilding session's nor the agent's. A planning case's
- * bundle serves it. Each read command of the dispatch CLI reads whoami first and reads at the cut
- * it names (`readAtCut`, envoy-client's dispatch-commands/as-of.ts): it sends `as_of` with each
- * read of a route that holds history, which the replay stand-in takes for the captured read, and
- * it leaves out each part only a route with no history answers (the issue's references, the
- * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
- * command reads whoami, so sending a write does not depend on that read.
- */
 export function cutWhoami(at: string): CapturedRead {
   return {
     path: WHOAMI,
@@ -293,9 +231,6 @@ export async function rebuild(
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
-  // A step of a catch-up case's capture (catch-up-capture.ts): its refusal is the case's, and a read
-  // of Dispatch's present that stops it is that read's, each recorded with its reason before it is
-  // thrown naming the case.
   const capturing = async <T>(step: () => Promise<T>): Promise<T> => {
     try {
       return await step();
@@ -314,10 +249,6 @@ export async function rebuild(
   };
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
-    // A catch-up case starts just before the earliest act it scores, on the catch-up the head's
-    // daemon writes for its owner then (catch-up-capture.ts): its time is checked against that
-    // moment before anything else is read, and then the owner's tree as the daemon recorded it at
-    // that moment is read, whose members' issue reads the capture below adds.
     const catchUpActs =
       input.world.moment === "planning" && input.world.task === "catch-up"
         ? (input.world.acts ?? [])
@@ -339,8 +270,6 @@ export async function rebuild(
         : await capturing(() => recordedTree(owner, input.at, present));
     const memberReads = [...(tree?.members.keys() ?? [])].map(issueRead);
     const served = servedCommit(input.world);
-    // A catch-up case's commit must be main's tip at its moment: the read of GitHub's record of
-    // main comes before the parser build, so a case GitHub's record refuses pays no Go build.
     if (catchUpActs !== undefined) {
       const main = await deps.mainAt(input.at).catch(async (error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
@@ -377,8 +306,6 @@ export async function rebuild(
         throw new Error(`case ${input.id} parser does not build at ${commit}: ${reason}`);
       }
     }
-    // The case's commit, the pull's base and the commit Dispatch served, each where the world names
-    // it and each once.
     const commits = [
       ...new Set([
         input.commit,
@@ -388,8 +315,6 @@ export async function rebuild(
     ];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    // An issue the turn filed stood at no time the cut reads: the owner's issue names the
-    // repository then (RebuildCase requires one).
     const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
     const issue = `/api/v1/issues/${checked}`;
     let capture: DispatchCapture;
@@ -420,8 +345,6 @@ export async function rebuild(
       });
       throw error;
     }
-    // The bundle holds no answer of such a read, so the run meets it as any read the capture
-    // holds no answer of.
     for (const read of capture.uncaptured) {
       await record({ event: "dispatch", result: "uncaptured", path: read.path, reason: read.code });
     }
@@ -443,13 +366,6 @@ export async function rebuild(
       }
       dispatch = [...byPath.values()];
     }
-    // The case's block schema, which the replay's answered writes are refused on and a run's read
-    // of Dispatch's schema route is answered with (block-schema.ts): the case's own read of that
-    // route where it holds one, which only an override can be, since the route keeps no history
-    // and the capture refuses it; else the schema file at the commit production Dispatch served at
-    // the case's time where the world names it (`world.served`), the one the run builds its parser
-    // at, and at the case's commit where it does not. The bundle holds it, so the run reads no git
-    // for it; one that holds no block schema refuses the case.
     if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
       dispatch = [
         ...dispatch,
@@ -457,8 +373,6 @@ export async function rebuild(
       ];
     }
     stagedBlockSchema(dispatch);
-    // The rule bet-992 (bet-992.ts) comes before the session store is read and before the scan: a
-    // case it refuses is not staged, whatever the scan would answer.
     const refusal = bet992Refusal(dispatch, input.dispatchReads);
     if (refusal !== undefined) {
       await record({ event: "scan", result: "refused", policy: BET_992, path: refusal.path });
@@ -466,8 +380,6 @@ export async function rebuild(
         `case ${input.id} refused by the rule ${BET_992}: its turn read ${refusal.path}, ${refusal.why}`
       );
     }
-    // A read the rule holds out of the bundle: the run meets it as a read the capture holds no
-    // answer of, and its record and row name it as withheld.
     const withheld = new Map<string, string>();
     for (const read of dispatch) {
       const reason = withheldRead(read);
@@ -475,11 +387,6 @@ export async function rebuild(
       withheld.set(read.path, reason);
       await record({ event: "withheld", path: read.path, reason });
     }
-    // A catch-up case's owner starts on the catch-up its run composes from the bundle's record
-    // (StagedCase `catchUp`), captured here as of the case's moment: the stage reads the session
-    // for the owner's last catch-up before the moment alone, and stages no text of the real
-    // session. Every other case names its task entry, which a catch-up case names none of
-    // (rebuild-case.ts refineSessionEntry), and the stage reads its task from it.
     let catchUp: CatchUpRecord | undefined;
     if (tree !== undefined) {
       const session = deps.transcript(input.session.path);
@@ -496,7 +403,6 @@ export async function rebuild(
       entry === undefined
         ? undefined
         : await readTask(deps.transcript(input.session.path), entry, input.at);
-    // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
       id: input.id,
@@ -550,7 +456,6 @@ export async function rebuild(
     const failures: unknown[] = [];
     let phase: "upload" | "runs" = "upload";
     try {
-      // A put that fails after the object exists leaves it to the delete below.
       await deps.staging.put(object, file);
       await record({ event: "staged", object, sha256: digest });
       phase = "runs";
@@ -583,14 +488,6 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-/** The transcript at `sessionPath`, its lines one at a time, each without its newline, so the
- * stage's own process holds no whole transcript of the session store: the read-only session
- * store's row of the path, each line as psql writes it (readOnlyLines), or, where the store holds
- * no row of it, the session archive's copy where an archive is named (archivedTranscript), whose
- * reader holds the copy whole. psql prints a row as its text and a newline, and nothing where the
- * store holds no row of the path; a path the store holds is the store's, and where neither the
- * store nor the archive holds it no line comes, the store's empty answer. A failed read refuses
- * the transcript; a reader that stops before the end stops psql. */
 async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGenerator<string> {
   let held = false;
   for await (const line of readOnlyLines(SESSION_QUERY, [`session_path=${sessionPath}`], env)) {
@@ -599,22 +496,9 @@ async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGe
   }
   if (held) return;
   const archived = await archivedTranscript(sessionPath, env);
-  // The lines psql would print for a row of this text: its text and a newline.
   if (archived !== null) yield* archived.split("\n");
 }
 
-// rebuild-session-archive.test.ts reads the session store through it, as the staging command does.
-export { sessionStoreRead };
-
-/**
- * One statement, given on standard input, in a read-only transaction over the rebuild service,
- * with each of `variables` (`name=value`) set for it: what psql printed, its lines one at a time,
- * each without its newline, so the caller's process holds no whole answer: each line once its
- * newline arrives, then the last, once psql has exited 0. psql itself receives a row's value whole
- * through libpq before it prints a line, so the pod still holds a transcript whole in psql. Every
- * read of the session store goes through here, so each one runs with the same read-only settings.
- * A failed exit refuses the read; a reader that stops before the end stops psql.
- */
 async function* readOnlyLines(
   statement: string,
   variables: readonly string[],
@@ -674,10 +558,6 @@ async function* readOnlyLines(
   }
 }
 
-/** GitHub's id of the repository `name` (`<owner>/<repo>`) resolves to: a public GET of
- * `https://api.github.com/repos/<name>` with no token, which answers a renamed repository's earlier
- * name with the repository it is now (fetch follows GitHub's redirect to it). A status other than
- * 2xx refuses the read, naming it and the status. */
 async function githubRepositoryId(name: string): Promise<number> {
   const url = `https://api.github.com/repos/${name}`;
   const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
@@ -685,17 +565,7 @@ async function githubRepositoryId(name: string): Promise<number> {
   return z.object({ id: z.number().int().positive() }).parse(await response.json()).id;
 }
 
-/**
- * The session archive's copy of `sessionPath`, its text as the store's row held it, or null where
- * no archive is named or the archive holds no copy of the path. The archive job copies each
- * session group over 14 days old to the archive and then deletes its rows from the store, so an
- * older case's session is in the archive alone (scripts/sessions/archive.ts). The archive is named
- * in this process's environment, as a pod carries it, and not in `env`, which holds only what
- * psql's connection needs.
- */
 async function archivedTranscript(sessionPath: string, env: Environment): Promise<string | null> {
-  // Loaded by the read that needs it, not imported at the top, so a read the store answers and
-  // `rebuild.ts run`, which reads no session, load nothing of the archive's reader.
   const { ARCHIVE_ENV, ARCHIVE_TIMEOUT_ENV, archiveTimeoutMs, openArchive } = await import(
     "../../../../scripts/sessions/archive"
   );
@@ -705,8 +575,6 @@ async function archivedTranscript(sessionPath: string, env: Environment): Promis
   if (timeoutMs === null) {
     throw new Error(`${ARCHIVE_TIMEOUT_ENV} is no whole number of milliseconds`);
   }
-  // The archive is one database's, and the service entry names the database, not this script,
-  // so the server is asked which one it is: the first line psql prints.
   let database: string | undefined;
   for await (const line of readOnlyLines("SELECT current_database();", [], env)) database ??= line;
   if (!database) {
@@ -733,10 +601,6 @@ async function checked(
 
 const checkoutPublic = checkoutFrom();
 
-/** Give the checkout an `origin` that keeps each push in the run's record and sends it nowhere:
- * the bare repository `remote.git` of the record directory, whose post-receive hook logs each
- * pushed ref to `pushes.log` as rig.sh's fixture remote does. It takes the shallow checkout's
- * pushes (`receive.shallowUpdate`). */
 async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   const remote = path.join(directory, "remote.git");
   const log = path.join(directory, "pushes.log");
@@ -752,9 +616,6 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   await caseGit(cwd, ["remote", "add", "origin", remote]);
 }
 
-/** A loopback stand-in of `service`, Envoy or the daemon, that sends nothing anywhere: each read
- * answers 404 REBUILD_NOT_CAPTURED, as a read the capture holds no answer of, and each write is
- * kept in `<service>-writes.jsonl` and answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). */
 async function recordingStandIn(directory: string, service: string) {
   const log = path.join(directory, `${service}-writes.jsonl`);
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
@@ -769,11 +630,6 @@ async function recordingStandIn(directory: string, service: string) {
   });
 }
 
-/** `directory`'s `.omp`, or the `.omp` of the nearest directory above it that holds one, or
- * undefined where none does, as rig.sh's `omp_ancestor` reads it for the rig's work directory. Oh
- * My Pi reads a `.omp` in any directory from a session's cwd up to `/` as that project's
- * configuration, past the session's HOME, so a `.omp` above the owner's checkout (the operator's
- * own ~/.omp, where TMPDIR is under the home) gives the run the operator's plugins. */
 async function ompAncestor(directory: string): Promise<string | undefined> {
   for (let dir = path.resolve(directory); ; dir = path.dirname(dir)) {
     const omp = path.join(dir, ".omp");
@@ -788,20 +644,12 @@ async function ompAncestor(directory: string): Promise<string | undefined> {
   }
 }
 
-/** `value` as one word of sh. */
 export function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, a checkout of
- * `commit`, the commit production Dispatch served at the case's time where the case's world names
- * it (`world.served`), in a checkout of its own, else the case's own, in the case's checkout before
- * its patch (runStagedCase). */
 export type CaseParser = (checkout: string, commit: string) => DispatchBlocks;
 
-/** The parser a run builds, kept in `directory` (dispatch-blocks.ts keptDispatchBlocks):
- * dispatch-blocks.go built in the envoy module of the checkout of the parser's commit (CaseParser),
- * at that commit, by the first run of that commit, which each later run of it opens. */
 export function keptParsers(directory: string): CaseParser {
   return (checkout, commit) =>
     keptDispatchBlocks(directory, commit, (binary) =>
@@ -809,40 +657,6 @@ export function keptParsers(directory: string): CaseParser {
     );
 }
 
-/** No bundle, credential or production URL reaches the launcher, and no stored task unless the
- * case's `world.task` is `stored` (a catch-up case's bundle holds none: its owner starts on the
- * catch-up its session composes from the bundle's record): then the launcher's
- * `SKILL_REBUILD_TASK_FILE` names a file of its own scratch, outside the run's record, that holds
- * it and goes with the scratch. The run's session is a fresh lowercase UUID, the form Oh My Pi's
- * `--session-id` takes, which the launcher
- * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
- * session's reads of itself (dispatch-replay.ts). `launch`'s fourth argument makes one more such
- * session for a later agent of the run (a sub-owner's, owner-cases-run.ts), whose reads of itself
- * the stand-in answers as the first's. The launcher's cwd, the case's checkout, is
- * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
- * answered has its Dispatch parser built from the commit its block schema is staged from: the one
- * production Dispatch served at the case's time where the case's world names it (`world.served`),
- * checked out with `checkout` into a directory of its own in the run's scratch, which goes once the
- * parser is built, or else the case's commit, in its checkout before the patch changes it; or the
- * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
- * default in KEPT_PARSERS): a commit the program does not build against, one where no form of one
- * of its glues matches what the commit declares (selectParserBuild, dispatch-blocks-glue.ts),
- * fails the run with the build's error, and a parser that names another commit than the one
- * asked for, wherever `parse` took it from (a build kept,
- * SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming both before the owner starts, a
- * rig error, never a fall back to another commit's parser. The source of that same commit, in that
- * same checkout, says whether its Dispatch reads an issue read's `referenced_by_count`
- * (dispatch-blocks-glue.ts issueReadCounts), which the Dispatch stand-in answers as it does
- * (dispatch-replay.ts issueReadForm): a case whose writes are not answered checks out the commit
- * its world names as `world.served` for that alone, and reads the case's checkout otherwise.
- * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
- * as `glue`, the form of its docs glue as `docsGlue` and what that commit's api and model packages
- * declare (ParserDeclarations) as `declares` (ParserBuilt), which the run answers too (undefined
- * for a case whose writes are not answered).
- * A fault of the Dispatch stand-in's while it answers the owner, a call of the case's parser that
- * fails among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s
- * signal aborts) and fails the run naming the call and the error, a rig error, whatever the session
- * then did. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -869,7 +683,6 @@ export async function runStagedCase(
     at: staged.at,
     sha256: sha256(bundle),
   };
-  // Name the case before the checkout, so a run whose checkout or patch fails still names it.
   await writeFile(rebuiltFrom, JSON.stringify(from), { mode: 0o600 });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
   const servers: Server<undefined>[] = [];
@@ -881,11 +694,6 @@ export async function runStagedCase(
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
     const { writes, filed, spareKeys } = staged.world;
-    // The parser's commit is the one production Dispatch served at the case's time where the world
-    // names it, built in a checkout of its own that goes once the parser is built, so the owner's
-    // TMPDIR holds the case's checkout alone; else the case's own, in its checkout before the patch.
-    // That commit's source also says how the stand-in answers an issue read that names
-    // referenced_by_count (issueReadCounts), for a case whose writes are not answered too.
     const served = servedCommit(staged.world);
     const parsedAt = served ?? staged.commit;
     const servedCheckout = parsedAt === staged.commit ? cwd : path.join(scratch, "served");
@@ -924,12 +732,9 @@ export async function runStagedCase(
     await mkdir(home);
     await mkdir(bin);
     const session = randomUUID();
-    // Each later session of the run (`launch`'s newSession), answered as the first.
     const sessions = new Set<string>();
-    // The stand-in's first fault ends the owner's session at once, and the run with it.
     const stop = new AbortController();
     const faults: StandInFault[] = [];
-    // A bundle with no schema read uses its parser's embedded schema, for reads and writes alike.
     const reads =
       parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
         ? staged.dispatch
@@ -953,8 +758,6 @@ export async function runStagedCase(
     );
     const envoy = origin(await recordingStandIn(directory, "envoy"));
     const daemon = origin(await recordingStandIn(directory, "daemon"));
-    // Use the rig's GitHub CLI stand-in: it records argv, stdin and body files even when a
-    // route is absent, and it never calls gh. Keep its fixture and call log out of the checkout.
     const gh = path.join(import.meta.dir, "gh-standin.ts");
     await writeFile(
       path.join(directory, "fixtures.json"),
@@ -982,7 +785,6 @@ export async function runStagedCase(
         TERM: env.TERM,
         OMP_SESSION_STORAGE: "file",
         DISPATCH_URL: dispatch,
-        // The loopback stand-ins do not authenticate requests.
         DISPATCH_TOKEN: "local",
         ENVOY_URL: envoy,
         ENVOY_TOKEN: "local",
@@ -1002,7 +804,6 @@ export async function runStagedCase(
         return later;
       }
     );
-    // A session the stop ended fails as it may; the stand-in's fault is the run's error.
     await launched.catch((error: unknown) => {
       if (faults.length === 0) throw error;
     });
@@ -1026,7 +827,6 @@ function required(env: Environment, key: string): string {
 }
 
 async function readRunInput(file: string): Promise<string> {
-  // Do not follow a symbolic link or wait for a writer if the path names a FIFO.
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const input = await open(file, flags).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ELOOP") {
@@ -1063,7 +863,6 @@ async function main(): Promise<void> {
       "usage: bun rebuild.ts parser <commit> | stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
     );
   }
-  // Both modes write case data under out, which no checkout may take in.
   const outside = outRefusal(out);
   if (outside !== undefined) throw new Error(outside);
   const directory = path.resolve(out);
@@ -1081,7 +880,6 @@ async function main(): Promise<void> {
   if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
-  // A mode the stage does not take is refused before anything is fetched.
   captureMode(process.env);
   const sessionEnv = {
     PATH: process.env.PATH,
@@ -1099,12 +897,9 @@ async function main(): Promise<void> {
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     repositoryId: githubRepositoryId,
     scan: (file) => {
-      // The unpinned guard can answer clean when no shared check is installed.
       required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
       return scanWithLeakGuard(file);
     },
-    // The credentials form of the legion `SKILL_REBUILD_LEGION` names, one built from this
-    // checkout in a pod whose own legion has none.
     scanCredentials: (file) =>
       scanForCredentials(file, process.env.SKILL_REBUILD_LEGION || "legion"),
     staging: {

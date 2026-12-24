@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// Repository moves come from the listener's configured former/current names.
-// Subscription subjects remain case-sensitive; persisted GitHub names do not.
 type repositoryMoves interface {
 	MovedRepository(PullRequest) (PullRequest, bool)
 }
@@ -16,8 +14,6 @@ func repositoryIdentity(p PullRequest) string {
 	return strings.ToLower(p.Owner + "/" + p.Repo + "#" + p.Number)
 }
 
-// Freeze the source before copying it, commit the destination before clearing the
-// source, and keep original queued stream identities. Every write can be retried.
 func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, error) {
 	moves, ok := l.Subscribers.(repositoryMoves)
 	if !ok {
@@ -53,7 +49,7 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 		destination, found := targets[repositoryIdentity(target)]
 		if !found {
 			continue
-		} // The reader/catalog or a signed webhook must first name it canonically.
+		}
 		if err := l.moveRecord(frozen, destination); err != nil {
 			return nil, err
 		}
@@ -66,8 +62,6 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 
 func (l *Listener) moveRecord(source Record, destination PullRequest) error {
 	_, _, err := update(l.Bucket, destination, false, func(r *Record) error {
-		// A configured return makes this address current again. The frozen marker is read
-		// state, not notification identity: retain all sent heads, sessions and queued keys.
 		if r.MovedTo != nil {
 			r.MovedTo, r.MoveCommitted = nil, false
 			r.Claim, r.First = nil, nil

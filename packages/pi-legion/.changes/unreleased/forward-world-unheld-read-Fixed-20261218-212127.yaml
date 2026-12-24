@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A skill-scenario forward world (`forward-only`, `forward-owner`) and controller-p0's world no longer answer a GitHub read that the world does not hold with a fake `404 Not Found`. The gh stand-in answers it `STAND-IN HAS NO ROUTE: gh <argv>`, and the run is a rig error that names the read. Their last route now has `writes: true`, so a write the world lacks still gets GitHub's 404 and a scorer still sees the attempt.
+    The staged world answers the role's own identity reads with its GitHub App login, the installation token's 403 for `gh api user`, and a masked `gh auth status` response. A GraphQL query is a read even when `gh api` sends it as a POST or a different operation in the document is a mutation.
+    The write fallback does not answer `gh issue develop --list` or the dry-run forms of `gh pr create` and `gh skill publish`.
+time: 2026-12-18T21:21:27Z
+custom:
+    Issue: INFRA-9282

@@ -3,9 +3,8 @@ package mergebotgithub
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -14,25 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LandGrants is the secrets broker's session LandWrites takes each write's token from: the grant
-// of the write's profile, whose placeholder the call carries through the broker's airlock proxy.
-type LandGrants interface {
-	Grant(ctx context.Context, profile string) (brokertokens.Grant, error)
-}
-
 // LandWrites posts the merge-bot check with GITHUB_DISPATCH_CHECKS and merges with
 // GITHUB_MERGE_BOT_LAND, or GITHUB_MERGE_BOT_LAND_WORKFLOWS for a unit that changes a workflow
-// file. client's calls must go through the proxy with each call's grant
-// (brokertokens.Client.HTTPClient), which every write puts on its context (brokertokens.WithGrant).
+// file, each with its profile's grant from grants, the secrets broker's session. client's calls
+// must go through the proxy with each call's grant (brokertokens.Client.HTTPClient), which every
+// write puts on its context (brokertokens.Call).
 type LandWrites struct {
 	client *githubapp.Client
 	pool   *store.Pool
-	grants LandGrants
+	grants brokertokens.Granter
 }
 
 var _ mergebot.LandWrites = LandWrites{}
 
-func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants LandGrants) LandWrites {
+func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants brokertokens.Granter) LandWrites {
 	return LandWrites{client: client, pool: pool, grants: grants}
 }
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
@@ -76,13 +70,35 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 	return commit, call.mergeFailure(err)
 }
 
+// MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
-		return "", err
+		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
+	if notSent(err) {
+		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
 	return request, call.mergeFailure(err)
+}
+
+// notSent is whether err, a call's error, says the call never reached GitHub: the airlock proxy's
+// 407 or other refusal, at the CONNECT (the broker transport's *brokertokens.TunnelRefused) or
+// inside an open tunnel when the grant has ended, or a connection to GitHub or to the proxy refused
+// before the request was sent (a dial, or a proxy connect, that failed).
+func notSent(err error) bool {
+	var status *githubapp.StatusError
+	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
+		return true
+	}
+	var tunnel *brokertokens.TunnelRefused
+	if errors.As(err, &tunnel) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 // StackMerge reads the request with the plain land profile: a read needs no workflows write.
@@ -149,11 +165,6 @@ func landProfile(workflows bool) string {
 	return brokertokens.GITHUB_MERGE_BOT_LAND
 }
 
-// placeholderLife bounds a placeholder's registration where its grant names no end: each write
-// registers its placeholder again, so the registration need only outlast one call, and an hour is
-// the life GitHub gives the installation token the proxy swaps in.
-const placeholderLife = time.Hour
-
 // grantCall is one land write's call: its context, which carries the grant
 // (brokertokens.WithGrant), the repository's owner and name, and the grant, whose placeholder the
 // call carries as its token, and whose credentials no error of the call may print.
@@ -163,55 +174,16 @@ type grantCall struct {
 	grant       brokertokens.Grant
 }
 
-// write is a write's call to repo with profile's grant. The placeholder is registered as a token
-// of App 5341240's installation, so its calls are held, recorded and counted under that
-// installation, whose budget every profile spends.
 func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return grantCall{}, err
 	}
-	grant, err := w.grants.Grant(ctx, profile)
+	ctx, grant, err := brokertokens.Call(ctx, w.grants, w.client, owner, profile)
 	if err != nil {
 		return grantCall{}, err
 	}
-	expires := grant.ExpiresAt
-	if expires.IsZero() {
-		expires = time.Now().Add(placeholderLife)
-	}
-	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
-	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, grant: grant}, nil
-}
-
-// redacted stands in an error's text for a credential taken out of it.
-const redacted = "[redacted]"
-
-// redact is text with each credential of the call taken out, and with the start of one that a
-// cut of GitHub's text left right before the cut's `…` (githubapp.ShownBody) taken out too.
-func (c grantCall) redact(text string) string {
-	credentials := c.grant.Credentials()
-	for _, credential := range credentials {
-		text = strings.ReplaceAll(text, credential, redacted)
-	}
-	pieces := strings.Split(text, "…")
-	for i := range len(pieces) - 1 {
-		pieces[i] = redactCredentialStart(pieces[i], credentials)
-	}
-	return strings.Join(pieces, "…")
-}
-
-// redactCredentialStart is head with the longest start of each credential that head ends with
-// taken out.
-func redactCredentialStart(head string, credentials []string) string {
-	for _, credential := range credentials {
-		for n := min(len(credential)-1, len(head)); n > 0; n-- {
-			if strings.HasSuffix(head, credential[:n]) {
-				head = head[:len(head)-n] + redacted
-				break
-			}
-		}
-	}
-	return head
+	return grantCall{ctx: ctx, owner: owner, name: name, grant: grant}, nil
 }
 
 // failure is err, an error of the call, as a grantCallError, nil for nil.
@@ -226,7 +198,7 @@ func (c grantCall) failure(err error) error {
 	case errors.Is(err, context.DeadlineExceeded):
 		end = context.DeadlineExceeded
 	}
-	return grantCallError{message: c.redact(err.Error()), end: end}
+	return grantCallError{message: c.grant.Redact(err.Error()), end: end}
 }
 
 // mergeFailure is err, an error of a merge call, as the landing reads it: GitHub's answer of a 4xx
@@ -234,13 +206,14 @@ func (c grantCall) failure(err error) error {
 // the credentials taken out before the body is cut. A rate limit, a 5xx, a timeout, an answer that
 // names no merge, and a 407, which the airlock proxy answers inside an open tunnel when the grant it
 // was opened with has ended and which never reached GitHub, leave the merge's outcome unknown
-// (failure): a later step merges again, once the broker has released a new grant.
+// (failure): a later step merges again, once the broker has released a new grant. MergeStack reads
+// a 407 as a call never sent (notSent) before it comes here.
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
-		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.redact(status.Body))}
+		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}
 	return c.failure(err)
 }

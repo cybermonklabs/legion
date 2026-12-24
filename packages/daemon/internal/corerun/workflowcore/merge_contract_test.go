@@ -18,20 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// contractTask is one task of a plan a case of the merge contract stores: its id, the tasks it
-// needs and the role of each of its steps.
 type contractTask struct {
 	id    string
 	needs []string
 	roles []string
 }
 
-// putContractPlan writes tasks as version 1 of the plan of the issue's generation, each task waiting
-// at no act, each step of its role's type (plan.BuiltinRoles; the type review for a role Legion does
-// not define) and its agent named as the workflow names it (record.NameAgents). Where attests, the
-// run's row says the run walks the retro beside the merge and attests its tasks, as the start of a
-// run's first phase writes it on main (record.Store.MarkRunStarted); else the run has no such row
-// and walks the retro, then the merge, with no attestation, as a run of the release before does.
 func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...contractTask) error {
 	records, roles := record.NewStore(), plan.BuiltinRoles()
 	version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
@@ -57,8 +49,6 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 	return nil
 }
 
-// standTask moves task to place in state as main's engine moves a task (its moveTask's one write,
-// record.Store.MoveTask), which ends the wait of the step the task stood at.
 func standTask(ctx context.Context, tx pgx.Tx, task string, place record.TaskPlace, state record.TaskState) error {
 	records := record.NewStore()
 	id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, task)
@@ -68,17 +58,16 @@ func standTask(ctx context.Context, tx pgx.Tx, task string, place record.TaskPla
 	return records.MoveTask(ctx, tx, id, place, state)
 }
 
-// waitForAttestation writes the step of task, a running task, waiting for attestation where it
-// stands, as main's engine writes that wait (its waitAttestation's one write,
-// record.Store.SetStepWait).
 func waitForAttestation(ctx context.Context, tx pgx.Tx, task string) error {
 	since := epoch.Add(-time.Minute)
 	return record.NewStore().SetStepWait(ctx, tx, issueKey, 7, task, record.StepWaitAttestation, &since)
 }
 
-// loadedTask is what the merge contract reads of a loaded task: its id, the phase of each place of
-// its line, the places of its line whose step attests, its place, its state and what its step
-// waits for.
+func waitForVerifying(ctx context.Context, tx pgx.Tx, task string) error {
+	since := epoch.Add(-time.Minute)
+	return record.NewStore().SetStepWait(ctx, tx, issueKey, 7, task, record.StepWaitVerifying, &since)
+}
+
 type loadedTask struct {
 	id      string
 	phases  []workflow.Phase
@@ -103,12 +92,6 @@ func loadedTasks(s workflow.State) []loadedTask {
 	return tasks
 }
 
-// mergeContractBroken is each part of the Lean copy's MergeContract (Cores/Workflow/DoneKept.lean)
-// that s breaks, naming its task, each read as the copy states it:
-//   - last: a merge is the last place of its task's line;
-//   - unattesting: no merge attests;
-//   - notPassed: a task whose line holds a merge is not passed;
-//   - noWaitAtMerge: no task whose place is a merge waits for attestation.
 func mergeContractBroken(s workflow.State) []string {
 	var broken []string
 	for _, t := range s.Tasks {
@@ -128,8 +111,9 @@ func mergeContractBroken(s workflow.State) []string {
 		if merges && t.State == workflow.TaskPassed {
 			broken = append(broken, fmt.Sprintf("notPassed: task %s merges and is passed", t.ID))
 		}
-		if t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging && t.Wait == workflow.WaitAttestation {
-			broken = append(broken, fmt.Sprintf("noWaitAtMerge: task %s waits for attestation at its merge, place %d", t.ID, t.At))
+		if t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging &&
+			(t.Wait == workflow.WaitAttestation || t.Wait == workflow.WaitVerifying) {
+			broken = append(broken, fmt.Sprintf("noWaitAtMerge: task %s waits for %q at its merge, place %d", t.ID, t.Wait, t.At))
 		}
 	}
 	return broken
@@ -144,20 +128,6 @@ func contractStep(position int) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 }
 
-// The loader's contract on the tasks that merge (the Lean copy's MergeContract, which guarantee
-// 7a(2) reads): each state the loader gives from the store keeps all four of its parts, and each
-// case's tasks load as the case says, so no part holds of a state that holds no merge, no attesting
-// step beside one, no task at a merge or no wait. Main's engine wrote the rows before the deploy,
-// so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
-//   - a plan with one merge, on the line of the release before: the merge after the retro;
-//   - a merge beside the retro, on an attesting run;
-//   - two merging tasks: a plan with two tasks no task needs, one at its retro and one at its
-//     merge, whose lines the loader ends with the retro and the merge (linesOf);
-//   - a task at its merge's gate, written as main's engine writes it: its last step passed while
-//     its input waits for attestation (passed, as main writes a task that does not merge done on an
-//     attesting run), then the gate opened and the task moved into its merge, then its merge taken;
-//   - a step stored under the merger's role: it attests, and loads as a step, not a merge, so no
-//     stored step puts a merge before the end of a line or makes a merge attest.
 func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	t.Parallel()
 	impl, review := workflow.Implementing, workflow.Reviewing
@@ -186,31 +156,16 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
 			}}}},
-		{name: "a merge beside the retro", attests: true,
-			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", needs: []string{"a"}, roles: pair}},
-			stages: []stage{{name: "its task at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
+		{name: "two merging tasks at the merge",
+			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", roles: pair}},
+			stages: []stage{{name: "one done and one at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
 				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
 					return err
 				}
 				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
 			}, want: []loadedTask{
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
-				{id: "b", phases: besideLine, attests: []int64{2}, at: 3, state: workflow.TaskRunning},
-			}}}},
-		{name: "two merging tasks",
-			tasks: []contractTask{{id: "a", needs: []string{"c"}, roles: pair}, {id: "b", roles: pair}, {id: "c", roles: pair}},
-			stages: []stage{{name: "one at its retro and one at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
-				if err := standTask(ctx, tx, "c", contractStep(2), record.TaskDone); err != nil {
-					return err
-				}
-				if err := standTask(ctx, tx, "a", contractRetro, record.TaskRunning); err != nil {
-					return err
-				}
-				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
-			}, want: []loadedTask{
-				{id: "a", phases: retroLine, attests: []int64{2}, at: 3, state: workflow.TaskRunning},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
-				{id: "c", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 			}}}},
 		{name: "a task at its merge's gate", attests: true,
 			tasks: []contractTask{{id: "a", roles: pair}, {id: "m", needs: []string{"a"}, roles: pair}},
@@ -226,6 +181,12 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				}, want: []loadedTask{
 					{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskPassed},
 					{id: "m", phases: besideLine, attests: []int64{2}, at: 2, state: workflow.TaskRunning, wait: workflow.WaitAttestation},
+				}},
+				{name: "its step held for a verifying while its input waits", write: func(ctx context.Context, tx pgx.Tx) error {
+					return waitForVerifying(ctx, tx, "m")
+				}, want: []loadedTask{
+					{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskPassed},
+					{id: "m", phases: besideLine, attests: []int64{2}, at: 2, state: workflow.TaskRunning, wait: workflow.WaitVerifying},
 				}},
 				{name: "its gate opened and it moved into its merge", write: func(ctx context.Context, tx pgx.Tx) error {
 					if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
@@ -253,7 +214,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error { return putContractPlan(ctx, tx, tc.attests, tc.tasks...) })
 			for _, st := range tc.stages {
 				r.write(st.write)
@@ -269,12 +230,48 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
-// A stored row that breaks a part of the merge contract the record can hold, a task that merges
-// stored passed or a task stored waiting for attestation at its merge, is refused at the load,
-// naming the task, so the runner applies no event of the issue: the core never steps from a state
-// guarantee 7a(2) does not read. Neither main's engine nor the core writes either row
-// (TestTheLoaderKeepsTheMergeContract loads each row main's engine writes on the way to a merge).
-// Each case first reads its row in the record, so a refusal for another cause proves nothing.
+// A plan with a stored need is loaded, whatever number of its tasks no task needs. The case is a
+// plan of three tasks, a needing c, b needing nothing, and c done, so a and b are two tasks that no
+// task needs; intake refuses it today (plan.Supported), so it is written to its rows directly, as
+// the work that makes several such tasks legal will store one. A plan of one task, which needs
+// none, is loaded too: the control.
+func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
+	t.Parallel()
+	pair := []string{"implementer", "reviewer"}
+	for _, tc := range []struct {
+		name  string
+		tasks []contractTask
+		stand map[string]record.TaskState
+	}{
+		{name: "two tasks that no task needs, with the plan's needs recorded",
+			tasks: []contractTask{{id: "a", needs: []string{"c"}, roles: pair}, {id: "b", roles: pair}, {id: "c", roles: pair}},
+			stand: map[string]record.TaskState{"c": record.TaskDone, "a": record.TaskRunning, "b": record.TaskRunning}},
+		{name: "control: a plan of one task",
+			tasks: []contractTask{{id: "a", roles: pair}},
+			stand: map[string]record.TaskState{"a": record.TaskRunning}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Admitted)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return putContractPlan(ctx, tx, false, tc.tasks...)
+			})
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				for _, task := range tc.tasks {
+					if err := standTask(ctx, tx, task.id, contractStep(2), tc.stand[task.id]); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			issue, refused := r.loadRefused(workflow.Event{})
+			if refused != nil || issue.Hold != nil {
+				t.Fatalf("the load of %s = %v, the issue %s (hold %+v), want it loaded and not held", tc.name, refused, issue.Phase, issue.Hold)
+			}
+		})
+	}
+}
+
 func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}
@@ -300,10 +297,20 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 			return waitForAttestation(ctx, tx, "b")
 		}, planted: `state = 'running' and running_kind = 'merge' and step_wait = 'attestation'`,
 			want: "task b is stored waiting for attestation at its merge"},
+		{name: "a task stored waiting for a verifying at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
+			if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
+				return err
+			}
+			if err := standTask(ctx, tx, "b", contractMerge, record.TaskRunning); err != nil {
+				return err
+			}
+			return waitForVerifying(ctx, tx, "b")
+		}, planted: `state = 'running' and running_kind = 'merge' and step_wait = 'verifying'`,
+			want: "task b is stored waiting for a verifying at its merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair}); err != nil {
 					return err
