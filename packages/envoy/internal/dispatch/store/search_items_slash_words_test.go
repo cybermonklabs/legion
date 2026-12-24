@@ -18,7 +18,7 @@ import (
 
 // The refresh's record, search_items_refresh, comes with the migration that adds the words of
 // slash-joined tokens to search_items.
-const searchItemsRefreshVersion = 20261221014431
+const searchItemsRefreshVersion = 20261224044414
 
 // searchItemsRefreshRecord is the refresh's record: its cursor, whether it is done, and whether it
 // says when.
@@ -404,7 +404,7 @@ func TestSearchTableRefreshRecordFromTheMigration(t *testing.T) {
 	})
 }
 
-// searchItemsUpsertOfTheReleaseBefore is the upsert of the release before 20261221014431, which
+// searchItemsUpsertOfTheReleaseBefore is the upsert of the release before slash-word indexing, which
 // its worker sends during a roll and after a rollback, written out whole so that a later change to
 // this build's upsert does not change it: the item's text and vector as its source reads them.
 const searchItemsUpsertOfTheReleaseBefore = `
@@ -424,7 +424,7 @@ const searchItemsUpsertOfTheReleaseBefore = `
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
 	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
 
-// nameOfTheReleaseBefore is SearchNameWords as the release before 20261221014431 has it, which
+// nameOfTheReleaseBefore is SearchNameWords before slash-word indexing, which
 // keeps a `/` inside a word.
 func nameOfTheReleaseBefore(text string) string {
 	return strings.Join(strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -432,8 +432,8 @@ func nameOfTheReleaseBefore(text string) string {
 	}), " ")
 }
 
-// documentNameOfTheReleaseBefore is SearchNameOfDocument as the release before 20261221014431 has
-// it: its words keep `/`, so a name holding one never equals its slug's words, and the slug's
+// documentNameOfTheReleaseBefore is SearchNameOfDocument before slash-word indexing:
+// Its words keep `/`, so a name holding one never equals its slug's words, and the slug's
 // words are never left out as the name's.
 func documentNameOfTheReleaseBefore(name, slug string) string {
 	stem, extension := documentNameExtension(name)
@@ -553,7 +553,7 @@ func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 // name's and writes them a second time: `Dispatch/Legion` with the slug `dispatch-legion` is
 // `dispatch/legion dispatch legion` there and `dispatch legion` here. The trigger stores the
 // release before's name as this build's: once `/` is a space, a name that is the name's words, a
-// space and the slug's words keeps the name's alone (20261221081850), whether the slug's words
+// space and the slug's words keeps the name's alone, whether the slug's words
 // repeat the name's, follow its extension or say something else. A name of another shape is this
 // build's name too, and keeps every word. The extension is read as store's documentNameExtension
 // reads it, so a name whose dot no word comes before (`.env`, `_.md`) keeps its extension as its

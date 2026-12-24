@@ -8,12 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The boot's resume by rule, the one trigger main did not have, starts only a phase owner the daemon
-// or its own exit suspended. One whose suspension predates migration 0038 (unknown) is left as it
-// was, so a boot never overrides a drain made before the upgrade; the start its phase or its tree's
-// re-admission writes later resumes it, as on main.
 func TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -38,7 +35,7 @@ func TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 		}
 	}
 
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 

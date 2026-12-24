@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeEntra answers Entra's token endpoint with "token-<n>" for its n-th exchange and records
-// every form it received. expiresIn is sent verbatim as expires_in's JSON value. Once a row calls
-// holdExchanges, each exchange, counted and recorded as it arrives, is answered only once the row
-// releases it.
 type fakeEntra struct {
 	expiresIn string
 	release   <-chan struct{}
@@ -45,10 +41,6 @@ func (f *fakeEntra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, `{"token_type":"Bearer","expires_in":%s,"access_token":"token-%d"}`, f.expiresIn, n)
 }
 
-// holdExchanges makes each exchange f receives from now on wait, once counted, until the returned
-// release is called. A cleanup calls it too, so a row that fails while an exchange is held still
-// lets that exchange end. Call it after testEntra: cleanups run last first, and the test server's
-// Close, testEntra's cleanup, waits for every exchange it holds.
 func (f *fakeEntra) holdExchanges(t *testing.T) (release func()) {
 	t.Helper()
 	gate := make(chan struct{})
@@ -64,8 +56,6 @@ func (f *fakeEntra) form(i int) map[string][]string {
 	return f.forms[i]
 }
 
-// testEntra starts fake behind a test server and returns a token source pointed at it, reading
-// assertion from a token file the test may rewrite, on a clock the test moves.
 func testEntra(t *testing.T, fake http.Handler, assertion string) (*EntraTokenSource, string, *time.Time) {
 	t.Helper()
 	server := httptest.NewServer(fake)
@@ -121,8 +111,6 @@ func TestEntraTokenSourceSendsTheClientCredentialsForm(t *testing.T) {
 	}
 }
 
-// The scope is the caller's: one Azure AI Foundry resource answers on endpoints that accept
-// different scopes, so a source built for one of them asks for that one and not the default.
 func TestEntraTokenSourceAsksForTheScopeItWasGiven(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3599"}
 	server := httptest.NewServer(fake)
@@ -150,8 +138,6 @@ func TestEntraTokenSourceAsksForTheScopeItWasGiven(t *testing.T) {
 	}
 }
 
-// TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry moves the clock to just inside
-// and then exactly at the refresh point, with expires_in sent as a string.
 func TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry(t *testing.T) {
 	fake := &fakeEntra{expiresIn: `"3600"`}
 	source, _, now := testEntra(t, fake, "assertion")
@@ -202,9 +188,6 @@ func TestEntraTokenSourceRereadsTheTokenFileOnEveryExchange(t *testing.T) {
 	}
 }
 
-// arrivedContext is a context whose Done adds one to arrived the first time a caller reads it.
-// Token reads it as it enters its wait for the exchange slot, so arrived counts the callers waiting
-// on the exchange slot or holding it.
 type arrivedContext struct {
 	context.Context
 	arrived *atomic.Int32
@@ -216,8 +199,6 @@ func (c *arrivedContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// TestEntraTokenSourceRunsOneExchangeForConcurrentCallers holds the one exchange open while every
-// caller arrives: they wait for it and share its token rather than each signing in.
 func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
@@ -232,8 +213,6 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 			tokens[i], errs[i] = source.Token(&arrivedContext{Context: context.Background(), arrived: &arrived})
 		})
 	}
-	// Entra holds the exchange that reached it, so its caller keeps the exchange slot; every other
-	// caller that has entered Token's wait for that slot waits for this exchange.
 	testwait.Until(t, "every caller to arrive while the one exchange is held open", func() (string, bool) {
 		n, hits := arrived.Load(), fake.hits.Load()
 		return fmt.Sprintf("%d of %d callers arrived, %d exchanges reached Entra", n, callers, hits), n == callers && hits > 0
@@ -250,9 +229,6 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	}
 }
 
-// TestEntraTokenSourceStopsWaitingWhenItsContextEnds holds one caller's exchange open at Entra
-// while a second caller, whose context ends 20 ms in, waits for it. Entra lets the exchange go
-// only once the second caller has returned, so that exchange still ran when it stopped waiting.
 func TestEntraTokenSourceStopsWaitingWhenItsContextEnds(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
@@ -283,8 +259,6 @@ func TestEntraTokenSourceStopsWaitingWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// TestEntraFailuresArePlainErrors: an Entra refusal, even a 429, names the status and Entra's
-// error field and is never a throttle; it never carries the assertion.
 func TestEntraFailuresArePlainErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -311,9 +285,6 @@ func TestEntraFailuresArePlainErrors(t *testing.T) {
 	}
 }
 
-// TestEntraFailureReachesAzureEmbedAsANonThrottle wires the token source into an AzureClient: a
-// refused sign-in fails the batch as ordinary infrastructure, not a throttle, and Azure is never
-// called without a token.
 func TestEntraFailureReachesAzureEmbedAsANonThrottle(t *testing.T) {
 	source, _, _ := testEntra(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -380,10 +351,6 @@ func TestNewEntraTokenSourceRefusesAMissingSetting(t *testing.T) {
 	}
 }
 
-// TestEntraExchangeNeverFollowsARedirect: the exchange posts the federated assertion, which is
-// a credential like any other, so an authority answering 3xx must not have this process send it
-// to another host. The redirect is refused and the exchange fails on the 302; the other host is
-// never called.
 func TestEntraExchangeNeverFollowsARedirect(t *testing.T) {
 	var calls int
 	var gotAssertion string

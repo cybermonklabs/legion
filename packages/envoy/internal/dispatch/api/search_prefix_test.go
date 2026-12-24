@@ -58,14 +58,14 @@ func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
 		bitmap, other := false, false
 		for _, node := range nodes {
 			switch {
-			case node.Type == "Bitmap Index Scan" && node.Index == searchNameWordsIndex && strings.Contains(node.IndexCond, "@@"):
+			case node.Type == "Bitmap Index Scan" && node.Index == store.SearchNameWordsIndex && strings.Contains(node.IndexCond, "@@"):
 				bitmap = true
 			case node.Relation == "search_items" && node.Type != "Bitmap Heap Scan":
 				other = true
 			}
 		}
 		if !bitmap || other {
-			tb.Errorf("the names statement plans %v; want search_items read through a bitmap scan of %s on the match alone", nodes, searchNameWordsIndex)
+			tb.Errorf("the names statement plans %v; want search_items read through a bitmap scan of %s on the match alone", nodes, store.SearchNameWordsIndex)
 		}
 	}
 	check(t, searchNamesSQL, nil)
@@ -254,7 +254,7 @@ func TestTheKeystrokeTierCompletesTheThreeWordsMostItemsHold(t *testing.T) {
 
 // titleListHolds is whether the title list of the bm25 read of q over documents, in the keystroke
 // tier where keywordsOnly holds and in the whole search otherwise, holds the document id: the list
-// a name match fills. A document's name and slug are in its vector (20261221020310), so the body
+// a name match fills. A document's name and slug are in its vector, so the body
 // list finds a document by the words of its name too, and a search's answer alone cannot tell a
 // name match from a match in the text.
 func titleListHolds(t *testing.T, ctx context.Context, database *store.Store, q string, keywordsOnly bool, id string) bool {
@@ -278,7 +278,7 @@ func titleListHolds(t *testing.T, ctx context.Context, database *store.Store, q 
 // words, in both tiers. In the keystroke tier a name match finds it whatever the query writes:
 // `world class search` and `World_Class_Search`, and `world-class-sea`, whose last word is the
 // start of a word of the name. The whole search finds it for each of the four too, since
-// 20261221020310 puts a document's name and its slug in its vector and its body list holds it, so
+// its vector holds its name and slug, so its body list holds it. Therefore
 // the name match is read from the title list: it holds the document for all four in the keystroke
 // tier, and in the whole search, which reads the last word whole, for the three that write the
 // name's words whole.
@@ -401,7 +401,7 @@ func TestTheKeystrokeTierReadsAStopWordAsTheStartOfAWord(t *testing.T) {
 // though more than eight other documents hold the words of its name in their text: `baseline.md`
 // pages the document named baseline.md in both tiers, and `baseline` in the keystroke tier, among
 // ten documents whose text holds baseline twice and whose names do not. Its name is in its vector
-// too (20261221020310), so the test also reads that the name match put it in the title list.
+// too, so the test also reads that the name match put it in the title list.
 //
 // Negative control: a name query that keeps the file name's extension (`md` a word every name must
 // hold) leaves the document out of the title list for `baseline.md` in both tiers.
@@ -583,7 +583,7 @@ func TestTheNamesStatementCountsTheSearchsOwnProjects(t *testing.T) {
 		return searchParameters{text: "zep", kinds: documents, limit: searchDefaultLimit, keywordsOnly: true, engine: &engine,
 			project: project, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
 	}
-	if every := namesForTest(t, ctx, database.Pool, search("", everyProjectViewer), engine); !every.many {
+	if every := namesForBM25Test(t, ctx, database.Pool, search("", everyProjectViewer), engine); !every.many {
 		t.Fatalf("a keystroke search of every project for zep reads %d names and many=%t; want the ten names more than a page of %d",
 			len(every.items), every.many, searchKeystrokeTitleDepth)
 	}
@@ -591,7 +591,7 @@ func TestTheNamesStatementCountsTheSearchsOwnProjects(t *testing.T) {
 		"a search of PFXH":             search("PFXH", everyProjectViewer),
 		"a reader who sees PFXH alone": search("", model.Viewer{Person: "bob", Open: true, Sees: []string{"PFXH"}, AnyPrivate: true}),
 	} {
-		if names := namesForTest(t, ctx, database.Pool, parameters, engine); names.many || len(names.items) != 1 {
+		if names := namesForBM25Test(t, ctx, database.Pool, parameters, engine); names.many || len(names.items) != 1 {
 			t.Errorf("%s: the names statement reads %d names and many=%t for zep; want PFXH's one name, zephyrine-notes.md, read by its ctid",
 				name, len(names.items), names.many)
 		}

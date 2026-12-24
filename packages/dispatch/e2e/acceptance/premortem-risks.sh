@@ -1,43 +1,4 @@
 #!/usr/bin/env bash
-# Drives the risks and the constraints of an issue end to end against a running server
-# (check c-risk-prevention, spec requirement r-constraint-risk). It
-# writes an issue whose spec holds a requirement and a paragraph and whose verification document
-# holds three checks, the second serving the requirement; then, through this child's routes, a lens
-# of kind pre-mortem holding two risks, the first prevented by the first check, a constraint
-# carrying a standard with its reference, a second constraint carrying a measurement with its value
-# and where it was taken, and the requirement's constrained_by tuple to the first constraint. It
-# reads each end: the risk's prevented_by tuple and its parent, the lens's and each check's
-# backlinks, the requirement's constraint and its reference, the constraint nobody points at, and
-# GET /api/v1/schema/blocks for the pointers no block type declares. It is refused a risk under an
-# inversion and a constrained_by tuple at a paragraph, reading no tuple stored after either; adds a
-# second prevented_by tuple, retargets the first, and removes the third check's block in a new
-# version of its document, after which the index pass has marked the block gone, retracted the
-# prevented_by tuple that pointed at it, and the risk answers the second check alone. Then, through
-# the pointer route, it points the second risk at the check of a second issue of the project,
-# retargets it at the check of a third and retracts it, reading the risk's tuples and each check's
-# backlinks after each step; and a prevented_by tuple at the check of an issue of another project,
-# which the run creates, is refused 400 INVALID_POINTER naming that check - a retarget and an
-# append through the pointer route, and a risk the risk route writes - with nothing stored at
-# either end. Last, it writes a pre-mortem document of the issue that holds a check of its own,
-# points the second risk at that check, and converts the document through
-# POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, the one route that retires a
-# document: after the retirement the second risk reads prevented by nothing and the check reads
-# preventing no risk, and a prevented_by tuple at that check - an append through the pointer route
-# and a risk the risk route writes - is refused 400 INVALID_POINTER naming it, with nothing stored.
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed) and PROJECT (an existing project key). Every write is the agent bearer's,
-# acting for a session of this run's own; it closes the issues it wrote when the run ends, also
-# when a check fails. The other project it creates takes PROJECT's default assignee as its own, and
-# stays on the server, since no route removes a project. Each unmet input is exit 2.
-#
-# The first line is `PASS: premortem-risks.sh the catalogue holds its ten kinds`, read before any
-# lens is written. Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` and the script exits 1. The last line is
-# `PASS: premortem-risks.sh complete`.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -64,9 +25,6 @@ readonly project="$PROJECT"
 stamp="$(date +%s)-$$"
 readonly stamp
 readonly session="premortem-risks-$stamp"
-# The standard the first constraint carries and its reference, which the requirement reads back
-# character for character: a section sign, an en dash and curly quotes, each of which a reader that
-# rewrote the text would change.
 readonly standard='ISO 8601-1:2019, Date and time — Representations for information interchange'
 readonly reference='ISO 8601-1:2019 §5.4.2 “Extended format” – pp. 21–22, https://www.iso.org/standard/70907.html'
 
@@ -88,28 +46,20 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# references SECTION WHAT DIRECTION ADDRESS [KIND]: GET /api/v1/references with DIRECTION (from or
-# to) at ADDRESS, kept to the edge kind KIND where it is given.
 references() {
   send GET "/api/v1/references?$3=$(q "$4")${5:+&kind=$5}"
   want_status 200 "$1" "$2"
 }
 
-# lenses_on SECTION WHAT ADDRESS: GET /api/v1/lenses?on=ADDRESS.
 lenses_on() {
   send GET "/api/v1/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 
-# pointer NODE BODY: one pointer tuple out of the node whose store address is NODE
-# (POST /api/v1/issues/{key}/nodes/{id}/pointers), the answer left as it came.
 pointer() {
   send POST "/api/v1/issues/$key/nodes/$(q "$1")/pointers" "$(jq -c --argjson a "$(actor)" '. + {actor: $a}' <<<"$2")"
 }
 
-# upload SECTION WHAT NAME FILE: writes FILE as the next version of the issue's document NAME. A
-# version that replaces one names the token of the version it replaces, as every upload must; the
-# first version names none.
 upload() {
   local token=""
   send GET "/api/v1/issues/$key/artifacts/${3//./-}/text"
@@ -123,8 +73,6 @@ upload() {
   want_status 201 "$1" "$2"
 }
 
-# write_risk SECTION WHAT LENS [CHECK]: a risk under LENS, prevented by CHECK where one is given;
-# the answer left as it came.
 write_risk() {
   send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$3" --arg c "${4-}" --arg h "$2" --argjson a "$(actor)" \
     '{lens: $l, heading: $h, early_warning: "The first sign of \($h | ascii_downcase)",
@@ -132,9 +80,6 @@ write_risk() {
      + (if $c == "" then {} else {prevented_by: $c} end)')"
 }
 
-# ends SECTION WHEN HELD CHECK…: both ends of the second risk's prevented_by tuples, read after
-# WHEN. Out of the risk, the tuples reach HELD alone, or nothing where HELD is empty; into each
-# CHECK, its backlinks hold the risk where that CHECK is HELD, and no risk where it is not.
 ends() {
   local section="$1" when="$2" held="$3" check want
   shift 3
@@ -153,11 +98,6 @@ ends() {
   done
 }
 
-# refused_far SECTION WHAT WHEN HELD CHECK WORDS CHECKS…: the pointer write just sent, WHAT, which
-# asked for a prevented_by tuple from the second risk at CHECK, WORDS ("a check of …"), stored
-# nothing - a tuple the store holds there is printed first - and left both ends as they were, read
-# after WHEN (ends): the risk prevented by HELD alone, or by nothing where HELD is empty, and no
-# risk in the backlinks of any other of CHECKS. It was refused 400 INVALID_POINTER, naming CHECK.
 refused_far() {
   local section="$1" what="$2" when="$3" held="$4" check="$5" words="$6" refused_status="$status" stored
   shift 6
@@ -177,10 +117,6 @@ refused_far() {
     '{"code":"INVALID_POINTER","names_the_check":true}' --arg c "$check" '{code, names_the_check: (.error | contains($c))}'
 }
 
-# refused_risk SECTION CHECK WORDS: a risk the risk route writes under the pre-mortem, prevented by
-# CHECK, WORDS ("a check of …"), stores nothing - a risk the lens holds besides its two is printed
-# first - and leaves no risk in the backlinks of CHECK. It is refused 400 INVALID_POINTER, naming
-# CHECK.
 refused_risk() {
   local section="$1" check="$2" words="$3" refused_status stored
   write_risk "$section" "A risk prevented by $words" "$lens" "$check"
@@ -203,11 +139,9 @@ refused_risk() {
     '{"code":"INVALID_POINTER","names_the_check":true}' --arg c "$check" '{code, names_the_check: (.error | contains($c))}'
 }
 
-# --- the catalogue ------------------------------------------------------------------------------
 
 seeded_catalogue
 
-# --- setup: the requirement, a paragraph and three checks, blocks of the issue's documents -------
 
 cat >"$work/spec.md" <<'SPEC'
 The spec whose requirement a constraint holds.
@@ -275,7 +209,6 @@ for block in "$requirement" "$check1" "$check2" "$check3"; do
     '.node | {document, kind, parent: .parent.ref, state}'
 done
 
-# --- P1: the lens, its risks, the constraints and the requirement's pointer ---------------------
 
 send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
 want_status 201 P1 "invoke a pre-mortem on the spec"
@@ -326,7 +259,6 @@ expect P1 "the pointer route answers the requirement's constrained_by tuple to t
   "$(jq -cn --arg n "$requirement" --arg t "$standard_constraint" '{kind: "constrained_by", node: $n, to: $t}')" \
   '{kind, node: .node.address, to: .to.address}'
 
-# --- P2: each end of a risk ---------------------------------------------------------------------
 
 references P2 "read the tuples out of the first risk" from "$risk1"
 expect P2 "the first risk comes back with the first check as its prevented_by tuple" "[\"$check1\"]" \
@@ -345,7 +277,6 @@ references P2 "read the first check's backlinks" to "$check1"
 expect P2 "the first check's backlinks hold the one risk" "[[\"prevented_by\",\"$risk1\"]]" \
   '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
 
-# The absence beside its control: the read of the first risk above found its prevented_by tuple.
 references P2 "read the tuples out of the second risk" from "$risk2"
 expect P2 "the second risk, which points at no check, comes back prevented by nothing" '[]' \
   '[.edges[] | select(.kind == "prevented_by") | .node.ref]'
@@ -354,7 +285,6 @@ expect P2 "the pre-mortem answers its two risks, the first prevented by the firs
   "$(jq -cn --arg a "$risk1" --arg b "$risk2" --arg c "$check1" '[[$a, [$c]], [$b, []]]')" \
   '[.lens.risks[] | [.address, .prevented_by]]'
 
-# The absence beside its control: the read of the first check above found its risk.
 references P2 "read the second check's backlinks" to "$check2"
 expect P2 "the second check, which serves a requirement and prevents no risk, shows no risk in its backlinks" '[]' \
   '[.edges[] | select(.node.kind == "risk") | .node.ref]'
@@ -362,7 +292,6 @@ references P2 "read the tuples out of the second check" from "$check2"
 expect P2 "the second check serves the requirement" "[\"$requirement\"]" \
   '[.edges[] | select(.kind == "serves") | .node.ref]'
 
-# --- P3: the requirement and its constraint -----------------------------------------------------
 
 references P3 "read the requirement's constrained_by tuples" from "$requirement" constrained_by
 expect P3 "the requirement holds one constrained_by tuple, to the first constraint" "[\"$standard_constraint\"]" \
@@ -379,16 +308,12 @@ pass P3 "the requirement reads the standard's reference back character for chara
 references P3 "read the first constraint's backlinks" to "$standard_constraint"
 expect P3 "the first constraint's backlinks hold the requirement" "[[\"constrained_by\",\"$requirement\"]]" \
   '[.edges[] | [.kind, .node.ref]]'
-# The absence beside its control: the same read of the first constraint found the requirement.
 references P3 "read the unpointed constraint's backlinks" to "$measured_constraint"
 expect P3 "the unpointed constraint shows no requirement" '[]' \
   '[.edges[] | select(.kind == "constrained_by") | .node.ref]'
 
-# --- P4: no block type declares the store's pointers --------------------------------------------
 
 cp "$work/catalogue.json" "$work/body"
-# block_attributes: every attribute of kind block[] the schema answers, on a block type or a store
-# type, as "<type>.<attribute>".
 readonly block_attributes='[(.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"),
   (.store_types[] | .name as $t | .attributes[] | select(.kind == "block[]") | "\($t).\(.name)")]'
 expect P4 "the schema read finds the block[] attribute serves on check, so it can see one" true \
@@ -396,7 +321,6 @@ expect P4 "the schema read finds the block[] attribute serves on check, so it ca
 expect P4 "no type declares a block[] attribute named prevented_by or constrained_by" '[]' \
   "$block_attributes | map(select(endswith(\".prevented_by\") or endswith(\".constrained_by\")))"
 
-# --- P5: the refusals ---------------------------------------------------------------------------
 
 send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
 want_status 201 P5 "invoke an inversion on the spec"
@@ -407,8 +331,6 @@ pass P5 "invoked the inversion $inversion"
 write_risk P5 "A risk under an inversion" "$inversion"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
-# What the refused write could have stored: a risk under the inversion, read the way the
-# pre-mortem's risks were read above.
 references P5 "read the inversion's backlinks" to "$inversion"
 expect P5 "after the refusal the inversion holds no risk" '[]' \
   '[.edges[] | select(.node.kind == "risk") | .node.ref]'
@@ -438,7 +360,6 @@ status="$refused_status"
 want_status 400 P5 "a constrained_by tuple from the requirement to the paragraph $paragraph_id is refused"
 expect P5 "the refusal is INVALID_POINTER" '"INVALID_POINTER"' '.code'
 
-# --- P6: a second prevented_by tuple, and a retarget --------------------------------------------
 
 pointer "risk/$risk1_id" "$(jq -cn --arg t "$check3" '{kind: "prevented_by", action: "append", to: $t}')"
 want_status 200 P6 "append a second prevented_by tuple from the first risk to the third check"
@@ -469,7 +390,6 @@ references P6 "read the first check's backlinks after the retarget" to "$check1"
 expect P6 "the first check no longer holds the risk in its backlinks" '[]' \
   '[.edges[] | select(.node.kind == "risk") | .node.ref]'
 
-# --- P7: the index pass retracts the pointer at a removed block ---------------------------------
 
 cat >"$work/verification-v2.md" <<VERIFICATION
 How $key is proved.
@@ -486,7 +406,6 @@ upload P7 "write version 2 of the verification document without the third check"
 removed_in="$(jq -er '.version.number' "$work/body")" || fail P7 "write version 2" "no version: $(body)"
 pass P7 "wrote version $removed_in of $verification, which holds no third check"
 
-# The index pass runs in the write of the version; a server that runs it later is given 30 s.
 waited=0
 while true; do
   references P7 "read the first risk's prevented_by tuples after the removal" from "$risk1" prevented_by
@@ -508,8 +427,6 @@ expect P7 "the index pass marked the third check's block gone, removed in versio
 expect P7 "no prevented_by tuple points at the removed block" '[]' \
   '[.edges[] | select(.kind == "prevented_by") | .node.ref]'
 
-# A tuple the index pass retracted stays retracted when the block comes back, where one a read had
-# only hidden would be answered again: the block restored in a later version holds none.
 upload P7 "write version 3 of the verification document, the third check restored" verification.md "$work/verification.md"
 references P7 "read the restored third check's backlinks" to "$check3"
 expect P7 "the restored third check is live" '"live"' '.node.state'
@@ -518,7 +435,6 @@ expect P7 "the restored third check holds no prevented_by tuple: the index pass 
 references P7 "read the first risk's prevented_by tuples after the restore" from "$risk1" prevented_by
 expect P7 "the first risk still answers the second check alone" "[\"$check2\"]" '[.edges[] | .node.ref]'
 
-# --- P8: the checks of other issues of the project, and the check of another project -----------
 
 checked_issue P8 "$project" "Pre-mortem risks check: a second issue of $project"
 readonly second_check="$checked_check"
@@ -565,10 +481,7 @@ expect P8 "after the refusal the lens's backlinks hold its two risks alone" \
   "$(jq -cn --arg a "$risk1" --arg b "$risk2" '[$a, $b] | sort')" \
   '[.edges[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] | sort'
 
-# --- P9: the check of a retired document --------------------------------------------------------
 
-# A pre-mortem document of the issue, of the shape the conversion reads - a verdict, risk 0, one
-# numbered risk and the two closing sections - that holds one check block of its own after them.
 cat >"$work/premortem.md" <<PREMORTEM
 # Pre-mortem of $key
 

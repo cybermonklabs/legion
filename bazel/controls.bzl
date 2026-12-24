@@ -86,7 +86,6 @@ def _go_control_test_impl(ctx):
             fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, f.short_path))
         patched[f] = ctx.actions.declare_file("%s/%s" % (ctx.label.name, f.short_path))
 
-    # The copy's root: each output is its file's path from the repository root under it.
     args.add(patched[files[0]].path.removesuffix(files[0].short_path))
     args.add_all(["%s=%s" % (f.path, f.short_path) for f in files])
     ctx.actions.run_shell(
@@ -198,6 +197,7 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
         overlay = API_GENERATED,
         command = command,
         data = [driver, patch] + data,
+        tools = ["patch"] + kwargs.pop("tools", []),
         **kwargs
     )
     _control_patch(

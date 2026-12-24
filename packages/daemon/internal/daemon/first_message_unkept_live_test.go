@@ -14,9 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAnUnkeptFirstMessageDoesNotStartARole tests the listener's real pre-storage report.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-unkept.sh", "Unkept first-message proof", nil)
 	issue := firstMessageIssue(t, r, "Unkept message proof", false)
 	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
@@ -60,7 +59,6 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	}
 	assertNoFirstMessageClaim(t, r, tester)
 
-	// The same recipient starts when the listener actually keeps its next message.
 	text := "KEPT-FIRST-MESSAGE-" + issue
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "kept-after-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)

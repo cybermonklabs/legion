@@ -2,25 +2,37 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "testsleep",
-    srcs = ["testsleep.go"],
-    embedsrcs = ["sleeps.txt"],
+    srcs = [
+        "judge.go",
+        "list.go",
+        "prune.go",
+        "relation.go",
+        "scope.go",
+        "testsleep.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/testsleep",
-    visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/lint/internal/astread",
-        "//packages/envoy/internal/lint/internal/report",
-        "@org_golang_x_tools//go/analysis",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
     ],
 )
 
 go_analysis_test(
     name = "testsleep_test",
-    srcs = ["testsleep_test.go"],
-    data = glob(["testdata/**"]),
-    embed = [":testsleep"],
-    deps = [
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/analysis/analysistest",
+    size = "small",
+    srcs = ["list_test.go"],
+    data = glob(
+        ["sleeps.txt"],
+        allow_empty = True,
+    ) + [
+        "seed.txt",  # keep
+        "//:go_sleeps_tree",  # keep
+        "@moves_since_base//:moves.json",  # keep
+        "@testsleep_base//:base",  # keep
     ],
+    env = {
+        "TESTSLEEP_BASE_STATE": "$(rlocationpath @testsleep_base//:base)",
+        "TESTSLEEP_MOVES": "$(rlocationpath @moves_since_base//:moves.json)",
+    },
+    deps = [":testsleep"],
 )

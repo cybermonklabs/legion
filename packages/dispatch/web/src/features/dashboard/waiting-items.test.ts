@@ -26,13 +26,7 @@ import {
   waitingItems,
 } from "./useWaitingItems";
 
-// The reads of one Dashboard seed (`e2e/dashboard-seed.ts`'s `seedDashboard`), as the server at
-// this branch's head answered them to the reader (`fixtures/README.md`): the issue, its open asks,
-// its decisions, the decisions document's comments after one Change, its coverage and the
-// reader's unread threads of the issue.
 const READER = "alice";
-// Captured from a server of the release before `carries_version`; each approval reads as the
-// seed's do, its latest review no carry.
 const ISSUE: WaitingIssue = {
   ...issueBody,
   artifacts: issueBody.artifacts.map((artifact) => ({
@@ -40,7 +34,6 @@ const ISSUE: WaitingIssue = {
     approval: { ...artifact.approval, carries_version: null },
   })),
 };
-// The captured requests follow original approvals too, so their copied approvals hold null.
 const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => {
   if (approval === undefined) return ask;
   const { approved, ...request } = approval;
@@ -55,8 +48,6 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => 
 const DECISIONS = decisionsBody as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;
-// Captured from a server of the release before `resolved_priority` and `priority_from`; each row
-// reads as an issue that inherits none, which no row of this file reads.
 const REPLIES: MyRepliesResponse = {
   ...myRepliesBody,
   rows: myRepliesBody.rows.map((row) => ({ ...row, priority_from: null, resolved_priority: null })),
@@ -106,7 +97,6 @@ const DAEMON = rowOf("Planning started.");
 const VERIFICATION_ID = ISSUE.verification_artifact_id;
 const VERIFICATION = (ISSUE.artifacts ?? []).find((artifact) => artifact.id === VERIFICATION_ID);
 
-/** The issue read with the Verification document's approval as `approval` gives it. */
 function issueWithVerification(
   approval: NonNullable<NonNullable<WaitingIssue["artifacts"]>[number]["approval"]>
 ): WaitingIssue {
@@ -118,7 +108,6 @@ function issueWithVerification(
   };
 }
 
-/** The captured approval request, covering the documents `documents` names. */
 function requestOn(
   documents: NonNullable<NonNullable<IssueAskRow["approval"]>["documents"]>
 ): IssueAskRow {
@@ -138,29 +127,24 @@ function requestOn(
 }
 
 const SPEC_DOCUMENTS = APPROVAL.approval?.documents ?? [];
-/** The request of `include_verification`: the spec and the Verification document together. */
 const BOTH_DOCUMENTS = requestOn([
   ...SPEC_DOCUMENTS,
   { artifact_id: VERIFICATION_ID, name: "verification.md", requested_version: 2, version: 2 },
 ]);
-/** A request on a plan, which the seed's issue does not hold. */
 const PLAN_ID = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const PLAN_REQUEST = requestOn([
   { artifact_id: PLAN_ID, name: "plan.md", requested_version: 1, version: 1 },
 ]);
 
-/** The issue read with no approval on any document, so it adds no item. */
 const ISSUE_WITHOUT_APPROVALS: WaitingIssue = {
   ...ISSUE,
   artifacts: (ISSUE.artifacts ?? []).map(({ approval: _approval, ...artifact }) => artifact),
 };
 
-/** The captured replies read holding `rows` alone, its `total` saying `total`. */
 function repliesOf(rows: readonly MyReplyRow[], total = rows.length): MyRepliesResponse {
   return { ...REPLIES, rows: [...rows], total };
 }
 
-/** Reads in which nothing waits: each read answered, and holding nothing that waits. */
 const NOTHING: WaitingReads = {
   asks: [],
   changes: [],
@@ -171,7 +155,6 @@ const NOTHING: WaitingReads = {
   viewer: READER,
 };
 
-/** Every read as captured: the seed's whole list. */
 const CAPTURED: WaitingReads = {
   asks: ASKS,
   changes: [],
@@ -182,8 +165,6 @@ const CAPTURED: WaitingReads = {
   viewer: READER,
 };
 
-/** The test id of each item, `<kind>-<id>`, as the browser rows read `dashboard-item-<kind>-<id>`,
- *  in the order the rule answers them. */
 function drawn(reads: Partial<WaitingReads>, base: WaitingReads = NOTHING): readonly string[] {
   return waitingItems({ ...base, ...reads }).map((item) => `${item.kind}-${item.id}`);
 }
@@ -217,12 +198,10 @@ describe("the item table", () => {
 
   test("D3: a decision with a person's Change newer than its words, matched by the anchor of a comments?artifact= row, is none", () => {
     const second = { ...DECISIONS, entries: [SECOND] };
-    // The captured Change: the reader's comment anchored on the second decision's words.
     expect(CHANGES.map((comment) => [comment.author.id, comment.anchor?.quote])).toEqual([
       [READER, "Chosen so the count and the list agree."],
     ]);
     expect(drawn({ changes: CHANGES, decisions: second })).toEqual([]);
-    // Without it, the decision waits for the reader's review.
     expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${blockIdOf(SECOND)}`]);
   });
 
@@ -312,7 +291,6 @@ describe("the item table", () => {
     const approval = VERIFICATION?.approval;
     if (approval?.version === undefined)
       throw new Error("the captured Verification document has no approval of a version");
-    // The carry records the version of the approval it carries, the version the reader approved.
     const carried = issueWithVerification({
       ...approval,
       carries_version: approval.version,
@@ -325,7 +303,6 @@ describe("the item table", () => {
   test("T1: an unread me/replies row whose root_author is a person is one thread item", () => {
     expect(COMMENT.root_author).toMatchObject({ id: READER, kind: "user" });
     expect(drawn({ replies: repliesOf([COMMENT]) })).toEqual([`thread-${COMMENT.thread_id}`]);
-    // An agent's root is no daemon's either.
     expect(drawn({ replies: repliesOf([MESSAGE]) })).toEqual([`thread-${MESSAGE.thread_id}`]);
   });
 
@@ -336,8 +313,6 @@ describe("the item table", () => {
 
   test("O1: an open ask whose thread the reader wrote in and an agent wrote last is one item, in the questions part", () => {
     expect(REPLIED.last_reply?.author.id).not.toBe(READER);
-    // `me/replies` leaves such an ask out (`myRepliesOwner`); a row of it is drawn once all the
-    // same, as the question.
     const askRow: MyReplyRow = {
       ...COMMENT,
       kind: "ask",
@@ -374,8 +349,6 @@ describe("the item table", () => {
 
   test("N1: items of each kind at different times stand newest first", () => {
     const items = waitingItems(CAPTURED);
-    // The seed wrote each of its items after every write of the one before it (`items`, newest
-    // first), so its order is the list's.
     expect(items.map((item) => `${item.kind}-${item.id}`)).toEqual([
       `thread-${MESSAGE.thread_id}`,
       `thread-${COMMENT.thread_id}`,
@@ -403,16 +376,12 @@ describe("the item table", () => {
   });
 });
 
-/** The captured approval request, its ask on `artifactId` and its approval naming `slug`. */
 function requestNaming(artifactId: string | null, slug: string): IssueAskRow {
   const named = APPROVAL.approval_artifact;
   if (named === undefined) throw new Error("the captured approval request names no slug");
   return { ...APPROVAL, approval_artifact: { ...named, slug }, artifact_id: artifactId };
 }
 
-// The document an approval request is on, which the header's approval control for it is drawn on
-// (`requestedDocument`), as `main`'s count read it: the ask's own document, else the one its
-// approval names by slug, else the spec.
 describe("the document an approval request is on", () => {
   test("a request with no artifact_id and no slug the issue holds is on the spec", () => {
     expect(APPROVAL.artifact_id).toBeNull();

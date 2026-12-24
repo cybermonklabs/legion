@@ -17,13 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// statesRepo is the repository the check states of these tests are on.
 const statesRepo = "sjawhar/legion"
 
-// heldStates is what the record holds of issue's checks at head of statesRepo, read through
-// record.Store as a later reader reads it, and how many processed records it holds of eventID.
 func heldStates(t *testing.T, pool *pgxpool.Pool, issue, head, eventID string) (record.HeadStates, int) {
 	t.Helper()
 	var held record.HeadStates
@@ -39,17 +37,8 @@ func heldStates(t *testing.T, pool *pgxpool.Pool, issue, head, eventID string) (
 	return held, processed
 }
 
-// heldLine is the line the engine logs for a state event that changed a row.
 const heldLine = "workflow: a check state is held"
 
-// A check.state_changed event of an issue the workflow records, applied through intake.ApplyFact
-// and the engine as the live consumer applies a fact, leaves the head's set and the check's state
-// in the record, which record.Store's HeadStates reads back, beside the event's record as
-// processed, logs that it is held, and moves nothing. A later event of the same check at a lower
-// Dispatch sequence changes nothing and logs nothing, and an event of an issue the workflow does
-// not record is held nowhere, though it leaves its record as processed too. Before the fact's
-// transaction, ReadFact neither reads an agent's totals nor opens a transaction to look for the
-// agents, since the fact starts and ends no step.
 func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -60,7 +49,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	at := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	apply := func(eventID string, fact intake.DispatchCheckState) {
 		t.Helper()
-		if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", eventID, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", eventID, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply the state event %s: %+v, %v", eventID, result.Refusal, err)
 		}
 	}
@@ -121,7 +110,6 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	}
 }
 
-// beginCounter is a pool that counts each transaction begun on it.
 type beginCounter struct {
 	*pgxpool.Pool
 	begun int

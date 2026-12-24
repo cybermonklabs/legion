@@ -6,6 +6,7 @@
   for `number_project`, `status`, `author`, `updated_since` and `keywords_only` in turn, `GET /api/v1/search` carrying the member answers the base build's own unnarrowed answer, which is the hazard this proof records;
   `GET /api/v1/search/results` carrying it answers 404 `NOT_FOUND` there;
   this build answers that path narrowed, and answers `GET /api/v1/search` carrying the member the same way, so a page an earlier release served is still answered correctly.
-  `keywords_only` is read by the rows it leaves: the keyword leg matches an item holding any word of a query that writes no operator, so it finds the issues holding both words of `quasar drift` and one of them, each with its spec, and not the issue holding the word only inside the tag `<quasar>`, which Postgres reads as a `tag` token it indexes nothing for and the search table adds no words for, and which only the meaning leg reaches.
+  `keywords_only` finds the issues holding both words of `quasar drift` and one of them, each with its spec.
+  The fixture whose only match is inside `<quasar>` tests that keywords alone do not include a meaning hit: PostgreSQL does not index that tag and the search trigger adds no words for it.
   Deleting `GET /api/v1/search/results`'s route file (`route_api_v1_search_results+get.go`) leaves neither build serving the path, which is the negative control;
   `keywords_only` has its own, since that one stops the run first: with this build reading the member as false, the run fails at `keywords_only` case 3 with the tag issue in this build's answer

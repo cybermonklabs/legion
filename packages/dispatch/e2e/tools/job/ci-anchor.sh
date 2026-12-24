@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# ci-anchor.sh <workflow file> <anchor>: print the value of the YAML anchor &<anchor> that one line
-# of the file defines, as in `image: &browser-image ghcr.io:443/...@sha256:...`. browser-job.sh reads
-# ci.yaml's `&browser-image` and `&browser-options` this way at the commit it runs, so the Job runs
-# the image, and keys the options, that CI's test-browser job does at that commit.
-#
-# The value is the rest of that line: a trailing ` #` comment is dropped, and one pair of quotes
-# around the whole value is taken off. Exit 0 with the value on stdout. Exit 1 when the file cannot
-# be read, defines the anchor on no line or on more than one, or gives it no value on its line,
-# with the file and the anchor named on stderr. Exit 2 on a bad command line.
 set -euo pipefail
 
 if [ "$#" -ne 2 ] || [[ ! $2 =~ ^[A-Za-z0-9_-]+$ ]]; then
@@ -17,8 +8,6 @@ fi
 file=$1 anchor=$2
 [ -r "$file" ] && [ -f "$file" ] || { echo "ci-anchor.sh: cannot read $file" >&2; exit 1; }
 
-# Each line that defines the anchor: a mapping key or a list item, then &<anchor> as a token of its
-# own, then the value. An alias (*<anchor>) defines nothing and is not matched.
 mapfile -t values < <(awk -v anchor="$anchor" '
   {
     line = $0

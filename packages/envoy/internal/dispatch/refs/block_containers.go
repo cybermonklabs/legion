@@ -8,52 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OutermostContainers is, for each of blocks that another block of its document holds, its
-// outermost container and that container's current stored text: the block at the document's top
-// level that holds it, which the walk up from the block reaches through the block its row's
-// parent_block_id names, the block that block's names, and so on, its text the newest
-// document_block_texts row of its block, as BlockTexts reads a block's text. The block index
-// places each block in the innermost block of its document that holds it and that the renderer
-// gives an id (blockParents, placeBlocks): every block but a list item, so a block in a list item
-// is held by the list. The outermost container's text and the block's own are slices of one
-// markdown, the document's latest, so a reader finds the block's text inside that container's and
-// reads off the line the block starts on what its containers write before each of its later lines
-// (api's containerIndex.place). The block's own text cannot tell that prefix from what the block
-// writes of its own: `- b` then `  - c` is a list whose item b holds a list, or, in a list item two
-// columns in, a list of two items. The outermost container starts its line, and so does each of
-// its lines after the first, so the line the block starts on is whole in its text, and what every
-// container of the block writes on that line is there: the texts of the containers inside it add
-// nothing, and are not read.
-//
-// A block has no container in the answer where it stands at the document's top level, its row
-// naming its node and no parent, and where its outermost container cannot be read: the index
-// holds no row of it, or none of a block its walk names; its row or the row of a block holding it
-// names no node (node_address is null where no pass has named the row's node, and its
-// parent_block_id then says nothing); its outermost container has no text, its newest row
-// deleting it; or the walk meets a block it met before, which the index, placing each block in a
-// block that holds it, never writes. The caller reads such a block as the coverage and the
-// results reads read a block: a typed block takes the prefix its closing fence carries, and any
-// other block reads as its text stands (api's documentBlockPrefix). The block index's
-// reconciliation sets a row's parent_block_id beside its node columns (queueBlockParents), but
-// the graph backfill names a row's node and writes no parent_block_id (graphcensus's
-// writeBlockBatch), so a row the backfill named that no reconciliation has reached since names its
-// node and no parent, and reads as a block at the document's top level. R7 of spec v11 records
-// that production held no row so written on 2026-11-28.
-//
-// It is one recursive statement for every block, which walks up each block's holders through
-// document_blocks's primary key, one lookup a step (the lateral's limit keeps the planner from
-// joining the whole table instead), and reads the text of each distinct outermost container once,
-// through document_block_texts's primary key, however many of the blocks it holds: each row of
-// the answer is one container, named and with its text, beside the blocks whose outermost
-// container it is. So a request costs one statement however many blocks it reads, no blocks cost
-// none, and the answer names each block's container (Outermost.Holders) and holds each
-// container's text once (Outermost.Texts), so the blocks of one list carry the list's text once,
-// and a caller that places them in it reads that text's bytes once, into one placement index of it
-// for all of them, and places each distinct text of them once (api's containerPlacements), each
-// test of a line in constant time, within one bound of the work of the tests that pass the hashes
-// for the whole request, past which a block takes its range from its document's parse (api's
-// placementWorkMax). The walk of a block ends at a block at the document's top level, and at a
-// block met twice (the statement's cycle clause), so it ends even where the rows go round.
 func OutermostContainers(ctx context.Context, q store.Queryer, blocks []DocumentBlock) (Outermost, error) {
 	if len(blocks) == 0 {
 		return Outermost{}, nil
@@ -128,30 +82,6 @@ func (o Outermost) Of(block DocumentBlock) (text string, held bool) {
 	return o.Texts[holder], held
 }
 
-// OutermostContainerAt is the text at version of block's outermost container at that version,
-// the block at the document's top level that held it, as OutermostContainers answers a block's
-// outermost container now. document_blocks holds only where each block stands now. Where it
-// stood at a version is the part_of tuple the block index states out of the block's node in the
-// graph store, which it dates by the time of the version whose pass placed the block, the
-// version's artifact_versions.created_at, and a move retracts the old far end and asserts the new
-// (planBlockParents, parentTuple). So each step of the walk is the newest part_of out of the
-// step's block at or before the version's time that still asserts, read as graphstore.AsOfOut
-// reads a node's state at a moment, through graph_tuples_as_of_out, until a step reaches the
-// document's own artifact; the outermost container is the block of the last step before it, and
-// its text is its document_block_texts row of the highest version at or below version, as
-// BlockTextAt reads a block's text at a version. The texts of the containers inside it are not
-// read, for the reason OutermostContainers gives. It is one recursive statement, whose walk ends
-// at the document, and at a block met twice as OutermostContainers' does.
-//
-// stated is false where the store states no part_of of block at or before the version's time: the
-// parent tuples' history starts at the graph store's release, and a version older than it holds
-// its blocks' texts and no tuple of where they stood. The caller then reads the containers from
-// that version's own markdown. Where the store states one, stated is true, and held is whether
-// the walk reached the document through at least one block that held block and the outermost of
-// them has a text at the version, which text then is. held is false for a block at the document's
-// top level at the version, and where the outermost container cannot be read: the walk reaches no
-// document, since the newest part_of at that time retracts, names a block of another document or
-// comes back to a block it met, or the outermost container has no text at the version.
 func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBlock, version int) (text string, held, stated bool, err error) {
 	var outermost *string
 	if err := q.QueryRow(ctx, `
@@ -200,11 +130,6 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 	return *outermost, true, true, nil
 }
 
-// partOfAsOf is the lateral OutermostContainerAt reads one step of its walk by: the far end of the
-// newest part_of out of the block node at address, an expression of the statement, at or before
-// pinned.at that still asserts, with $4 the block node kind and $5 part_of. It is
-// graphstore.AsOfOut's reading, the newest tuple of each far end kept where it asserts, narrowed
-// to the one far end asserted last, so a store that asserts two at once still gives the walk one.
 func partOfAsOf(address string) string {
 	return `
 				select newest.to_kind, newest.to_id from (

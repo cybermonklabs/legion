@@ -6,14 +6,8 @@ import (
 	"time"
 )
 
-// mergeWindowWatchedAtVersion adds merge_window_passes.watched_at, when the merge window's
-// evaluator began reading each repository, which every evaluator replica reads.
 const mergeWindowWatchedAtVersion = 20261205120502
 
-// TestMigrationAddsMergeWindowWatchedAt runs the shipped files: a pass row stored before the
-// migration takes the migration's time as its watched_at; the release before's statements, which
-// name none of it, still insert, update and read a row, an insert of theirs gets the insert's
-// time from the default, and their writes leave a stored row's watched_at as it was.
 func TestMigrationAddsMergeWindowWatchedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,7 +32,6 @@ func TestMigrationAddsMergeWindowWatchedAt(t *testing.T) {
 		t.Errorf("the row stored before the migration has watched_at %v, want the migration's time, about %v", old, migrated)
 	}
 
-	// The release before's own statements (mergewindow, evaluator.go and evaluator_state.go).
 	inserted := time.Now()
 	if _, err := store.Pool.Exec(ctx, `insert into merge_window_passes (repo, pending) values ('acme/new', 'input')
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,

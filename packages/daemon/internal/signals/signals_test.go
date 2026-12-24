@@ -8,13 +8,10 @@ import (
 	"time"
 )
 
-// clock is the moment hour:minute of 2001-03-05 UTC, the day of the tests below.
 func clock(hour, minute int) time.Time {
 	return time.Date(2001, time.March, 5, hour, minute, 0, 0, time.UTC)
 }
 
-// A signal binds where it is recorded and its value is at or above its limit, and nowhere else: an
-// unrecorded signal binds nothing whatever its number, and a limit no number reaches is no bind.
 func TestAValueBindsOnlyWhereRecordedAndAtOrAboveItsLimit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -36,8 +33,6 @@ func TestAValueBindsOnlyWhereRecordedAndAtOrAboveItsLimit(t *testing.T) {
 	}
 }
 
-// A signal that is not recorded and a signal with no limit hold no start, and the ones that do are
-// named in the order Names gives them.
 func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	s := Snapshot{Readings: map[string]Reading{
@@ -60,8 +55,6 @@ func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 	}
 }
 
-// Names is the spec's five signals in its order, a fresh list each time: the provider's signal is
-// its headroom alone, and its refusals are none.
 func TestNamesAreTheFiveSignalsInTheirOrder(t *testing.T) {
 	t.Parallel()
 	want := []string{"idle", "queue", "provider", "kills", "approvals"}
@@ -75,10 +68,6 @@ func TestNamesAreTheFiveSignalsInTheirOrder(t *testing.T) {
 	}
 }
 
-// The provider's refusals hold no start: a reading a caller names "refusals", far
-// above any limit the refusals ever had, holds nothing at any kind of pass that admits by signals,
-// under the cap as a ceiling, beside kills under their limit; the kills at their limit still hold
-// the start.
 func TestRecordedRefusalsHoldNoStart(t *testing.T) {
 	t.Parallel()
 	snapshot := func(kills float64) Snapshot {
@@ -105,8 +94,6 @@ func TestRecordedRefusalsHoldNoStart(t *testing.T) {
 	}
 }
 
-// An idle holder counts from its idle time plus d: a nanosecond before, it does not; at that
-// moment, it does. A moment with no holder reads 0.
 func TestAnIdleHolderCountsAtItsIdleTimePlusD(t *testing.T) {
 	t.Parallel()
 	since := clock(9, 30)
@@ -127,8 +114,6 @@ func TestAnIdleHolderCountsAtItsIdleTimePlusD(t *testing.T) {
 	}
 }
 
-// The idle signal's next crossing is the moment a holder reaches d, and an edge of the record
-// where the record ends while the signal binds: a holder leaves idle only at an event.
 func TestTheIdleCrossingIsTheMomentAHolderReachesDOrTheEndOfTheRecord(t *testing.T) {
 	t.Parallel()
 	idle := []time.Time{clock(9, 30)}
@@ -156,8 +141,6 @@ func TestTheIdleCrossingIsTheMomentAHolderReachesDOrTheEndOfTheRecord(t *testing
 	}
 }
 
-// A kill counts from its own moment and leaves the hour exactly an hour later, and the count a
-// crossing reads is the count of the record as it stands at the moment the crossing is asked from.
 func TestAKillCountsFromItsMomentAndLeavesTheHourAnHourLater(t *testing.T) {
 	t.Parallel()
 	kills := []time.Time{clock(9, 40), clock(9, 50), clock(10, 35)}
@@ -198,9 +181,6 @@ func TestAKillCountsFromItsMomentAndLeavesTheHourAnHourLater(t *testing.T) {
 	}
 }
 
-// The queue's crossing is the first moment at which the value a reading gives, in hours, reaches
-// the limit: the moment before it does not, whatever floating-point error a product of the limit
-// and an hour carries. A limit that no wait reaches sets no crossing.
 func TestTheQueueCrossingIsTheFirstMomentAReadingBinds(t *testing.T) {
 	t.Parallel()
 	entered := clock(6, 0)
@@ -227,9 +207,6 @@ func TestTheQueueCrossingIsTheFirstMomentAReadingBinds(t *testing.T) {
 	}
 }
 
-// The queue's value is the larger of the median wait of the pull requests that left in the 6 hours
-// before the moment and the wait so far of the one longest in the queue, and an exit leaves the 6
-// hours exactly 6 hours later.
 func TestTheQueueValueIsTheLargerOfTheMedianExitAndTheLongestWait(t *testing.T) {
 	t.Parallel()
 	waits := []Wait{
@@ -255,8 +232,6 @@ func TestTheQueueValueIsTheLargerOfTheMedianExitAndTheLongestWait(t *testing.T) 
 	}
 }
 
-// The provider's headroom reads the minute before the moment over the limit in force in it, and
-// reads nothing where the record holds no such minute or no limit binds in it.
 func TestTheProviderHeadroomReadsTheMinuteBeforeOverItsLimit(t *testing.T) {
 	t.Parallel()
 	minutes := map[int64]Minute{
@@ -302,8 +277,6 @@ func TestTheProviderHeadroomReadsTheMinuteBeforeOverItsLimit(t *testing.T) {
 	}
 }
 
-// An ask waits on its asked_of person, else its issue's assignee, else the project's default
-// assignee, and counts for the approvals where that person is the default assignee.
 func TestAnAskCountsWhereItWaitsOnTheDefaultAssignee(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -324,9 +297,6 @@ func TestAnAskCountsWhereItWaitsOnTheDefaultAssignee(t *testing.T) {
 	}
 }
 
-// The decision for one entry below P0: a tick lets none start under a mode, an event and a deadline
-// do while no signal that has a limit binds and the holders do not fill the ceiling, a signal binds
-// at its limit and not below it, and under Off every pass is the cap.
 func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
 	t.Parallel()
 	killsRead := func(value Value, limit *float64) Snapshot {
@@ -372,7 +342,6 @@ func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
 	}
 }
 
-// The project's deadline is the earliest crossing, the first of two at one moment.
 func TestTheDeadlineIsTheEarliestCrossing(t *testing.T) {
 	t.Parallel()
 	got, due := Earliest([]Crossing{{Signal: Queue, At: clock(11, 0)}, {Signal: Kills, At: clock(10, 40)}, {Signal: Idle, At: clock(10, 40)}})
@@ -384,8 +353,6 @@ func TestTheDeadlineIsTheEarliestCrossing(t *testing.T) {
 	}
 }
 
-// FirstChange answers the first moment after at at which the answer differs from the answer at at,
-// each moment once, in time order whatever the order given.
 func TestFirstChangeIsTheFirstMomentAfterAtWhereTheAnswerChanges(t *testing.T) {
 	t.Parallel()
 	binds := func(at time.Time) bool { return !at.Before(clock(10, 0)) && at.Before(clock(11, 0)) }

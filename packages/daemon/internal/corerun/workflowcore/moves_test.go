@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerFail is the tester's fail of the issue's step at testing under its run of entry 1.
 func testerFail(t *testing.T, r *rig) workflow.Report {
 	t.Helper()
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
@@ -23,11 +22,9 @@ func testerFail(t *testing.T, r *rig) workflow.Report {
 		Record: "rec-test", Version: 1, Session: "ses-tester"}
 }
 
-// A tester's fail that returns the work counts the move back under its pair, as the engine counts
-// every move back, and fires the deployment's work-back hook that counts it.
 func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	r.apply(report.Key, workflow.NewReport(0, report))
 	var counts record.ReturnCounts
@@ -45,12 +42,45 @@ func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	}
 }
 
-// A tester's pass whose start an open child holds writes the issue once, into its wait on the
-// children, with that wait's status, and tells the tester that its phase ended nothing: the engine
-// wrote the move into awaiting_children as one move.
+func countsOf(r *rig) record.ReturnCounts {
+	r.t.Helper()
+	var counts record.ReturnCounts
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		counts, err = record.NewStore().ReturnCounts(ctx, tx, issueKey, 7, "default")
+		return err
+	})
+	return counts
+}
+
+func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing)
+	report := testerFail(t, r)
+	r.apply("backward:tester", workflow.NewBackward(0, workflow.Backward{Task: "default", Role: string(claim.RoleTester), To: workflow.Implementing,
+		Reason: "two tests fail", By: report.Claim, Entry: 1}))
+	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[phase.Pair(phase.Testing, phase.Implementing)] != 1 || len(counts.BackwardMoves) != 1 {
+		t.Errorf("the task's counts after the move back = %+v, want one pass and the one testing-implementing move", counts)
+	}
+}
+
+func TestAReturnToTheSamePlaceCountsItsPairAndFiresTheWorkBackHook(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing)
+	r.carry("same-place", func(s *workflow.State) { s.Tasks[0].Pass++ })
+	pair := phase.Pair(phase.Testing, phase.Testing)
+	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[pair] != 1 || len(counts.BackwardMoves) != 1 {
+		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and the one %s move", counts, pair)
+	}
+	prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind())
+	if len(prompts) != 1 || prompts[0].Hook != "back" || prompts[0].From != phase.Testing || prompts[0].To != phase.Testing {
+		t.Errorf("the issue's hook prompts after a return to its own place = %+v, want the work-back hook's one, of %s", prompts, pair)
+	}
+}
+
 func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	report.Key, report.Verdict = "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c3:pass", workflow.VerdictPass
 	r.openChild("LEGION-209", "todo")

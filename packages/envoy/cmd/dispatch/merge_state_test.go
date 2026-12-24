@@ -22,8 +22,6 @@ type mergeQueryRequest struct {
 	variables     map[string]any
 }
 
-// One query reads only canonical positive GraphQL Int numbers of one repository, as that
-// repository's installation, and an answer that is not 200 settles no pull request.
 func TestMergeStateQueryReadsValidatedNumbersOfOneRepository(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -112,9 +110,6 @@ func TestMergeStateQueryReadsValidatedNumbersOfOneRepository(t *testing.T) {
 	}
 }
 
-// The resolver's catalog reads the App's installations and their repositories fresh: a list the
-// client cached before an installation was added or a repository was installed does not answer
-// it, and its reads leave those cached lists as the client's other callers read them.
 func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 	t.Parallel()
 	const installation = `{"id":%d,"account":{"login":%q},"permissions":{"metadata":"read","pull_requests":"read"}}`

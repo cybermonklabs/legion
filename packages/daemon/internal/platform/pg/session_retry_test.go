@@ -1,0 +1,212 @@
+package pg
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("the connection cannot be repaired")
+	tries := 0
+	err := UntilCommitted(context.Background(), RetrySessionStore, nil, func(_ context.Context, try int) error {
+		tries++
+		if try < SessionStoreTries {
+			return &TryAgainError{Err: failure}
+		}
+		return nil
+	})
+	if err != nil || tries != 4 {
+		t.Fatalf("a try that passes after three repairs: %v, %d tries; want nil, 4", err, tries)
+	}
+
+	failures := [...]error{
+		errors.New("first repair failed"),
+		errors.New("second repair failed"),
+		errors.New("third repair failed"),
+		errors.New("fourth repair failed"),
+	}
+	tries = 0
+	err = UntilCommitted(context.Background(), RetrySessionStore, nil, func(context.Context, int) error {
+		tries++
+		if tries > len(failures) {
+			t.Fatalf("a repair ran for try %d, want at most %d", tries, len(failures))
+		}
+		return &TryAgainError{Err: failures[tries-1]}
+	})
+	if tries != len(failures) || !errors.Is(err, ErrTriesSpent) || !errors.Is(err, failures[len(failures)-1]) {
+		t.Fatalf("four repairs that each fail: %v, %d tries; want ErrTriesSpent wrapping the last failure after 4", err, tries)
+	}
+	for _, earlier := range failures[:len(failures)-1] {
+		if errors.Is(err, earlier) {
+			t.Errorf("retry exhaustion wraps %v as well as the last failure", earlier)
+		}
+	}
+
+	tries = 0
+	err = UntilCommitted(context.Background(), RetrySessionStore, nil, func(context.Context, int) error {
+		tries++
+		return failure
+	})
+	if !errors.Is(err, failure) || errors.Is(err, ErrTriesSpent) || tries != 1 {
+		t.Fatalf("an error that is no TryAgainError: %v, %d tries; want it returned after 1", err, tries)
+	}
+	if got := DecideSessionStep(SessionStep{At: SessionCommit, Err: failure, Closed: true}); got != SessionCloseAndReturn {
+		t.Fatalf("a connection lost at COMMIT: the verdict is %d, want close and return, and no try again", got)
+	}
+
+	pool := classPool(t, 1)
+	conn, err := DialSessionStore(context.Background(), pool.Config().ConnConfig, pool.Counts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	ended := conn.PID()
+	tries = 0
+	err = UntilCommitted(context.Background(), RetrySessionStore, nil, func(ctx context.Context, try int) error {
+		tries++
+		if try == 1 {
+			var terminated bool
+			if err := pool.QueryRowText(ctx, "select pg_terminate_backend($1)", ended).Scan(&terminated); err != nil || !terminated {
+				t.Fatalf("terminate backend %d = %t, %v", ended, terminated, err)
+			}
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+			if err == nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal("a transaction opened on the ended session")
+			}
+			return &TryAgainError{Err: err}
+		}
+		if err := conn.Reopen(ctx); err != nil {
+			return err
+		}
+		if conn.PID() == ended {
+			t.Fatal("the repaired session runs on the ended backend")
+		}
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			return err
+		}
+		var one int
+		if err := tx.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("the new session answered %d, %v; want 1", one, err)
+		}
+		return tx.Commit(ctx)
+	})
+	if err != nil || tries != 2 {
+		t.Fatalf("a try after the server ended the session: %v, %d tries; want nil after 2", err, tries)
+	}
+}
+
+var verdictNames = map[SessionVerdict]string{
+	SessionGoOn: "go on", SessionReopenConnection: "open a new connection", SessionRefuse: "refuse, closing nothing",
+	SessionRollBack: "roll back and return", SessionTryAgain: "close and try again", SessionCloseAndReturn: "close and return",
+}
+
+type ownError struct{}
+
+func (ownError) Error() string { return "the session moved under the writer" }
+
+func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
+	t.Parallel()
+	server := func(severity, code, message string) *pgconn.PgError {
+		return &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code, Message: message}
+	}
+	refusedRole := server("ERROR", "42501", "permission denied for table omp_session_files")
+	readOnly := server("ERROR", "25006", "cannot execute INSERT in a read-only transaction")
+	ended := server("FATAL", "57P01", "terminating connection due to administrator command")
+	panicked := server("PANIC", "XX000", "could not write to file")
+	lost := fmt.Errorf("write failed: %w", io.ErrUnexpectedEOF)
+	for _, row := range []struct {
+		row   int
+		what  string
+		steps []SessionStep
+		want  SessionVerdict
+	}{
+		{1, "start: the holder closed the Conn", []SessionStep{
+			{At: SessionStart, Held: true, Closed: true},
+			{At: SessionStart, Held: true, Closed: true, Ended: context.Canceled},
+		}, SessionRefuse},
+		{2, "start: a live connection already in a transaction", []SessionStep{
+			{At: SessionStart, Busy: true},
+			{At: SessionStart, Busy: true, Ended: context.Canceled},
+		}, SessionRefuse},
+		{3, "start: pgx closed the connection", []SessionStep{{At: SessionStart, Closed: true}}, SessionReopenConnection},
+		{4, "reopen: the open fails", []SessionStep{
+			{At: SessionReopen, Err: server("FATAL", "28000", `role "legion" is not permitted to log in`)},
+			{At: SessionReopen, Err: lost},
+		}, SessionRefuse},
+		{5, "opening: the server refuses it, any SQLSTATE", []SessionStep{
+			{At: SessionOpening, Err: server("ERROR", "42704", `unrecognized configuration parameter "restrict_nonsystem_relation_kind"`)},
+			{At: SessionOpening, Err: readOnly},
+			{At: SessionOpening, Err: server("ERROR", "0A000", "permission denied to set parameter")},
+		}, SessionTryAgain},
+		{6, "opening: the connection ends before the answer", []SessionStep{
+			{At: SessionOpening, Err: lost, Closed: true},
+			{At: SessionOpening, Err: ended, Closed: true},
+		}, SessionTryAgain},
+		{7, "read-only check: reset_val reads on", []SessionStep{{At: SessionCheck, ReadOnlyDefault: true}}, SessionRollBack},
+		{8, "check or work: 25006 or 42501", []SessionStep{
+			{At: SessionWork, Err: refusedRole},
+			{At: SessionWork, Err: fmt.Errorf("look up session: %w", readOnly)},
+			{At: SessionCheck, Err: readOnly},
+			{At: SessionCheck, Err: refusedRole},
+		}, SessionTryAgain},
+		{9, "check or work: the connection ends", []SessionStep{
+			{At: SessionWork, Err: lost, Closed: true},
+			{At: SessionWork, Err: ended, Closed: true},
+			{At: SessionWork, Err: ended},
+			{At: SessionWork, Err: panicked},
+			{At: SessionCheck, Err: lost, Closed: true},
+		}, SessionTryAgain},
+		{10, "work: another SQLSTATE", []SessionStep{
+			{At: SessionWork, Err: server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)},
+			{At: SessionWork, Err: server("ERROR", "22021", `invalid byte sequence for encoding "UTF8": 0x00`)},
+			{At: SessionWork, Err: server("ERROR", "23505", "duplicate key value violates unique constraint")},
+			{At: SessionWork, Err: server("ERROR", "55000", `access to non-system view "omp_session_files" is restricted`)},
+			{At: SessionCheck, Err: server("ERROR", "57014", "canceling statement due to statement timeout")},
+		}, SessionRollBack},
+		{11, "work: the work's own error", []SessionStep{
+			{At: SessionWork, Err: ownError{}},
+			{At: SessionWork, Err: pgx.ErrNoRows},
+			{At: SessionWork, Err: errors.New("public.omp_session_files is a view, not a table")},
+		}, SessionRollBack},
+		{12, "any stage: the context ended", []SessionStep{
+			{At: SessionStart, Ended: context.Canceled},
+			{At: SessionStart, Closed: true, Ended: context.DeadlineExceeded},
+			{At: SessionReopen, Err: context.Canceled, Ended: context.Canceled},
+			{At: SessionOpening, Err: lost, Closed: true, Ended: context.DeadlineExceeded},
+			{At: SessionCheck, Err: context.Canceled, Ended: context.Canceled},
+			{At: SessionWork, Err: refusedRole, Ended: context.Canceled},
+			{At: SessionWork, Err: ownError{}, Ended: context.Canceled},
+			{At: SessionCommit, Err: lost, Closed: true, Ended: context.Canceled},
+		}, SessionCloseAndReturn},
+		{13, "commit: the connection ends, or any error after the mark", []SessionStep{
+			{At: SessionCommit, Err: lost, Closed: true},
+			{At: SessionCommit, Err: ended, Closed: true},
+			{At: SessionCommit, Err: refusedRole},
+			{At: SessionCommit, Err: server("ERROR", "40001", "could not serialize access")},
+		}, SessionCloseAndReturn},
+		{14, "commit: ErrTxCommitRollback", []SessionStep{{At: SessionCommit, Err: pgx.ErrTxCommitRollback}}, SessionCloseAndReturn},
+		{15, "commit: success", []SessionStep{{At: SessionCommit}}, SessionGoOn},
+	} {
+		for i, s := range row.steps {
+			if got := DecideSessionStep(s); got != row.want {
+				t.Errorf("row %d, %s, case %d (%+v): the client would %s, want %s", row.row, row.what, i+1, s, verdictNames[got], verdictNames[row.want])
+			}
+		}
+	}
+
+	for _, s := range []SessionStep{{At: SessionStart}, {At: SessionReopen}, {At: SessionOpening}, {At: SessionCheck}, {At: SessionWork}} {
+		if got := DecideSessionStep(s); got != SessionGoOn {
+			t.Errorf("%+v: the client would %s, want it to go on", s, verdictNames[got])
+		}
+	}
+}

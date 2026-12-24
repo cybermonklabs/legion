@@ -14,14 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's
-// externally merged row is the only one deleted, is on the issue's own branch, or merged later. A
-// missing merge-task row gives no fallback. Generation clears use the plan they leave, not a
-// root's already-written next generation. With no plan tasks the old branch/time ordering still
-// applies, and deleting any row still keeps its clock. PutPullRequest of another pull request on
-// the target's branch deletes no row: every row stays beside it, the snapshot stays as it was, and
-// no clock is kept.
 func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -39,7 +33,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	unknownTime := b
 	unknownTime.MergedAt = time.Time{}
 	stacked := b
-	stacked.Base, stacked.MergedIntoIssueBase = "legion/LEGION-200", true
+	stacked.Base = "legion/LEGION-200"
 
 	for _, action := range []struct {
 		name    string
@@ -68,9 +62,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			}
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
 		}},
-		{name: "DeleteBranchPullRequests", write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
-			return records.DeleteBranchPullRequests(ctx, tx, issue.Key, target.Branch)
-		}},
 		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
 			next.HeadUpdatedAt = at.Add(24 * time.Hour)
@@ -92,7 +83,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			{name: "only the merge task qualifies beside newer siblings", rows: []PullRequest{c, b, a}, target: b, want: mergeOf(b)},
 			{name: "a current merge with unknown time replaces a previous snapshot", rows: []PullRequest{unknownTime}, target: unknownTime,
 				before: previous, want: mergeOf(unknownTime)},
-			{name: "a merge into another issue branch stays excluded", rows: []PullRequest{stacked}, target: stacked, before: previous, want: previous},
+			{name: "a merge into another issue's branch is the snapshot", rows: []PullRequest{stacked}, target: stacked, before: previous, want: mergeOf(stacked)},
 			{name: "plan tasks with no merging task give no fallback", noMergeTask: true, rows: []PullRequest{a}, target: a},
 			{name: "no plan keeps a sole row on another branch", noPlan: true, rows: []PullRequest{c}, target: c, want: mergeOf(c)},
 			{name: "no plan prefers the issue branch to newer rows", noPlan: true, rows: []PullRequest{c, b, a}, target: a, want: mergeOf(a)},
@@ -127,8 +118,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 					}
 					for _, pr := range tc.rows {
-						// Ownership comes from the issue's current plan, not the observation's task or
-						// its CI-settlement generation counter.
 						pr.Task, pr.Generation = "not-the-stored-task", 100
 						must(t, records.PutPullRequest(ctx, tx, pr))
 					}
@@ -174,10 +163,8 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	}
 }
 
-// A tree's clear uses each child's own current generation, not the root's generation it leaves.
-// Both children have a -> b plans at later generations than the root's. One holds only a's
-// externally merged row, which cannot supply a snapshot; the other holds only b's, which can.
 func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

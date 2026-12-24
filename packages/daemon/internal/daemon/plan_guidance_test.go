@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The deployment's plan guidance reaches the composed prompt of each owner, a tree's root
-// architect and a sub-architect, after its own addressing and before the deployment's
-// instructions, and no other agent's. Each launch is built twice, by a daemon whose deployment
-// sets the guidance and by one that sets none. A phase worker's prompt is the same text in both
-// builds, byte for byte: a deployment that sets the guidance changes no other agent's prompt.
 func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -93,9 +88,6 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 				if !guided {
 					return
 				}
-				// The order anchors on the launch's own addressing, which no role part holds, and on
-				// text the guidance copy alone holds: the guidance starts after the addressing ends,
-				// and the deployment's instructions start after the guidance ends.
 				addressing := spec.Prompt.Addressing
 				addressingEnds := strings.Index(text, addressing) + len(addressing)
 				guidanceStarts, guidanceEnds := strings.Index(text, header), strings.Index(text, planted)+len(planted)
@@ -114,12 +106,6 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	}
 }
 
-// The plan guidance is an operator's file of the same kind as the instructions, so a running
-// daemon reads it again before each launch, as it reads them (instructionsCopies): an edit reaches
-// the next owner's launch with no restart, and an owner already running keeps the prompt it
-// launched with. An edit that leaves the file blank, which boot would refuse, stops no launch: each
-// owner launches with the text last read, and the daemon logs once at WARN that it launches with
-// the instructions it last read, naming the file and the refusal.
 func TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

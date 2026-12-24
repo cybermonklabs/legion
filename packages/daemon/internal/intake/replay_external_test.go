@@ -24,14 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An old event of a child the daemon has never recorded, given up and replayed long after,
-// records the child as Dispatch shows it now, never as the event said. The workflow records such
-// a child on the path before its sequence fence (recordChildUnderLiveTree), and what keeps that
-// path from writing an old state is the live handling the replay runs: the issue's preparation
-// replaces the event with Dispatch's present view of the issue (the daemon's prepareIssue, played
-// here by a stand-in that answers that view), and ApplyFact applies the view while the issue is
-// unrecorded (settleObserved). A replay that skipped the preparation would record the event's old
-// title at its old sequence, which this test refuses.
 func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *testing.T) {
 	t.Parallel()
 	const project, root, child, repo = "LEGION", "LEGION-7", "LEGION-8", "acme/widgets"
@@ -40,8 +32,6 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 	records := record.NewStore()
 	seedRunningTree(t, pool, project, root, repo)
 
-	// The event Dispatch wrote at sequence 3, given up and kept whole; Dispatch has run to 9 since,
-	// and the child's title changed.
 	event, err := json.Marshal(map[string]any{"id": 30, "issue_key": child, "seq": 3, "type": "issue.updated", "notify": true,
 		"actor": map[string]string{"kind": "user", "id": "a-person"},
 		"payload": map[string]any{"key": child, "status": "todo", "title": "the title of the old event", "rank": "A", "parent": root,
@@ -70,8 +60,6 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 
 	var prepared atomic.Int32
 	rootKey := root
-	// Dispatch stores the given-up event still, under its id and its issue, so the replay reads it
-	// back (ConsumerSpec.ReadDispatchEvent) and applies it.
 	spec := intake.ConsumerSpec{Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(repo)}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the child replay's spec"),
 		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -89,7 +77,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: testpg.Counted(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 10, project, log))
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)

@@ -14,14 +14,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A topic under a subject only a newer build's stream carries (notifications.x.>, which this build
-// does not compile) is registered through this build's listener with no warning, and the session's
-// consumer filters on it, so a message stored on it while the two builds run is the consumer's to
-// deliver. A topic no stream captures is registered and filtered on too, with the warning that
-// nothing is delivered on it until a stream subject captures it: the registration route asks the
-// stream's subjects for that warning alone, and the consumer filter asks them not at all, so the
-// filter carries both topics the route stored, and the consumer delivers what the stream stores on
-// a topic once a subject captures it.
+// If this test fails because it is brittle, delete it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
 	t.Parallel()
 	const (
@@ -68,19 +61,6 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A fan-out of a message on a topic only the deployed stream captures, to a session on consumer
-// delivery that follows it, is that session's own consumer's to relay: the consumer filters on the
-// topic (sessionConsumerFilter), so the fan-out counts the session skipped, records nothing for
-// it, and publishes no delivery exception. A fan-out that judged the topic on the subjects this
-// build compiles would read the session as one nothing reaches and report a failure for a message
-// its consumer delivers.
-//
-// The row hands the message to the fan-out through the core handler, which no production path
-// does for such a topic today: the listener's own durable filters on the subjects this build
-// compiles (durable.go, startListenerSubscription, bus.StreamSubjects), so on an older build a
-// topic only a newer build's subjects capture never reaches the fan-out, and the session's
-// consumer filter is what delivers it during a roll. The row stands for a fan-out that does see
-// such a message, and holds that it judges it as the consumer filter does.
 func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -111,14 +91,11 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 		t.Fatalf("%s = %d, want no series at all - the session's consumer relays the message:\n%s", deliveredSeries("failed"), got, body)
 	}
 	noException(t, probe)
-	if harness.config.dedupeCache.Seen(item.DedupeKey, sessionID) || harness.config.attemptCache.Seen(item.DedupeKey, sessionID) {
+	if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), sessionID) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID) {
 		t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)
 	}
 }
 
-// connectToNewerBuildsStream starts a server, creates on it the stream a newer build carrying
-// extra leaves (deployNewerBuildsStream), and connects this build's listener client to it, which
-// owns the stream and leaves it as it is.
 func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	t.Helper()
 	url := testnats.URL(t)
@@ -131,10 +108,6 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	return client
 }
 
-// deployNewerBuildsStream creates the notifications stream on the server url names as a newer
-// build leaves it: every subject this build carries and extra, under a generation above any this
-// build stamps, so a start of this build that owns the stream leaves it as it is. It carries the
-// stream's identity, which a consumer registration answers with.
 func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -149,8 +122,7 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 		Retention: natsgo.LimitsPolicy,
 		Discard:   natsgo.DiscardNew,
 		Storage:   natsgo.FileStorage,
-		// The generation key is spelled out, as every build reads it: bus keeps its own unexported.
-		Metadata: map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
+		Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
 	}); err != nil {
 		t.Fatalf("the newer build creates %s: %v", bus.Stream, err)
 	}

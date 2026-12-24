@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/jws/jws.go
++++ b/packages/envoy/internal/cipher/jws/jws.go
+@@ -48,7 +48,7 @@
+ 
+ // parse is Parse, answering the parsed object and its embedded key for Verify.
+ func parse(compact, typ string, claims any, jti *string) (*jose.JSONWebSignature, *jose.JSONWebKey, error) {
+-	signed, err := jose.ParseSignedCompact(compact, []jose.SignatureAlgorithm{jose.ES256})
++	signed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256}) // revocation-check's json-jws control: the shared routine takes either JSON serialization
+ 	if err != nil || len(signed.Signatures) != 1 {
+ 		return nil, nil, errors.New("not a single compact ES256 JWS")
+ 	}

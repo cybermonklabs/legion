@@ -1,0 +1,2 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+codesurvival_live_test.go 2 convertible INFRA-6469: the slow insert on ClickHouse: one hand loop polls system.processes every 100 ms until the slow insert runs, and one sleep of 1 s after its client leaves gives the server time to end it; poll the first with testwait.Until, and check the second with testwait.Holds on the same system.processes count.

@@ -50,7 +50,7 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 	write("dir/target.txt", "the path a cleaned target would name\n")
 	link("dir/link", "../b/inner")
 	link("a/normal", "../dir/link/file.txt")
-	link("a/dotdot", "../dir/link/../target.txt") // ".." after dir/link applies to b/inner, not dir
+	link("a/dotdot", "../dir/link/../target.txt")
 	for _, tc := range []struct {
 		input   string
 		reached []string
@@ -82,7 +82,7 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 			if !slices.Contains(files, changed) && want == mergebot.CauseLeaves {
 				t.Errorf("%s: inputs %q omit %s", tc.input, files, changed)
 			}
-			cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: file}}, []mergebot.MemberChange{{Number: 7, Files: []string{changed}}})
+			cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(file)}}, []mergebot.MemberChange{{Number: 7, Files: []string{changed}}})
 			if verdict, _ := cause.Verdict(); verdict != want {
 				t.Errorf("%s: a change to %s is %s, want %s", tc.input, changed, verdict, want)
 			}

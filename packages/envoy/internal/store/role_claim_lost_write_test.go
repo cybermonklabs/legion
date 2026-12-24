@@ -1,8 +1,3 @@
-// A claim whose write did not land reads the record that stands, and what it may answer for it:
-// success only where the claim standing there is the claimant's own process's, since a session
-// id names no process and the claim that stands under the claimant's session id can be a second
-// process's (RoleClaim.HeldByProcess, SetRoleWithPrevious).
-
 package store
 
 import (
@@ -13,25 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A claim whose write failed is answered the success it would have been only where the claim
-// that stands names the claimant's own session and the very process the claimant stated. The
-// race is the real one: two processes of one session id claim a role at the same moment, the
-// loser's conditional write meets the winner's record, and the loser then reads a claim under
-// its own session id. Reading that as its own concurrent success is how two processes came to
-// believe they held one role (cmd/listener's TestConcurrentSoftClaimsOfOneUnheldRoleAre
-// GrantedToExactlyOneProcess); the process the claim names is what tells the two apart.
-//
-// A claimant that states no process is told nothing either way: an absent instance names no
-// process and matches nothing (RoleClaim.HeldByProcess), so such a claimant cannot be shown that
-// the claim standing under its session id is its own, and the claim it made is refused like any
-// other loser's. It is the rule the strict test keeps everywhere else, and the loose one -
-// taking two absent instances for one process - would hand back exactly the false success this
-// arm is being narrowed to stop, since a claim naming no process is the one record any process
-// of that session id could have written.
-//
-// The role's lane topic stays in the interest record in every row, including the refusals: one
-// record serves every process running under one session id, the session does hold the role, and
-// a rollback would leave that standing claim with no interest half naming it.
 func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing.T) {
 	t.Parallel()
 	const (
@@ -56,7 +32,7 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 			}
 			reg.roleKV = withTwin(racing, reg.roleKV)
 
-			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID:        holder,
 				MachineID:        "example-host",
 				ClientInstanceID: tc.claimant,

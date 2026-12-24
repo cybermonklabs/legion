@@ -1,0 +1,22 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.7/schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "ignoreUnknown": true,
+    "maxSize": 2097152,
+    "includes": [
+      "packages/dispatch/web/src/**/*.{cjs,cts,css,js,jsx,mjs,mts,ts,tsx}",
+      "packages/proof-editor/src/**/*.{cjs,cts,css,js,jsx,mjs,mts,ts,tsx}",
+      "!**/{__tests__,__fixtures__,fixtures,tests}/**",
+      "!**/*.{test,spec,e2e}.{cjs,cts,js,jsx,mjs,mts,ts,tsx}"
+    ]
+  },
+  "css": { "parser": { "tailwindDirectives": true } },
+  "linter": { "rules": { "preset": "none" } },
+  "plugins": [
+    "./.github/biome/design/native-control.grit",
+    "./.github/biome/design/free-element-prop.grit",
+    "./.github/biome/design/literal-style.grit",
+    "./.github/biome/design/literal-css.grit"
+  ]
+}

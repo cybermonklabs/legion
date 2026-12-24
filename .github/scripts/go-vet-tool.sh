@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The -vettool of the darwin vets (bazel/go/defs.bzl, go_vet_darwin), of the code-rule vet
-# (go_code_rules_vet) and of the ci-caches.yaml fills that build their caches: the binary
-# GO_VET_TOOL names (cmd/vet, or packages/envoy's cmd/code-rules), except that its -flags answer
-# leaves out -tags.
+# (go_code_rules_vet), of packages/envoy/scripts/code-rules-vet.sh and of the ci-caches.yaml fills
+# that build their caches: the binary GO_VET_TOOL names (cmd/vet, or packages/envoy's
+# cmd/code-rules), except that its -flags answer leaves out -tags and, when GO_VET_TOOL_INPUTS is
+# set, its -V=full answer ends with that value.
 #
 # cmd/vet, like every multichecker, declares a -tags flag that has no effect (golang.org/x/tools,
 # go/analysis/internal/analysisflags/flags.go: "no effect (deprecated)"). go vet passes each flag
@@ -23,6 +24,10 @@ if [ "$#" -eq 1 ] && [ "$1" = -flags ]; then
   "$GO_VET_TOOL" -flags | python3 -c '
 import json, sys
 print(json.dumps([flag for flag in json.load(sys.stdin) if flag["Name"] != "tags"]))'
+elif [ "$#" -eq 1 ] && [ "$1" = -V=full ] && [ -n "${GO_VET_TOOL_INPUTS:-}" ]; then
+  # Keep the multichecker's content ID and add the inputs Go cannot see in the package's compile.
+  version=$("$GO_VET_TOOL" -V=full)
+  printf '%s-%s\n' "$version" "$GO_VET_TOOL_INPUTS"
 else
   exec "$GO_VET_TOOL" "$@"
 fi

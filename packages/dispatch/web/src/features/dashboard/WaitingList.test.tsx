@@ -27,14 +27,8 @@ import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
-// A stale approval of what waits (dispatch://INFRA-5702/spec#b-r-in-place, R5): the one approval
-// control, inside `NoTooltips`, in the page's words for the latest version. And an ask item on
-// the new page, which sets the page's focused node to its ask when the focus goes inside it
-// (dispatch://INFRA-5702/spec#b-r-reads, c-dashboard-new (4)).
-
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
 
-/** What the page's focused node is, drawn where a case can read it. */
 function FocusedProbe(): ReactNode {
   const focused = useFocusedNode();
   return (
@@ -44,12 +38,8 @@ function FocusedProbe(): ReactNode {
   );
 }
 
-/** The names the page publishes for what the list cites, none of them read: one object, as
- *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
 const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
 
-/** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
- *  press of the list's control (`onMore`). */
 function PagedList({
   items,
   names,
@@ -73,10 +63,6 @@ function PagedList({
   );
 }
 
-/** The list of `items` on `page`, under the page's providers and its focused node, beside a
- *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). `redraw` draws
- *  the list again with other items, and with `names` where it is given, under the same
- *  providers. */
 function drawList(items: readonly WaitingItem[], page: DashboardPage) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
@@ -158,10 +144,6 @@ test("a stale approval draws the chip with the version approved and the newer on
   }
 });
 
-// On the new page an ask item that takes the focus - the focus goes inside it, as to its answer
-// box - sets the page's focused node to that ask, as `FocusedNode` reads a node: by the ask's own
-// id, as the ask it is, by its address, its words, who asked it and how it stands. Details draws
-// that node's facts (part M, dispatch://INFRA-3948), which this case leaves to part M.
 test("on the new page an ask item that takes the focus sets the page's focused node to its ask", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),
@@ -188,8 +170,6 @@ test("on the new page an ask item that takes the focus sets the page's focused n
       type: "ask",
     });
 
-    // The focus going to Details keeps the ask; going anywhere else hands the page back to the
-    // issue itself, as the outline does.
     act(() => screen.getByRole("button", { name: "the Details control" }).focus());
     expect(probe.textContent, "the focus going to Details let go of the ask").not.toBe("");
     act(() => answer.focus());
@@ -200,7 +180,6 @@ test("on the new page an ask item that takes the focus sets the page's focused n
   }
 });
 
-// Today's page draws no Details panel, so its ask item sets no focused node.
 test("on today's page an ask item that takes the focus sets no focused node", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),
@@ -220,11 +199,6 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
   }
 });
 
-// Another session withdraws the question the reader is answering on today's Dashboard: its item
-// leaves the list, and its answer form with it. The form's nearest focusable ancestor is the
-// shell's main content (`<main tabIndex={-1}>`, as `app.tsx` draws it), which holds more than the
-// ask's own item, so the focus stays on the page's body (`handOffPlace`); the module doc of
-// `components/focus-place.ts` states the rule.
 test("on today's page an ask withdrawn elsewhere while its answer box holds the focus leaves the focus on the body, not on main", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),
@@ -267,10 +241,6 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
   }
 });
 
-// The conversion of a decisions document writes a section's heading as the first paragraph of the
-// decision it becomes, and the server names the decision by that paragraph. The card's heading
-// shows all of it, so the body below the heading starts with the section's own words, as the
-// Decisions tab draws it.
 test("a converted decision waiting on the reader is named by its first paragraph, which its body does not repeat", async () => {
   const entry = entryOf(
     decision("d-1", {
@@ -294,10 +264,6 @@ test("a converted decision waiting on the reader is named by its first paragraph
   }
 });
 
-/** An agent's decision `block` waiting on the reader, written as a converted section is - its
- *  name as its first paragraph, then `words` - with the reading the server sends of that text, so
- *  the card draws its body from a stored tree. `warmMarkdownRenderer` must have resolved first
- *  (`displayTree`). */
 function readDecision(block: string, name: string, words: string): WaitingItem {
   const text = `:::decision{#${block}}\n${name}\n\n${words}\n:::\n`;
   const entry = entryOf(decision(block, { heading: name, text, text_tree: displayTree(text) }));
@@ -305,11 +271,6 @@ function readDecision(block: string, name: string, words: string): WaitingItem {
   return { at: entry.changed_at ?? "", decision: entry, id: block, kind: "decision" };
 }
 
-// A decision's body is drawn from the server's reading of its text, below the card's heading.
-// The list draws its items again whenever Dashboard draws it. A decision drawn again from the
-// entry it was drawn from keeps the nodes its heading and body painted, with the same names or
-// with a new names object, so a reader keeps a table's sideways scroll, a selection or a link's
-// focus in it. A decision whose text changed draws its new text.
 test("a decision drawn again from the same entry keeps its heading's and body's nodes, with the same names or new ones, and one whose text changed draws the new text", async () => {
   await warmMarkdownRenderer();
   const items = Array.from({ length: WAITING_STEP + 1 }, (_, index) =>
@@ -329,9 +290,6 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
     ).toHaveLength(1);
     const heading = within(first).getByText("Decision 1 is named here");
 
-    // The press draws the first five again from the same entries and names, and draws the sixth
-    // in the same commit. Both bodies are painted in that commit's layout effects, so once the
-    // sixth's body is on the page, a new paint of the first body would have replaced its nodes.
     const more = screen.getByRole("button", {
       name: (name) => name.startsWith(DASHBOARD_WORDS.next_five),
     });
@@ -347,11 +305,6 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
       "drawing the list again replaced the nodes of an unchanged decision's heading"
     ).toBe(heading);
 
-    // Dashboard's names read answers again, so `useDashboardNames` gives the list a new names
-    // object, and the decisions read answers new text for the second decision; both reach the
-    // list in one commit. The first decision is drawn from the entry it held, so once the
-    // second's new text is on the page, a new paint of the first decision's body or heading
-    // would have replaced its nodes.
     const refreshed = [
       ...items.slice(0, 1),
       readDecision("d-2", "Decision 2 is named here", "Decision 2 now says more."),
@@ -369,8 +322,6 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
       "a new names object replaced the nodes of an unchanged decision's heading"
     ).toBe(heading);
 
-    // The decisions read answers new text for the first decision and keeps every other entry it
-    // held: the first decision's body draws the new text.
     view.redraw([
       readDecision("d-1", "Decision 1 is named here", "Decision 1 now says more."),
       ...refreshed.slice(1),

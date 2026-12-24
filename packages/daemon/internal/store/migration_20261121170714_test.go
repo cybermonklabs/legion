@@ -6,19 +6,10 @@ import (
 	"testing"
 )
 
-// appliedSeqVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const appliedSeqVersion = 20261121170714
 
-// appliedSeqRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const appliedSeqRelease = "the release that keeps the sequence of the newest applied issue fact in the copy of Dispatch's issues"
 
-// 20261121170714 adds dispatch_issues.applied_seq, the sequence of the newest issue fact the
-// daemon applied, at its default, 0, on every row the copy holds, and the release before's
-// insert, which names none of it, still lands at 0. Its way back, the last paragraph of the
-// migration's header (migrations.WayBack), drops the column and deletes the migration's version
-// row, so the roll-forward's Migrate applies the file again and adds the column again at 0.
 func TestTheAppliedSequenceComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -30,7 +21,6 @@ func TestTheAppliedSequenceComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T)
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// The release before's insert names these columns and no other (record's PutDispatchIssue).
 	const releaseBeforesInsert = `insert into dispatch_issues (key, project, dispatch_seq, status, status_seq, parent, parent_seq,
 		blockers, blockers_seq, labels, labels_seq, rank, rank_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME', 5, 'todo', 5, null, 5, '{}', 5, '{legion}', 5, 'a0', 5)`)

@@ -12,7 +12,7 @@ import (
 
 // The migration that adds the words of a run joined by dots or colons to search_items, which
 // reopens the refresh's record.
-const searchItemsDottedWordsVersion = 20261221020310
+const searchItemsDottedWordsVersion = 20261224044415
 
 // search_token_words adds, after the words of the parser's slash-joined and URL tokens, the words of
 // each run between white space that holds a letter and a dot or a colon between two letters or
@@ -61,7 +61,7 @@ func TestSearchTokenWordsAddTheWordsOfARunJoinedByDotsOrColons(t *testing.T) {
 // `"slub-flushwq-fallible.1"` makes, and still matches the run's own tokens whole. Every row is the
 // one the design's expression gives (searchtest.ExpectedItemsQuery).
 //
-// Negative control: the trigger's test of 20261221014431, which parses only a text that holds a
+// Negative control: the slash-words trigger's test, which parses only a text that holds a
 // `/`, leaves the issue's row without the words and fails the text, the phrase and the expectation.
 func TestSearchTableAddsTheWordsOfADottedRunWithoutASlash(t *testing.T) {
 	t.Parallel()
@@ -91,7 +91,7 @@ func TestSearchTableAddsTheWordsOfADottedRunWithoutASlash(t *testing.T) {
 // The migration that adds the dotted runs' words reopens the refresh, so the rows written before it
 // take them: a database whose search table holds a row and whose refresh had finished reads not
 // done after it, with no cursor; a database with no search item still reads done, and never runs a
-// pass. Where 20261221014431 and this migration run in one boot, the one record they share is open
+// pass. Where the slash-words migration and this migration run together, the one record they share is open
 // once, and one pass writes both changes.
 //
 // Negative control: the migration without its update of search_items_refresh leaves the first

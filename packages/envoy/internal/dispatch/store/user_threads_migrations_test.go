@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// beforeUserThreads is the last migration before user_threads: the five that make, fill and catch
-// it up (0095_user_threads through 0099_user_threads_catch_up) apply after it.
 const beforeUserThreads = 94
 
-// userThread is one person's row for one thread, as the Replies page reads it.
 type userThread struct {
 	kind        string
 	unread      bool
@@ -40,11 +37,6 @@ func insertReturningID(t *testing.T, store *Store, query string, args ...any) st
 	return id
 }
 
-// The seed starts every thread a person wrote in read at deploy, so history never floods the
-// Replies page; from then on the triggers keep each row: a write by anyone else makes it unread,
-// the person's own write reads it, an edit changes nothing, and a reply anywhere in a thread lands
-// on its root. Issue-less direct messages are the Agents page's, and a comment whose owner has no
-// project (an agent conversation's file) has no page to open, so neither makes a row.
 func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -56,7 +48,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed issue: %v", err)
 	}
-	// A padded, mixed-case author id keys the same person as the read routes' canonicalLogin.
 	comment := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":" Alice "}', 'Ship it?')
 		returning id::text`)
@@ -108,14 +99,12 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		}
 	}
 
-	// A session's reply after the migration makes the row unread and names itself.
 	reply := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Done.', $1)
 		returning id::text`, comment)
 	if row, _ := readUserThread(t, store, "alice", comment); !row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
 		t.Fatalf("after a session reply: %+v, want unread naming %s", row, reply)
 	}
-	// Editing it does not bring a row back once read; the person's own reply reads it.
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"user","id":"ALICE\t"}', 'Thanks.', $1)
 		returning id::text`, comment)
@@ -128,7 +117,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	if row, _ := readUserThread(t, store, "alice", comment); row.unread {
 		t.Fatalf("after an edit: %+v, want still read", row)
 	}
-	// A second session reply brings it back.
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s2"}', 'Also.', $1)
 		returning id::text`, comment)
@@ -136,7 +124,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		t.Fatalf("after a second session reply: %+v, want unread", row)
 	}
 
-	// An issue message reply under a reply lands on the thread's root.
 	child := insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Thanks', $1)
 		returning id::text`, message)
@@ -150,7 +137,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		t.Fatalf("a nested message has a row of its own, want only the root")
 	}
 
-	// A session's reply on the answered ask makes it unread; changing the answer reads it.
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, ask_id) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Follow-up.', $1)
 		returning id::text`, ask)
@@ -167,9 +153,6 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	}
 }
 
-// A write that lands after user_threads and its comment trigger exist but before the seed runs is
-// caught by the trigger, and the seed merges with it rather than undoing it: the row stays, naming
-// the reply, and starts read like every thread the seed meets.
 func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,10 +183,6 @@ func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
 	}
 }
 
-// A reply that commits while 0098's seed runs, on a thread whose participant the seed is still
-// inserting, reaches no row: the trigger's update cannot see the seed's uncommitted row, and the
-// seed's snapshot cannot see the reply. 0099 catches it up, so the participant's row is unread and
-// names the reply.
 func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -215,7 +194,6 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed issue: %v", err)
 	}
-	// Alice wrote in the thread before the deploy, so only the seed gives her a row.
 	root := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?')
 		returning id::text`)
@@ -233,7 +211,6 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	if _, err := tx.Exec(ctx, string(seed)); err != nil {
 		t.Fatalf("run the seed: %v", err)
 	}
-	// Another connection commits a session's reply while the seed's row is uncommitted.
 	reply := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Yes.', $1)
 		returning id::text`, root)
@@ -257,9 +234,6 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	}
 }
 
-// An answer is a write like a reply. One given before the deploy is read, as every stored write
-// is ("Everything read"), and the catch-up leaves it read; one given after makes every other
-// participant's row unread, the asker's included, naming the ask, and leaves the answerer's read.
 func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -309,8 +283,6 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	}
 }
 
-// The seed finds a message's thread where the trigger does: up in_reply_to, stopping after 64
-// steps. A message 65 deep belongs to its first reply's thread, not the root's, in both.
 func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -343,7 +315,6 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	if _, ok := readUserThread(t, store, "alice", chain[1]); !ok {
 		t.Fatalf("the seed did not stop at the root 64 steps up")
 	}
-	// A second message of alice's at the same depth, which the trigger walks, joins that thread.
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
 		returning id::text`, chain[64])

@@ -1,11 +1,3 @@
-// The webkit-check stage of packages/daemon/docker/worker.Dockerfile runs this as the image's
-// runtime user, `node webkit-launch.mjs <playwright-core directory>`, once that stage has
-// downloaded the WebKit build of the playwright-core it names: the Playwright packages/dispatch
-// locks. It launches that WebKit once, headless, through Playwright's own launch, which validates
-// the host before it starts the browser, so an image whose runtime-base apt line lacks a library
-// this WebKit needs fails its build. Any error propagates: the rejection exits non-zero with
-// Playwright's own message, which for a missing library is "Host system is missing dependencies to
-// run browsers." followed by the libraries it found missing.
 import { createRequire } from "node:module";
 import path from "node:path";
 

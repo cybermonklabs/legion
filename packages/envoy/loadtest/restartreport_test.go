@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -8,8 +9,6 @@ import (
 	"time"
 )
 
-// The restart report's times, in Unix ns: the listener is killed at 100 s, the start that stays up
-// execs at 130 s and answers at 132 s.
 const (
 	testKillNs     = 100 * 1e9
 	testRestartNs  = 130 * 1e9
@@ -20,8 +19,6 @@ func testRestartTimes() restartTimes {
 	return restartTimes{KillNs: testKillNs, FirstStartNs: testRestartNs, RestartNs: testRestartNs, AnsweredNs: testAnsweredNs, Starts: 1}
 }
 
-// frameAt is one relay frame: session, stream sequence, the seconds at which the stream stored it
-// and at which the session got it, and its event id.
 func frameAt(session string, seq uint64, storedS, recvS float64, id int64) relayFrameRow {
 	return relayFrameRow{
 		Session: session, Subject: "notifications.agent." + session, Seq: seq, Delivered: 1,
@@ -37,17 +34,15 @@ func frameAt(session string, seq uint64, storedS, recvS float64, id int64) relay
 // the kill is no backlog.
 func TestRestartReportTimesEverySessionsBacklogFromTheRestartExec(t *testing.T) {
 	frames := []relayFrameRow{
-		frameAt("ses-lg-0000", 1, 90, 95, 11),     // before the kill, received before it
-		frameAt("ses-lg-0000", 2, 95, 133, 12),    // in flight at the kill
-		frameAt("ses-lg-0000", 3, 110, 134, 13),   // stored during the outage
-		frameAt("ses-lg-0001", 4, 120, 135.5, 14), // stored during the outage
+		frameAt("ses-lg-0000", 1, 90, 95, 11),
+		frameAt("ses-lg-0000", 2, 95, 133, 12),
+		frameAt("ses-lg-0000", 3, 110, 134, 13),
+		frameAt("ses-lg-0001", 4, 120, 135.5, 14),
 	}
 	got := buildRestartReport(frames, testRestartTimes(), backlogSummary{})
 	if got.SessionsWithBacklog != 2 || got.BacklogFrames != 3 {
 		t.Errorf("sessions with a backlog %d, backlog frames %d; want 2 and 3 (the frame received before the kill is no backlog)", got.SessionsWithBacklog, got.BacklogFrames)
 	}
-	// pct takes the lower nearest rank, so with two sessions every percentile below the max is the
-	// lower of the two.
 	if want := (stat{N: 2, P50: 4000, P90: 4000, P99: 4000, Max: 5500}); got.BacklogMsAfterRestart != want {
 		t.Errorf("backlog ms after the restart %+v, want %+v", got.BacklogMsAfterRestart, want)
 	}
@@ -70,7 +65,7 @@ func TestRestartReportCountsEachBacklogEnvelopeOnceAndNamesTheMissing(t *testing
 		frameAt("ses-lg-0000", 1, 110, 133, 1000),
 		frameAt("ses-lg-0000", 2, 110, 133, 1001),
 		frameAt("ses-lg-0001", 3, 110, 133, 1001),
-		frameAt("ses-lg-0001", 4, 110, 133, 7), // not a backlog envelope's id
+		frameAt("ses-lg-0001", 4, 110, 133, 7),
 	}
 	backlog := backlogSummary{IDFrom: 1000, IDTo: 1002, Published: 3, PublishErrors: 1}
 	got := buildRestartReport(frames, testRestartTimes(), backlog)
@@ -205,17 +200,31 @@ func TestBacklogPlanGivesEverySessionItsShareInRounds(t *testing.T) {
 	if len(plans) != 6 {
 		t.Fatalf("plans %+v, want 6", plans)
 	}
-	for i, want := range []string{"ses-lg-0000", "ses-lg-0001", "ses-lg-0002", "ses-lg-0000", "ses-lg-0001", "ses-lg-0002"} {
-		if plans[i].Session != want || plans[i].ID != int64(900+i) {
-			t.Errorf("plan %d is %+v, want session %s and id %d", i, plans[i], want, 900+i)
+	for i, want := range []struct {
+		session string
+		at      time.Duration
+	}{
+		{"ses-lg-0000", 0},
+		{"ses-lg-0001", 2 * time.Second},
+		{"ses-lg-0002", 4 * time.Second},
+		{"ses-lg-0000", 6 * time.Second},
+		{"ses-lg-0001", 8 * time.Second},
+		{"ses-lg-0002", 10 * time.Second},
+	} {
+		if plans[i].Session != want.session || plans[i].At != want.at || plans[i].ID != int64(900+i) {
+			t.Errorf("plan %d is %+v, want session %s, id %d at %s", i, plans[i], want.session, 900+i, want.at)
 		}
 	}
-	if plans[0].At != 0 || plans[5].At != 10*time.Second {
-		t.Errorf("the first goes out at %v and the last at %v, want 0 and the whole 10s", plans[0].At, plans[5].At)
-	}
 	env := backlogEnvelope(plans[0])
-	if env.Topic != "notifications.agent.ses-lg-0000" || env.Payload != `{"id":900,"type":"loadtest.backlog"}` {
-		t.Errorf("envelope topic %q payload %q, want the session's agent subject and the event id in the payload", env.Topic, env.Payload)
+	var payload struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+		t.Fatalf("decode backlog envelope: %v", err)
+	}
+	if env.Topic != "notifications.agent.ses-lg-0000" || payload.ID != 900 || payload.Type != "loadtest.backlog" {
+		t.Errorf("envelope topic %q payload %+v, want the session's agent subject and event 900 of type loadtest.backlog", env.Topic, payload)
 	}
 	if err := env.Validate(); err != nil {
 		t.Errorf("the backlog envelope is not a valid envelope: %v", err)

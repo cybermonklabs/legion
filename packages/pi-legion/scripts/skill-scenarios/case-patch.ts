@@ -5,7 +5,6 @@ import { commitId } from "./record-values";
 
 export const REPOSITORY = "cybermonklabs/legion";
 
-/** Makes a detached checkout of `commit` in `directory`, a repository of its own with no remote. */
 export type Checkout = (commit: string, directory: string) => Promise<void>;
 
 export const gitEnvironment = {
@@ -16,8 +15,6 @@ export const gitEnvironment = {
   GIT_ALLOW_PROTOCOL: "https",
 };
 
-/** Git for the case's repository, the one way this tool runs it: hooks off, the pinned
- * environment, and stdout returned. */
 export async function caseGit(
   cwd: string,
   args: string[],
@@ -25,7 +22,6 @@ export async function caseGit(
     patch,
     env = gitEnvironment,
   }: {
-    /** Commands fed patch text can echo it on stderr. Report only the command and exit status. */
     patch?: Blob;
     env?: Readonly<Record<string, string | undefined>>;
   } = {}
@@ -43,7 +39,6 @@ export async function caseGit(
   return stdout;
 }
 
-/** Apply one format-patch to a detached checkout of commit and return its deterministic head. */
 export async function applyRebuildPatch(
   commit: string,
   patch: string,
@@ -74,9 +69,6 @@ export async function applyRebuildPatch(
   return commitId.parse(head);
 }
 
-/** Where a case's commits are fetched from, its own and the one Dispatch served (`world.served`):
- * `origin`, GitHub's copy of the case's repository by default, with git's environment `env`, the
- * pinned `gitEnvironment` by default. */
 type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
 
 const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
@@ -93,23 +85,14 @@ export async function fetchPublic(
   });
 }
 
-/** GitHub's repository activity of main, newest first, 100 pushes a page. */
-export const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=refs%2Fheads%2Fmain&per_page=100`;
+const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=refs%2Fheads%2Fmain&per_page=100`;
 
-/** The GitHub token `env` sets for the reads of this tool, none where it sets none: `GH_TOKEN`,
- * else `GITHUB_TOKEN`, an empty value passed over, as the gh commands of this repository take a
- * caller's token (packages/daemon/cmd/legion/gh.go). GitHub answers 60 reads an hour from one
- * address with no token and 5,000 an hour on one. */
 export function githubToken(env: Readonly<Record<string, string | undefined>>): string | undefined {
   return [env.GH_TOKEN, env.GITHUB_TOKEN].find((token) => token !== undefined && token !== "");
 }
 
-/** Why GitHub's record of the pushes to main cannot tell main's tip at a case's moment: the stage
- * records the reason in `rebuild.jsonl` and refuses the case (rebuild.ts). */
 export class MainAtRefusal extends Error {}
 
-/** One update of main as GitHub's repository activity lists it, with the time it records, to the
- * second, as `pushed`, in nanoseconds. */
 const MainPush = z
   .object({
     before: commitId,
@@ -125,9 +108,6 @@ const MainPush = z
   });
 type MainPush = z.infer<typeof MainPush>;
 
-/** The pushes to main, newest first, from MAIN_ACTIVITY and then each page its answer's `next`
- * link names, each read with `token` where one is given (githubToken). An answer that is not 2xx,
- * or is not a list of pushes to main, stops the read, naming it. */
 async function* mainPushes(read: Fetch, token: string | undefined): AsyncGenerator<MainPush> {
   const headers = {
     accept: "application/vnd.github+json",
@@ -150,20 +130,6 @@ async function* mainPushes(read: Fetch, token: string | undefined): AsyncGenerat
 
 const SECOND = 1_000_000_000n;
 
-/**
- * Main's tip at the instant `at`, from GitHub's record of the pushes to main read with `read`: the
- * `after` of the newest push at or before `at`. Main's commits cannot tell it: GitHub's merge
- * queue lands a commit on main after its committer time, often hours after, and several
- * first-parent commits in one push. The read stops at the page that holds that push.
- *
- * It refuses the moment (MainAtRefusal) where the record cannot tell main's tip then: the record
- * ends before `at`, since GitHub keeps limited activity; the push after that push does not start
- * where it left main, so the record lacks a push between the two; or either of the two is recorded
- * within a second of `at`, since a push GitHub records at a second may have come at any instant
- * within a second of it. A break between two later pushes leaves main's tip at `at` known.
- *
- * Each page is read with `token` where one is given, the token the environment set (githubToken).
- */
 export function mainAtFrom(read: Fetch, token?: string): (at: string) => Promise<string> {
   return async (at) => {
     const moment = parseInstant(at);
@@ -199,7 +165,6 @@ export function mainAtFrom(read: Fetch, token?: string): (at: string) => Promise
   };
 }
 
-/** mainAtFrom, reading GitHub with the global fetch, on the token `env` sets (githubToken). */
 export const mainAtWith = (env: Readonly<Record<string, string | undefined>>) =>
   mainAtFrom(fetch, githubToken(env));
 
@@ -211,8 +176,6 @@ export async function checkoutDetached(
   await caseGit(directory, ["checkout", "--quiet", "--detach", commit], { env });
 }
 
-/** A detached checkout of a commit fetched from `source` (CommitSource), with no remote:
- * runStagedCase's own, of GitHub, by default. */
 export function checkoutFrom(source: CommitSource = {}): Checkout {
   return async (commit, directory) => {
     await fetchPublic([commit], directory, source);

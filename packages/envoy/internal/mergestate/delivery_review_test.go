@@ -90,7 +90,6 @@ func TestReviewCrashThenNewSubscriberGetsOwnCopy(t *testing.T) {
 	if len(delivered.Delivered["head0"]) != 2 {
 		t.Fatalf("recovery forgot absent S1's identity: %+v", delivered.Delivered)
 	}
-	// Retrying S1's unmarked copy uses the same stream identity and does not send another receipt.
 	if err := w.listener.copyOne(pr("A"), []string{"s1", "s2"}); err != nil {
 		t.Fatal(err)
 	}

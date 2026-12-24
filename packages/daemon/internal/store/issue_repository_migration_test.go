@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A record written before 0047 carries no repository. Migration 0047 adds the repository and its
-// default branch empty, for the next boot to fill from Dispatch and GitHub (the daemon's
-// backfillRepositories), and the record store refuses to write an empty one from then on.
 func TestIssuesPredating0047MigrateWithNoRepository(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -33,10 +30,6 @@ func TestIssuesPredating0047MigrateWithNoRepository(t *testing.T) {
 	}
 }
 
-// A record written before 0048 carries its repository in its own spelling and none of GitHub's.
-// Migration 0048 adds GitHub's spelling empty, for the next boot to read from GitHub before it
-// subscribes to the repository's events (the daemon's backfillRepositories): SQL cannot know it,
-// since the record's spelling may be a clone's and differ from GitHub's in case.
 func TestIssuesPredating0048MigrateWithNoGitHubSpelling(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

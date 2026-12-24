@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -9,25 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The connected flag follows the installed connection's last event, whatever the order of that
-// event and the install. A connection's events reach the client on nats.go's callback goroutine
-// while the install runs on another, so an event can land before the install, or after it has
-// set the flag, and the flag must end as the last event said. Rows that let events land after the
-// install use the install's test hook (afterInstall), the moment an install that set the flag and
-// then asked the connection for its state, apart from the flag, could lose the event: a reconnect
-// landing there left the flag reading down on a live connection, and nothing set it again until
-// the connection's next event. The connection itself is down throughout, so a flag that asked it
-// would read down; only the events say up.
 func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// dialedUp is how the dial returned the connection: connected for a dial that waited for
-		// the connect (the constructor's foreground dial, a recovery's replacement), not for the
-		// background dial nats.go connects later.
+		name     string
 		dialedUp bool
-		before   []bool // events of the connection before the install
-		after    []bool // events of the connection after the install has set the flag
+		before   []bool
+		after    []bool
 		want     bool
 	}{
 		{"a disconnect and a reconnect land after a foreground install", true, nil, []bool{false, true}, true},
@@ -61,8 +50,6 @@ func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *te
 	}
 }
 
-// A late event of a connection the client has replaced moves nothing: the flag follows the
-// connection installed after it.
 func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing.T) {
 	t.Parallel()
 	old, replacement := downConnection(t), downConnection(t)
@@ -85,9 +72,6 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	}
 }
 
-// downConnection returns a connection to a server that has stopped, which nats.go is trying to
-// reconnect and does not report connected. It carries none of the client's callbacks, so only the
-// test's own calls report its events.
 func downConnection(t *testing.T) *nats.Conn {
 	t.Helper()
 	server, uri := testnats.Start(t)
@@ -96,13 +80,17 @@ func downConnection(t *testing.T) *nats.Conn {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(nc.Close)
+	down := nc.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	defer nc.RemoveStatusListener(down)
 	server.Stop(t)
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	for nc.IsConnected() {
-		if time.Now().After(deadline) {
+		select {
+		case <-down:
+		case <-ctx.Done():
 			t.Fatal("the connection still reads connected 10s after its server stopped")
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	return nc
 }

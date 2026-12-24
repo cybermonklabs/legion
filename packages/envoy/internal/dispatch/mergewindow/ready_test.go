@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -22,7 +23,7 @@ import (
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
-	required := []string{"ci-ok", CheckRunName, BotCheckRunName, "pr-title", "CodeQL"}
+	required := []string{"ci-ok", checknames.MergeWindowCheck, checknames.MergeBotCheck, "pr-title", "CodeQL"}
 	// passedBut is every required check but the window's own and name, passed at the head.
 	passedBut := func(name string) []string {
 		return slices.DeleteFunc([]string{"CodeQL", "ci-ok", "pr-title"}, func(n string) bool { return n == name })
@@ -49,7 +50,7 @@ func TestReadyPullRequest(t *testing.T) {
 		// a head only after that head's group passed, so no readiness read before a group counts
 		// it. A failed merge-bot at the head leaves the pull request ready, as a failed
 		// merge-window does.
-		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{BotCheckRunName} }, true, ""},
+		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{checknames.MergeBotCheck} }, true, ""},
 		{"optional failed", func(p *PullRequest) { p.FailedChecks = []string{"Large PR label"} }, true, ""},
 		{"required running", func(p *PullRequest) { p.PassedChecks, p.RunningChecks = passedBut("ci-ok"), []string{"ci-ok"} }, false, ""},
 		{"required has no run", func(p *PullRequest) { p.PassedChecks = passedBut("ci-ok") }, false, ""},
@@ -276,6 +277,30 @@ func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
 			got := Ready(p, nil, ApprovalCheck{})
 			if !got.Ready || !got.Since.Equal(row.want) {
 				t.Fatalf("Ready = %+v, want ready since %v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestStagedConflictWaitRequiresNoKnownSharedHeadBlock(t *testing.T) {
+	t.Parallel()
+	const head = "shared"
+	for _, row := range []struct {
+		name string
+		top  judgement
+		wait bool
+	}{
+		{"known hold", judgement{kind: Held, holders: []Holder{{Number: 3}}}, false},
+		{"other facts missing", judgement{kind: NotJudged, unread: facts{kinds: unreadOther}}, false},
+		{"only conflict answers missing", judgement{kind: NotJudged, unread: facts{kinds: unreadConflict}, unanswered: true, conflictReadOnly: true}, true},
+		{"free top", judgement{kind: Free}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := &window{prs: []PullRequest{{Number: 1, Head: head}, {Number: 2, Head: head}, {Number: 3, Head: "holder"}}}
+			lower := judgement{kind: NotJudged, unread: facts{kinds: unreadConflict}, subjectUnread: true, unanswered: true, conflictReadOnly: true}
+			got := w.combineHead(head, []int{0, 1}, []judgement{row.top, lower}, []int{0}).judged[1]
+			if got.kind != NotJudged || got.conflictReadOnly != row.wait {
+				t.Fatalf("lower member: kind %v, conflict read pending %t; want not judged, pending %t", got.kind, got.conflictReadOnly, row.wait)
 			}
 		})
 	}

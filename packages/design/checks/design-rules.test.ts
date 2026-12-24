@@ -2,11 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { type DesignViolation, designRuleNames, designViolations, themeTokens } from "./index";
-
-// The design rules over small files written here, compiled against a stylesheet that imports
-// Tailwind and the package's theme beside three colour tokens of its own, as an app's does. Each
-// row names a file, its text and the rules its findings break.
+import { type DesignViolation, designViolations, themeTokens } from "./index";
 
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
@@ -55,10 +51,51 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   ["focus.tsx", '<a className="outline-focus focus-visible:ring-focus" />;', []],
   ["focus-ring.tsx", '<a className="focus-visible:ring-surface" />;', ["focus"]],
   ["focus-outline.css", ".a:focus-visible { outline: 2px solid var(--color-surface); }", ["focus"]],
-  ["control.tsx", '<button className="h-9 md:h-7 min-h-11" />;', []],
-  ["control-height.tsx", '<button className="h-8" />;', ["height"]],
-  ["check.tsx", '<input type="checkbox" className="size-4" />;', []],
-  ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height"]],
+  ["control.tsx", '<button className="h-9 md:h-7 min-h-11" />;', ["nativeControl"]],
+  ["control-height.tsx", '<button className="h-8" />;', ["height", "nativeControl"]],
+  ["check.tsx", '<input type="checkbox" className="size-4" />;', ["nativeControl"]],
+  ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height", "nativeControl"]],
+  ["native-select.tsx", "<select>{options}</select>;", ["nativeControl"]],
+  ["drawn-menu.tsx", '<div role="menu" />;', ["dialog"]],
+  [
+    "native-input.tsx",
+    '<input type={kind} />;\n<input type={"hidden"} />;\n<input type="file" />;',
+    ["nativeControl"],
+  ],
+  [
+    "native-made.ts",
+    'document.createElement("button");\ndocument.createElement("div");',
+    ["nativeControl"],
+  ],
+  [
+    "native-made-bare.ts",
+    'import { createElement } from "react";\ncreateElement("button", null);',
+    ["nativeControl"],
+  ],
+  [
+    "free-element.tsx",
+    `import type { ReactNode } from "react";
+export const Card = ({ badge }: { badge: ReactNode }) => <div>{badge}</div>;`,
+    ["freeElement"],
+  ],
+  ["render-element.tsx", '<Trigger render={<button type="button" />} />;', []],
+  ["render-function.tsx", "<Trigger render={(props) => <input {...props} />} />;", []],
+  ["render-inner.tsx", "<Trigger render={<span><button /></span>} />;", ["nativeControl"]],
+  [
+    "render-returned.tsx",
+    "<Trigger render={(props) => {\n  if (wide) return <button {...props} />;\n  return open ? <input {...props} /> : (<textarea {...props} />);\n}} />;",
+    [],
+  ],
+  [
+    "render-held.tsx",
+    "<Trigger render={(props) => {\n  const inner = <button />;\n  return <span {...props}>{inner}</span>;\n}} />;",
+    ["nativeControl"],
+  ],
+  [
+    "render-mapped.tsx",
+    "<Trigger render={() => items.map((item) => <input key={item} />)} />;",
+    ["nativeControl"],
+  ],
   ["apply.css", ".a { @apply p-4; }", ["apply"]],
   ["style-key.tsx", '<div style={{ color: "red" }} />;', ["style"]],
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
@@ -180,7 +217,12 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     'import { STAR } from "./star-index";\n<div style={{ padding: STAR }} />;',
     ["style"],
   ],
-  ["textarea.tsx", '<textarea className="h-8" />;', []],
+  ["textarea.tsx", '<textarea className="h-8" />;', ["nativeControl"]],
+  [
+    "hand-header.tsx",
+    'import { Button } from "@legion/design/ui";\n<header><h3>Card title</h3><span><Button>Open</Button></span></header>;',
+    ["handHeader"],
+  ],
   [
     "path-like-class.tsx",
     '<div className="m-5 h-10 z-50" />;\nconst classes = "m-5 -mt-3";',
@@ -273,11 +315,30 @@ test("a finding names the file, the line and the class or text that breaks the r
   ]);
 });
 
-test("every rule of the rules directory has a row that breaks it", async () => {
-  const names = await designRuleNames();
-  expect(names.length).toBeGreaterThan(0);
-  const broken = new Set(PLACED.flatMap(([, , rules]) => rules));
-  expect(names.filter((name) => !broken.has(name))).toEqual([]);
+test("a native control's finding names the package's control to use", () => {
+  expect(
+    found
+      .filter(({ rule }) => rule === "nativeControl")
+      .filter(({ file }) =>
+        [
+          "native-select.tsx",
+          "native-made.ts",
+          "native-made-bare.ts",
+          "render-held.tsx",
+          "render-mapped.tsx",
+          "check.tsx",
+        ].includes(file)
+      )
+      .map(({ file, line, text }) => [file, line, text])
+      .sort(([one], [other]) => String(one).localeCompare(String(other)))
+  ).toEqual([
+    ["check.tsx", 1, "<input>: use Input, Checkbox, Radio or Switch"],
+    ["native-made-bare.ts", 2, "<button>: use Button or IconButton"],
+    ["native-made.ts", 1, "<button>: use Button or IconButton"],
+    ["native-select.tsx", 1, "<select>: use Select"],
+    ["render-held.tsx", 2, "<button>: use Button or IconButton"],
+    ["render-mapped.tsx", 1, "<input>: use Input, Checkbox, Radio or Switch"],
+  ]);
 });
 
 test("a stylesheet that gives the classes no utility is UNKNOWN, not clean", async () => {

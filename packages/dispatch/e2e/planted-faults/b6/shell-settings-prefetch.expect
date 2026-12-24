@@ -1,0 +1,14 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_101",
+  "tests": [
+    {
+      "id": "e2e/shell.stub.e2e.ts › a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox › stub › ",
+      "assertion": ".toEqual([]);"
+    },
+    {
+      "id": "e2e/shell.stub.e2e.ts › a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox › stub › ",
+      "assertion": "/assets/block-ids-"
+    }
+  ]
+}

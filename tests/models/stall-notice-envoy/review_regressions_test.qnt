@@ -27,7 +27,6 @@ module review_regressions_test {
     .then(leave("A")).then(subscribe("A")).then(publish("A")).then(deliverWith("A",0))
     .expect(watch.receipts.contains(("A",1,0)) and watch.receipts.contains(("A",2,0)))
 
-  // The first session's receipt cannot discharge the second session's obligation.
   run firstReceiptDoesNotTellSecondSessionTest = firstReceipt
     .then(leave("A")).then(subscribe("A"))
     .expect(watch.receipts.contains(("A",1,0)) and not(received("A",2,0)) and not(currentReceipts))
@@ -47,7 +46,6 @@ module review_regressions_test {
     .then(sameHeadEvent("A")).then(applyHeadEvent("A")).then(readNow)
     .expect(rec.get("A").history.contains((0,1)) and rec.get("A").pending == -1 and stream.get("A") == Set())
 
-  // Negative control: the old policy expires an open PR's identity and permits a duplicate.
   run openIdentityExpiryCanRepeatTest = firstReceipt.then(expireOpenIdentity("A"))
     .then(scan("A")).then(readNow).then(tick).then(tick).then(readNow)
     .then(publish("A")).then(deliverWith("A",0))
@@ -151,7 +149,6 @@ module review_regressions_test {
     gh'=gh,net'=net,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,env'=env,watch'=watch,
   }
 
-  // Keep the head decision, lose only sent sessions: only the second receipt can flag this fault.
   run closedIdentityLossCannotHideDuplicateReceiptTest = firstReceipt.then(close("A")).then(applyHeadEvent("A"))
     .then(closedRetentionPasses("A")).then(prune("A")).then(forgetCompactedDeliveryHistory)
     .then(reopen("A")).then(applyHeadEvent("A")).then(confirm)

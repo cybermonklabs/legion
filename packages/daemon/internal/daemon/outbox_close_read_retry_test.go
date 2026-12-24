@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -19,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A failed close read keeps its own outbox row on the retry backoff, writes no version of
-// close-wait.md, and adds no second read. Its successful retry restores the full stored wait,
-// including the check's since, without publishing a version.
 func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -30,7 +26,7 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	entered := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 	const issueKey = "LEGION-208"
 	const merge = "4444444444444444444444444444444444444444"
-	putOutboxIssue(t, pool, records, waitingIssue(t, entered, record.StoredWait{Entered: entered}))
+	putOutboxIssue(t, pool, records, waitingIssue(t, entered, record.StoredWait{Entered: entered, EnteredGeneration: 3}))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := records.PutMergeSnapshot(ctx, tx, issueKey, record.Merge{Number: 42,
 			Head: "1111111111111111111111111111111111111111", SHA: merge, Base: "main", Repo: "acme/widgets", MergedAt: entered})
@@ -88,7 +84,7 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 		t.Fatalf("run the failed close read: %v", err)
 	}
 	state := rowStateOf(t, pool, id)
-	if want := now.Add(fault.Backoff(0)); state.attempts != 1 || !state.nextAt.Equal(want) {
+	if want := now.Add(retryDelay(record.OutboxKindCloseRead, 0)); state.attempts != 1 || !state.nextAt.Equal(want) {
 		t.Fatalf("the failed row = attempts %d, next_at %s; want attempts 1, next_at %s", state.attempts, state.nextAt, want)
 	}
 	if reads, publishes := outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseRead),

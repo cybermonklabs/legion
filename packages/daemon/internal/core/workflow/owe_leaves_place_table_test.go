@@ -8,30 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// LEGION's decision of 2026-12-19 04:37:14Z, with Main's option (iii) (INFRA-6532, #10082 design
-// row 3: a step whose role or model is gone fails to start, and its owe stays with no run):
-//
-//  1. An owe at a place is mooted, no longer wanted, in the step its task leaves that place: a move
-//     on (to the next place, or the finish past the last), a return to another place, and an input's
-//     return to another place.
-//  2. A report read against a run whose entry is below a start the core owes the reporting task at
-//     that place and role is refused 409 HANDOFF_RUN_SUPERSEDED: unspent, the state unchanged.
-//  3. (iii) runsAt counts a task only where it runs its step: not where it waits for its agent (a held
-//     start), and not where Owed holds a start of it, at that place and role, above the entry of the
-//     run Runs holds there (a refused start). A task with no run and nothing owed still counts.
-//
-// Each case is one report and the whole effect list Step answers it with. A refusal leaves the whole
-// state as it was but for its effect id (and the key, where it spends it); a taken report leaves
-// Owed as given and its task where given.
-
 const (
 	olLinter   = "LEG-7/linter"
 	olChecker2 = "LEG-7/checker-2"
 	olLinter2  = "LEG-7/linter-2"
 )
 
-// olLine is `implementer checker linter`: the implementer's step, then two steps of roles the
-// deployment defines, which run as step.
 func olLine() []LineStep {
 	return []LineStep{
 		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation},
@@ -40,8 +22,6 @@ func olLine() []LineStep {
 	}
 }
 
-// olAt is task a of LEG-7 on olLine running at place at, with runs (in the order putRun keeps) and
-// owed, its last effect the highest owed effect.
 func olAt(at int64, runs []Run, owed ...Owed) State {
 	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"}, MovedAt: 100,
@@ -52,27 +32,19 @@ func olAt(at int64, runs []Run, owed ...Owed) State {
 	return s
 }
 
-// olRun is task's run of role at place on claim, of entry, given.
 func olRun(task string, place int64, role, claim string, entry int64) Run {
 	return Run{Task: task, Place: place, Role: role, Claim: claim, Entry: entry, Given: true}
 }
 
-// olOwed is the start of role at place of task a on claim, of entry, owed by effect.
 func olOwed(effect core.EffectID, claim, role string, place, entry int64) Owed {
 	return Owed{Effect: effect, Claim: claim, Task: "a", Place: place, Role: role, Entry: entry}
 }
 
-// olReport is role's report on claim of task's run of entry at h2, with verdict and summary, naming
-// returnTo (0 for none).
 func olReport(key, claim, role, task string, entry int64, verdict, summary string, returnTo int64) Report {
 	return Report{Key: key, Claim: claim, Role: role, Task: task, Generation: 3, Serving: 3, Entry: entry,
 		Commit: "h2", Verdict: verdict, Summary: summary, ReturnTo: returnTo}
 }
 
-// olTwo is LEG-7 with two tasks of `checker linter`, each on agents of its own. a stands at its
-// checker's step 1, running, its checker's run of entry 1 there and its linter's of entry 1 at step
-// 2 behind it (its linter failed it back to step 1). b stands at its linter's step 2 with its run
-// there, its checker's step 1 behind it with the run of entry 2 that the claim LEG-7/checker-2 ran.
 func olTwo() State {
 	return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"}, MovedAt: 100,
@@ -89,8 +61,6 @@ func olTwo() State {
 	}
 }
 
-// olRefused is olTwo with a's checker's start of entry 3 owed at step 1 and no run of it: the start
-// was refused (its role gone), so the record holds only the run of entry 1 there.
 func olRefused() State {
 	return with(olTwo(), func(s *State) {
 		s.Owed = []Owed{olOwed(1, cChecker, "checker", 1, 3)}
@@ -98,8 +68,6 @@ func olRefused() State {
 	})
 }
 
-// olHeld is olTwo with a's checker's start held for its agent k, which b's linter's step runs: a
-// waits for its agent, its wait's start obligation of episode 1 open, and nothing is owed.
 func olHeld() State {
 	return with(olTwo(), func(s *State) {
 		s.Tasks[0].Line[0].Agent, s.Tasks[1].Line[1].Agent = "k", "k"
@@ -110,7 +78,6 @@ func olHeld() State {
 	})
 }
 
-// olOwedLinter is the start of task a's linter at step 3, entry 1, after the checker's report.
 func olOwedLinter(id core.EffectID, report Handoff) []Effect {
 	return []Effect{
 		{ID: id, Kind: EffectOweTask, Owe: Owe{Claim: olLinter, Role: "linter", Task: "a", Place: 3, Phase: StepPhase, Entry: 1, Report: report}},
@@ -123,14 +90,12 @@ type olCase struct {
 	start   State
 	report  Report
 	effects []Effect
-	// whole is the whole state a refusal leaves; nil for a taken report, which leaves Owed as owed
-	// and task at place at, in state, with pass.
-	whole *State
-	owed  []Owed
-	task  string
-	at    int64
-	state TaskState
-	pass  int64
+	whole   *State
+	owed    []Owed
+	task    string
+	at      int64
+	state   TaskState
+	pass    int64
 }
 
 func olCases() []olCase {
@@ -141,15 +106,11 @@ func olCases() []olCase {
 		olOwed(1, cChecker, "checker", 2, 1), olOwed(2, cChecker, "checker", 2, 2))
 	linterTwice := olAt(3, []Run{impl, olRun("a", 2, "checker", cChecker, 1), olRun("a", 3, "linter", olLinter, 1),
 		olRun("a", 3, "linter", olLinter, 2)}, olOwed(1, olLinter, "linter", 3, 1), olOwed(2, olLinter, "linter", 3, 2))
-	// ownPlace is a at its linter's step 2 of `checker linter`, no step of the type implementation
-	// before it, the linter's starts of entries 1 and 2 owed: a fail naming no step runs it again.
 	ownPlace := with(linterTwice, func(s *State) {
 		s.Tasks[0].Line, s.Tasks[0].At = olLine()[1:], 2
 		s.Runs = []Run{olRun("a", 1, "checker", cChecker, 1), olRun("a", 2, "linter", olLinter, 1), olRun("a", 2, "linter", olLinter, 2)}
 		s.Owed = []Owed{olOwed(1, olLinter, "linter", 2, 1), olOwed(2, olLinter, "linter", 2, 2)}
 	})
-	// inputAt2 is integrationOverDone with input a done at its step 2, a checker's, past its last
-	// implementation step 1, the checker's start of entry 1 still owed there.
 	inputAt2 := with(integrationOverDone(TaskDone), func(s *State) {
 		s.Tasks[0].Line = append(implementing(cImplA), LineStep{Phase: StepPhase, Role: "checker", Claim: cChecker})
 		s.Tasks[0].At = 2
@@ -163,20 +124,15 @@ func olCases() []olCase {
 		"Nothing was recorded; end this turn without completing and tell the architect"
 	const notCurrent = "the checker does not run phase step of LEG-7; this completion changed nothing"
 	lateChecker2 := olReport("checker-2-again", olChecker2, "checker", "b", 2, VerdictPass, "checked again", 0)
-	refusedSpent := func(s State) *State {
-		w := with(s, func(w *State) {
-			w.Applied = []Applied{{Key: lateChecker2.Key}}
-			w.LastEffect++
-		})
-		return &w
-	}
+	bAhead := olReport("checker-b-ahead", olChecker2, "checker", "b", 3, VerdictPass, "checked ahead", 0)
+	const bAheadWords = "this completion is of entry 3 of phase step of LEG-7, and the checker's phases row is on entry 2: the daemon " +
+		"raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. " +
+		"Nothing was recorded; end this turn without completing and tell the architect"
+	const bNotCurrentStep = "the checker's completion is not of the run of step 2 of task b of LEG-7, where the task stands; " +
+		"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself"
 	refusedUnspent := func(s State) *State {
 		w := with(s, func(w *State) { w.LastEffect++ })
 		return &w
-	}
-	bTaken := func(id core.EffectID) []Effect {
-		return []Effect{finished(id, "b", 2, "linter", StepPhase, "checked again", VerdictPass),
-			stepEnd(id+1, StepRecord{Task: "b", Place: 2, Role: "linter", Claim: olChecker2, Entry: 2, Result: ResultPassed, Commit: "h2"})}
 	}
 	withRun := with(olRefused(), func(s *State) {
 		s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: "checker", Claim: cChecker, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2], s.Runs[3]}
@@ -216,8 +172,6 @@ func olCases() []olCase {
 			task: "a", at: 2, state: TaskRunning, pass: 1,
 		},
 		{
-			// The step runs again at its own place: its task leaves nothing, and the new entry
-			// supersedes the start owed there, as any entry does.
 			name:   "control: a return to its own place moots that start by its new entry, entry_superseded, as today",
 			start:  ownPlace,
 			report: olReport("linter-2-fail", olLinter, "linter", "a", 2, VerdictFail, "linted", 0),
@@ -239,7 +193,8 @@ func olCases() []olCase {
 			effects: []Effect{
 				mootStep(2, "LEG-7/a/2/checker/1", 1, core.NoLongerWanted),
 				{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "t1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody},
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "t1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+						Record: "rec-t"},
 					Failed: FailedInput{Task: "t", Place: 1, Input: "a", Head: "a1"}}},
 				openStep(4, "LEG-7/a/1/implementer/2", 3),
 				stepEnd(5, StepRecord{Task: "t", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-t", Commit: "t1"}),
@@ -274,50 +229,64 @@ func olCases() []olCase {
 			whole:   refusedUnspent(superseded),
 		},
 		{
-			name:    "(iii) a report at step made current only by a refused start is refused HANDOFF_NOT_CURRENT_PHASE, spent",
+			name:    "(iii) b's checker's report beside a's refused start is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   olRefused(),
 			report:  lateChecker2,
-			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
-			whole:   refusedSpent(olRefused()),
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(olRefused()),
 		},
 		{
-			name:    "(iii) a report at step made current only by a held start is refused HANDOFF_NOT_CURRENT_PHASE, spent",
+			name:    "(iii) b's checker's report beside a's held start is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   olHeld(),
 			report:  lateChecker2,
-			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
-			whole:   refusedSpent(olHeld()),
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(olHeld()),
 		},
 		{
-			// a's owed start ran: it runs its step, so the checker is current at step, as today.
-			name:    "(iii) control: a task with its run makes its role current",
+			name:    "(iii) b's checker's report beside a running its step is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   withRun,
 			report:  lateChecker2,
-			effects: bTaken(2),
-			owed:    []Owed{olOwed(1, cChecker, "checker", 1, 3)},
-			task:    "b", at: 2, state: TaskDone,
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(withRun),
 		},
 		{
-			// a, carried with no run and nothing owed, still runs its step.
-			name:    "(iii) control: a carried task with no run and nothing owed makes its role current",
+			name:    "(iii) b's checker's report beside a carried task is of another step of b: refused HANDOFF_NOT_CURRENT_STEP, unspent",
 			start:   carried,
 			report:  lateChecker2,
-			effects: bTaken(1),
-			task:    "b", at: 2, state: TaskDone,
+			effects: []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_STEP", bNotCurrentStep)},
+			whole:   refusedUnspent(carried),
 		},
 		{
-			// Rule 8a: the report's entry is above the run's, and the only task at the checker's step
-			// waits for its agent, so the checker runs no step there (0d2156a2: HANDOFF_STALE_ENTRY).
 			name:    "rule 8a: a report above a held start's run is refused HANDOFF_NOT_CURRENT_PHASE, unspent, owing nothing",
 			start:   olHeld(),
 			report:  olReport("checker-a-ahead", cChecker, "checker", "a", 2, VerdictPass, "checked", 0),
 			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
 			whole:   refusedUnspent(olHeld()),
 		},
+		{
+			name:    "(iii) rule 8: a report of another entry where only a refused start stands at its role is refused HANDOFF_NOT_CURRENT_PHASE, unspent",
+			start:   olRefused(),
+			report:  bAhead,
+			effects: []Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", notCurrent)},
+			whole:   refusedUnspent(olRefused()),
+		},
+		{
+			name:    "(iii) rule 8 control: a task with its run makes its role run: the entry above is refused HANDOFF_STALE_ENTRY",
+			start:   withRun,
+			report:  bAhead,
+			effects: []Effect{refuse(2, 409, "HANDOFF_STALE_ENTRY", bAheadWords)},
+			whole:   refusedUnspent(withRun),
+		},
+		{
+			name:    "(iii) rule 8 control: a carried task with no run and nothing owed makes its role run",
+			start:   carried,
+			report:  bAhead,
+			effects: []Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", bAheadWords)},
+			whole:   refusedUnspent(carried),
+		},
 	}
 }
 
-// olKinds is each effect's kind, a refusal with its code and a moot with its subject and cause: the
-// line a failure leads with before the whole effect lists.
 func olKinds(effects []Effect) []string {
 	kinds := make([]string, 0, len(effects))
 	for _, e := range effects {

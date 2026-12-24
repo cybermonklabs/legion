@@ -19,15 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// scripted is a composed runner of a new adapter over a step that leaves the state as mutate makes
-// of a copy of it and emits effects, each under the next id (workflowcore.ScriptedRunner): the
-// adapter's Load, Save and Carry run over Postgres as the core's step drives them, for an effect or
-// a field whose case the core's own tests hold. As the core's owe opens its obligation right after
-// it (stepping.owe, and the agent wait's open), an Open with no episode takes the id of the effect
-// before it, and an Open with no owner takes the issue's owner.
 func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	step := func(s workflow.State, _ workflow.Event) (workflow.State, []workflow.Effect) {
 		next := clone(r.t, s)
@@ -51,21 +44,16 @@ func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect)
 	return workflowcore.ScriptedRunner(r.facts, r.adapter(), step).WithClock(r.clock)
 }
 
-// opens is the Open the core emits right after owing o (stepping.owe): o's step obligation, under
-// the delivery bound.
 func opens(o workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: workflow.ObligationStep,
 		Subject: fmt.Sprintf("%s/%s/%d/%s/%d", issueKey, o.Task, o.Place, o.Role, o.Entry), WorkLimit: core.DeliverBound}}
 }
 
-// waitOpens is the Open the core emits right after an agent wait of o (agent_wait.go): the start
-// obligation of its agent wait, under the start bound.
 func waitOpens(o workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: "start",
 		Subject: fmt.Sprintf("%s/%s/%d/%s/agent-wait", issueKey, o.Task, o.Place, o.Role), WorkLimit: core.StartBound}}
 }
 
-// carry applies, under key, the scripted step of mutate and effects.
 func (r *rig) carry(key string, mutate func(*workflow.State), effects ...workflow.Effect) {
 	r.t.Helper()
 	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.Event{})); err != nil {
@@ -85,7 +73,6 @@ func clone(t *testing.T, s workflow.State) workflow.State {
 	return copied
 }
 
-// payloads is the payload of each outbox row of the issue of kind, in order, decoded as T.
 func payloads[T any](r *rig, kind record.OutboxKind) []T {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), `select payload from outbox where issue = $1 and kind = $2 order by id`, issueKey, string(kind))
@@ -107,18 +94,15 @@ func payloads[T any](r *rig, kind record.OutboxKind) []T {
 	return decoded
 }
 
-// completed writes row as the completed phases row of its role on task default.
 func (r *rig) completed(row record.PhaseRow) {
 	r.t.Helper()
 	row.Issue, row.StepTask, row.CompletedAt = issueKey, "default", epoch.Add(-time.Minute)
 	r.write(func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, row) })
 }
 
-// A post, a role message and a tell reach the issue's message, role message and kept prompt rows
-// as the core words them.
 func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.carry("messages", nil,
 		workflow.Effect{Kind: workflow.EffectPost, Message: workflow.Message{Body: "the cap is reached"}},
 		workflow.Effect{Kind: workflow.EffectRoleMessage, Message: workflow.Message{To: "legion-legion-legion-208-reviewer", Body: "the head is stuck"}},
@@ -136,10 +120,9 @@ func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	}
 }
 
-// A notice carries the role, the phase, the summary, the verdict and the topic the core names.
 func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.carry("notices", nil,
 		workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: workflow.NoticePhaseFinished, Task: "default", Place: 3,
 			Role: "tester", Phase: workflow.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}})
@@ -150,58 +133,21 @@ func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	}
 }
 
-// A merge-state read is asked of GitHub once the apply commits.
-func TestAMergeStateReadIsAskedOnCommit(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
-	r.carry("read", nil, workflow.Effect{Kind: workflow.EffectReadMergeState, Read: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})
-	select {
-	case got := <-r.reads:
-		if got != (engine.PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
-			t.Fatalf("the merge state read was of %+v, want sjawhar/legion#42", got)
-		}
-	default:
-		t.Fatal("no merge state read was asked after the apply committed")
-	}
-}
-
-// An ancestry read the attestation waits for is queued once, however many applies ask it.
 func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	read := workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 2, Position: 4, Entry: 1}}
 	r.carry("read-1", nil, read)
 	r.carry("read-2", nil, read)
-	want := []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 2, ReadAttestations: true, AttestationPosition: 4, AttestationEntry: 1}}
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the issue's branch rows = %+v, want the one read %+v", got, want)
+	want := []record.TaskAttestationRead{{Generation: 7, Task: "default", Attempt: 2, AttestationPosition: 4, AttestationEntry: 1}}
+	if got := payloads[record.TaskAttestationRead](r, record.OutboxKindTaskAttestationRead); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the issue's ancestry read rows = %+v, want the one read %+v", got, want)
 	}
 }
 
-// A join queues the join of the task's needs at the core's attempt and keeps the start it holds on
-// the task's row.
-func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
-	r.carry("join", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	},
-		workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
-			Phase: workflow.Implementing, From: workflow.Testing, Reason: "input b failed"}})
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 1}}) {
-		t.Errorf("the issue's branch rows = %+v, want the join of attempt 1", got)
-	}
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and start_reason = 'input b failed'
-		and step_wait_from = 'testing' and start_moved_back`, issueKey); n != 1 {
-		t.Errorf("tasks keeping the join's start = %d, want 1", n)
-	}
-}
-
-// The retro's rating reaches the record of the task's retro, and a late report the record of the
-// run its claim's entry ended.
 func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -226,30 +172,25 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	}
 }
 
-// A late review tells the worker of the input the report of the reviewer's row it carries.
 func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
-	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`}
-	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4, HandoffCommit: "h4",
-		Summary: "two findings", HandoffRecord: "rec-review", HandoffVersion: 2, HandoffReport: `{"head":"h4"}`, HandoffSession: "ses-reviewer"})
+	r := newRig(t, phase.Reviewing)
+	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"findings":2}`,
+		Record: "rec-review"}
+	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4})
 	r.carry("late", nil, workflow.Effect{Kind: workflow.EffectLateReview, Late: workflow.LateReview{Claim: "legion-legion-legion-208-implementer",
-		Role: "implementer", Task: "default", Reviewed: "default", Report: report}})
+		Role: "implementer", Task: "default", Reviewed: "default", Report: report, ReviewHead: "h5", ReviewBody: "fix the empty list"}})
 	got := payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind())
-	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer ||
-		!strings.HasPrefix(got[0].Body, "Task default's rejected review now has its handoff report.") ||
-		!strings.Contains(got[0].Body, "Report: two findings") || !strings.Contains(got[0].Body, "review version 2") {
-		t.Fatalf("the issue's kept prompts = %+v, want the implementer told the reviewer's report", got)
+	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer {
+		t.Fatalf("the issue's kept prompts = %+v, want one, to the implementer", got)
+	}
+	for _, mark := range []string{`{"findings":2}`, "fix the empty list", "two findings", "ses-reviewer", "h4"} {
+		if !strings.Contains(got[0].Body, mark) {
+			t.Errorf("the implementer is told %q, want %q in it unchanged", got[0].Body, mark)
+		}
 	}
 }
 
-// An owed task carries the move's reason into the task its start gives, and the return of a failed
-// input the attesting step's report as its reason; the start of each waits for the move's end. The
-// settle's last pass returns a task whose own head's read lacks an input, or that cannot be read
-// (returnLacking), carrying no report: its start reads no row. Such a task gets main's words
-// (cybermonklabs/legion#9982, workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained
-// as key=head, sorted as main sorts those strings, or that its step has no run in this generation;
-// one that names neither names the task's own head.
 func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	t.Parallel()
 	planned := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
@@ -270,8 +211,6 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			Lacking: []workflow.Input{{Key: "a", Head: "head-a"}}},
 			says: "task default head h1 does not contain every input it needs: inputs not contained: a=head-a. " +
 				"Merge those heads into the task's branch, keep your own commits, and hand off again."},
-		// The core names the inputs in key order (a before a-b); main sorts the key=head strings, where
-		// '-' sorts before '='.
 		{name: "a read lacking inputs, sorted as main sorts them", failed: workflow.FailedInput{Task: "default", Place: 1,
 			Input: "default", Head: "h1", Lacking: []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "a-b", Head: "head-ab"}}},
 			says: "inputs not contained: a-b=head-ab, a=head-a."},
@@ -281,7 +220,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Planning, nil)
+			r := newRig(t, phase.Planning)
 			r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 			r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 				Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
@@ -301,10 +240,9 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	}
 }
 
-// The end of a step that returns the work names the step it returns to.
 func TestAStepEndNamesTheStepItReturnsTo(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.carry("fail", func(s *workflow.State) { s.Tasks[0].At = 2 },
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 3, Role: "tester", Entry: 1,
@@ -321,16 +259,12 @@ func TestAStepEndNamesTheStepItReturnsTo(t *testing.T) {
 	}
 }
 
-// Every field the step writes loads back as the step left it: a review row's whole decision, its
-// reviewed head and its reviews; a task's counts, heads, joined inputs and wait; the evidence and
-// the marks of what the attestation told; and the merger's receipt.
 func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	reviewed := workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer", Commit: "h4", Summary: "approved",
 		Record: "rec-review", Version: 1, Report: `{"head":"h4"}`, Session: "ses-reviewer", Completed: ms(epoch),
 		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it", Person: true, Refused: "stale",
-			Deferred: workflow.DeferredStuck{Repo: "sjawhar/legion", Number: 42, Head: "h4", Record: "rec-review", Version: 1},
 			ToldHead: "h3", ToldState: workflow.MergeStateBlocked, Told: []workflow.StuckTold{{State: workflow.MergeStateBlocked, Hold: "review_request"}}},
 		ReviewedHead: "h4", Reviews: []workflow.ReviewRead{{Claim: "legion-legion-legion-208-reviewer", Head: "h4", Entry: 1}}}
 	evidence := workflow.Attestation{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: "pass", Report: "rec-review"}
@@ -364,33 +298,80 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	}
 }
 
-// The loader's contract of the core's readStands (main's merged #9982 row 2, record/attestations.go:152-188
-// at 22fa0ba1): where the task's read:<task> is the digest of the inputs an ancestry read of its head
-// compares now (record.ReadInputs, none for the default task, which needs nothing), the task loads with
-// ReadCompared those inputs and ReadComparedKnown; a digest of other inputs, or none, loads neither.
-func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
+func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testing.T) {
 	t.Parallel()
+	r := newRig(t, phase.Reviewing)
+	records := record.NewStore()
+	pull := record.StepPullRequest{Repo: "acme/widgets", Number: 42}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: "h1", PullRequest: &pull}})
+	})
+	read := func() *record.ReviewDecision {
+		var decision *record.ReviewDecision
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Phases(ctx, tx, issueKey)
+			decision = record.RoleRowOfNoStep(rows, claim.RoleReviewer).Decision
+			return err
+		})
+		return decision
+	}
+	change := func(key string, update func(*workflow.ReviewDecision)) {
+		r.carry(key, func(state *workflow.State) {
+			for i := range state.Rows {
+				if state.Rows[i].Role == "reviewer" {
+					update(&state.Rows[i].Decision)
+					return
+				}
+			}
+			t.Fatal("the core did not load the reviewer's decision")
+		})
+	}
+	change("mark", func(decision *workflow.ReviewDecision) { decision.ToldHead = "h1" })
+	if got := read(); got == nil || got.ToldStuckHead != "h1" || got.PullRequest == nil || *got.PullRequest != pull {
+		t.Fatalf("the marked decision = %+v, want the mark and unchanged pull request %+v", got, pull)
+	}
+	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
+	if got := read(); got != nil {
+		t.Fatalf("the cleared decision = %+v, want none", got)
+	}
+}
+
+func TestTheLoaderReadsTheInputsAReadCompared(t *testing.T) {
+	t.Parallel()
+	other := map[string]string{"b": "h0"}
 	for _, tc := range []struct {
 		name  string
 		read  []workflow.Input
+		want  []workflow.Input
 		known bool
 	}{
-		{name: "the digest of the inputs the task needs now",
+		{name: "the inputs of another join beside their digest",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(other)},
+				{Key: "read:default.compared", Head: record.ReadComparedValue(other)}},
+			want: []workflow.Input{{Key: "b", Head: "h0"}}, known: true},
+		{name: "inputs beside another read's digest",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h1"})},
+				{Key: "read:default.compared", Head: record.ReadComparedValue(other)}}},
+		{name: "the digest alone of the inputs the task needs now",
 			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{})}}, known: true},
-		{name: "the digest of other inputs",
-			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h0"})}}},
+		{name: "the digest alone of the inputs its answer found",
+			read: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "read:default", Head: record.ReadInputsDigest(other)}},
+			want: []workflow.Input{{Key: "b", Head: "h0"}}, known: true},
+		{name: "the digest alone of other inputs",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(other)}}},
 		{name: "no digest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Testing, nil)
+			r := newRig(t, phase.Testing)
 			joined := append([]workflow.Input{{Key: "head:default", Head: "h1"}}, tc.read...)
 			r.carry("read", func(s *workflow.State) {
 				s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h1", "h1", joined
 			})
 			task := r.load(workflow.Event{}).Tasks[0]
-			if task.ReadComparedKnown != tc.known || len(task.ReadCompared) != 0 {
-				t.Errorf("the task loads ReadCompared %v, known %t; want none, known %t", task.ReadCompared, task.ReadComparedKnown, tc.known)
+			if task.ReadComparedKnown != tc.known || !reflect.DeepEqual(task.ReadCompared, tc.want) {
+				t.Errorf("the task loads ReadCompared %v, known %t; want %v, known %t", task.ReadCompared, task.ReadComparedKnown, tc.want, tc.known)
 			}
 		})
 	}
@@ -405,14 +386,9 @@ func rowOf(s workflow.State, role string) (workflow.Row, bool) {
 	return workflow.Row{}, false
 }
 
-// Every field the step reads of the record is the record's: the pull request a report names, with
-// its name, branch and working copy, its merge forward, its pushes, GitHub's reads of its merge
-// state, its checks and its own decision; the implementer; the owner's own architect and whether
-// the issue is in the workflow; each line step's type, owner and attestation; and the
-// runs that started before the issue began to wait on its children.
 func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 	requested := 1
 	read := epoch.Add(-time.Hour)
@@ -420,7 +396,6 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 		Mergeability: workflow.MergeabilityMergeable, HeadChecks: workflow.HeadChecksRunning, ReviewsRequested: &requested,
 		NullMergeableReads: 2, NullMergeableSince: read, StateReadAt: read, EvidenceReadAt: read.Add(time.Minute), ConflictingHead: "h3",
 		ConflictRead:   &record.ConflictRead{Head: "h3", Base: "b1", At: read},
-		MergeForward:   &record.MergeForward{Head: "h3", Base: "b1", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: read},
 		Pushes:         []record.ClassifiedPush{{Before: "h3", SHA: "h4"}},
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -431,8 +406,7 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	pr := s.PullRequest
 	want := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h4", Repo: "sjawhar/legion", Number: 42, Task: "default",
 		Branch: claim.IssueBranch(issueKey), WorkingCopy: "\"$LEGION_WORKSPACE\"",
-		MergeForward: workflow.MergeForward{Head: "h3", Base: "b1", Role: "implementer", Phase: workflow.Reviewing},
-		Pushes:       []workflow.Push{{Before: "h3", SHA: "h4"}}, MergeState: workflow.MergeStateBlocked, Mergeability: workflow.MergeabilityMergeable,
+		Pushes: []workflow.Push{{Before: "h3", SHA: "h4"}}, MergeState: workflow.MergeStateBlocked, Mergeability: workflow.MergeabilityMergeable,
 		HeadChecks: workflow.HeadChecksRunning, Checks: pr.Checks, ReviewRequests: 1, ReviewRequestsRead: true, NullMergeableReads: 2,
 		NullMergeableSince: ms(read), StateReadAt: ms(read), EvidenceReadAt: ms(read.Add(time.Minute)), ConflictRead: "h3", ConflictingHead: "h3",
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}}

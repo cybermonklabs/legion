@@ -7,7 +7,6 @@ import type { ComposerOwner, ReplyTarget } from "./composer-model";
 import { deliveryModesOf, plainDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
-/** Which of a notice's words fit the sessions it names: those of one, or of many. */
 export function oneOrMany(named: readonly unknown[]): "many" | "one" {
   return named.length > 1 ? "many" : "one";
 }
@@ -15,8 +14,6 @@ export function oneOrMany(named: readonly unknown[]): "many" | "one" {
 type DeliveryReply = Pick<ReplyTarget, "parentKind" | "thread"> | null;
 type DeliveryOption = Pick<MentionOption, "capabilities" | "target" | "title">;
 
-/** The addresses a send reaches: a session's own thread's session, a message reply's thread
- *  target, else the parties the draft names. */
 export function effectiveTargetsOf(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
@@ -29,7 +26,6 @@ export function effectiveTargetsOf(
   return parties.targets;
 }
 
-/** A message with no command goes as Send, or in the mode every addressed session takes. */
 export function resolvePlainDelivery(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
@@ -72,9 +68,6 @@ function inheritedDeliveryOf({
   return parties.named ? plainMode : undefined;
 }
 
-/** What Send puts on the wire for `preparedBody` - the comment a host prepares from the draft,
- *  else the draft: the mode a held send picked, with the body as written, or the mode the body's
- *  own command, the reply's thread or the addressed sessions give it. */
 export function resolveOutbound(preparedBody: string, input: InheritedDeliveryInput): DeliveryPlan {
   const { heldPicked } = input;
   return heldPicked === undefined
@@ -97,17 +90,14 @@ function plainNoticeOf(
   ) {
     return [];
   }
-  // A session that advertises no mode gets its own warning, not this line.
   return targetOptions.filter(
     (option) =>
       deliveryModesOf(option.capabilities).length > 0 && !option.capabilities.includes("steer")
   );
 }
 
-/** The recipients and modes the notices about `outbound` describe. */
 export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundDeliveryInput) {
   const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions } = input;
-  // A reply to a thread keeps its mode. A picked mode sends the body as written.
   const sendsPlain =
     heldPicked === undefined &&
     (owner.kind === "session"
@@ -119,12 +109,10 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
       ? []
       : targetOptions.filter((option) => !option.capabilities.includes(outboundMode));
   const unsupported = unsupportedOptions.length > 0;
-  // Sessions that list no known mode take no message in any mode.
   const deaf =
     unsupported &&
     unsupportedOptions.every((option) => deliveryModesOf(option.capabilities).length === 0);
   const plainNotice = plainNoticeOf(sendsPlain, plainMode, outbound, body, targetOptions);
-  // Only suggest modes that every recipient refusing the current mode takes.
   const alternatives = (["btw", "aside"] as const).filter(
     (mode) =>
       unsupported &&
@@ -141,7 +129,6 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
   };
 }
 
-/** The issue page names a role directly and a session as the page shows it, not by its address. */
 export function targetNameOf(
   target: string,
   options: readonly Pick<MentionOption, "sessionTitle" | "target">[],

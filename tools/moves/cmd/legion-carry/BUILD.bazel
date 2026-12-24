@@ -30,33 +30,43 @@ go_binary(
 
 go_test(
     name = "legion-carry_test",
+    size = "small",
     srcs = [
+        "bazelformat_test.go",
         "jj_immutable_test.go",
         "main_test.go",
+        "modulemerge_test.go",
+        "patch_test.go",
         "specifiers_test.go",
     ],
-    # TestASignalEndsTheCommandThroughItsDeferredCalls and TestApplyMakesTheMoveAndTakesMainForward
-    # run the command Bazel built, from their runfiles (testrepo.LegionCarry), and
-    # TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from
-    # ../../internal/transform/testdata/specifiers.
     data = [
         ":legion-carry",  # keep
+        "//tools/moves/internal/splittest:programs",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 60,  # keep
     embed = [":legion-carry_lib"],
-    env = {"LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)"},  # keep
-    # Its TypeScript tests start a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
+        "SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)",
+    },  # keep
+    shards = 2,  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "go_stdlib",
+        "jj",
     ],  # keep
     deps = [
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
+        "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/vcs",
+        "@org_golang_x_mod//modfile",
+        "@org_golang_x_mod//module",
+        "@org_golang_x_mod//zip",
     ],
 )

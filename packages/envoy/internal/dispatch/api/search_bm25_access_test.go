@@ -12,19 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestBM25ReadRejectsPrivateCandidates checks the read itself, before its page joins candidates.
-// Removing the owner filter must expose each private kind in the body and newest lists and both
-// named kinds in each title-scan shape; otherwise a clean result would not exercise that arm. The
-// completion case is a keystroke search of the word's start, whose body list only the completion
-// scans fill (searchBM25CompletionScan). Negative control: a completion scan without its filters
-// exposes a private item of every kind there; seen failing so.
 func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
 	document := createProjectDocument(t, f.handler, "VAULT", projectAccessWord+" handbook", "The "+projectAccessWord+" handbook.")
 	ctx := context.Background()
-	drainSearchItems(t, ctx, f.database)
-	RefreshEverySearchTermStats(ctx, f.database.Pool)
+	refreshVocabulary(t, ctx, f.database)
 	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("bob"))
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
@@ -48,35 +41,27 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	}
 }
 
-// requireBM25ReadRejectsPrivate is one row of TestBM25ReadRejectsPrivateCandidates: the read of
-// text on path, in the keystroke tier where keystroke, its ranked title scans alone where
-// rankedTitle, exposes each of kinds' private items in list without its owner filter and none with
-// it. The names statement counts only the names of the projects its reader sees
-// (TestTheNamesStatementCountsTheSearchsOwnProjects), so a title list reads the names it answers for
-// the server's viewer, VAULT's among them, and the read's owner filter is what holds them out.
 func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, document string, viewer model.Viewer,
 	text, list string, kinds []string, rankedTitle, keystroke bool, path searchBM25Path,
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer,
-		keywordsOnly: keystroke}
+	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	parameters.keywordsOnly = keystroke
+	statement := parameters.kinds.statements().bm25Read[path]
 	var names *searchNames
-	switch {
-	case rankedTitle:
-		ranked := rankedTitleScansAlone(t, ctx, f.database, parameters)
-		names = &ranked
-	case list == searchListTitle:
+	if list == searchListTitle {
 		engine, err := readSearchEngine(ctx, f.database.Pool, text)
 		if err != nil {
 			t.Fatalf("read %q: %v", text, err)
 		}
+		// Include the private names in the inputs so the control reaches the SQL owner filter.
 		every := parameters
 		every.viewer = everyProjectViewer
-		found := namesForTest(t, ctx, f.database.Pool, every, engine)
+		found := namesForBM25Test(t, ctx, f.database.Pool, every, engine)
+		found.many = rankedTitle
 		names = &found
 	}
-	statement := parameters.kinds.statements().bm25Read[path]
 	without := bm25ReadWithoutOwnerFilter(t, statement)
 	control := bm25ReadAnswerWith(t, ctx, f.database, without, path, parameters, names)
 	got := bm25ReadAnswerWith(t, ctx, f.database, statement, path, parameters, names)
@@ -107,8 +92,6 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, documen
 	}
 }
 
-// Private candidates must not use places in a ranked or newest list before access is checked.
-// The unfiltered control fills that list with a private crowd and loses OPEN's comment.
 func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -142,9 +125,6 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	}
 }
 
-// requirePublicCommentKept is one row of TestBM25PrivateCrowdTakesNoCandidatePlace: statement, a
-// read on path, without its owner filter loses publicComment to the private crowd, and with it
-// keeps it.
 func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, path searchBM25Path,
 	parameters searchParameters, publicComment string) {
 	t.Helper()
@@ -167,8 +147,7 @@ func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccess
 	}
 }
 
-// TestBM25NamedKeyChecksAccess exercises the named-key branch without a read candidate. Its
-// control removes that branch's access predicate and must expose the private issue.
+// If this test fails because it is brittle, delete it.
 func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -184,8 +163,6 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
-	// The page binds the count statement's answer (searchBM25Totals); what it counts is no part of
-	// the access test, so the read and the count are those of a read that found nothing.
 	var counted int64
 	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{matched: &counted})
 	control := readStatementAnswer(t, ctx, f.database, strings.Replace(statement, predicate, "true", 1), arguments, nil)

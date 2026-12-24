@@ -15,7 +15,7 @@
 -- runs preserve the mark; a move or stop clears it.
 --
 -- Run the way back with every daemon on the database stopped, in the reverse of its recorded
--- application order (docs/kubernetes.md, "The ways back a rollback runs"), only where this
+-- application order (docs/kubernetes/the-ways-back-a-rollback-runs.md, "The ways back a rollback runs"), only where this
 -- migration is recorded and absent from the destination release. It drops only the nine snapshot
 -- columns, the first-start marker (ten columns total) and this migration's version row.
 -- Every saved text, run and other row stays as it was.

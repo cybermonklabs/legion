@@ -1,0 +1,11 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+all_files()
+
+# keep
+sh_binary(
+    name = "gofmt",
+    srcs = ["//bazel/go:gofmt-check.sh"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

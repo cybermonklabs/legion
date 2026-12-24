@@ -103,7 +103,6 @@ func installationListings(ctx context.Context) []struct {
 	}
 }
 
-// An installation listing ends at an empty page, whatever page its Link names next.
 func TestAnInstallationListingEndsAtAnEmptyPage(t *testing.T) {
 	for _, listing := range installationListings(t.Context()) {
 		t.Run(listing.name, func(t *testing.T) {
@@ -115,9 +114,6 @@ func TestAnInstallationListingEndsAtAnEmptyPage(t *testing.T) {
 	}
 }
 
-// An installation listing of short pages, each naming a next one, fails with the named error at
-// the page that a listing of full pages would reach past the entry cap, so it does not run on
-// until the entry cap.
 func TestAnInstallationListingOfShortPagesFailsAtItsPageCap(t *testing.T) {
 	const pageCap = maxInstallationEntries/100 + 1
 	for _, listing := range installationListings(t.Context()) {

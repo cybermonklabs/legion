@@ -17,11 +17,6 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
 import type { SessionSends } from "./useSessionSends";
 
-/**
- * A held send in the session's Agents row. The live transcript shares the heading and controls
- * but keeps its own message text mounted when the send settles. Both act on one write.
- * The row marker gives the controls their focus hand-offs without introducing a nested list.
- */
 export function PendingSendTurn({
   held,
   sends,
@@ -52,7 +47,6 @@ export function PendingSendTurn({
   );
 }
 
-/** The heading above the held Send's text, shared by the Agents row and the live transcript. */
 export function PendingSendLabel(): ReactNode {
   return <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>Your message</p>;
 }

@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// twoConcurrentIssues creates two genuine report obligations on distinct
-// issues of one project, using concurrent applies.
 func twoConcurrentIssues(t *testing.T) (*rig, string) {
 	t.Helper()
 	r, first := planned(t)
@@ -53,7 +52,7 @@ func twoConcurrentIssues(t *testing.T) (*rig, string) {
 		}()
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, "the two concurrent applies to end", wg.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {
@@ -63,8 +62,6 @@ func twoConcurrentIssues(t *testing.T) (*rig, string) {
 	return r, secondKey
 }
 
-// Equal per-issue effect numbers must retain their own exact issue, claim,
-// table subject and original generation, even under concurrent applies.
 func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 	t.Parallel()
 	r, secondKey := twoConcurrentIssues(t)
@@ -96,9 +93,6 @@ func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 	}
 }
 
-// A per-issue table, or a lost update between concurrent applies, splits one
-// project outage or loses an obligation. Both issues use episode 1; their
-// subjects distinguish them and the project table owns the point identities.
 func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
 	t.Parallel()
 	r, _ := twoConcurrentIssues(t)
@@ -113,8 +107,6 @@ func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
 		t.Fatalf("obligation subjects = %d, want one per issue", n)
 	}
 
-	// The work point is at 120s; the outage point is at 2010s under the
-	// default limits (120 + 3600/2 + 60 + 3*10 seconds).
 	r.clock.Advance(2010 * time.Second)
 	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 6 {
 		t.Fatalf("after restart, Sweep = %d, %v; want six project points", n, err)

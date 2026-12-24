@@ -101,8 +101,8 @@ def main():
         print("warming up", file=sys.stderr)
         for case in runnable:
             search(case)
-    # Each row is written as its search answers, so a run that is stopped keeps what it measured
-    # and a long run can be read while it is still going.
+
+
     handle = open(arguments.out, "w")
     lock = threading.Lock()
     written = [0]
@@ -111,8 +111,8 @@ def main():
         try:
             row = search(case)
         except Exception as error:  # noqa: BLE001 - one unanswered search is one row, not the run
-            # The class and the HTTP status alone: the error's message quotes the request, and a
-            # row of the output carries no Dispatch text.
+
+
             status = getattr(error, "status", None)
             label = type(error).__name__ + ("" if status is None else f" {status}")
             row = {"case_id": case["case_id"], "kind": case["kind"], "error": label}
@@ -257,9 +257,9 @@ def measure(dispatch, case, query, limit, mode, start_search):
         "took_ms": answer.get("took_ms"),
         "wall_ms": round(wall, 1),
         "degraded": answer.get("degraded"),
-        # Whether the any-word leg ran: the server's own reading of the words it was sent.
+
         "broadened": (answer.get("query") or {}).get("broadened"),
-        # kind and id alone: a row of this file carries no Dispatch text.
+
         "top": [{"kind": result.get("kind"), "id": str(result.get("id"))} for result in results[:5]],
     }
     if case.get("doc_artifact_id"):

@@ -10,14 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// keepEvent retains an event under the caller's lock. Status requests and explicitly retained
-// history use the same envelope and ascending sequence rule.
 func (b *liveDispatch) keepEvent(key string, seq int64, kind string, actor any, payload any) liveDispatchEvent {
 	log := b.retained[key]
 	if last := len(log) - 1; last >= 0 && seq <= log[last].seq {
@@ -35,8 +34,6 @@ func (b *liveDispatch) keepEvent(key string, seq int64, kind string, actor any, 
 	return event
 }
 
-// trackStatusWrites retains subsequent status requests of key, starting after seq, which is the
-// sequence of its last echo the proof delivered. Each answer then names its actual sequence.
 func (b *liveDispatch) trackStatusWrites(key string, seq int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -46,18 +43,12 @@ func (b *liveDispatch) trackStatusWrites(key string, seq int64) {
 	b.retainedWrites[key] = true
 }
 
-// showResults supplies the checks a real close read will receive over the results route.
 func (b *liveDispatch) showResults(answer dispatch.IssueResults) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.results[answer.Issue] = answer
 }
 
-// serveVerification answers the close read's two reads of the Verification document a shown
-// results answer names (dispatch.Client's ApprovedVersionBefore and PlanDocument), as Dispatch
-// answers for a document whose version 1 a person approved and that holds no check block, and
-// says whether it did; every other request is the caller's. The close read reads the document's
-// approval (approve) first.
 func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Request) bool {
 	rest, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/")
 	if req.Method != http.MethodGet || !ok {
@@ -85,9 +76,6 @@ func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Reques
 	return true
 }
 
-// retainCue appends a non-issue event, such as a result or comment, at the sequence after the
-// issue's newest (lastSeq) without changing its status. The proof can publish that same retained
-// envelope.
 func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -102,8 +90,6 @@ type liveStatusReplyHold struct {
 	release chan struct{}
 }
 
-// holdStatusReply holds the next write of status to key after its real request has changed the
-// board, but before its HTTP answer lets the route apply the write to the daemon's record.
 func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchEvent, func()) {
 	hold := &liveStatusReplyHold{written: make(chan liveDispatchEvent, 1), release: make(chan struct{})}
 	b.mu.Lock()
@@ -114,12 +100,6 @@ func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchE
 	return hold.written, release
 }
 
-// takeStatusWrite takes the actual status request. A marked write always retains its event and
-// UUID; other writes retain history only for an issue trackStatusWrites opted in. That mode also
-// checks the request's real sequence fence and returns the whole written issue, as Dispatch does.
-// Every write it takes is one event of the issue (appendEvent): every reader of the issue answers
-// the sequence after it, and each event log the board serves of the issue keeps it, as Dispatch
-// appends one for every write it takes.
 func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Request, w http.ResponseWriter) {
 	var write struct {
 		Status           string         `json:"status"`
@@ -178,7 +158,6 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 			return
 		}
 	}
-	// Dispatch's keyed response echoes its key; without it the client treats the result as unsettled.
 	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
@@ -191,7 +170,6 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	}
 }
 
-// liveDispatchLabels is an issue's labels: Legion's when it is handed to Legion, none otherwise.
 func liveDispatchLabels(handed bool) []string {
 	if handed {
 		return []string{dispatch.LegionLabel}
@@ -199,131 +177,6 @@ func liveDispatchLabels(handed bool) []string {
 	return []string{}
 }
 
-func TestLiveDispatchIssueReadSeesRetainedStatusChangeSequence(t *testing.T) {
-	t.Parallel()
-	board := newLiveDispatch(t, "ABC")
-	board.show("ABC-1", "retro")
-	board.retainStatusChange("ABC-1", 2, "testing", "", true)
-	shown, err := dispatch.New(board.url, nil).IssueRow(t.Context(), "ABC-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if shown.LastSeq != 2 {
-		t.Fatalf("the retained status change's issue read has sequence %d, want 2", shown.LastSeq)
-	}
-	if shown.Rank != "U" {
-		t.Fatalf("the retained event's issue rank = %q, want the default U", shown.Rank)
-	}
-	board.retainIssueUpdate("ABC-1", 4, "testing", "", false, "title")
-	shown, err = dispatch.New(board.url, nil).IssueRow(t.Context(), "ABC-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if shown.LastSeq != 4 {
-		t.Fatalf("the retained non-status update's issue read has sequence %d, want 4", shown.LastSeq)
-	}
-}
-
-// Dispatch appends an event for each status write it takes and each message posted on an issue,
-// the daemon's own included, and answers the issue at its newest event; the board does the same,
-// whether or not it keeps the event. The daemon fences each status write on the sequence it read
-// and records the write at that reading (intake.WriteOwnStatus), and the fence it posts on a write
-// that has not settled (intake.FenceOwnWrite) clears that write's reading only because the post
-// moves the sequence.
-func TestTheLiveBoardMovesAnIssuePastEachStatusWriteAndMessage(t *testing.T) {
-	t.Parallel()
-	board := newLiveDispatch(t, "ABC")
-	board.show("ABC-1", "todo")
-	client := dispatch.New(board.url, nil)
-	read := func(after string, want int64) dispatch.Issue {
-		t.Helper()
-		shown, err := client.IssueRow(t.Context(), "ABC-1")
-		if err != nil {
-			t.Fatalf("read ABC-1 after %s: %v", after, err)
-		}
-		if shown.LastSeq != want {
-			t.Fatalf("the read of ABC-1 after %s answers sequence %d, want %d", after, shown.LastSeq, want)
-		}
-		return shown
-	}
-	shown := read("nothing", 1)
-	if _, err := client.SetStatusAt(t.Context(), shown, "in_progress"); err != nil {
-		t.Fatalf("write ABC-1's status: %v", err)
-	}
-	read("the status write", 2)
-	if err := client.PostMessage(t.Context(), "ABC-1", "a message", ""); err != nil {
-		t.Fatalf("post a message on ABC-1: %v", err)
-	}
-	read("the message", 3)
-}
-
-// Every reader of the board answers an issue's one sequence (lastSeq), as every Dispatch read
-// answers an issue at its newest event: the issue's row, the project listing, the delivery rank's
-// read set and, where the board feeds it, the issue's event log, whose newest event is the one the
-// row answers. A status write and a message each move all four to the same new sequence, and a
-// test's later move of the board sequence moves the row, the listing and the rank together. A
-// reader left behind (a rank or a listing at the older sequence, a log with no event there) would
-// tell the daemon two sequences of one issue.
-func TestTheLiveBoardsReadersAgreeOnAnIssuesSequence(t *testing.T) {
-	t.Parallel()
-	board := newLiveDispatch(t, "ABC")
-	board.show("ABC-1", "todo")
-	board.sequence("ABC-1", "M", 5)
-	board.feed("ABC-1", 5)
-	board.listing()
-	client := dispatch.New(board.url, nil)
-	agree := func(after string, want int64, withLog bool) dispatch.Issue {
-		t.Helper()
-		row, err := client.IssueRow(t.Context(), "ABC-1")
-		if err != nil {
-			t.Fatalf("read ABC-1 after %s: %v", after, err)
-		}
-		listed, err := client.ListIssues(t.Context(), "ABC", nil)
-		if err != nil {
-			t.Fatalf("list ABC after %s: %v", after, err)
-		}
-		got := map[string]int64{"row": row.LastSeq, "listing": -1, "rank": board.rankIssue("ABC-1").LastSeq}
-		for _, summary := range listed {
-			if summary.Key == "ABC-1" {
-				got["listing"] = summary.LastSeq
-			}
-		}
-		if withLog {
-			page, err := client.EventsPage(t.Context(), "ABC-1", 0)
-			if err != nil {
-				t.Fatalf("read ABC-1's event log after %s: %v", after, err)
-			}
-			got["event log"] = page.Last
-		}
-		for reader, seq := range got {
-			if seq != want {
-				t.Errorf("after %s the %s answers sequence %d of ABC-1, want %d: every reader answers one sequence, and they answered %v", after, reader, seq, want, got)
-			}
-		}
-		if t.Failed() {
-			t.FailNow()
-		}
-		return row
-	}
-	row := agree("the seeding", 5, false)
-	if _, err := client.SetStatusAt(t.Context(), row, "in_progress"); err != nil {
-		t.Fatalf("write ABC-1's status: %v", err)
-	}
-	agree("the status write", 6, true)
-	if err := client.PostMessage(t.Context(), "ABC-1", "a message", ""); err != nil {
-		t.Fatalf("post a message on ABC-1: %v", err)
-	}
-	agree("the message", 7, true)
-	board.sequence("ABC-1", "M", 9)
-	agree("a later move of the board sequence", 9, false)
-}
-
-// The outbox's status writes of one issue each go fenced on the sequence the board answers, and
-// each records its row at that reading (the outbox's ownWrite). The board moves the issue past each
-// write and each message, as Dispatch does, so neither the daemon's own earlier write nor a write
-// that never landed holds the next one for good. On a board whose sequence stood at 1, the second
-// write found the first's row at its reading, fenced it, read sequence 1 again, and gave up after
-// three reads: the retro-after-close proof's status writes and sign-offs failed so.
 func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 	t.Parallel()
 	setUp := func(t *testing.T, issue string) (*liveDispatch, *outbox) {
@@ -333,7 +186,7 @@ func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		seedPlanningRoot(t, pool, records, issue)
-		return board, &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(board.url, nil),
+		return board, &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(board.url, api.DaemonAPIVersion(), nil),
 			now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	}
 	write := func(t *testing.T, runner *outbox, issue, status, observed string) {

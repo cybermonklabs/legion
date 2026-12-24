@@ -14,24 +14,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// A document's stored history costs a cold read only the document it leaves, however much the
-// writes before it deleted, and compaction stores only that document. Each history is one
-// ordinary writes leave within LEGION-481's caps, which bound what one write adds but not how
-// much history accumulates: five hundred 400-byte replies to one anchored comment, each of which
-// projects the thread's whole margin record again; sixty-four 1 MB versions of one document;
-// thirty-two suggestions of 28 KB, each its own margin record, together within the document's 1
-// MiB margin. Measured on a fresh server: the replies left 55.6 MB stored, and a cold GET /text
-// of the still-uncompacted document held 11 MiB above idle; compacting it left 243 KB stored,
-// the document's own state. The suggestions are not history: an open suggestion keeps its
-// replace_with in its margin record, so their 889 KB is the document itself, which compaction
-// must keep whole, and what a cold read of it costs is the size of the live document, which no
-// fold of the log bounds; their reads are logged rather than held to the bound. The writer is
-// killed rather than stopped, so its shutdown compacts nothing. The parent builds each history's
-// log first, one after another, and snapshots the log the writes left, as a reader might meet
-// before LEGION-496, and each row reads it on its own clones. The cold text read and websocket
-// load run on separate copies of that history. A cold edit starts from the websocket load's
-// snapshot; then a server holds the edited room and stops as in a deploy. This compacts the room
-// after the test backdates its rows past the two-minute tail that compaction leaves as written.
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -43,11 +25,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	histories := []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
-		// holds reports what the compacted document should still hold beyond its text.
 		holds func(t *testing.T, marks map[string]any)
-		// live is a history whose stored bytes are the live document's, so a cold read is held to
-		// no bound here.
-		live bool
+		live  bool
 	}{
 		{
 			name: "five hundred 400-byte replies to one anchored comment",
@@ -119,27 +98,20 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			live: true,
 		},
 	}
-	// The parent builds every history's log, one after another, before any row starts, because a
-	// row waits for its go test slot behind the other tests.
-	templates := make([]memoryTemplate[createdIssue], len(histories))
-	for index, history := range histories {
-		templates[index] = memorySnapshotFromSeed(t, "writes "+history.name+" "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
-			t.Logf("building the log of the history %q", history.name)
-			writer := memory.startWriter(t)
-			issue := history.write(t, writer)
-			artifactID := issue.PrimaryArtifactID
-			memory.waitForSettled(t, artifactID)
-			writer.kill(t)
-			t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
-			return issue
-		})
-		templates[index].open(t)
-	}
-	for index, history := range histories {
-		writes := templates[index]
+	for _, history := range histories {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
+			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
+				t.Logf("building the log of the history %q", history.name)
+				writer := memory.startWriter(t, "GOGC=200")
+				issue := history.write(t, writer)
+				artifactID := issue.PrimaryArtifactID
+				memory.waitForSettled(t, artifactID)
+				writer.kill(t)
+				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+				return issue
+			})
 			textDB, issue := writes.open(t)
 			artifactID := issue.PrimaryArtifactID
 			dispatchSlots.reserve(t, 2)
@@ -210,7 +182,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 }
 
-// comment posts a comment on the issue as alice, and requires it stored.
 func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) response {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -224,7 +195,6 @@ func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) 
 	return answer
 }
 
-// kill ends the server at once, as a crash does: its shutdown runs nothing, so it compacts no room.
 func (p *memoryServer) kill(t *testing.T) {
 	t.Helper()
 	if err := p.tryEnd(t, true); err != nil {
@@ -232,7 +202,6 @@ func (p *memoryServer) kill(t *testing.T) {
 	}
 }
 
-// storedUpdateBytes is the size of the document's stored update log.
 func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
 	t.Helper()
 	var stored int
@@ -244,8 +213,6 @@ func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
 	return stored
 }
 
-// backdateUpdates ages the document's stored rows past the tail a compaction leaves as written
-// (two minutes), as a document left at rest is, so the compaction of a stop folds all of them.
 func (h *memoryHarness) backdateUpdates(t *testing.T, artifactID string) {
 	t.Helper()
 	if _, err := h.database.Pool.Exec(context.Background(),
@@ -255,8 +222,6 @@ func (h *memoryHarness) backdateUpdates(t *testing.T, artifactID string) {
 	}
 }
 
-// foldedState applies the document's stored updates in order to one document and reports the size
-// of that document's state and its margin records: what the stored log holds that a reader sees.
 func (h *memoryHarness) foldedState(t *testing.T, artifactID string) (int, map[string]any) {
 	t.Helper()
 	rows, err := h.database.Pool.Query(context.Background(),

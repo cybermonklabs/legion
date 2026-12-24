@@ -1,36 +1,14 @@
-/** The map of an issue tree on today's Children tab: the server decides
- *  everything these rows read on it - which children are lanes and which cards stand in the lane
- *  with no head, each card's column by the blocked-by links of its lane, the arrows it lifts from
- *  the links of the whole subtree to the drawn cards above their two ends, the loop it draws as one
- *  group in one column, the outside issue a card waits on and each card's count of its subtree -
- *  and which writes of the tree reach an open map as events, and whether a page with no list of
- *  children asks it anything. A recording would answer each of those with one answer it was given
- *  once.
- * @stack real the server computes the issue map and sends live updates after tree writes. */
-
-// The DOM contract these rows read, which `web/src/features/issue-map/IssueMap.tsx` draws:
-//
-// - The map is `[data-testid="issue-map"]` inside `#issue-children-panel`, before the list of
-//   children (`#issue-children-panel > ul`).
-// - Each lane is `[data-map-lane]`. Each card is a link `[data-map-card="<key>"]`, and a lane's head
-//   carries `data-map-head` and no `data-map-column`; every other card carries `data-map-column`,
-//   the step of its lane the answer gives it. A card's look is `data-map-state`: `bright`, `dim` or
-//   `done`. A marked card carries `data-map-marked`.
-// - Each arrow, drawn from 1024 px up, is a `path[data-map-arrow]` with `data-from` and `data-to`,
-//   and `data-map-marked` while the card it joins is marked.
-// - A card's words: "After <keys>", "Unblocks <keys>", "In a loop with <keys>", and
-//   "Waits on <key> <title> · <status>" for each issue outside the tree it waits on.
+/** @stack real the server computes the issue map and sends live updates after tree writes. */
 
 import { claimIssue, createIssue, patchIssue } from "./api";
 import { nextFrames } from "./frames";
 import { type MapSeed, type SeededIssue, seedLoop, seedMap } from "./issue-map-seed";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
-import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 
 const WIDE = { height: 900, width: 1440 };
 
-/** The map's own chunk, which the browser fetches only when a list of children draws it. */
 const MAP_CHUNK = /^\/assets\/IssueMap-[\w-]+\.js$/;
 
 function childrenPanel(page: Page): Locator {
@@ -58,8 +36,6 @@ async function boxOf(
   return box;
 }
 
-/** Each lane in the order the map draws it: its head's key, or "-" for the lane with none, then
- *  the keys of its other cards in the order it draws them. */
 function drawnLanes(page: Page): Promise<string[][]> {
   return issueMap(page)
     .locator("[data-map-lane]")
@@ -73,7 +49,6 @@ function drawnLanes(page: Page): Promise<string[][]> {
     );
 }
 
-/** Each arrow must be drawn ink with a real head and endpoints on its cards, not just metadata. */
 function drawnArrows(page: Page, only: "all" | "marked" = "all"): Promise<string[]> {
   return issueMap(page)
     .locator(only === "marked" ? "[data-map-arrow][data-map-marked]" : "[data-map-arrow]")
@@ -120,8 +95,6 @@ function drawnArrows(page: Page, only: "all" | "marked" = "all"): Promise<string
             !(Number.parseFloat(headInk.opacity) > 0)
           )
             fail("no visible arrowhead geometry");
-          // In the marker's automatic orientation, +x follows the final segment. Its tip must
-          // narrow towards +x, not towards the tail. Include the head's transform in that check.
           const headFrame = head.getCTM();
           if (headFrame === null) return fail("no arrowhead coordinate frame");
           const contour = Array.from({ length: 65 }, (_, index) =>
@@ -173,7 +146,6 @@ function drawnArrows(page: Page, only: "all" | "marked" = "all"): Promise<string
     );
 }
 
-/** Computed paint before and after a mark, including cards and arrows unrelated to that mark. */
 function mapPaint(page: Page) {
   return issueMap(page).evaluate((map) => ({
     cards: Object.fromEntries(
@@ -191,14 +163,12 @@ function mapPaint(page: Page) {
   }));
 }
 
-/** The keys of the marked cards, sorted. */
 function markedCards(page: Page): Promise<string[]> {
   return issueMap(page)
     .locator("[data-map-card][data-map-marked]")
     .evaluateAll((cards) => cards.map((card) => card.getAttribute("data-map-card") ?? "").sort());
 }
 
-/** The words a card says of its links to other cards, in the order it says them. */
 function linkWords(card: Locator): Promise<string[]> {
   return card.evaluate((element) =>
     [...element.querySelectorAll("span")]
@@ -208,8 +178,6 @@ function linkWords(card: Locator): Promise<string[]> {
   );
 }
 
-/** What each card of the seed says of its links: what it waits on and what waits on it. A says
- *  none, since X, what it waits on, is no card. */
 function seedLinkWords({
   a,
   b,
@@ -228,15 +196,12 @@ function seedLinkWords({
   ];
 }
 
-/** The requests `traffic` counted to `issue`'s map. */
 function mapReads(traffic: ApiRequests, issue: SeededIssue): number {
   return traffic.requests.filter(
     (request) => request.method === "GET" && request.path === `/api/v1/issues/${issue.key}/map`
   ).length;
 }
 
-/** The seed's lanes: A in the lane with no head, B's lane with B1 and B2, C's
- *  with C1. */
 function seedLanes({ a, b, b1, b2, c, c1 }: MapSeed): string[][] {
   return [
     ["-", a.key],
@@ -254,7 +219,6 @@ test("R's Children tab draws the map of its tree above its list of children: the
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${r.key}/children`);
 
-  // (1) The map stands above the list of children, and the list stays.
   await expect(mapCard(page, a)).toBeVisible();
   const list = page.locator("#issue-children-panel > ul");
   await expect(list.locator(":scope > li")).toHaveCount(3);
@@ -269,10 +233,8 @@ test("R's Children tab draws the map of its tree above its list of children: the
     listBox.y
   );
 
-  // (2) The lane with no head first, then B's and C's by the board rank of their heads.
   await expect.poll(() => drawnLanes(page)).toEqual(seedLanes(seeded));
 
-  // (3) B1 in the first column of B's lane, B2 in the second, which stands to its right.
   await expect(mapCard(page, b1)).toHaveAttribute("data-map-column", "0");
   await expect(mapCard(page, b2)).toHaveAttribute("data-map-column", "1");
   const b1Box = await boxOf(mapCard(page, b1));
@@ -281,16 +243,12 @@ test("R's Children tab draws the map of its tree above its list of children: the
     b1Box.x + b1Box.width
   );
 
-  // (4) Two arrows, B1 to B2 in B's lane and B2 to C1 across lanes, lifted from C1's wait on B2a.
-  // Exactly these two, so no arrow names B2a, which is no card, or X, which is outside the tree.
   await expect.poll(() => drawnArrows(page)).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
 
-  // (5) A names X, the issue outside the tree it waits on, by its key, its title and its status.
   await expect(
     mapCard(page, a).getByText(`Waits on ${x.key} ${x.title} · Todo`, { exact: true })
   ).toBeVisible();
 
-  // (6) B's count of its subtree: B, B1, B2 and B2a, of which B1 is done.
   await expect(mapCard(page, b).getByText("1 of 4 done", { exact: true })).toBeVisible();
   for (const [issue, state] of [
     [a, "dim"],
@@ -313,8 +271,6 @@ test("R's Children tab draws the map of its tree above its list of children: the
     "text-decoration-line",
     "none"
   );
-  // A bright card is drawn on another ground than a dim one, so the state is a look, not only an
-  // attribute.
   const ground = (issue: SeededIssue) =>
     mapCard(page, issue).evaluate((card) => getComputedStyle(card).backgroundColor);
   expect(await ground(b2), "B2's ground against B's").toBe(await ground(b));
@@ -327,13 +283,11 @@ test("R's Children tab draws the map of its tree above its list of children: the
     );
   }
 
-  // (1) X has no child, so its Children tab draws no map.
   await page.goto(`/issues/${x.key}/children`);
   await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
   await expect(page.getByTestId("issue-map")).toHaveCount(0);
 });
 
-// happy-dom cannot measure text. The desktop columns and phone stack must both contain the login.
 test("a 51-character person login wraps inside its map card @phone", async ({ page }) => {
   const holder = "a".repeat(51);
   const { b, r } = await seedMap();
@@ -410,7 +364,6 @@ test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the
     .toEqual([arrow(b1, b2), arrow(b2, c1), arrow(c, a)].sort());
   const before = await mapPaint(page);
 
-  // B1 is the card before B2 in the order of the page, so Tab moves the focus from one to the other.
   await mapCard(page, b1).focus();
   await page.keyboard.press("Tab");
   await expect(mapCard(page, b2)).toBeFocused();
@@ -429,37 +382,37 @@ test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the
 });
 
 // SLOW(>=2s): nine issues written through the API and read back, and three pages drawn and waited
-// out to a second and a half with nothing in flight.
 test("opening R's Children tab reads its map once and lists no project, and a page that draws no list of children reads no map and fetches no map chunk", async ({
   page,
 }) => {
   const { a, b, b1, b2, c, c1, r, x } = await seedMap();
   await page.setViewportSize(WIDE);
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   const chunks: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (MAP_CHUNK.test(path)) chunks.push(path);
   });
 
-  // X's Children tab draws no list of children, only the line that says it has none.
   await page.goto(`/issues/${x.key}/children`);
-  await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(childrenPanel(page).getByText("No child issues")).toBeVisible()
+  );
   expect(mapReads(traffic, x), "reads of X's map").toBe(0);
   expect(chunks, "map chunks fetched for X's Children tab").toEqual([]);
 
-  // R's Activity tab draws no list of children either, though R has children.
   await page.goto(`/issues/${r.key}/activity`);
-  await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible()
+  );
   expect(mapReads(traffic, r), "reads of R's map on its Activity tab").toBe(0);
   expect(chunks, "map chunks fetched for R's Activity tab").toEqual([]);
 
   traffic.reset();
   await page.getByRole("tab", { name: "Children" }).click();
-  await expect(issueMap(page).locator("[data-map-card]").first()).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(issueMap(page).locator("[data-map-card]").first()).toBeVisible()
+  );
   expect(mapReads(traffic, r), "reads of R's map once its Children tab opened").toBe(1);
   expect(
     traffic.requests
@@ -484,7 +437,6 @@ test("R2's Children tab draws the loop P, Q and S in one column of L's lane, wit
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${r2.key}/children`);
 
-  // L, R2's one child, has children of its own, so there is no lane with no head.
   await expect.poll(() => drawnLanes(page)).toEqual([[l.key, p.key, q.key, s.key]]);
   const column = await mapCard(page, p).getAttribute("data-map-column");
   expect(column, "P's column").not.toBeNull();
@@ -499,12 +451,10 @@ test("R2's Children tab draws the loop P, Q and S in one column of L's lane, wit
   );
   expect([qBox.x, sBox.x], "Q's and S's left edges against P's").toEqual([pBox.x, pBox.x]);
 
-  // Each arrow as it is: P and Q wait on each other, so one arrow runs each way.
   await expect
     .poll(() => drawnArrows(page))
     .toEqual([arrow(q, p), arrow(p, q), arrow(s, q), arrow(p, s)].sort());
 
-  // A group names the others by their keys in order, which is the order they were written in.
   for (const [member, others] of [
     [p, [q, s]],
     [q, [p, s]],
@@ -533,8 +483,6 @@ test("on a phone R's Children tab draws no arrow, and lists the lanes one under 
     );
   }
 
-  // The arrow layer measures the cards as the map mounts and again on the frame after a resize, so
-  // two frames after the cards are drawn an arrow drawn at this width would be there.
   await nextFrames(page);
   await expect(issueMap(page).locator("[data-map-arrow]")).toHaveCount(0);
 
@@ -548,7 +496,6 @@ test("on a phone R's Children tab draws no arrow, and lists the lanes one under 
       `lane ${index + 1}'s top against the foot of the lane above`
     ).toBeGreaterThanOrEqual((above?.y ?? 0) + (above?.height ?? 0));
   }
-  // Each lane's cards one under another: its head, then its cards in column order.
   for (const lane of [
     [b, b1, b2],
     [c, c1],
@@ -564,18 +511,13 @@ test("on a phone R's Children tab draws no arrow, and lists the lanes one under 
   }
 });
 
-// The 60 s with no write runs on the page's own clock: installed before the page loads, so every
-// timer the page sets is on it, and run for a minute at the end, so a read on a timer would still
-// be sent while the row stays inside the suite's test time.
 // SLOW(>=2s): nine issues written through the API and read back, a page drawn, two writes waited
-// for on it, and its traffic waited out twice to a second and a half with nothing in flight.
 test("a status write and a new wait reach R's open map live, with no reload, and a minute with no write reads no map", async ({
   page,
 }) => {
   const { a, c1, r, x } = await seedMap();
   await page.setViewportSize(WIDE);
-  const traffic = watchApiRequests(page);
-  await page.clock.install();
+  const traffic = await watchLoad(page);
   await page.goto(`/issues/${r.key}/children`);
   await expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "dim");
   await expect.poll(() => drawnArrows(page)).not.toEqual([]);
@@ -584,12 +526,14 @@ test("a status write and a new wait reach R's open map live, with no reload, and
   await patchIssue(c1.key, { status: "in_progress" });
   await expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "bright");
   await patchIssue(a.key, { blocked_by: [x.key, c1.key] });
-  await expect.poll(() => drawnArrows(page)).toContain(arrow(c1, a));
-
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect.poll(() => drawnArrows(page)).toContain(arrow(c1, a))
+  );
   const before = mapReads(traffic, r);
   await page.clock.runFor(60_000);
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "bright")
+  );
   expect(mapReads(traffic, r) - before, "reads of R's map in a minute with no write").toBe(0);
 });
 
@@ -597,7 +541,7 @@ test("a first child arriving while Children is hidden loads no map read or chunk
   page,
 }) => {
   const { x } = await seedMap();
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   const chunks: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
@@ -613,14 +557,13 @@ test("a first child arriving while Children is hidden loads no map read or chunk
     project: "MAP",
     title: "First child",
   });
-  // The hidden list proves the event refreshed the issue before the absence of a map is checked.
-  await expect(childrenPanel(page)).toContainText(child.key);
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(childrenPanel(page)).toContainText(child.key)
+  );
   expect(mapReads(traffic, x), "hidden map requests after the first child arrives").toBe(0);
   expect(chunks, "hidden map chunks after the first child arrives").toEqual([]);
   await page.getByRole("tab", { name: "Children", exact: true }).click();
-  await expect(mapCard(page, child)).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () => expect(mapCard(page, child)).toBeVisible());
   expect(mapReads(traffic, x)).toBe(1);
   expect(chunks).toHaveLength(1);
 });

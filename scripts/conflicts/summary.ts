@@ -10,10 +10,6 @@ import {
   UsageError,
 } from "./types.ts";
 
-/** The daemon API version log: `version.go`'s numbered entries and `version.json`, the copy of
- * their number each one wrote, and, from the change that numbers each new entry by main's merge
- * order (INFRA-1569), the frozen list of the numbered entries beside them. `version.json` went with
- * that change; it stays here for the merges before it that a window holds. */
 const VERSION_LOGS = [
   "packages/daemon/internal/api/version.go",
   "packages/contracts/fixtures/daemon-api/version.json",
@@ -33,7 +29,7 @@ const LOCKFILES = [
   "pnpm-lock.yaml",
 ];
 
-export function category(path: string): string {
+function category(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);
   if (base === "CHANGELOG.md" || `/${path}`.includes("/.changes/")) return "changelog";
   if (base === "AGENTS.md" || base === "CLAUDE.md") return "agents-doc";
@@ -52,7 +48,6 @@ export function category(path: string): string {
   return "code";
 }
 
-/** A conflict "would not have happened without the shared files" when every path is in a tier. */
 export const TIERS: ReadonlyArray<{ name: string; categories: readonly string[] }> = [
   { name: "changelog only", categories: ["changelog"] },
   {
@@ -77,8 +72,6 @@ function parseBound(flag: string, value: string, dayTime: string): number {
   const day = DATE.test(value) ? value : INSTANT.exec(value)?.[1];
   const instant = DATE.test(value) ? `${value}T${dayTime}Z` : value;
   const ms = day === undefined ? Number.NaN : Date.parse(instant);
-  // Date.parse rolls 2026-02-30 over into March and gives NaN for month 13; a real calendar day
-  // survives the round trip.
   const midnight = new Date(`${day}T00:00:00Z`);
   const real =
     day !== undefined &&
@@ -105,7 +98,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Parses a run's raw records (the Python run's file included); refuses anything else. */
 export function readRawRun(text: string): RawRun {
   let data: unknown;
   try {
@@ -220,8 +212,6 @@ export interface SnapshotSection {
   rows: Array<{ pr: number; base: string; conflicts: string[] }>;
 }
 
-/** A `--fixed` spec's totals over the combined section's conflicting forward merges with a
- * conflicted path the spec matches (first matching spec wins per path); a merge counts once. */
 export interface FixTotal {
   glob: string;
   commit: string;
@@ -234,16 +224,12 @@ export interface Summary {
   window: { since: string; until: string; start: number; end: number; measuredAt: string | null };
   originMain: string;
   prefix: string;
-  /** Every PR read, merges deduplicated across all of them; the section the comparison uses. */
   combined: MergeSection;
-  /** Merged in the window (`state` MERGED for the Python run). */
   merged: MergeSection;
-  /** Every other PR read, merges the merged section saw excluded. */
   other: MergeSection;
   forcePushes: ForcePushSection;
   snapshot: SnapshotSection;
   fixes: FixTotal[] | null;
-  /** The (merge, glob) pairs the totals count; fix states are found for these. */
   fixPairs: FixPair[];
 }
 
@@ -439,7 +425,6 @@ export function applyFixStates(summary: Summary, states: FixStates): Summary {
   return {
     ...summary,
     combined: { ...combined, tables: { ...combined.tables, files } },
-    // A repeated glob's later spec matches nothing: the first takes every path it matches.
     fixes:
       summary.fixes?.map((fix) => {
         const counts = totals.get(fix.glob) ?? noFixes();
@@ -503,11 +488,6 @@ function windowTest(window: { since: number; until: number }): (when: string) =>
   };
 }
 
-/**
- * Whether a PR existed in the window: opened by its end and neither merged nor closed before its
- * start, or carrying a merge or force push dated inside it (a PR opened later from a branch that
- * merged main inside the window).
- */
 function existedInWindow(
   pr: PullRequestRecord,
   window: { since: number; until: number },
@@ -523,11 +503,6 @@ function existedInWindow(
   );
 }
 
-/**
- * The PRs a run counts: those whose head branch starts with `prefix`, narrowed for a run of this
- * script (one with a `selection`) to those that existed in the window, since its list runs to
- * whenever it was made. The Python run's records are taken as they are.
- */
 function prsRead(
   run: RawRun,
   prefix: string,

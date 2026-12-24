@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// getIssueReferences answers an issue's references read, one hop in each direction (refs.Closure):
-// links, every node the issue's own content links to, and linked_from, every node that links to
-// the issue or to its own content, each written [] when it has no row and never null. members are
-// the documents of links, each read whole by its ref_key, at depth 1 and with its row's via, and
-// truncated is false, since a read of one hop is never cut: both stay for the clients of the build
-// before, which read them alone. Each member carries its kind and address: artifact and the
-// document's own, or lens and the lens's where a link names the address of a document the
-// pre-mortem conversion moved to a lens, its artifact then the retired document. The read runs
-// under referencesClosureAllowance (inClosureRead); loadIssue before it and loadArtifactsByRefKey
-// after it read by key on the pool, outside the bound. ?versions=latest leaves each member's
-// artifact.versions holding only its latest version, under its own ETag; absent, empty or all is
-// the full answer. A repeated versions is refused rather than read by its first value.
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -50,11 +38,6 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Each row's name reaches a caller that sent Dispatch-Trees: 1 with its tree, read where it
-	// stands (newIssueReferencesRead). The answer is encoded once, exactly as WriteJSON writes it,
-	// trailing newline and all, so the token hashes the bytes it validates and those are the bytes
-	// written; the token names the reading and the parser that read the trees too
-	// (referencesETag), so a validator given for one reading never answers the other.
 	trees := wantsDisplayTrees(r)
 	var answer bytes.Buffer
 	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
@@ -74,14 +57,6 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.Bytes())
 }
 
-// issueReferenceMembers is the issue key names and its references read as GET
-// /api/v1/issues/{key}/references answers it to who: the read one hop in each direction
-// (issueClosure), and the documents of its links, each read whole by its ref_key at depth 1 with
-// its row's via, every version of each or with latestOnly its latest alone (/api/v2 pages its own
-// lists, issueReferenceRowsV2). Each member carries the kind and the address its read answered:
-// artifact and the document's own, or lens and the lens's where a link names the address of a
-// document the pre-mortem conversion moved to a lens. A key no issue carries answers loadIssue's
-// refusal.
 func (s *server) issueReferenceMembers(
 	ctx context.Context, who model.Actor, key string, latestOnly bool,
 ) (model.Issue, []model.ReferenceMember, refs.References, error) {
@@ -118,15 +93,14 @@ func (s *server) issueReferenceMembers(
 	return issue, members, closure, nil
 }
 
-// issueClosure is the issue's references read, one hop in each direction, as who reads it, that
-// both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
-// referencesClosureAllowance (inClosureRead): a read that reaches the bound reads nothing and is
-// refused 503 REFERENCES_TIMEOUT, naming that bound, to be asked again later.
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}
-	return closure, err
+	if err != nil {
+		return closure, err
+	}
+	return seenReferences(ctx, s.deps.Store.Pool, closure)
 }

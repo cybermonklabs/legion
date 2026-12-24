@@ -20,7 +20,7 @@
 -- The way back below is one transaction, so a run that fails changes nothing, and each of its
 -- statements runs again with no error. Run it with every daemon of the database stopped, in a
 -- rollback to a release that does not hold this migration, in its place among the ways back of
--- the rollback ("The ways back a rollback runs" in docs/kubernetes.md). The update takes the key
+-- the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). The update takes the key
 -- the release before refuses off each queued step_record row. The drop takes the two columns.
 -- The delete makes the roll forward apply this migration again, which adds both columns empty:
 -- a launch's profile and a confirmation are lost with them, and a launch the roll forward

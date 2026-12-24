@@ -11,19 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// generationBoundsVersion is the version of the migration this file tests, which replaces the
-// generation check 20261207052831_step_runs writes on step_starts, so every database applies it
-// after that one.
 const generationBoundsVersion = 20261215102522
 
-// generationBoundsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const generationBoundsRelease = "the release that bounds the generation of a run and of a plan"
 
-// migrateGenerationBounds is Migrate over the embedded migrations through this one alone
-// (Store.migrate), the set the release that ships it deploys, and answers how many it applied. A
-// migration a later release adds is never applied here, so the upgrade's count is of this
-// migration alone, whatever lands above it.
 func migrateGenerationBounds(t *testing.T, store *Store) (int, error) {
 	t.Helper()
 	all, err := migrations.All()
@@ -37,17 +28,6 @@ func migrateGenerationBounds(t *testing.T, store *Store) (int, error) {
 	return store.migrate(context.Background(), all[:through])
 }
 
-// 20261215102522 bounds the generation of a run and of a plan. A run belongs to a generation the
-// issue was admitted at, which is 1 or more, so step_starts refuses generation 0
-// (step_starts_generation_check). A plan an owner gives before the daemon records its issue is
-// written at generation 0 and waits there for the issue's first step, so issue_plans, plan_tasks
-// and plan_steps take 0 and refuse only a negative generation (their *_generation_check). Each
-// refusal is the named check's (SQLSTATE 23514). The controls: a run at generation 1 is taken, and a
-// plan at generation 0 (the plan given before its issue is recorded) and at generation 1 are taken,
-// which holds each refusal to the generation and not to another column. For plan_tasks and
-// plan_steps, which reference a parent at their own generation, the row's own check is evaluated
-// before the foreign key's after-trigger, so a negative insert is refused by the generation check
-// and not by the missing parent.
 func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,7 +45,6 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 		}
 	})
 
-	// A plan at each generation, its version, a task and a step, as register_plan writes it.
 	plan := func(generation int) []string {
 		return []string{
 			fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -92,24 +71,6 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 	}
 }
 
-// The way back of 20261215102522, the last paragraph of its header (migrations.WayBack), leaves the
-// store the release before runs: step_starts holds that release's check (generation >= 0) again,
-// so it takes a run of generation 0, and the plan tables hold no generation check, so they take a
-// negative generation. Run twice, as a second rollback before any roll forward runs it, it runs
-// with no error and changes nothing.
-//
-// The roll forward then reads the rows the release before wrote. A plan row of a negative
-// generation, which no release writes, stops it, naming the check: a validated check refuses such
-// a row loudly rather than leaving it where no writer can touch it. With that row gone the roll
-// forward moves the run of generation 0 to generation 1 and ends it, since the record holds no
-// issue of it, leaves the schema the migration first made, holds each of the four checks
-// validated (pg_constraint.convalidated true), and refuses a new run of generation 0.
-//
-// The faults it catches are a header whose way back is not its last paragraph, which runs the
-// header's prose as SQL; a way back that drops a check its first run already dropped (no `if
-// exists`), which aborts the second run; one that leaves this release's checks standing, under
-// which the release before's run of generation 0 is refused; and a roll forward that adds a check
-// NOT VALID, which leaves the release before's run at generation 0 and its check unvalidated.
 func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -177,22 +138,6 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 	}
 }
 
-// The upgrade moves each run of generation 0 a database this release upgrades can hold, as
-// 20261207052831's own upgrade backfills one, off that generation before it checks the column: to
-// generation 1, the first an admission mints. A run of an issue standing above generation 1 stays
-// as it stands, open or ended, so the daemon's settle ends an open one as the run of another
-// generation it always was; a run whose issue the record holds at generation 1 or no longer holds
-// at all is ended here, since no agent holds it and generation 1 is the issue's own. A row the
-// move would write over, the same place and count of starts already standing at generation 1, is
-// deleted: the row at generation 1 is the one the record reads. A plan at generation 0 is left
-// where it stands, which its check takes.
-//
-// Then each of the four checks reads validated, by name, over every row.
-//
-// The faults it catches are a move that leaves a run of generation 0 standing, under which the
-// validate fails the upgrade; one that writes over the row standing at generation 1, under which
-// the move fails on the primary key; one that leaves an open run at its issue's own generation, or
-// of no issue, with no agent; and a check left unvalidated or missing.
 func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -201,9 +146,6 @@ func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			('LEGION-301', 'LEGION-301', 'LEGION', 'admitted again', 'implementing', 2, 'in_progress', 'A', 1),
 			('LEGION-302', 'LEGION-302', 'LEGION', 'at its first run', 'implementing', 1, 'in_progress', 'B', 1)`,
-		// The re-admitted issue's open run of generation 0, its ended run of a place that already
-		// holds a row at generation 1, the open run of the issue standing at generation 1, and the
-		// open run of an issue the record holds no row of.
 		`insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values
 			('LEGION-301', 0, 'a', 'step', 1, 1, 'legion-legion-legion-301-implementer', 'open', 0, 'legion/LEGION-301', 'implementer'),
 			('LEGION-301', 0, 'b', 'step', 1, 1, 'legion-legion-legion-301-implementer', 'ended', 0, 'legion/LEGION-301', 'implementer'),

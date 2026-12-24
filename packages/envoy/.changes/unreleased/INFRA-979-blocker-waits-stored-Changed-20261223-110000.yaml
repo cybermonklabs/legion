@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The event store's `events.issue_blocker_waits`, `events.issue_blocker_waits_summary`,
+  `events.issue_blocked_by_edges` and their `_public` views read stored rows: every minute two
+  refreshable views store every issue's blocker waits and blocked-by edges as a snapshot in
+  `events.issue_blocker_wait_rows` and `events.issue_blocked_by_edge_rows`, from the same rules
+  (now `events.issue_blocker_waits_rules` and `events.issue_blocked_by_edges_rules`), and a read takes
+  the newest whole snapshot by the table's key. One issue's waits, summary or edges read in tens of
+  milliseconds rather than about 200 ms, most of which was ClickHouse's analysis of the rules. The
+  views' names, parameters, columns and grants do not change; their rows are as of the newest
+  snapshot, within a minute of a fact's write, and an open wait's hours still run to the read.
+  Migration `20261223110000_blocker_waits_stored` stores the first snapshots itself and needs no
+  grant the schema login lacks.
+time: 2026-12-23T11:00:00Z
+custom:
+    Issue: INFRA-979

@@ -19,8 +19,6 @@ type taskDirCase struct {
 	Refused   bool   `json:"refused,omitempty"`
 }
 
-// TestTheTaskDirFixture keeps the plugins' directory derivation tied to TaskDir,
-// which derives task working copies from the issue's own working copy.
 func TestTheTaskDirFixture(t *testing.T) {
 	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"

@@ -1,9 +1,9 @@
 # Which tests a CI job ran
 
 Each test leg of `ci.yaml` runs its part through `.github/scripts/ci-leg.sh` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<leg>`, whose `ordinary/` directory holds the Build Event Protocol file (`bep.json`), `test-results.jsonl`, each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs) and `go-test-events/`, as `.github/scripts/leg-evidence.sh` keeps them.
-A test-arm64 or test-x86_64 leg whose upload failed does not fail for it, so such a run can lack a leg's artifact; it then carries a warning that names the artifact ([the evidence upload](../../.github/ci-notes/ci-job-test-arm64.md#the-evidence-upload)).
+A test-arm64 or test-x86_64 leg whose upload failed does not fail for it, so such a run can lack a leg's artifact; it then carries a warning that names the artifact ("Keep this leg's evidence" and "Warn that this leg's evidence was not kept" in [`.github/workflows/ci.yaml`](../../.github/workflows/ci.yaml)).
 The `targets` job uploads `ci-targets`, whose `selection.json` names each leg's labels and whose `parts/<job>-<leg>.txt` lists them, one a line; a leg reads its part from there and runs nothing else.
-`ci-ok` judges every job's result, and the browser legs' rows against the expected rows (`.github/scripts/ci-ok-browser-rows.sh`); `.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict` says how.
+`ci-ok` judges every job's result, and the browser legs' rows against the expected rows (`.github/scripts/ci-ok-judge.sh` and `.github/scripts/ci-ok-browser-rows.sh`).
 The leg artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
 Only Go results executed in this invocation become test2json `*.jsonl` files: the leg's step "Keep the ordinary run's evidence" (`ci-leg.sh evidence`, which runs `leg-evidence.sh`) writes one under `ordinary/go-test-events/` of `bazel-bep-<job>-<leg>` for each executed result of a `go_test`, or of a wrapper whose inner is a `go_test` (the labels of the leg's `go-tests`), named `bazel-<job>-<leg>-<package>-<target>-<run>-<shard>-<attempt>.jsonl` and listed by its BEP id in `bazel/<job>-<leg>/executed.jsonl` beside it.
@@ -15,13 +15,16 @@ A run recorded before every Go test ran in the test legs may also hold `go-test-
 A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`, the ordinary and the fresh run alike.
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
-A benchmark part's `test.xml` (a part whose `args` are `BENCH_ONCE`, as `docs_bench_test`'s are) lists each benchmark and sub-benchmark as an error with `failures="0"`; Bazel's `PASSED` status for the part is its result, not those counts.
 
 The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
 The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
-The ordinary test invocation and the daily pair's run from nothing read its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
-No hash of `.github/ci-images.yaml`, `.github/ci-tools.yaml` or `.bazelrc` reaches a test: Bazel keys what an option line changes in a test's action, and a pinned tool reaches only the tests that run it (through a declared tool, the runner's tool hash, or a `LEGION_TEST_*` path, which only its readers inherit).
+Both ordinary and fresh tests read their explicit `test:ci --test_env` values and their declared inputs.
+Cacheable tests use a fixed `PATH`; their declared tools enter the result key through their runfiles, not through the runner's installed copy.
 The caller's whole workflow file is not a runtime identity either, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
+Such a file keys a test only as declared data: a test that reads `.github/ci-tools.yaml` whole holds the file, as the manifest's own checks, the tree walks and the airlock's formal model (which runs the model tools' install in a copy of its declared files) do.
+A test that reads a few rows holds an excerpt of those rows alone (`ci_tools_excerpt` in `bazel/ci_tools_excerpt.bzl`), as fixturegit's jj rows and modelreplay's Quint rows are, so an edit to another row or to a comment line leaves its key as it was.
+A target whose program reads the checkout's whole manifest, or that runs after a job step that does, holds an excerpt of the rows read for it, which no program reads: the fixture model's targets and stall-notice-envoy's two (`packages/envoy/internal/mergestate`), whose install reads the model tools' rows, and the browser shards, whose job sets up the tools those rows pin.
+That is a cache key and not a selection: bazel-diff hashes an excerpt's inputs and not its output, so a pull request that edits the manifest still selects every test that holds an excerpt of it, and Bazel then answers each from its cache wherever the excerpt came out the same.
 Prove consumed runtime values with the executed test spawn's compact log or the actual test's observed environment, not `bazel aquery`: an analysis query does not expose the executed test environment, and `test:ci` lines do not apply to it.
 An identity records inputs but does not make an uncovered server, generated payload or host Docker/kernel dependency cacheable; those targets remain `external`, including retained direct callers whose complete runtime coverage is not yet declared.
 

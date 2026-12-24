@@ -30,12 +30,12 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
-# The tags that take a test out of the sandbox or let it reach the network (services.bzl's
-# SANDBOX_EXITS), and the tag test_tags adds for them or a target gives itself.
+
+
 EXIT_TAGS = ["external", "local", "no-sandbox", "requires-network"]
 
-# bazel/go/services.bzl's JOB_URLS: the URLs of the servers a CI job runs, and the directory of
-# its Postgres's test connection budget.
+
+
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -48,16 +48,16 @@ JOB_URLS = [
 
 GO_KINDS = ["go_test", "go_test_part", "go_tagged_test"]
 
-ATTRS = ["tags", "services", "job_services", "env", "env_inherit", "of"]
+ATTRS = ["tags", "services", "env", "env_inherit", "of"]
 
 
 @dataclass
 class Category:
-    reach: str  # the census's reached class, "" for a test that reached nothing
-    service: str  # the service it names, "" for none
-    gives: list  # the variables the service gives the test (services.bzl's SERVICES[service].env)
-    kinds: list  # the kinds the category converts, [] for any
-    reason: re.Pattern  # a comment above tags that gives the reason the change removes
+    reach: str
+    service: str
+    gives: list
+    kinds: list
+    reason: re.Pattern
 
 
 CATEGORIES = {
@@ -66,7 +66,7 @@ CATEGORIES = {
         service="postgres",
         gives=["BROKER_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"],
         kinds=GO_KINDS,
-        reason=re.compile(r"which the job runs|job's|job_services|no pass of it is reused|"
+        reason=re.compile(r"which the job runs|job's|no pass of it is reused|"
                           r"LEGION_TEST_PG_DSN|BROKER_TEST_DATABASE_URL|DISPATCH_TEST_DATABASE_URL"),
     ),
     "stale": Category(
@@ -79,7 +79,7 @@ CATEGORIES = {
     ),
 }
 
-# buildifier's NamePriority (build/tables.go): the order of a call's arguments, others at 0, by name.
+
 NAME_PRIORITY = {
     "name": -99, "gwt_name": -98, "package_name": -97, "visible_node_name": -96, "size": -95,
     "timeout": -94, "testonly": -93, "src": -92, "srcdir": -91, "srcs": -90, "out": -89,
@@ -97,7 +97,7 @@ class Refused(Exception):
     """A call this script cannot convert; the message says why."""
 
 
-# --- buildozer ---------------------------------------------------------------------------------
+
 
 FIELDS = ["label", "kind", "startline", "endline", "checkout"] + ATTRS
 
@@ -126,13 +126,13 @@ class Buildozer:
         labels = sorted({label for label in labels if label})
         if not labels:
             return {}
-        # -k: without it buildozer stops reading a file at its first label no call has.
+
         done = subprocess.run([self.path, "-k", "-output_json", "print " + " ".join(FIELDS), *labels],
                               cwd=self.workspace, capture_output=True, text=True)
         if done.returncode not in (0, 2, 3):
             sys.exit("convert-uncached-tests: buildozer exited %d: %s" % (done.returncode, done.stderr.strip()))
         try:
-            # No call matched prints {} with no records.
+
             records = json.loads(done.stdout).get("records", []) if done.stdout.strip() else []
         except (ValueError, AttributeError) as error:
             sys.exit("convert-uncached-tests: buildozer printed no JSON object (%s): %s" % (error, done.stdout[:300]))
@@ -161,7 +161,7 @@ def env_keys(text):
     return re.findall(r'"([A-Za-z0-9_]+)":', text)
 
 
-# --- the lines of one call ---------------------------------------------------------------------
+
 
 @dataclass
 class Attr:
@@ -221,7 +221,7 @@ class Scanner:
                 depth -= 1
             i += 1
         if self.quote in ('"', "'"):
-            self.quote = None  # a one-quote string ends with its line
+            self.quote = None
         return depth
 
 
@@ -331,7 +331,7 @@ def comment_text(attr):
     return " ".join(line.strip().lstrip("#").strip() for line in attr.comments if line.strip())
 
 
-# --- the conversion ----------------------------------------------------------------------------
+
 
 @dataclass
 class Plan:
@@ -339,7 +339,7 @@ class Plan:
     kind: str = ""
     path: str = ""
     of: str = ""
-    action: str = ""  # converted, inherits, pinned, skipped, refused
+    action: str = ""
     detail: str = ""
     minutes: str = ""
     notes: list = field(default_factory=list)
@@ -398,14 +398,13 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
             raise Refused("its env (its own or its of's) gives %s, which the %s service gives" % (key, category.service))
     own_tags = literal_list(attrs["tags"], "tags")
     own_services = literal_list(attrs["services"], "services")
-    own_job = literal_list(attrs["job_services"], "job_services")
     literal_list(attrs["env_inherit"], "env_inherit")
     inherits = is_part and of_converted
 
     if own_tags is None and is_part:
         if not inherits:
             of_tags = literal_list(of_attrs["tags"], "of's tags") or []
-            # go_test_part never passes daily-compare on.
+
             own = [t for t in of_tags if t not in EXIT_TAGS and t != "daily-compare"]
             insert_attr(call, Attr("tags", [], list_lines(indent, "tags", own)))
             plan.notes.append("tags of its own: its of's less the exits")
@@ -421,18 +420,8 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
         if empty:
             emptied(call, tags, is_part, plan)
 
-    services, job = servers(attrs, of_attrs)
+    services = servers(attrs, of_attrs)
     if category.service:
-        kept_job = [s for s in job if s != category.service]
-        if kept_job:
-            raise Refused("it keeps job_services %s, which keeps it external" % ", ".join(kept_job))
-        if own_job is not None and category.service in own_job:
-            attr = call.get("job_services")
-            _, empty = list_remove(attr, [category.service])
-            if empty:
-                emptied(call, attr, is_part, plan)
-        elif own_job is None and job:
-            insert_attr(call, Attr("job_services", [], list_lines(indent, "job_services", [])))
         if own_services is None and category.service in services:
             plan.notes.append('takes services = ["%s"] from its of' % category.service)
         elif own_services is None:
@@ -445,10 +434,6 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
                 attr.body = list_lines(indent, "services", items + [category.service], m.group(3))
             else:
                 attr.body.insert(len(attr.body) - 1, '%s    "%s",' % (indent, category.service))
-    elif job:
-        # The census ran it without the job's servers, but a job service a test names is dropped in
-        # a change of its own, which says why the test no longer reads that server.
-        raise Refused("it keeps job_services %s, which keeps it external" % ", ".join(job))
 
     env_inherit = call.get("env_inherit")
     if env_inherit is not None:
@@ -462,33 +447,27 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
         raise Refused("nothing in its BUILD call makes it external: the macro of %s adds the tag" % plan.kind)
 
 
-# bazel/go/defs.bzl's NO_TEST_SERVICES: a part tagged with it that names no services starts none.
+
 NO_TEST_SERVICES = "no-test-services"
 
 
 def servers(attrs, of_attrs):
-    """The services and job_services a target has: its own, and for a part what go_test_part's
-    part_services and its job_services rule (bazel/go/defs.bzl) take from its `of` (of_attrs)."""
+    """The services a target has, including those a part takes from its `of`."""
     own_services = literal_list(attrs["services"], "services")
-    own_job = literal_list(attrs["job_services"], "job_services")
     if of_attrs is None:
-        return own_services or [], own_job or []
+        return own_services or []
     tags = attrs["tags"] if attrs["tags"] is not None else of_attrs["tags"]
     if own_services is None and NO_TEST_SERVICES in (literal_list(tags, "tags (its own or its of's)") or []):
-        return [], own_job or []
-    services = own_services if own_services is not None else literal_list(of_attrs["services"], "of's services") or []
-    if not services:
-        return [], own_job or []
-    return services, own_job if own_job is not None else literal_list(of_attrs["job_services"], "of's job_services") or []
+        return []
+    return own_services if own_services is not None else literal_list(of_attrs["services"], "of's services") or []
 
 
 def effective(attrs, of_attrs):
-    """(tags, services, job_services) a target has: its own, else for a part its of's; tags as a
-    set less daily-compare, which a part never takes."""
+    """(tags, services) a target has: its own, else for a part its of's; tags as a set less
+    daily-compare, which a part never takes."""
     tags = attrs["tags"] if attrs["tags"] is not None or of_attrs is None else of_attrs["tags"]
     tags = set(literal_list(tags, "tags (its own or its of's)") or []) - {"daily-compare"}
-    services, job = servers(attrs, of_attrs)
-    return tags, sorted(services), sorted(job)
+    return tags, sorted(servers(attrs, of_attrs))
 
 
 def kept(plan):
@@ -507,17 +486,16 @@ def check(calls, plan, category):
             return ["buildozer finds no call of it or of its of any more"]
         if plan.before is None:
             return ["its tags and servers before the run are unknown"]
-        tags, services, job = effective(attrs, of_attrs)
+        tags, services = effective(attrs, of_attrs)
         inherit = [] if kept(plan) else literal_list(attrs["env_inherit"], "env_inherit") or []
     except Refused as refusal:
         return [str(refusal)]
-    before_tags, before_services, before_job = plan.before
+    before_tags, before_services = plan.before
     if kept(plan):
-        if (tags, services, job) != (before_tags, before_services, before_job):
+        if (tags, services) != (before_tags, before_services):
             return ["it no longer has the tags and servers it took from its of"]
         return []
     problems = ["tags still holds %s" % t for t in sorted(tags) if t in EXIT_TAGS]
-    problems += ["it still takes the job's %s" % s for s in job]
     problems += ["env_inherit still names %s" % k for k in inherit if k in JOB_URLS]
     problems += ["it no longer starts its %s" % s for s in before_services if s not in services]
     if category.service and category.service not in services:
@@ -525,7 +503,7 @@ def check(calls, plan, category):
     return problems
 
 
-# --- selection and the run ---------------------------------------------------------------------
+
 
 def select(census, category):
     """The census rows of category: label -> (CI minutes per run, the reason to refuse it or "")."""
@@ -564,8 +542,8 @@ def pin_lines(lines, part, changed, of_before):
     tags = literal_list(part["tags"] if part["tags"] is not None else of_before["tags"], "tags (its own or its of's)") or []
     names = [name for name in changed if part[name] is None]
     if part["services"] is None and NO_TEST_SERVICES in tags:
-        # It starts no server whatever its of starts (bazel/go/defs.bzl's part_services).
-        names = [name for name in names if name not in ("services", "job_services")]
+
+        names = [name for name in names if name != "services"]
     if not names:
         return None
     start, end = part["startline"], part["endline"]
@@ -616,7 +594,7 @@ def run_round(bz, workspace, plans, done, category, parts_of, by_label, pending_
                 old = parse_call(lines[start - 1:end])
                 call = parse_call(lines[start - 1:end])
                 convert(call, attrs, of_attrs, plan.of in done, category, plan)
-                changed = [name for name in ("tags", "services", "job_services")
+                changed = [name for name in ("tags", "services")
                            if (old.get(name) and old.get(name).body) != (call.get(name) and call.get(name).body)]
                 pins = []
                 for part in parts_of.get(plan.label, []):

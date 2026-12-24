@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The copy Dispatch queues itself for a session no store of the listener's holds and the send the
-// listener's route stores are one message to the stream and to the session's host only while
-// both go on the session's agent subject under the one dedupe key of that delivery, which the
-// stream counts as naming the event; each build is still an event of its own.
 func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 	t.Parallel()
 	frame := `{"delivery":{"id":"att-1"}}`
@@ -48,9 +44,6 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 	}
 }
 
-// A send that names no idempotency key is given one of its own, in the shape the stream and every
-// host count as a minted key, so a re-send of that envelope is dropped as a repeat and another
-// send is not.
 func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	t.Parallel()
 	first := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
@@ -66,9 +59,6 @@ func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	}
 }
 
-// A sender that names no source is a session's own message, and an urgency, an expects_reply or a
-// payload it did not name is absent from the envelope on the wire, as the listener has always
-// written it.
 func TestMessageEnvelopeLeavesOutWhatTheSenderDidNotName(t *testing.T) {
 	t.Parallel()
 	item := AgentSendEnvelope("ses_a", "k", Message{Text: "hi"})
@@ -96,9 +86,6 @@ func TestMessageEnvelopeLeavesOutWhatTheSenderDidNotName(t *testing.T) {
 	}
 }
 
-// The summary is the text's first non-empty line, cut to 160 runes; the payload is the text whole
-// where the summary is not all of it, unless the sender gave a payload, which is kept as given,
-// an empty one too.
 func TestMessageEnvelopeReadsTheSummaryAndPayloadFromTheText(t *testing.T) {
 	t.Parallel()
 	empty, frame := "", `{"delivery":{"id":"att-1"}}`

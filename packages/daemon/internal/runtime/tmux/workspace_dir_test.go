@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// The directory a task names as its working copy (WorkspaceDir, which the daemon hands the
-// workflow engine) is the workspace every pane is told as LEGION_WORKSPACE, and the directory the
-// pane of every role starts the agent in: the directory spawn's workspaceDir gives, which the
-// pane's shell command names as the worker shim's `--dir` (shimShellCommand), for a repository's
-// provisioned workspace and for a configuration with no repository alike.
 func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()

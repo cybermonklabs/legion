@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The comment and message block index half of the two-build suite: the rows each build writes for
-// a body that starts with U+FEFF (comment_blocks, message_blocks), and what each build answers for
-// the items the other wrote, on the database both share (twobuild_harness_test.go holds the
-// harness both builds start with).
-
 package main
 
 import (
@@ -21,25 +16,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markBodies are the bodies the row writes as a comment and as a message through each build. Each
-// starts with U+FEFF, which a reader of the whole body drops and which the block index keeps as
-// the first character of the first block (itemblocks.Split). The first two have block syntax on
-// their first line behind the mark, so a split that dropped the mark would read other blocks
-// there; the third opens with a reference behind the mark, in a first block longer than a block's
-// excerpt.
 var markBodies = []struct {
 	name string
 	body string
-	// cut says the first block runs past refs.BlockExcerptRunes, so its stored excerpt is a cut
-	// of its text (refs.BlockExcerpt), counted from the mark.
-	cut bool
+	cut  bool
 }{
 	{name: "a heading line behind the mark, then a line of text", body: "\ufeff# Heading\nA line of text under it."},
 	{name: "a list item behind the mark, then another", body: "\ufeff- a\n- b"},
@@ -50,9 +37,6 @@ var markBodies = []struct {
 	},
 }
 
-// blockItemKind is a kind of item whose body the block index splits: the issue's collection a row
-// writes one to and reads its blocks from, and the tables its body and its index are stored in,
-// each keyed by column.
 type blockItemKind struct {
 	name   string
 	route  string
@@ -67,8 +51,6 @@ var blockItemKinds = []blockItemKind{
 	{name: "message", route: "messages", items: "messages", state: "message_block_state", blocks: "message_blocks", column: "message_id"},
 }
 
-// write posts body as an item of kind k on issue through p, POST /api/v1/issues/{key}/comments or
-// /messages, and returns the item's id.
 func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body string) string {
 	t.Helper()
 	path := "/api/v1/issues/" + issue + "/" + k.route
@@ -82,8 +64,6 @@ func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body strin
 	return written.ID
 }
 
-// markItem is one item the row wrote: its kind, the index in markBodies of the body it holds, the
-// process of the build that wrote it, and its id.
 type markItem struct {
 	kind   blockItemKind
 	body   int
@@ -96,11 +76,6 @@ func (item markItem) label(builds *twoBuilds) string {
 		item.kind.name, item.id, markBodies[item.body].name, builds.buildName(item.writer))
 }
 
-// waitForItemIndexed waits until the block index of item has settled at the body the item stores:
-// its state row is owed nothing and holds that body's hash (itemblocks.BodySHA256), which is what
-// a blocks read takes for an indexed item (api's indexedBlocks). Each build indexes a comment or a
-// message in the transaction that writes it, and the block-index reconciliation indexes one a
-// build left owed, so the wait reads the state row both builds share rather than sleeping.
 func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
 	t.Helper()
 	query := `select i.body, st.owed_at is not null, st.body_sha256
@@ -127,8 +102,6 @@ func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
 	})
 }
 
-// storedBlockRow is one current row of an item's block index, as the database both builds write
-// holds it.
 type storedBlockRow struct {
 	Position   int
 	BlockID    string
@@ -137,7 +110,6 @@ type storedBlockRow struct {
 	Excerpt    string
 }
 
-// readStoredBlockRows reads item's current block rows from database, in body order.
 func readStoredBlockRows(t *testing.T, database *store.Store, item markItem) []storedBlockRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -154,15 +126,13 @@ func readStoredBlockRows(t *testing.T, database *store.Store, item markItem) []s
 	return stored
 }
 
-// servedBlock is one block of a blocks route's answer, as the row compares it across builds: its
-// position in the answer, its id, its type, its text and where it stands in the stored body.
 type servedBlock struct {
 	Position       int
 	ID, Type, Text string
 	From, To       int
 }
 
-func servedBlocks(answer model.ItemBlocks) []servedBlock {
+func servedBlocks(answer displaymodel.ItemBlocks) []servedBlock {
 	blocks := make([]servedBlock, len(answer.Blocks))
 	for index, block := range answer.Blocks {
 		blocks[index] = servedBlock{Position: index, ID: block.ID, Type: block.Type, Text: block.Text, From: block.From, To: block.To}
@@ -170,25 +140,16 @@ func servedBlocks(answer model.ItemBlocks) []servedBlock {
 	return blocks
 }
 
-// asTreeReader is login's header for a read as the dashboard sends every read: with
-// `Dispatch-Trees: 1` (api's displayTreesHeader; packages/dispatch/web/src/api/client.ts sends it
-// on each request), which is answered the display tree of each stored text beside it.
 func asTreeReader(login string) http.Header {
 	header := asUser(login)
 	header.Set("Dispatch-Trees", "1")
 	return header
 }
 
-// drawnCard is what the dashboard's block card draws for a block reference: the text of the node
-// GET /api/v1/references?to= answers, and the tree of that text, written canonically
-// (canonicalTree) so two builds' trees compare by what they hold.
 type drawnCard struct {
 	text, tree string
 }
 
-// readBlockCard reads, through p, the block card of the block ref names as the dashboard's
-// RefPreview reads it (blockQuery in packages/dispatch/web/src/features/refs/reference-target.ts):
-// GET /api/v1/references?to=<ref> with Dispatch-Trees: 1.
 func readBlockCard(t *testing.T, p *dispatchProcess, ref string) drawnCard {
 	t.Helper()
 	path := "/api/v1/references?" + url.Values{"to": {ref}}.Encode()
@@ -208,9 +169,6 @@ func readBlockCard(t *testing.T, p *dispatchProcess, ref string) drawnCard {
 	return drawnCard{text: read.Node.Text, tree: canonicalTree(t, read.Node.TextTree)}
 }
 
-// canonicalTree is tree decoded and encoded again, its objects' members in key order, so two
-// trees compare equal where they hold the same nodes whatever order a build wrote the members in;
-// "" for no tree.
 func canonicalTree(t *testing.T, tree json.RawMessage) string {
 	t.Helper()
 	if len(tree) == 0 || string(tree) == "null" {
@@ -229,16 +187,12 @@ func canonicalTree(t *testing.T, tree json.RawMessage) string {
 	return string(encoded)
 }
 
-// namedTarget is one member of GET /api/v1/reference-targets as the row reads it: the words a
-// reader is shown for a block reference, which are the block's stored excerpt (refs.TargetNames).
 type namedTarget struct {
 	Ref  string `json:"ref"`
 	Name string `json:"name"`
 	Gone bool   `json:"gone"`
 }
 
-// readTargetNames reads, through p, what GET /api/v1/reference-targets names each of blockRefs,
-// with Dispatch-Trees: 1 as the dashboard sends it, one member per reference in their order.
 func readTargetNames(t *testing.T, p *dispatchProcess, blockRefs []string) []namedTarget {
 	t.Helper()
 	path := "/api/v1/reference-targets?" + url.Values{"ref": blockRefs}.Encode()
@@ -255,16 +209,12 @@ func readTargetNames(t *testing.T, p *dispatchProcess, blockRefs []string) []nam
 	return read.Targets
 }
 
-// requireBothBuildsReadTheBlocks reads item's blocks through each build and requires both to
-// answer them indexed, alike and as rows, the item's stored block rows, hold them, with the body's
-// U+FEFF as the first character of the first block. Then, for each block, it requires both builds
-// to draw its block card alike and to name its reference with its stored excerpt.
 func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markItem, rows []storedBlockRow) {
 	t.Helper()
 	label := item.label(builds)
 	path := "/api/v1/" + item.kind.route + "/" + item.id + "/blocks"
 	readers := []*dispatchProcess{builds.previous(), builds.current()}
-	answers := make([]model.ItemBlocks, len(readers))
+	answers := make([]displaymodel.ItemBlocks, len(readers))
 	indexed := true
 	for index, reader := range readers {
 		getJSON(t, reader, path, &answers[index])
@@ -340,49 +290,10 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 	}
 }
 
-// TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark proves that the previous
-// build and this tree, serving one database, cut a comment's or a message's body that starts with
-// U+FEFF into the same blocks, the mark the first character of the first block
-// (itemblocks.Split), and so write the same rows of the block index for one body. The two builds
-// share one block index while a release rolls and again after a rollback, and no stored field
-// says which build's cut wrote a row: a build reads an item as indexed only where its own split of
-// the stored body holds the item's rows by position and text hash (api's indexedBlocks). A build
-// that cut such a body otherwise would read each such item the other build wrote as not indexed,
-// answer none of its blocks, and leave the dashboard's editor to edit it without its block ids.
-//
-// Through each build's process the row writes each body of markBodies as a comment (POST
-// /api/v1/issues/{key}/comments) and as an issue message (POST /api/v1/issues/{key}/messages),
-// and waits until the block index of each item has settled at the body it stores
-// (waitForItemIndexed). Then:
-//   - the rows the two builds wrote for one body, read once from the database both write
-//     (comment_blocks, message_blocks: position, block id, type, text hash and excerpt), are equal;
-//   - each build answers GET /api/v1/comments/{id}/blocks or GET /api/v1/messages/{id}/blocks
-//     for every item, whichever build wrote it, with indexed true and the same blocks, each with
-//     its id, position, type, text, from and to: the stored rows' ids, positions and types, the
-//     first block's text starting with the mark at offset 0;
-//   - for each block, both builds name its reference with its stored excerpt, the words GET
-//     /api/v1/reference-targets answers for a block; the third body's first block runs past
-//     refs.BlockExcerptRunes, so that excerpt is a cut (refs.BlockExcerpt) counted from the mark;
-//   - for each block, both builds answer its block card alike. The dashboard's block card,
-//     RefPreview's BlockPreview, reads a block reference through blockQuery
-//     (packages/dispatch/web/src/features/refs/reference-target.ts): GET
-//     /api/v1/references?to=<the block's reference>, with Dispatch-Trees: 1 as the page sends every
-//     read, and draws the node's text_tree. The node's text is the block's text, and the tree of
-//     it is the same from both builds.
-//
-// Negative control: were this tree's itemblocks.Split to give the mark to no block, its blocks of
-// each body would differ from the previous build's in their text and hash, and for the heading
-// body in their count too (a heading and a paragraph, where the previous build reads one paragraph
-// that starts with the mark). The rows of the first body's comment, `\ufeff# Heading`, would
-// differ first; and each build would answer GET /api/v1/{comments,messages}/{id}/blocks of every
-// item the other build wrote with indexed false, the first such answer this tree's for the comment
-// the previous build wrote of that body.
 func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	// One origin for both builds, so a reference each reads in a body and the excerpt each cuts
-	// around it are read against the same server.
 	previous := builds.startPrevious(t, referenceEnv())
 	current := builds.startCurrent(t, referenceEnv())
 	project := uniqueProjectKey(t, "MARK")
@@ -404,8 +315,6 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 		}
 	}
 
-	// written[0] and written[1] hold the same kinds and bodies in the same order, one through each
-	// build.
 	for index, ofPrevious := range written[0] {
 		ofCurrent := written[1][index]
 		previousRows := readStoredBlockRows(t, builds.database, ofPrevious)

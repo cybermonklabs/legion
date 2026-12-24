@@ -30,9 +30,8 @@ import (
 //
 // A name match adds its item to the answer in the keystroke tier, and in the whole search for a
 // query that writes a file name, whatever its text holds. The body list matches a row's vector,
-// and a document's vector holds its name and its slug only once the search items refresh has
-// written its row after migration 20261221020310, and not where its markdown's vector and the name
-// together would pass the 1 MB limit of a tsvector. The whole search of a query that writes no file
+// and a rebuilt document vector holds its name and slug unless adding them would exceed the
+// 1 MB tsvector limit. The whole search of a query that writes no file
 // name holds a name match to the body list's condition, its vector holding a word of the query.
 
 // searchCompletions is how many completions of the last word the keystroke tier reads in texts: the

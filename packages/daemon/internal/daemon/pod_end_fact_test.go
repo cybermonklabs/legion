@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The pod end a claim's process died of reaches the workflow's failure fact from the claim, on
-// both paths that build one (applyTerminal): the terminal hook the supervisor calls as the claim
-// fails, and the boot's replay of a failed claim no daemon applied, which builds the fact from the
-// claim the restarted daemon read back (replayTerminal). The second is what lets a worker-died
-// written after a restart still name an eviction (INFRA-2009). The claim here fails on its first
-// death, an eviction with its turn open, under a launch failure limit of one, so the failure
-// keeps the pod end that death wrote (supervise's died). The negative control is applyTerminal
-// building the fact without the claim's pod end: both facts then carry none.
 func TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay(t *testing.T) {
 	t.Parallel()
 	const evicted = "Evicted: The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
@@ -33,7 +25,7 @@ func TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)

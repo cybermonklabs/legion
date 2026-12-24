@@ -10,9 +10,6 @@ import (
 
 func init() { addTourSteps("reference-reads", referenceReadsTourSteps) }
 
-// referenceReadsTourSteps is the route tour's step of the read of several records: the summary of
-// the toured issue and a comment nobody holds, which is that member's 404 rather than a refusal of
-// the request.
 func referenceReadsTourSteps() []tourStep {
 	return []tourStep{{
 		Method: http.MethodGet, Pattern: "/reference-reads", Status: http.StatusOK,
