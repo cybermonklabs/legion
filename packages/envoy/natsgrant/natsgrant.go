@@ -733,7 +733,10 @@ func DispatchReservedDurables() []string {
 // envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
 // its listener's, so that start is refused the read of the first other consumer it lists, and
 // returns the refusal.
-// Subscribe: every session's agent stream frames, and the document-room subjects.
+// Subscribe: every session's agent stream frames, the document-room subjects, and Dispatch's reply
+// prefix, ReplyRoot.dispatch.<machine id in the listener's spelling>.>, the inbox root of a NATS
+// connection of Dispatch's own: no session's grant publishes under it, so no session can answer
+// there in place of the stream.
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
 // The create of several filter subjects uses no filter token in its subject. The intake never
@@ -826,9 +829,10 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	replies := ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID) + ".>"
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", replies),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }

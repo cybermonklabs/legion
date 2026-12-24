@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch's NATS grant (`natsgrant.Dispatch`, rendered by `gcp:NatsHub` for `dispatchMachineId`
+  and by the secrets broker for `dispatch/<machine id>`) subscribes Dispatch's reply prefix,
+  `_INBOX_envoy.dispatch.<machine id>.>`, the inbox root of a NATS connection of Dispatch's own.
+  No session's grant publishes under it. No Dispatch build uses it yet: a later Dispatch release
+  sends its outbox's publishes on such a connection, so this grant reaches each stack's hub users
+  and broker before that release.
+time: 2026-12-24T06:45:00Z
+custom:
+    Issue: INFRA-9586

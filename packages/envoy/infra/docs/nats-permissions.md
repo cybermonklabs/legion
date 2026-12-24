@@ -698,8 +698,11 @@ on every Legion daemon's state lane); the info, unfiltered create, pull and ackn
 `dispatch-ci`, which Dispatch creates itself and never deletes; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
-subscription to every session's agent-stream frames; and publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
+subscription to every session's agent-stream frames; publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and
+subscription to Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>.>` with the machine
+id spelled as the listener spells it, the inbox root of a NATS connection of Dispatch's own, under
+which no session's grant publishes, so no session can answer there in place of the stream. A
 `gcp:NatsHub` user with `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
 binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
