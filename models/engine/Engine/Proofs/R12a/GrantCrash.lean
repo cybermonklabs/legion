@@ -6,12 +6,17 @@ open Engine.V6 TimedFleet FairContinuation
 
 private def sampleBeforeReboot (n : Nat) : Nat := if n ≤ 4 then n else n - 1
 
-/-- Keep every original edge, adding one composed reboot edge after the
-   durable grant has been written and before either launch arm runs. -/
+/-- Add the actual reboot after the grant, keeping the resulting snapshot
+    on every later edge of either composed prefix. -/
 private def insertReboot {rules : Rules} {length : Nat} (p : Prefix rules length) (afterGrant : 4 ≤ length)
+    (snapshot : Fleet.State)
     (reboot : ComposedStep rules (p.state 4) (p.sender 4) .daemon
-      (.fleet (.base (.engine (.engine .reboot)))) none (p.state 4) (p.sender 4)) : Prefix rules (length + 1) where
-  state n := p.state (sampleBeforeReboot n)
+      (.fleet (.base (.engine (.engine .reboot)))) none (retainRecovery (p.state 4) snapshot) (p.sender 4))
+    (carry : ∀ n, 4 ≤ n → n < length →
+      ComposedStep rules (retainRecovery (p.state n) snapshot) (p.sender n) (p.owner n) (p.event n)
+        (p.senderEvent n) (retainRecovery (p.state (n + 1)) snapshot) (p.sender (n + 1))) :
+    Prefix rules (length + 1) where
+  state n := if n ≤ 4 then p.state n else retainRecovery (p.state (sampleBeforeReboot n)) snapshot
   sender n := p.sender (sampleBeforeReboot n)
   owner n := if n = 4 then .daemon else p.owner (sampleBeforeReboot n)
   event n := if n = 4 then .fleet (.base (.engine (.engine .reboot))) else p.event (sampleBeforeReboot n)
@@ -23,38 +28,78 @@ private def insertReboot {rules : Rules} {length : Nat} (p : Prefix rules length
     by_cases rebootNow : n = 4
     · subst n
       exact reboot
-    have past : 4 < n := by omega
     simpa only [sampleBeforeReboot, rebootNow, show ¬ n ≤ 4 by omega, show ¬ n + 1 ≤ 4 by omega,
-      ite_false, show n + 1 - 1 = (n - 1) + 1 by omega] using p.valid (n - 1) (by omega)
+      ite_false, show n + 1 - 1 = (n - 1) + 1 by omega] using carry (n - 1) (by omega) (by omega)
+
+private def crashSnapshot (merge : OpaqueMerge.State) : Fleet.State :=
+  (RuleRunner.grantLaunchState merge 4).fleet.fleet
+
+private theorem carryRecovering (merge : OpaqueMerge.State) (n : Nat) (past : 4 ≤ n) (inside : n < 19) :
+    let tape := recoveringPrefix merge
+    ComposedStep Original (retainRecovery (tape.state n) (crashSnapshot merge)) (tape.sender n)
+      (tape.owner n) (tape.event n) (tape.senderEvent n)
+      (retainRecovery (tape.state (n + 1)) (crashSnapshot merge)) (tape.sender (n + 1)) :=
+  retainRecoveryComposed (Or.inl rfl) rfl rfl ((recoveringPrefix merge).valid n inside)
+    (recoveringAfterGrant merge n past inside) (crashSnapshot merge)
+
+private theorem carryMissed (merge : OpaqueMerge.State) (n : Nat) (past : 4 ≤ n) (inside : n < 16) :
+    let tape := missedPrefix merge
+    ComposedStep fault (retainRecovery (tape.state n) (crashSnapshot merge)) (tape.sender n)
+      (tape.owner n) (tape.event n) (tape.senderEvent n)
+      (retainRecovery (tape.state (n + 1)) (crashSnapshot merge)) (tape.sender (n + 1)) :=
+  retainRecoveryComposed (Or.inr rfl) rfl rfl ((missedPrefix merge).valid n inside)
+    (missedAfterGrant merge n past inside) (crashSnapshot merge)
 
 noncomputable def recoveringCrashPrefix (merge : OpaqueMerge.State) : Prefix Original 20 :=
-  insertReboot (recoveringPrefix merge) (by decide)
-    ⟨rebootPreservesGrant merge Original rfl, rfl, Or.inr (Or.inl trivial)⟩
+  insertReboot (recoveringPrefix merge) (by decide) (crashSnapshot merge)
+    ⟨rebootPreservesGrant merge Original rfl, rfl, Or.inr (Or.inl trivial)⟩ (carryRecovering merge)
 
 noncomputable def missedCrashPrefix (merge : OpaqueMerge.State) : Prefix fault 17 :=
-  insertReboot (missedPrefix merge) (by decide)
-    ⟨rebootPreservesGrant merge fault rfl, rfl, Or.inr (Or.inl trivial)⟩
+  insertReboot (missedPrefix merge) (by decide) (crashSnapshot merge)
+    ⟨rebootPreservesGrant merge fault rfl, rfl, Or.inr (Or.inl trivial)⟩ (carryMissed merge)
+
+private noncomputable abbrev recoveringCrashTail (merge : OpaqueMerge.State) :=
+  recoveringRebootTail merge (crashSnapshot merge)
+
+private noncomputable abbrev missedCrashTail (merge : OpaqueMerge.State) :=
+  missedRebootTail merge (crashSnapshot merge)
 
 noncomputable def recoveringCrashRun (merge : OpaqueMerge.State) : Runner Original :=
-  (recoveringCrashPrefix merge).join (recoveringTail merge) rfl rfl rfl
+  (recoveringCrashPrefix merge).join (recoveringCrashTail merge) rfl rfl rfl
 
 noncomputable def missedCrashRun (merge : OpaqueMerge.State) : Runner fault :=
-  (missedCrashPrefix merge).join (missedTail merge) rfl rfl rfl
+  (missedCrashPrefix merge).join (missedCrashTail merge) rfl rfl rfl
 
 #print axioms recoveringCrashRun
 #print axioms missedCrashRun
 
+theorem crashRecordsGrantSnapshot (merge : OpaqueMerge.State) :
+    (timed ((recoveringCrashRun merge).state 5)).recoverySnapshot =
+      some (fleet ((recoveringCrashRun merge).state 4)) ∧
+    (timed ((missedCrashRun merge).state 5)).recoverySnapshot =
+      some (fleet ((missedCrashRun merge).state 4)) := ⟨rfl, rfl⟩
+
+#print axioms crashRecordsGrantSnapshot
+
 theorem recoveringCrashTemporal (merge : OpaqueMerge.State) : Temporal (recoveringCrashRun merge) := by
-  apply (recoveringCrashPrefix merge).temporalJoin (recoveringTail merge) rfl rfl rfl ?_
-    (recoveringTailTemporal merge)
+  apply (recoveringCrashPrefix merge).temporalJoin (recoveringCrashTail merge) rfl rfl rfl ?_
+    (recoveringRebootTailTemporal merge (crashSnapshot merge))
   intro n _ episode active _
-  exact (recoveringNeverReleasing merge (sampleBeforeReboot n) episode active).elim
+  by_cases pre : n ≤ 4
+  · simp only [recoveringCrashPrefix, insertReboot, pre, ite_true] at active
+    exact (recoveringNeverReleasing merge n episode active).elim
+  · simp only [recoveringCrashPrefix, insertReboot, pre, ite_false] at active
+    exact (recoveringNeverReleasing merge (sampleBeforeReboot n) episode active).elim
 
 theorem missedCrashTemporal (merge : OpaqueMerge.State) : Temporal (missedCrashRun merge) := by
-  apply (missedCrashPrefix merge).temporalJoin (missedTail merge) rfl rfl rfl ?_
-    (missedTailTemporal merge)
+  apply (missedCrashPrefix merge).temporalJoin (missedCrashTail merge) rfl rfl rfl ?_
+    (missedRebootTailTemporal merge (crashSnapshot merge))
   intro n _ episode active _
-  exact (missedNeverReleasing merge (sampleBeforeReboot n) episode active).elim
+  by_cases pre : n ≤ 4
+  · simp only [missedCrashPrefix, insertReboot, pre, ite_true] at active
+    exact (missedNeverReleasing merge n episode active).elim
+  · simp only [missedCrashPrefix, insertReboot, pre, ite_false] at active
+    exact (missedNeverReleasing merge (sampleBeforeReboot n) episode active).elim
 
 private def GrantCrashAt {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   Seen r 4 (.base (.engine (.engine .reboot))) ∧
@@ -76,23 +121,28 @@ theorem missedCrashTrigger (merge : OpaqueMerge.State) (b : Boundary) :
 #print axioms missedCrashTrigger
 
 private theorem missedCrashFrame (merge : OpaqueMerge.State) (n : Nat) (after : 4 ≤ n) :
-    ∃ clock, (missedCrashRun merge).state n = idleAt merge clock := by
+    ∃ clock snapshot, (missedCrashRun merge).state n = setRecovery (idleAt merge clock) snapshot := by
+  by_cases atCut : n = 4
+  · subst n
+    exact ⟨0, none, rfl⟩
   by_cases early : n ≤ 17
-  · have atLeast : 4 ≤ sampleBeforeReboot n := by
-      unfold sampleBeforeReboot
-      split <;> omega
-    have atMost : sampleBeforeReboot n ≤ 16 := by
-      unfold sampleBeforeReboot
-      split <;> omega
+  · have late : ¬ n ≤ 4 := by omega
+    have atLeast : 4 ≤ sampleBeforeReboot n := by unfold sampleBeforeReboot; split <;> omega
+    have atMost : sampleBeforeReboot n ≤ 16 := by unfold sampleBeforeReboot; split <;> omega
     obtain ⟨clock, old⟩ := missedClockFrame merge (sampleBeforeReboot n) atLeast
     have beforeOriginal :=
       (((missedPrefix merge).joinBefore (missedTail merge) rfl rfl rfl).1 _ atMost).1
     have beforeReboot :=
-      (((missedCrashPrefix merge).joinBefore (missedTail merge) rfl rfl rfl).1 n early).1
-    exact ⟨clock, beforeReboot.trans (beforeOriginal.symm.trans old)⟩
-  · have index : n = 17 + (n - 17) := by omega
-    rw [index]
-    exact ⟨4 + (n - 17) / 2, by simp [missedCrashRun, missedTail]⟩
+      (((missedCrashPrefix merge).joinBefore (missedCrashTail merge) rfl rfl rfl).1 n early).1
+    refine ⟨clock, some (crashSnapshot merge), beforeReboot.trans ?_⟩
+    simp only [missedCrashPrefix, insertReboot, late, ite_false]
+    exact congrArg (fun s => retainRecovery s (crashSnapshot merge)) (beforeOriginal.symm.trans old)
+  · refine ⟨4 + (n - 17) / 2, some (crashSnapshot merge), ?_⟩
+    calc
+      (missedCrashRun merge).state n =
+          (missedCrashRun merge).state (17 + (n - 17)) := by rw [show 17 + (n - 17) = n by omega]
+      _ = (missedCrashTail merge).state (n - 17) := by simp only [missedCrashRun, Prefix.joinStateAtTail]
+      _ = _ := rfl
 
 theorem recoveringCrashOutcome (merge : OpaqueMerge.State) (b : Boundary) :
     SentArchitect (recoveringCrashRun merge) b 4 key := by
@@ -200,50 +250,56 @@ theorem crashMatchedArrivals : MatchedArrivals recoveringCrashInput missedCrashI
 #print axioms crashMatchedArrivals
 
 private theorem shiftedLabels {rules : Rules} {length : Nat} (p : Prefix rules length)
-    (afterGrant : 4 < length)
+    (afterGrant : 4 < length) (snapshot : Fleet.State)
     (reboot : ComposedStep rules (p.state 4) (p.sender 4) .daemon
-      (.fleet (.base (.engine (.engine .reboot)))) none (p.state 4) (p.sender 4))
-    (tail : Runner rules) (uniform : tail.originalUntil = 0)
+      (.fleet (.base (.engine (.engine .reboot)))) none (retainRecovery (p.state 4) snapshot) (p.sender 4))
+    (carry : ∀ n, 4 ≤ n → n < length →
+      ComposedStep rules (retainRecovery (p.state n) snapshot) (p.sender n) (p.owner n) (p.event n)
+        (p.senderEvent n) (retainRecovery (p.state (n + 1)) snapshot) (p.sender (n + 1)))
+    (tail newTail : Runner rules) (uniform : tail.originalUntil = 0) (newUniform : newTail.originalUntil = 0)
+    (tailLabels : ∀ k, newTail.owner k = tail.owner k ∧ newTail.event k = tail.event k ∧
+      newTail.senderEvent k = tail.senderEvent k)
     (oldState : tail.state 0 = p.state length) (oldSender : tail.sender 0 = p.sender length)
-    (newState : tail.state 0 = (insertReboot p (Nat.le_of_lt afterGrant) reboot).state (length + 1))
-    (newSender : tail.sender 0 = (insertReboot p (Nat.le_of_lt afterGrant) reboot).sender (length + 1))
+    (newState : newTail.state 0 = (insertReboot p (Nat.le_of_lt afterGrant) snapshot reboot carry).state (length + 1))
+    (newSender : newTail.sender 0 = (insertReboot p (Nat.le_of_lt afterGrant) snapshot reboot carry).sender (length + 1))
     (n : Nat) (ordinary : n ≠ 4) :
+    let crash := insertReboot p (Nat.le_of_lt afterGrant) snapshot reboot carry
     let old := p.join tail uniform oldState oldSender
-    let shifted := (insertReboot p (Nat.le_of_lt afterGrant) reboot).join tail uniform newState newSender
+    let shifted := crash.join newTail newUniform newState newSender
     shifted.owner n = old.owner (sampleBeforeReboot n) ∧
       shifted.event n = old.event (sampleBeforeReboot n) ∧
       shifted.senderEvent n = old.senderEvent (sampleBeforeReboot n) := by
-  dsimp only
+  intro crash old shifted
   by_cases early : n < length + 1
   · have earlier : sampleBeforeReboot n < length := by unfold sampleBeforeReboot; split <;> omega
-    obtain ⟨lp, le, ls⟩ :=
-      ((insertReboot p (Nat.le_of_lt afterGrant) reboot).joinBefore tail uniform newState newSender).2 n early
+    obtain ⟨lp, le, ls⟩ := (crash.joinBefore newTail newUniform newState newSender).2 n early
     obtain ⟨rp, re, rs⟩ := (p.joinBefore tail uniform oldState oldSender).2 _ earlier
+    dsimp only [shifted, old]
     rw [lp, le, ls, rp, re, rs]
-    simp only [insertReboot, ordinary, ite_false, and_self]
+    simp only [crash, insertReboot, ordinary, ite_false, and_self]
   · let k := n - (length + 1)
     have here : n = length + 1 + k := by dsimp [k]; omega
     have oldHere : sampleBeforeReboot (length + 1 + k) = length + k := by
       unfold sampleBeforeReboot
       split <;> omega
     rw [here, oldHere]
-    simp
+    simpa [shifted, old] using tailLabels k
 
 private theorem recoveringCrashLabels (merge : OpaqueMerge.State) (n : Nat) (ordinary : n ≠ 4) :
     (recoveringCrashRun merge).owner n = (recoveringRun merge).owner (sampleBeforeReboot n) ∧
     (recoveringCrashRun merge).event n = (recoveringRun merge).event (sampleBeforeReboot n) ∧
     (recoveringCrashRun merge).senderEvent n = (recoveringRun merge).senderEvent (sampleBeforeReboot n) :=
-  shiftedLabels (recoveringPrefix merge) (by decide)
-    ⟨rebootPreservesGrant merge Original rfl, rfl, Or.inr (Or.inl trivial)⟩
-    (recoveringTail merge) rfl rfl rfl rfl rfl n ordinary
+  shiftedLabels (recoveringPrefix merge) (by decide) (crashSnapshot merge)
+    ⟨rebootPreservesGrant merge Original rfl, rfl, Or.inr (Or.inl trivial)⟩ (carryRecovering merge)
+    (recoveringTail merge) (recoveringCrashTail merge) rfl rfl (fun _ => ⟨rfl, rfl, rfl⟩) rfl rfl rfl rfl n ordinary
 
 private theorem missedCrashLabels (merge : OpaqueMerge.State) (n : Nat) (ordinary : n ≠ 4) :
     (missedCrashRun merge).owner n = (missedRun merge).owner (sampleBeforeReboot n) ∧
     (missedCrashRun merge).event n = (missedRun merge).event (sampleBeforeReboot n) ∧
     (missedCrashRun merge).senderEvent n = (missedRun merge).senderEvent (sampleBeforeReboot n) :=
-  shiftedLabels (missedPrefix merge) (by decide)
-    ⟨rebootPreservesGrant merge fault rfl, rfl, Or.inr (Or.inl trivial)⟩
-    (missedTail merge) rfl rfl rfl rfl rfl n ordinary
+  shiftedLabels (missedPrefix merge) (by decide) (crashSnapshot merge)
+    ⟨rebootPreservesGrant merge fault rfl, rfl, Or.inr (Or.inl trivial)⟩ (carryMissed merge)
+    (missedTail merge) (missedCrashTail merge) rfl rfl (fun _ => ⟨rfl, rfl, rfl⟩) rfl rfl rfl rfl n ordinary
 
 theorem recoveringCrashFits (merge : OpaqueMerge.State) : FitsInputs (recoveringCrashRun merge) recoveringCrashInput := by
   apply FiniteInputs.wireFits _ _ _ rfl
@@ -384,7 +440,7 @@ private theorem noCrashSend (merge : OpaqueMerge.State) {n id : Nat} {k : Escala
     (sent : StartSent (missedCrashRun merge) n id k) : False := by
   have receipt := sent.2.1
   by_cases after : 4 ≤ n + 1
-  · obtain ⟨_, frame⟩ := missedCrashFrame merge (n + 1) after
+  · obtain ⟨_, _, frame⟩ := missedCrashFrame merge (n + 1) after
     rw [frame] at receipt
     cases receipt
   · rcases n with _ | _ | _ | n
@@ -396,7 +452,7 @@ private theorem noCrashStop (merge : OpaqueMerge.State) {n : Nat} {stop : StopRe
   cases listed
   obtain ⟨_, _, row, _, found, _, _, stopped, _⟩ := recorded
   by_cases after : 4 ≤ n + 1
-  · obtain ⟨_, frame⟩ := missedCrashFrame merge (n + 1) after
+  · obtain ⟨_, _, frame⟩ := missedCrashFrame merge (n + 1) after
     rw [frame] at found
     cases Option.some.inj (show some issue = some row from found)
     cases stopped
@@ -406,7 +462,7 @@ private theorem noCrashStop (merge : OpaqueMerge.State) {n : Nat} {stop : StopRe
 private theorem noCrashTerminalReply (merge : OpaqueMerge.State) (n : Nat) :
     RuleRunner.DurableReply ((missedCrashRun merge).state n) (.terminal 2) = none := by
   by_cases after : 4 ≤ n
-  · obtain ⟨_, frame⟩ := missedCrashFrame merge n after
+  · obtain ⟨_, _, frame⟩ := missedCrashFrame merge n after
     rw [frame]
     rfl
   · rcases n with _ | _ | _ | _ | n <;> first | rfl | omega

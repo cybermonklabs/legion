@@ -466,6 +466,27 @@ noncomputable def missedPrefix (merge : OpaqueMerge.State) : FairContinuation.Pr
     else if repeatStart : n < 13 then exact missedLoopStep merge n (by omega) repeatStart
     else exact missedReplyStep merge n (by omega) before
 
+theorem recoveringAfterGrant (merge : OpaqueMerge.State) (n : Nat) (past : 4 ≤ n) (inside : n < 19)
+    (engine : (recoveringPrefix merge).senderEvent n = none) :
+    GrantRecoveryEvent ((recoveringPrefix merge).event n) := by
+  have sample : n = 4 ∨ n = 5 ∨ n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨
+      n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 := by omega
+  rcases sample with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
+    subst n <;> first | trivial | cases engine
+
+theorem missedAfterGrant (merge : OpaqueMerge.State) (n : Nat) (past : 4 ≤ n) (inside : n < 16)
+    (engine : (missedPrefix merge).senderEvent n = none) :
+    GrantRecoveryEvent ((missedPrefix merge).event n) := by
+  by_cases retry : n < 13
+  · change GrantRecoveryEvent (missedEvent n)
+    simp only [missedEvent, show ¬ n < 4 by omega, retry, ite_false, ite_true, startRoundLabel]
+    split <;> trivial
+  · have sample : n = 13 ∨ n = 14 ∨ n = 15 := by omega
+    rcases sample with h | h | h <;> subst n <;> cases engine
+
+#print axioms recoveringAfterGrant
+#print axioms missedAfterGrant
+
 def recoveryScript : Nat → Option Input
   | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
   | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
@@ -775,10 +796,11 @@ theorem recoveringOutcome (merge : OpaqueMerge.State) (b : Boundary) : SentArchi
 
 theorem missedOutcomeOfFrame {r : Runner fault} (merge : OpaqueMerge.State) (b : Boundary)
     (initial : r.state 4 = idleAt merge 0)
-    (later : ∀ n ≥ 4, ∃ clock, r.state n = idleAt merge clock) : MissedOwedStart r b 4 key := by
+    (later : ∀ n ≥ 4, ∃ clock snapshot, r.state n = setRecovery (idleAt merge clock) snapshot) :
+    MissedOwedStart r b 4 key := by
   refine ⟨offeredOn r b merge initial, ?_⟩
   intro m after
-  obtain ⟨clock, frame⟩ := later m after
+  obtain ⟨clock, _, frame⟩ := later m after
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · rw [frame]; exact ⟨0, rfl⟩
   · rintro ⟨row, found, replaced⟩
@@ -800,23 +822,24 @@ theorem missedOutcomeOfFrame {r : Runner fault} (merge : OpaqueMerge.State) (b :
     exact congrArg Issue.modeEpoch (xIs.symm.trans yIs)
   · rintro ⟨id, wrote, _, _, submitted⟩
     have written := submitted.1.2.1
-    obtain ⟨_, frameAfter⟩ := later (m + 1) (by omega)
+    obtain ⟨_, _, frameAfter⟩ := later (m + 1) (by omega)
     rw [frameAfter] at written
     cases written
 
 private theorem missedAvailability {r : Runner fault} (merge : OpaqueMerge.State) (b : Boundary)
-    (later : ∀ n ≥ 4, ∃ clock, r.state n = idleAt merge clock) :
+    (later : ∀ n ≥ 4, ∃ clock snapshot, r.state n = setRecovery (idleAt merge clock) snapshot) :
     JointLaunchAvailability r b (.architect key) := by
   intro first recurrent k late
   obtain ⟨m, past, runnable⟩ := recurrent (max k 4) (by omega)
-  obtain ⟨_, frame⟩ := later m (by omega)
+  obtain ⟨_, _, frame⟩ := later m (by omega)
   refine ⟨m, by omega, runnable, ?_, ?_⟩
   · intro cursor found; rw [frame] at found; cases found
   · rw [frame]; intro crashed; cases crashed
 
 theorem missedBreaksR9AOfFrame {r : Runner fault} (merge : OpaqueMerge.State) (b : Boundary)
     (initial : r.state 4 = idleAt merge 0)
-    (later : ∀ n ≥ 4, ∃ clock, r.state n = idleAt merge clock) : ¬ r9A r b := by
+    (later : ∀ n ≥ 4, ∃ clock snapshot, r.state n = setRecovery (idleAt merge clock) snapshot) :
+    ¬ r9A r b := by
   intro progress
   have missed := missedOutcomeOfFrame merge b initial later
   obtain ⟨m, after, arrived⟩ := progress.1.1 4 key missed.1 (missedAvailability merge b later)
@@ -824,22 +847,26 @@ theorem missedBreaksR9AOfFrame {r : Runner fault} (merge : OpaqueMerge.State) (b
   rcases arrived with started | replaced | waiting | paused | ⟨x, y, first, later, different⟩
   · exact noStart started
   · exact unchanged replaced
-  · obtain ⟨_, frame⟩ := later m after
+  · obtain ⟨_, _, frame⟩ := later m after
     obtain ⟨_, _, absent, _⟩ := waiting
     rw [frame] at absent
     cases absent
   · obtain ⟨episode, active⟩ := paused
     have impossible := (active m (Nat.le_refl _)).1
-    obtain ⟨_, frame⟩ := later m after
+    obtain ⟨_, _, frame⟩ := later m after
     rw [frame] at impossible
     cases impossible
   · exact different (sameEpoch x y first later)
 
 theorem missedOutcome (merge : OpaqueMerge.State) (b : Boundary) : MissedOwedStart (missedRun merge) b 4 key :=
-  missedOutcomeOfFrame merge b rfl (missedClockFrame merge)
+  missedOutcomeOfFrame merge b rfl fun n h => by
+    obtain ⟨clock, exactFrame⟩ := missedClockFrame merge n h
+    exact ⟨clock, none, exactFrame⟩
 
 theorem missedBreaksR9A (merge : OpaqueMerge.State) (b : Boundary) : ¬ r9A (missedRun merge) b :=
-  missedBreaksR9AOfFrame merge b rfl (missedClockFrame merge)
+  missedBreaksR9AOfFrame merge b rfl fun n h => by
+    obtain ⟨clock, exactFrame⟩ := missedClockFrame merge n h
+    exact ⟨clock, none, exactFrame⟩
 
 #print axioms missedOutcomeOfFrame
 #print axioms missedBreaksR9AOfFrame

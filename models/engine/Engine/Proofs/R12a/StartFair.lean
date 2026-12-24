@@ -11,10 +11,42 @@ private abbrev policy (bad : Bool) : Rules := if bad then fault else Original
 private noncomputable abbrev frame (m : OpaqueMerge.State) (bad : Bool) (clock : Nat) : RuleRunner.State :=
   if bad then idleAt m clock else StopContinuation.clockSample (startReleased m) clock
 
-private noncomputable def ending (m : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) :=
+private noncomputable def bareEnding (m : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) :=
   match bad with
   | false => recoveringTail m
   | true => missedTail m
+
+private noncomputable def rememberedFrame (m : OpaqueMerge.State) (bad : Bool) (clock : Nat)
+    (snapshot : Option Fleet.State) : RuleRunner.State :=
+  let s := frame m bad clock
+  { s with fleet := { s.fleet with recoverySnapshot := snapshot } }
+
+private noncomputable def ending (m : OpaqueMerge.State) (bad : Bool)
+    (snapshot : Option Fleet.State) : Runner (policy bad) :=
+  match snapshot with
+  | none => bareEnding m bad
+  | some saved =>
+    let tail := bareEnding m bad
+    { state := fun n => retainRecovery (tail.state n) saved
+      owner := tail.owner
+      event := tail.event
+      sender := tail.sender
+      senderEvent := tail.senderEvent
+      valid := fun n => by
+        have old : ComposedStep (policy bad) (tail.state n) (tail.sender n) (tail.owner n)
+            (tail.event n) (tail.senderEvent n) (tail.state (n + 1)) (tail.sender (n + 1)) := by
+          cases bad <;> exact tail.valid n
+        refine retainRecoveryComposed ?_ ?_ ?_ old (fun _ => ?_) saved
+        · cases bad
+          · exact Or.inl rfl
+          · exact Or.inr rfl
+        · cases bad <;> rfl
+        · cases bad <;> rfl
+        · cases bad
+          · trivial
+          · change GrantRecoveryEvent (startRoundLabel n)
+            unfold startRoundLabel
+            split <;> trivial }
 
 private def clockAt (bad : Bool) (n : Nat) : Nat := if bad then 4 + n / 2 else n
 
@@ -129,8 +161,8 @@ private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t
     | exact noTerminal (m := m) (bad := bad) (clock := clock) (by assumption) (by assumption)
   all_goals exact needed
 
-private theorem onlyTimedStart {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t}
-    (move : TimedFleet.Step (frame m bad clock).fleet p e t) (needed : CloseTimedNeed e) :
+private theorem onlyTimedStart {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {snapshot : Option Fleet.State}
+    {p e t} (move : TimedFleet.Step (rememberedFrame m bad clock snapshot).fleet p e t) (needed : CloseTimedNeed e) :
     bad = true ∧ ∃ id, e = .start key id := by
   cases move <;> try exact needed.elim
   case base => exact (noBase (by assumption) needed).elim
@@ -148,8 +180,9 @@ private theorem onlyTimedStart {m : OpaqueMerge.State} {bad : Bool} {clock : Nat
   case retire => exact (noPending (by assumption)).elim
   case finishRelease => cases ‹Fleet.Step _ _ _ _›; cases bad <;> contradiction
 
-private theorem onlyObservedStart {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t label}
-    (step : RuleRunner.Step (policy bad) (frame m bad clock) p e t)
+private theorem onlyObservedStart {m : OpaqueMerge.State} {bad : Bool} {clock : Nat}
+    {snapshot : Option Fleet.State} {p e t label}
+    (step : RuleRunner.Step (policy bad) (rememberedFrame m bad clock snapshot) p e t)
     (seen : timedEvent e = some label) (needed : CloseTimedNeed label) :
     bad = true ∧ ∃ id, label = .start key id := by
   cases step <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at seen
@@ -217,8 +250,9 @@ private theorem noChoice {m : OpaqueMerge.State} {bad : Bool} {clock since : Nat
     | exact candidate
     | (rcases candidate with ⟨candidate, _⟩ | ⟨⟨_, _, _, absent⟩, _, _, _⟩ <;> try cases absent)
 
-private theorem noNativeEdge {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t}
-    (move : RuleRunner.Step (policy bad) (frame m bad clock) p e t) (needed : CloseNativeNeed e) : False := by
+private theorem noNativeEdge {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {snapshot : Option Fleet.State}
+    {p e t} (move : RuleRunner.Step (policy bad) (rememberedFrame m bad clock snapshot) p e t)
+    (needed : CloseNativeNeed e) : False := by
   cases move <;> try exact needed
   case openChoice => exact noChoice (by assumption)
   case retireOlder => exact ‹_ ≠ AttemptPhase.ended› (ended (by assumption))
@@ -248,9 +282,9 @@ private theorem noNativeEdge {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} 
     cases bad <;> contradiction
   all_goals cases bad <;> contradiction
 
-private theorem noScoped {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {selects e t}
-    (need : ScopedNeed selects) (selected : selects (frame m bad clock) e)
-    (step : RuleRunner.Step (policy bad) (frame m bad clock) .dispatch e t) : False := by
+private theorem noScoped {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {snapshot : Option Fleet.State}
+    {selects e t} (need : ScopedNeed selects) (selected : selects (rememberedFrame m bad clock snapshot) e)
+    (step : RuleRunner.Step (policy bad) (rememberedFrame m bad clock snapshot) .dispatch e t) : False := by
   cases need
   case conclusion =>
     rcases selected with ⟨_, rfl⟩ | rfl | ⟨attached, _⟩
@@ -269,15 +303,17 @@ private theorem noScoped {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {sel
     obtain ⟨_, _, _, phase⟩ := enabled.1
     exact noDrain phase
 
-private theorem endingFrame (m : OpaqueMerge.State) (bad : Bool) (n : Nat) :
-    (ending m bad).state n = frame m bad (clockAt bad n) := by cases bad <;> rfl
+private theorem endingFrame (m : OpaqueMerge.State) (bad : Bool) (snapshot : Option Fleet.State) (n : Nat) :
+    (ending m bad snapshot).state n = rememberedFrame m bad (clockAt bad n) snapshot := by
+  cases bad <;> cases snapshot <;> rfl
 
-private theorem onlyStartServices (m : OpaqueMerge.State) (bad : Bool) {p selects}
-    (need : NativeNeed p selects) : Services (ending m bad) p selects := by
+private theorem onlyStartServices (m : OpaqueMerge.State) (bad : Bool) (snapshot : Option Fleet.State)
+    {p selects} (need : NativeNeed p selects) : Services (ending m bad snapshot) p selects := by
   intro first recurring
   obtain ⟨n, _, e, t, selected, step, _⟩ := recurring first (Nat.le_refl _)
-  have actual : RuleRunner.Step (policy bad) (frame m bad (clockAt bad n)) p e t := by
-    cases bad <;> exact step
+  rw [endingFrame] at selected step
+  have actual : RuleRunner.Step (policy bad) (rememberedFrame m bad (clockAt bad n) snapshot) p e t := by
+    cases bad <;> cases snapshot <;> exact step
   cases need
   case daemonTimed label handler =>
     obtain ⟨_, _, rfl⟩ := onlyObservedStart actual selected (closeHandler (Or.inl handler))
@@ -289,9 +325,10 @@ private theorem onlyStartServices (m : OpaqueMerge.State) (bad : Bool) {p select
     obtain ⟨id, seen⟩ := selected
     obtain ⟨rfl, selectedId, equal⟩ := onlyObservedStart actual seen trivial
     cases equal
-    refine ⟨2 * first, by omega, rfl, 3, ?_⟩
-    change timedEvent (startRoundLabel (2 * first)) = _
-    simp [startRoundLabel, show (2 * first) % 2 = 0 by omega, timedEvent, RuleRunner.Event.capturedFleet]
+    cases snapshot <;> refine ⟨2 * first, by omega, rfl, 3, ?_⟩
+    all_goals
+      change timedEvent (startRoundLabel (2 * first)) = _
+      simp [startRoundLabel, show (2 * first) % 2 = 0 by omega, timedEvent, RuleRunner.Event.capturedFleet]
   case enqueue =>
     obtain ⟨_, seen⟩ := selected
     obtain ⟨_, _, impossible⟩ := onlyObservedStart actual seen trivial
@@ -337,15 +374,17 @@ private theorem repliesSettled {m : OpaqueMerge.State} {bad : Bool} {clock : Nat
         exact (recorded noneRecorded).elim
     · exact (recorded rfl).elim
 
-private theorem noSender {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p action next}
-    (step : RuleRunner.SenderStep (frame m bad clock) (finalSender bad) p action next) : False := by
+private theorem noSender {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {snapshot : Option Fleet.State}
+    {p action next} (step : RuleRunner.SenderStep (rememberedFrame m bad clock snapshot)
+      (finalSender bad) p action next) : False := by
   cases step <;> first
   | exact repliesSettled _ (by assumption) (by assumption) (by assumption)
   | (have offered := ‹(finalSender bad).offered _ = some ()›;
      rw [offersCleared] at offered; cases offered)
 
-private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {duty attempt next f train}
-    (step : NativeDuties.Step (frame m bad clock).native.duties (frame m bad clock).fleet
+private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {snapshot : Option Fleet.State}
+    {duty attempt next f train}
+    (step : NativeDuties.Step (frame m bad clock).native.duties (rememberedFrame m bad clock snapshot).fleet
       (frame m bad clock).native.finalization .daemon (.delivery duty attempt) next f train) : False := by
   obtain ⟨_, _, k, _, _, live, _, _, rfl, _⟩ := step.deliveryExactly
   have found := live.2
@@ -353,38 +392,59 @@ private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {duty 
   have phase := ended (m := m) (bad := bad) (clock := clock) (a := ⟨k, .architect, .running⟩) found
   cases phase
 
-private theorem endingTemporal (merge : OpaqueMerge.State) (bad : Bool) : Temporal (ending merge bad) := by
-  apply temporalOfServices (attachment := R9.modeAttachmentFixed (ending merge bad))
-  · exact onlyStartServices merge bad
+private theorem endingTemporal (merge : OpaqueMerge.State) (bad : Bool) (snapshot : Option Fleet.State) :
+    Temporal (ending merge bad snapshot) := by
+  apply temporalOfServices (attachment := R9.modeAttachmentFixed (ending merge bad snapshot))
+  · exact onlyStartServices merge bad snapshot
   · intro selects need first recurring
     obtain ⟨n, _, e, t, selected, step, _⟩ := recurring first (Nat.le_refl _)
     rw [endingFrame] at selected step
-    have actual : RuleRunner.Step (policy bad) (frame merge bad (clockAt bad n)) .dispatch e t := by
-      cases bad <;> exact step
+    have actual : RuleRunner.Step (policy bad) (rememberedFrame merge bad (clockAt bad n) snapshot)
+        .dispatch e t := by cases bad <;> cases snapshot <;> exact step
     exact (noScoped need selected actual).elim
   · intro p action _ first recurring
     obtain ⟨n, _, t, step, _⟩ := recurring first (Nat.le_refl _)
-    have actual : RuleRunner.SenderStep (frame merge bad (clockAt bad n)) (finalSender bad) p action t := by
-      cases bad <;> exact step
+    have actual : RuleRunner.SenderStep (rememberedFrame merge bad (clockAt bad n) snapshot)
+        (finalSender bad) p action t := by cases bad <;> cases snapshot <;> exact step
     exact (noSender actual).elim
   · intro duty attempt first recurring
     obtain ⟨n, _, ⟨next, f, train, step, _⟩, _⟩ := recurring first (Nat.le_refl _)
     rw [endingFrame] at step
     exact (noDuty step).elim
   · intro n deadline
-    cases bad
-    · exact ⟨max n deadline, Nat.le_max_left _ _, Nat.le_max_right _ _⟩
-    · refine ⟨2 * (n + deadline), by omega, ?_⟩
+    cases bad <;> cases snapshot
+    all_goals first
+    | exact ⟨max n deadline, Nat.le_max_left _ _, Nat.le_max_right _ _⟩
+    | refine ⟨2 * (n + deadline), by omega, ?_⟩
       change deadline ≤ 4 + (2 * (n + deadline)) / 2
       omega
   · intro n episode active _
-    cases bad <;> cases active
+    cases bad <;> cases snapshot <;> cases active
 
 theorem recoveringTailTemporal (merge : OpaqueMerge.State) : Temporal (recoveringTail merge) :=
-  endingTemporal merge false
+  endingTemporal merge false none
 
 theorem missedTailTemporal (merge : OpaqueMerge.State) : Temporal (missedTail merge) :=
-  endingTemporal merge true
+  endingTemporal merge true none
+
+noncomputable def recoveringRebootTail (merge : OpaqueMerge.State) (snapshot : Fleet.State) : Runner Original :=
+  ending merge false (some snapshot)
+
+noncomputable def missedRebootTail (merge : OpaqueMerge.State) (snapshot : Fleet.State) : Runner fault :=
+  ending merge true (some snapshot)
+
+theorem recoveringRebootTailTemporal (merge : OpaqueMerge.State) (snapshot : Fleet.State) :
+    Temporal (recoveringRebootTail merge snapshot) :=
+  endingTemporal merge false (some snapshot)
+
+theorem missedRebootTailTemporal (merge : OpaqueMerge.State) (snapshot : Fleet.State) :
+    Temporal (missedRebootTail merge snapshot) :=
+  endingTemporal merge true (some snapshot)
+
+#print axioms recoveringRebootTail
+#print axioms missedRebootTail
+#print axioms recoveringRebootTailTemporal
+#print axioms missedRebootTailTemporal
 
 #print axioms recoveringTailTemporal
 #print axioms missedTailTemporal

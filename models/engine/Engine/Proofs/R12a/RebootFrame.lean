@@ -17,13 +17,13 @@ theorem retainTimedRecovery {s t : TimedFleet.State} {p e}
   have keeps {a b : TimedFleet.State} (move : TimedFleet.Step a p e b) :
       b.recoverySnapshot = a.recoverySnapshot := by
     cases move <;> try rfl
-    case base a _ action after _ _ _ =>
-      cases action <;> try rfl
-      case engine core =>
-        rw [TimedFleet.State.afterBaseEngine a core after]
+    case base =>
+      cases ‹Fleet.Action› <;> try rfl
+      case engine =>
+        rw [TimedFleet.afterBaseEngine]
         intro reboot
         exact ordinary (congrArg (fun action => TimedFleet.Event.base (Fleet.Action.engine action)) reboot)
-      all_goals unfold TimedFleet.State.afterBase; split <;> rfl
+      all_goals unfold TimedFleet.State.afterBase; first | rfl | split <;> rfl
   have actual := keeps stepped
   have restored := congrArg (fun a : TimedFleet.State => { a with recoverySnapshot := some snapshot }) same
   change { next with recoverySnapshot := some snapshot } = _ at restored
@@ -36,8 +36,14 @@ theorem retainTimedRecovery {s t : TimedFleet.State} {p e}
 
 #print axioms retainTimedRecovery
 
+def setRecovery (s : RuleRunner.State) (snapshot : Option Fleet.State) : RuleRunner.State :=
+  { s with fleet := { s.fleet with recoverySnapshot := snapshot } }
+
 def retainRecovery (s : RuleRunner.State) (snapshot : Fleet.State) : RuleRunner.State :=
-  { s with fleet := { s.fleet with recoverySnapshot := some snapshot } }
+  setRecovery s (some snapshot)
+
+#print axioms setRecovery
+#print axioms retainRecovery
 
 /-- These are the engine edges used after the grant in the two reboot
     continuations. Sender-only edges have their own transport below. -/
@@ -49,8 +55,10 @@ def GrantRecoveryEvent : RuleRunner.Event → Prop
   | _ => False
 
 private theorem recoveryFleetOrdinary {e : TimedFleet.Event}
-    (label : GrantRecoveryEvent (.fleet e)) : e ≠ .base (.engine (.engine .reboot)) :=
-  fun h => h ▸ label
+    (label : GrantRecoveryEvent (.fleet e)) : e ≠ .base (.engine (.engine .reboot)) := by
+  intro same
+  subst e
+  exact label
 
 private theorem retainAudit {v s t p e}
     (selection : v = Audit.Variant.original ∨ v = .skipsArchitectRecovery)
@@ -82,8 +90,8 @@ private theorem retainParent {s t p e}
     ParentCapacityControls.MoveWith .original { s with recoverySnapshot := some snapshot } p e
       { t with recoverySnapshot := some snapshot } := by
   cases move <;> try contradiction
-  case native actual kept =>
-    exact .native (retainTimedRecovery actual (recoveryFleetOrdinary label) snapshot) kept
+  case native =>
+    exact .native (retainTimedRecovery (by assumption) (recoveryFleetOrdinary label) snapshot) (by assumption)
   case observed observed => cases observed <;> exact label.elim
 
 theorem retainRecoveryStep {rules : RuleRunner.Rules} {s t p e}
@@ -93,19 +101,23 @@ theorem retainRecoveryStep {rules : RuleRunner.Rules} {s t p e}
     (snapshot : Fleet.State) :
     RuleRunner.Step rules (retainRecovery s snapshot) p e (retainRecovery t snapshot) := by
   cases step <;> try exact label.elim
-  case fleet s move mode untracked permits kept native drain =>
-    exact .fleet _ (retainAudit selection move (recoveryFleetOrdinary label) snapshot)
-      mode untracked permits kept native drain
-  case admission s move mode untracked permits kept native drain =>
-    rw [admission] at move
-    have transported := retainAdmission move label snapshot
+  case fleet =>
+    exact .fleet _ (retainAudit selection (by assumption) (recoveryFleetOrdinary label) snapshot)
+      (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  case admission =>
+    have actual := ‹AdmissionControls.MoveWith rules.admission _ _ _ _›
+    rw [admission] at actual
+    have transported := retainAdmission actual label snapshot
     rw [← admission] at transported
-    exact .admission _ transported mode untracked permits kept native drain
-  case parent s move mode untracked permits kept native drain =>
-    rw [parent] at move
-    have transported := retainParent move label snapshot
+    exact .admission _ transported (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption)
+  case parent =>
+    have actual := ‹ParentCapacityControls.MoveWith rules.parent _ _ _ _›
+    rw [parent] at actual
+    have transported := retainParent actual label snapshot
     rw [← parent] at transported
-    exact .parent _ transported mode untracked permits kept native drain
+    exact .parent _ transported (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption)
   case ingress => exact .ingress _ _ (by assumption)
   case acceptReady =>
     exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption)
