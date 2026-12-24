@@ -1188,7 +1188,12 @@ private theorem enqueueAccepted {rules : Rules} {s : RuleRunner.State} {after : 
     NativeTiming.parentDue {} s.fleet key ∧ s.fleet.fleet.engine.pending key = none := by
   obtain ⟨fresh, owed, written⟩ := enqueueWritesRaw raw
   have envelope : rules.allowsNormal s.native ∧ NativeTiming.parentEnvelope s.fleet after key {} := by
-    simpa only [Rules.permitsNativeFleet, cfg, ParentCapacityControls.enqueueEvent] using allowed
+    simp only [Rules.permitsNativeFleet, cfg, ParentCapacityControls.enqueueEvent] at allowed
+    refine ⟨allowed.1, ?_⟩
+    have guard := allowed.2
+    split at guard
+    · exact guard.1
+    · exact guard
   exact ⟨(envelope.2 owed fresh written).1, fresh⟩
 
 private theorem enqueueEnabledOnlyByCurrentFailure {rules : Rules} {s t : RuleRunner.State}
