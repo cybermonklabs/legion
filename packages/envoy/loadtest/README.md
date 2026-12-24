@@ -75,7 +75,7 @@ packages/envoy/loadtest/stack.sh stop
 Use a seed both builds can open: a build missing the seed's migrations is refused, and a newer one can start migrations or backfills on each restored copy, which affects the comparison.
 Interleave five or more runs of each build on the same machine in one session. Compare the two medians, not one run of each build.
 
-`run-step.sh --help` gives the schedule option, which varies load within one window, Dispatch's restart options, and `--before-window`, a script whose non-zero exit refuses the step before its window; `restart-step.sh --help` restarts the listener.
+`run-step.sh --help` gives the schedule, restart and `--before-window` options; `restart-step.sh --help` restarts the listener.
 
 ### Read a step
 
@@ -237,7 +237,7 @@ This workflow separates copying the data, replaying the workload, and judging th
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod, which has production's Postgres major version and the CPU and memory of production's database tier.
 Its Job runs as the ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the one account of the namespace that may read the bucket, with the dump's prefix alone mounted read-only through the Cloud Storage FUSE CSI driver.
 `loadgen restore` there refuses, before it loads anything, a manifest or part that differs from what the manifest names, a snapshot over 24 hours before its start, and an extension the pod's Postgres lacks; it creates the dump's extensions before its tables.
-`cluster.sh copy` then multiplies the restored data inside each project by `--multiple`, or by the smallest whole multiple at which every kind of stored item reaches ten times its count in production (`--baseline-documents`, `--baseline-comments` and `--baseline-asks` give those counts), scrubs the text production marks private and renames each private project's key (`copy.json` names each private project by its new key), and ranks the source and the copy.
+`cluster.sh copy` then multiplies the restored data inside each project by `--multiple`, or by the smallest whole multiple at which every kind of stored item reaches ten times its count in production (`cluster.sh --help` names the count flags), scrubs the text production marks private and renames each private project's key (`copy.json` names each private project by its new key), and ranks the source and the copy.
 *copy.json* records the dump, the restore's start, the multiple and its rule, and the copy's ready time. Each replica holds its own copy of its issues' workflow plans and runs.
 On a database outside the pod, `--recovery-point` and `--build-start` give `copy` the snapshot and the build's start, and `start --reuse-copy` brings a finished copy up again.
 `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h` give the flags.
@@ -475,7 +475,7 @@ For the generator examples, run the local setup first to build its binary.
 
 Run the tests from `packages/envoy`, as CI does.
 The cluster and VM tests run one part at a time; `--parts` lists them.
-The cluster test's parts are in groups: each list `cluster_test_parts_<group>` in `cluster.test.sh` holds the parts of one Bazel target, which lists them with `--parts=<group>` and runs each in a shard of its own (`cluster_copy_test` runs `copy`, `cluster_run_test` runs `run`).
+Each `cluster_test_parts_<group>` list in `cluster.test.sh` is one Bazel target, `cluster_copy_test` or `cluster_run_test`, which runs each part in a shard of its own.
 `go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash
