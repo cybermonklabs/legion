@@ -87,9 +87,9 @@ type agentEditRow struct {
 	settle bool
 	// owed leaves the document's rendering with no stored totals, so the edit owes its version's
 	// block index and measures every block once (measureOwedIndexTotals), as the first agent edit
-	// of a version written before totals were stored does. Every other row stores them first,
-	// outside the timer, as the block-index pass of the version an edit starts from records them
-	// (recordVersionTotals).
+	// of a version written before totals were stored does: its setup drops the totals the
+	// document's creation stored with its version's index (IndexDocumentReferences). Every other
+	// row edits the rendering creation stored them of.
 	owed bool
 }
 
@@ -310,15 +310,9 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 	for iteration := range b.N {
 		b.StopTimer()
 		artifactID := f.newDocument(b, row.anchors)
-		if !row.owed && seedTreeTotals != nil {
-			// The rendering's totals, read off the stored history with no room loaded, so a cold
-			// row stays cold.
-			tree, err := treeOf(f.loadFork(b, artifactID))
-			if err != nil {
-				b.Fatalf("read %s's stored tree: %v", artifactID, err)
-			}
-			if err := seedTreeTotals(b, f.database.Pool, artifactID, tree); err != nil {
-				b.Fatalf("store the totals of %s's rendering: %v", artifactID, err)
+		if row.owed && dropTreeTotals != nil {
+			if err := dropTreeTotals(b, f.database.Pool, artifactID); err != nil {
+				b.Fatalf("drop the stored totals of %s: %v", artifactID, err)
 			}
 		}
 		var peer *benchPeer
