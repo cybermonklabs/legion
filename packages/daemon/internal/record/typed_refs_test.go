@@ -53,7 +53,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 		}{
 			{"MoveTask", func(id record.TaskID) error { return records.MoveTask(ctx, tx, id, step2, record.TaskRunning) },
 				func(row *record.PlanTask) { row.State, row.Place = record.TaskRunning, step2 }},
-			{"HoldTask", func(id record.TaskID) error { return records.HoldTask(ctx, tx, id, record.HoldEscalated) },
+			{"SeedHeldTask", func(id record.TaskID) error { return recordtest.SeedHeldTask(ctx, tx, id, record.HoldEscalated) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldEscalated }},
 			{"ReleaseTask", func(id record.TaskID) error { return records.ReleaseTask(ctx, tx, id) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskRunning, "" }},
@@ -143,10 +143,6 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 			t.Fatalf("Run of attempt 0 = %+v, %t, %v; want its open run", got, found, err)
 		}
 		readsPullRequest("attempt 0", old, prA)
-		must(t, records.GiveRunTask(ctx, tx, old, "the boot run's task", record.PullRequestSnapshot{}))
-		if got, found, err := records.Run(ctx, tx, old); err != nil || !found || got.Entry.Given != "the boot run's task" {
-			t.Fatalf("GiveRunTask of attempt 0 left %+v, %t, %v; want its given task", got.Entry, found, err)
-		}
 		if got, ended, err := records.EndRun(ctx, tx, old, ""); err != nil || !ended || got.Ref != old || got.Mark != record.RunEnded {
 			t.Fatalf("EndRun of attempt 0 = %+v, %t, %v; want that run ended", got, ended, err)
 		}
@@ -238,9 +234,9 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 			}
 		}
 		noRuns()
-		must(t, records.HoldTask(ctx, tx, a, record.HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, a, record.HoldEscalated))
 		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
-			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
+			t.Fatalf("UNKNOWN: the pre-run hold seeded reads %+v, want held at no act: the case's premise", held)
 		}
 		must(t, records.ReleaseTask(ctx, tx, a))
 		if released := taskOf(t, tx, issue.Key, issue.Generation, "a"); released.State != record.TaskWaiting || released.Place.Started() ||

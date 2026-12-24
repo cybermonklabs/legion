@@ -114,7 +114,9 @@ Each item below names a status and code, then its meaning.
 
 - `409 LOGIN_CHANGED`
 
-  The write names its presser in `Dispatch-Login` (every write the page makes does, `POST`, `PATCH`, `PUT` and `DELETE` alike) and its caller is someone else, or no person at all (any bearer):
+  The write names its presser in `Dispatch-Login` (every write the page makes does, `POST`, `PATCH`, `PUT` and `DELETE` alike) and its caller is someone else, or a credential no page presents.
+  Only the browser's sign-in and a person's own token, acting for the person it names, press a write.
+  A broker-issued token, the shared agent token and a service token are answered `409` (`refuseChangedLogin`, `pressesOnAPage`):
   nothing ran and the key was not read, so it is untouched.
   A caller that resolves to nobody (a lapsed cookie) gets the `401` written further in instead, the keyed layer's for a keyed write and the handler's for any other, and a write without the header is not checked.
   The page drops every write that login pressed.
@@ -142,7 +144,8 @@ A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte fo
 A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
 
 Define (`POST /api/v1/definitions`, and the same path under `/api/v2`) keeps the definition's id in its recovery point, in the transaction that commits the definition ([Rewrite and Define](/legion/dispatch/server/rewrite-and-define/)).
-A repeat answers `201` with `Idempotency-Replayed: ?1` and the current definition. It starts no new definition or use, but can resume an unfinished model call if its process stopped.
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the current definition.
+It starts no new definition or use, but can resume an unfinished model call if its process stopped.
 
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.

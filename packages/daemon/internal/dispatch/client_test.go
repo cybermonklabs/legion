@@ -1221,22 +1221,32 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 }
 
+// The read of a document's token answers the whole-document token, the version and the document's
+// count of deletes, and a document the issue does not hold is ErrDocumentNotFound around
+// Dispatch's own refusal. An upload over a read names its token as the precondition and its count
+// of deletes as delete_count, so Dispatch judges the content at the read it was made from; one with
+// no token names neither, and one over a read of a Dispatch that answers no count names none. A
+// token the document moved past is refused 409 PRECONDITION_FAILED: the answer is a StaleDocument
+// carrying the token that stands, which PermanentRefusal still reads as Dispatch's coded refusal.
 func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
 	const standing = "sha256:b"
-	var preconditions []string
+	var preconditions, deleteCounts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
+			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4, "delete_count": 2})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/artifacts/close-wait-md/text":
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": ArtifactNotFound, "error": `document "close-wait-md" not found by slug`})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-7/artifacts/close-wait-md/text":
+			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts":
 			var body struct {
 				Name         string `json:"name"`
 				Precondition *struct {
 					Document string `json:"document"`
 				} `json:"precondition"`
+				DeleteCount *int64 `json:"delete_count"`
 			}
 			decodeJSON(t, r, &body)
 			named := ""
@@ -1244,6 +1254,11 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 				named = body.Precondition.Document
 			}
 			preconditions = append(preconditions, named)
+			count := ""
+			if body.DeleteCount != nil {
+				count = strconv.FormatInt(*body.DeleteCount, 10)
+			}
+			deleteCounts = append(deleteCounts, count)
 			if named != "" && named != standing {
 				writeJSONStatus(t, w, http.StatusConflict, map[string]any{"code": "PRECONDITION_FAILED", "error": "document precondition failed",
 					"current": map[string]any{"document": standing, "blocks": []any{}, "version": 4}, "mismatches": []any{}})
@@ -1259,19 +1274,26 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	ctx := context.Background()
 
 	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
-	if err != nil || read != (DocumentToken{Token: standing, Version: 4}) {
-		t.Fatalf("token read = %+v, %v; want the token and version Dispatch answered", read, err)
+	if err != nil || read.Token != standing || read.Version != 4 || read.DeleteCount == nil || *read.DeleteCount != 2 {
+		t.Fatalf("token read = %+v, %v; want the token, version and count of deletes Dispatch answered", read, err)
 	}
 	if read, err := client.ArtifactToken(ctx, "LEGION-6", "close-wait-md"); !errors.Is(err, ErrDocumentNotFound) || !Missing(err) {
 		t.Fatalf("token read of a document never written = %+v, %v; want ErrDocumentNotFound around Dispatch's 404", read, err)
 	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", ""); err != nil || slug != "close-wait-md" {
+	uncounted, err := client.ArtifactToken(ctx, "LEGION-7", "close-wait-md")
+	if err != nil || uncounted != (DocumentToken{Token: standing, Version: 4}) {
+		t.Fatalf("token read of a Dispatch that answers no count = %+v, %v; want the token and version, and no count", uncounted, err)
+	}
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{}); err != nil || slug != "close-wait-md" {
 		t.Fatalf("an upload naming no token = %q, %v; want the slug", slug, err)
 	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", standing); err != nil || slug != "close-wait-md" {
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", read); err != nil || slug != "close-wait-md" {
 		t.Fatalf("an upload over the standing token = %q, %v; want the slug", slug, err)
 	}
-	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", "sha256:a")
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", uncounted); err != nil || slug != "close-wait-md" {
+		t.Fatalf("an upload over a read that named no count = %q, %v; want the slug", slug, err)
+	}
+	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:a", DeleteCount: read.DeleteCount})
 	var stale *StaleDocument
 	if !errors.As(err, &stale) || stale.Current != standing {
 		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
@@ -1279,8 +1301,11 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
 		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
 	}
-	if want := []string{"", standing, "sha256:a"}; !slices.Equal(preconditions, want) {
+	if want := []string{"", standing, standing, "sha256:a"}; !slices.Equal(preconditions, want) {
 		t.Fatalf("the uploads named %q, want %q", preconditions, want)
+	}
+	if want := []string{"", "2", "", "2"}; !slices.Equal(deleteCounts, want) {
+		t.Fatalf("the uploads named the counts of deletes %q, want %q", deleteCounts, want)
 	}
 }
 
@@ -2171,7 +2196,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifactOver", route: "POST /api/v1/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", "sha256:standing")
+				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:standing"})
 				return err
 			},
 			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,
