@@ -16,7 +16,7 @@ export function Checkbox({ label, id, onKeyDown, weight = "normal", ...props }: 
   const ownId = useId();
   const controlId = id ?? ownId;
   return (
-    <label className={weight === "medium" ? `${CHOICE} font-medium` : CHOICE} htmlFor={controlId}>
+    <label className={weight === "medium" ? `${CHOICE} font-medium` : CHOICE} htmlFor={`${controlId}-elsewhere`}>
       <BaseCheckbox.Root
         {...props}
         className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary"
