@@ -105,7 +105,7 @@ func wantStandIns(t *testing.T, body []byte) {
 	}
 }
 
-func wantThisContract(t *testing.T, body []byte) {
+func wantBeforeEngineRunState(t *testing.T, body []byte) {
 	t.Helper()
 	served := shapeOf(t, body)
 	if served.pullRequests == 0 || served.checks == 0 {
@@ -135,7 +135,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := &bytes.Buffer{}
-			handler := shapedServer(t, populatedState(t), tc.claims, logs, true)
+			handler := shapedServer(t, legacyRunStateFixture(populatedState(t)), tc.claims, logs, true)
 
 			wantStandIns(t, stateStating(t, handler, tc.remote, tc.stated))
 
@@ -146,8 +146,8 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 	}
 
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
-	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", 0))
+	handler := shapedServer(t, legacyRunStateFixture(populatedState(t)), podClaims(DaemonAPIVersion()), logs, true)
+	wantBeforeEngineRunState(t, stateStating(t, handler, statePodAddr+":41000", entryNumber(engineRunStateContract)-1))
 	if logs.Len() != 0 {
 		t.Errorf("a pod at this contract logged %s, want no line", logs)
 	}
@@ -157,12 +157,15 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 	t.Parallel()
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), claims, logs, true)
+	handler := shapedServer(t, legacyRunStateFixture(populatedState(t)), claims, logs, true)
 	whole := stateStating(t, handler, "192.0.2.1:41000", 0)
 
 	mixed := stateStating(t, handler, statePodAddr+":41000", 0)
 
 	served := shapeOf(t, mixed)
+	if served.pullRequests == 0 || served.checks == 0 {
+		t.Fatalf("the mixed pod's state carries no pull request or no check: %s", mixed)
+	}
 	if len(served.checkRoles) != served.checks {
 		t.Errorf("%d of the %d checks of the mixed pod's state %s carry `role`, want every one: the pod's newer process requires it",
 			len(served.checkRoles), served.checks, mixed)
@@ -194,7 +197,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
+	handler := shapedServer(t, legacyRunStateFixture(populatedState(t)), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
 	floor := stateStating(t, handler, "192.0.2.1:41000", ServingFloor)
 
 	rolled := stateStating(t, handler, statePodAddr+":41000", 0)
@@ -212,7 +215,7 @@ func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T
 		t.Errorf("the rolled pod logged %s, want no line: the floor is a shape this daemon describes", logs)
 	}
 
-	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", DaemonAPIVersion()))
+	wantBeforeEngineRunState(t, stateStating(t, handler, statePodAddr+":41000", entryNumber(engineRunStateContract)-1))
 }
 
 const undeclaredValue = "a_word_no_row_declares"
@@ -226,6 +229,7 @@ type valueStripCase struct {
 	withField       func(t *testing.T, body []byte) map[string]string
 	undeclaredState State
 	undeclaredIssue Issue
+	wholeContract   int
 }
 
 func valueStripCases() map[string]valueStripCase {
@@ -303,6 +307,7 @@ func valueStripCases() map[string]valueStripCase {
 		},
 		droppedLineKind: {
 			state: narrowingState, low: quietTimeContract, high: mergeWaitContract,
+			wholeContract: entryNumber(engineRunStateContract) - 1,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, member := range waitingLineFieldsServed(t, body) {
 					if member["kind"] == waitingOnIssue {
@@ -696,9 +701,13 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 		logs := &bytes.Buffer{}
 		state := tc.state(t)
 		handler := shapedServer(t, state, mixedPodClaims(tc.low, tc.high), logs, true)
-		whole := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion())
+		wholeContract := tc.wholeContract
+		if wholeContract == 0 {
+			wholeContract = DaemonAPIVersion()
+		}
+		whole := stateStating(t, handler, "192.0.2.1:41000", wholeContract)
 		if !tc.carries(t, whole) {
-			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", DaemonAPIVersion(), whole)
+			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", wholeContract, whole)
 		}
 
 		alone := stateStating(t, shapedServer(t, state, podClaims(tc.high), logs, true), statePodAddr+":41000", 0)
@@ -718,7 +727,7 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 		if tc.withField != nil {
 			arrived := tc.withField(t, whole)
 			if len(arrived) == 0 {
-				t.Fatalf("the body served at %d carries no value that arrived with this strip's field; this proves nothing: %s", DaemonAPIVersion(), whole)
+				t.Fatalf("the body served at %d carries no value that arrived with this strip's field; this proves nothing: %s", wholeContract, whole)
 			}
 			spanning := stateStating(t, shapedServer(t, state, mixedPodClaims(tc.beforeField, tc.high), logs, true), statePodAddr+":41000", 0)
 			if served := tc.withField(t, spanning); !reflect.DeepEqual(served, arrived) {
@@ -884,7 +893,7 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	t.Run("below the floor", func(t *testing.T) {
 		const recorded = 42
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(recorded), logs, true)
+		handler := shapedServer(t, legacyRunStateFixture(populatedState(t)), podClaims(recorded), logs, true)
 
 		body := stateStating(t, handler, statePodAddr+":41000", 0)
 
@@ -1032,7 +1041,7 @@ func processlessClaims(contract int) []supervise.Claim {
 
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	t.Parallel()
-	state := populatedState(t)
+	state := legacyRunStateFixture(populatedState(t))
 	for _, answer := range Answers() {
 		t.Run(string(answer.ID), func(t *testing.T) {
 			defer func() {

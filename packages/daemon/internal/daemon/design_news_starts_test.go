@@ -2,15 +2,19 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -219,7 +223,8 @@ func TestQueuedLegacyArchitectNewsDoesNotLaunchA2(t *testing.T) {
 			root := r.member(reconcileRoot, "", phase.Implementing)
 			ctx := t.Context()
 			w := &workflowRuntime{pool: r.pool, dispatchProject: root.Project, records: r.records, outbox: r.runner}
-			r.runner.dispatch = sessionFactWriter{Client: r.runner.dispatch}
+			client := architectNewsDispatch{sessionFactWriter{Client: r.runner.dispatch}}
+			w.dispatch, r.runner.dispatch = client, client
 			w.attachEngineSessionHooks(&r.sup.deps)
 			r.sup.deps.EngineSpecs = specs{}
 			r.sup.deps.EngineOwnsIssue = func(ctx context.Context, issue string) (bool, error) {
@@ -249,10 +254,18 @@ func TestQueuedLegacyArchitectNewsDoesNotLaunchA2(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return record.RetireEngineRuns(ctx, tx, r.records, root.Project, root.Key, r.runner.now())
+				if tc.mode == "a1" {
+					return record.RetireEngineRuns(ctx, tx, r.records, root.Project, root.Key, r.runner.now())
+				}
+				_, err = tx.Exec(ctx, `update issues set run_epoch=1 where key=$1`, root.Key)
+				return err
 			})
 			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start",
 				Role: claim.RoleArchitect, Tree: root.Tree, Generation: root.ArchitectGeneration(), News: news}, time.Now()))
+			due, err := r.runner.listDue(ctx, root.Key, []record.OutboxKind{record.OutboxKindSupervise}, r.runner.now())
+			if err != nil || len(due) != 1 {
+				t.Fatalf("queued %s architect starts due = %d (%v), want one", tc.mode, len(due), err)
+			}
 
 			if err := r.runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the queued architect start: %v", err)
@@ -292,6 +305,25 @@ func TestQueuedLegacyArchitectNewsDoesNotLaunchA2(t *testing.T) {
 			}
 		})
 	}
+}
+
+type architectNewsDispatch struct{ sessionFactWriter }
+
+func (architectNewsDispatch) IssueRow(_ context.Context, issue string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: issue, LastSeq: 1}, nil
+}
+
+func (d architectNewsDispatch) PostQueuedEngineRequest(ctx context.Context, issue, kind, id string, body json.RawMessage) (engineevent.EngineHTTPAnswer, error) {
+	if kind != "architect_authority" {
+		return d.sessionFactWriter.PostQueuedEngineRequest(ctx, issue, kind, id, body)
+	}
+	var grant engineevent.EngineArchitectAuthorityRequest
+	if err := json.Unmarshal(body, &grant); err != nil || grant.AuthorityEpoch != 1 || grant.ExpectedRevision != 1 ||
+		grant.RequestID != id || grant.SessionAttempt == "" || grant.RunEpoch != 1 || grant.ModeEpoch != 1 {
+		return engineevent.EngineHTTPAnswer{}, fmt.Errorf("invalid initial architect grant: %+v (%v)", grant, err)
+	}
+	return engineevent.EngineHTTPAnswer{RequestID: id, RequestKind: kind, Answer: "committed", CurrentRevision: 2,
+		Result: json.RawMessage(`{"authority_epoch":1}`)}, nil
 }
 
 func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {

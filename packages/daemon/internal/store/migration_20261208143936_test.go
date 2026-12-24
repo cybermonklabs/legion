@@ -214,6 +214,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	blockerMergeWayBack := wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges")
 	sharedReturnReportsFenceWayBack := wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
+	rollBackRunEpoch(t, store)
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack,
 			wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
@@ -236,6 +237,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	rollBackRunEpoch(t, store)
 	execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))

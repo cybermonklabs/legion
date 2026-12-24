@@ -16,10 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const engineRequestTestIssue = "TEST-215"
@@ -38,7 +42,7 @@ func engineRequestOutboxFixture(t *testing.T, client dispatch.Client, at *time.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return &outbox{pool: w.pool, records: w.records, dispatch: client, dispatchProject: w.dispatchProject,
+	return &outbox{pool: w.pool, records: w.records, dispatch: client, project: "test", dispatchProject: w.dispatchProject,
 		now: func() time.Time { return *at }, log: quietLogger()}, ctx
 }
 
@@ -123,6 +127,21 @@ func TestEngineRequestOutboxTellsArchitectOnceOnRefusal(t *testing.T) {
 	now := time.Now().UTC()
 	client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
 	runner, ctx := engineRequestOutboxFixture(t, client, &now)
+	putOutboxIssue(t, runner.pool, runner.records, record.Issue{Key: engineRequestTestIssue, Project: "TEST",
+		Tree: engineRequestTestIssue, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Phase: phase.Implementing, Status: "in_progress", Generation: 1, LastDispatchSeq: 10})
+	const architect = "legion-test-test-215-architect"
+	const session = "ses-architect"
+	runner.supervisor, _ = newOutboxSupervisor(t, runner.project, t.TempDir())
+	if _, _, err := createPinnedForTest(t, runner.supervisor, ctx, supervise.Claim{
+		Token: architect, Project: runner.project, Tree: engineRequestTestIssue, Issue: engineRequestTestIssue,
+		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: session, Generation: 1,
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &holderPublisher{holder: func() string { return session }}
+	publisher.setAbsent(notify.RoleTopicPrefix + "architect")
+	runner.notices = publisher
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -137,13 +156,14 @@ func TestEngineRequestOutboxTellsArchitectOnceOnRefusal(t *testing.T) {
 	if err := w.consumeEngineDelivery(ctx, &watermark, "notifications.dispatch.engine.TEST.TEST-215.request.answered", wire); err != nil {
 		t.Fatal(err)
 	}
-	var notices, requests int
-	var body string
-	err = runner.pool.QueryRow(ctx, `select count(*) filter (where kind = 'role_message' and payload->>'role' = 'architect'),
-		count(*) filter (where kind = 'engine_request'), coalesce(max(payload->>'body'), '') from outbox where issue = $1`, engineRequestTestIssue).
-		Scan(&notices, &requests, &body)
-	if err != nil || notices != 1 || requests != 0 || !strings.Contains(body, "authority_stale") {
-		t.Fatalf("refusal replay: %d notices, %d request rows, body %q, error %v", notices, requests, body, err)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	attempts, delivered := publisher.snapshot()
+	if attempts != 1 || len(delivered) != 1 ||
+		delivered[0].topic != notify.RoleTopicPrefix+architect || delivered[0].holder != session ||
+		!strings.Contains(delivered[0].message, "authority_stale") || !strings.Contains(delivered[0].message, engineRequestTestID) {
+		t.Fatalf("refusal replay: %d publish attempts and deliveries %+v, want one refusal to the issue's architect", attempts, delivered)
 	}
 }
 

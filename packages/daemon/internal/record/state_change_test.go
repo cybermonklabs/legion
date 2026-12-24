@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,27 +20,65 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
-	changeProject = "LEGION"
-	changeRun     = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
+	changeProject     = "LEGION"
+	changeRun         = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
+	changeStateBearer = "record-state-reader"
 )
 
 type routeFields map[record.StateField]string
 
 type changeRig struct {
-	st      *store.Store
-	records *record.Postgres
+	st       *store.Store
+	records  *record.Postgres
+	state    http.Handler
+	contract string
 }
 
 func newChangeRig(t *testing.T) *changeRig {
 	t.Helper()
 	records := record.NewStore()
 	records.PublishState(changeRun, nil)
-	return &changeRig{st: testpg.CloneStore(t, "legion_record_test"), records: records}
+	r := &changeRig{st: testpg.CloneStore(t, "legion_record_test"), records: records}
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == "engine-run-state" {
+			r.contract = strconv.Itoa(entry.Number - 1)
+			break
+		}
+	}
+	if r.contract == "" {
+		t.Fatal("this build registers no engine-run-state contract entry")
+	}
+	r.state = api.NewServer("127.0.0.1", 0, api.Options{State: r, StateTransactions: r.st.Pool(), StateToken: changeStateBearer}).Handler
+	return r
+}
+
+func (r *changeRig) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: r.records, Project: changeProject, Now: time.Now().UTC()})
+	return state, nil, err
+}
+
+func (r *changeRig) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+	state, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: r.records, Project: changeProject, Now: time.Now().UTC()})
+	return state, nil, err
+}
+
+func (r *changeRig) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return r.State(ctx, tx)
+}
+
+func (r *changeRig) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	project, err := claim.ProjectToken(changeProject)
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	return r.st.ClaimOfProjectTx(ctx, tx, project, token)
 }
 
 type moved struct {
@@ -98,28 +139,25 @@ func (r *changeRig) put(t *testing.T, issue record.Issue) func(context.Context, 
 
 func (r *changeRig) view(t *testing.T, key string) routeFields {
 	t.Helper()
-	ctx := context.Background()
 	fields := routeFields{record.StateFieldPhase: "null", record.StateFieldTree: "null", record.StateFieldSlot: "null", record.StateFieldWaitingOn: "null",
 		stepRoleField: "null", "generation": "null"}
-	var state api.State
-	if err := pgx.BeginTxFunc(ctx, r.st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		state, err = projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: changeProject, Now: time.Now().UTC()})
-		return err
-	}); err != nil {
-		t.Fatalf("project the state: %v", err)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+changeStateBearer)
+	request.Header.Set("Legion-Plugin-Contract", r.contract)
+	response := httptest.NewRecorder()
+	r.state.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read state with contract %s: HTTP %d: %s", r.contract, response.Code, response.Body)
 	}
-	issue, served := state.Issues[key]
+	var state struct {
+		Issues map[string]map[string]json.RawMessage `json:"issues"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	wire, served := state.Issues[key]
 	if !served {
 		return fields
-	}
-	encoded, err := json.Marshal(issue)
-	if err != nil {
-		t.Fatalf("encode the view of %s: %v", key, err)
-	}
-	var wire map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &wire); err != nil {
-		t.Fatalf("decode the view of %s: %v", key, err)
 	}
 	for field, name := range map[record.StateField]string{record.StateFieldPhase: "phase", record.StateFieldTree: "tree", record.StateFieldWaitingOn: "waitingOn",
 		stepRoleField: "stepRole", "generation": "generation"} {

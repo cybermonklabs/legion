@@ -95,6 +95,14 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	const oldA1Issue = "TEST-217"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: oldA1Issue, Project: "TEST", Status: "in_progress",
+			RunEpoch: 1, Revision: 4, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 4})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	js := workflowJetStream(t, workflowNATS(t))
 	consumer, err := openEngineFeed(ctx, js, "TEST")
 	if err != nil {
@@ -137,8 +145,10 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 		}
 		snapshot := engineevent.EngineSnapshot{
 			Project: "TEST", Watermark: 10, Rank: engineevent.EngineSnapshotRank{OrderedKeys: []string{}},
-			Issues: []engineevent.EngineSnapshotIssue{{IssueKey: fact.IssueKey, Status: "in_progress",
-				Revision: 11, RunEpoch: 3, Mode: "a2", ModeEpoch: 1, ModeState: "active", Legion: true, CreatedAt: "2026-01-01T00:00:00Z"}},
+			Issues: []engineevent.EngineSnapshotIssue{
+				{IssueKey: fact.IssueKey, Status: "in_progress", Revision: 11, RunEpoch: 3, Mode: "a2", ModeEpoch: 1, ModeState: "active", Legion: true, CreatedAt: "2026-01-01T00:00:00Z"},
+				{IssueKey: oldA1Issue, Status: "in_progress", Revision: 8, RunEpoch: 2, Mode: "a1", ModeEpoch: 1, ModeState: "active", Legion: true, CreatedAt: "2026-01-01T00:00:00Z"},
+			},
 			Obligations: []engineevent.EngineSnapshotObligation{}, Plans: []engineevent.EngineSnapshotPlan{},
 			ArchitectAuthority: []engineevent.EngineSnapshotAuthority{},
 			SessionRequests: []engineevent.EngineSnapshotSessionRequest{{IssueKey: fact.IssueKey, State: "open",
@@ -188,6 +198,8 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 	}()
 	stale := supervise.Claim{Issue: fact.IssueKey, Role: claim.RoleArchitect, Token: "legion-test-test-215-architect"}
 	legacy := supervise.Claim{Issue: "TEST-216", Role: claim.RoleArchitect, Token: "legion-test-test-216-architect"}
+	oldA1 := supervise.Claim{Issue: oldA1Issue, Role: claim.RoleArchitect, Token: "legion-test-test-217-architect",
+		Generation: 1, Session: "old-a1"}
 	for want := int32(1); want <= 4; want++ {
 		select {
 		case n := <-attempt:
@@ -212,6 +224,12 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 		worker.Role = claim.RoleImplementer
 		if _, err := w.prepareEngineLaunch(ctx, worker); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("prepare engine launch during recovery: %v; want snapshot wait", err)
+		}
+		if err := w.checkEngineLaunch(ctx, oldA1); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("A1 launch during recovery: %v; want snapshot wait", err)
+		}
+		if err := w.recordEngineReceipt(ctx, oldA1); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("old A1 receipt during recovery: %v; want snapshot wait", err)
 		}
 		if err := w.checkEngineLaunch(ctx, legacy); err != nil {
 			t.Fatalf("engine snapshot blocked a legacy launch: %v", err)

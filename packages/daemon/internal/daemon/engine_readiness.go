@@ -16,28 +16,11 @@ func (w *workflowRuntime) engineProjectionReady() bool {
 	return w.engineFeed == nil || w.engineProjectionLive.Load()
 }
 
-func (w *workflowRuntime) engineClaimRunCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	if w.engineProjectionReady() {
-		return engineClaimRunCurrent(ctx, tx, c)
+func (w *workflowRuntime) readClaimRun(ctx context.Context, tx pgx.Tx, c supervise.Claim) (record.EngineClaimRun, error) {
+	ready := w.engineProjectionReady()
+	run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
+	if err == nil && run.Known && (!ready || !w.engineProjectionReady()) {
+		err = errEngineProjectionUnavailable
 	}
-	err := checkClaimWithoutEngineProjection(ctx, tx, c)
-	return err == nil, err
-}
-
-func checkClaimWithoutEngineProjection(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	owns, err := record.EngineOwnsIssue(ctx, tx, c.Issue)
-	if err != nil {
-		return err
-	}
-	if owns {
-		return errEngineProjectionUnavailable
-	}
-	found, err := record.EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
-	if err != nil {
-		return err
-	}
-	if found {
-		return errEngineProjectionUnavailable
-	}
-	return nil
+	return run, err
 }

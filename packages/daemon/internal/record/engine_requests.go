@@ -99,6 +99,7 @@ func QueueEngineRequest(ctx context.Context, tx pgx.Tx, queue engineRequestQueue
 	if err != nil {
 		return 0, err
 	}
+	row.BindRunEpoch(request.RunEpoch)
 	id, err := queue.EnqueueID(ctx, tx, row)
 	if err != nil {
 		return 0, err

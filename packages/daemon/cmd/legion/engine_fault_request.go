@@ -34,9 +34,9 @@ func addTestEngineRequest(parent *cobra.Command, stdout io.Writer) {
 	configPath := cmd.Flags().String("config", defaultConfigPath, "path to the scratch daemon's legion.yaml")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		switch *kind {
-		case "architect_authority", "admission_grant", "obligation", "session_fact", "close_request":
+		case "architect_authority", "obligation", "session_fact":
 		default:
-			return usageError{errors.New("--kind must name architect_authority, admission_grant, obligation, session_fact or close_request")}
+			return usageError{errors.New("--kind must name architect_authority, obligation or session_fact")}
 		}
 		if !legionclaim.IsIssueKey(*issue) || *file == "" {
 			return usageError{errors.New("give an issue key in --issue and a path in --body-file")}

@@ -194,6 +194,7 @@ type IssueSummary struct {
 	Labels            []string
 	PrimaryArtifactID string
 	LastSeq           int64
+	RunEpoch          int64
 	RankRevision      *int64
 	ResolvedRepo      string
 	BlockedBy         []string
@@ -207,7 +208,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RunEpoch: s.RunEpoch, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 type Issue struct {
@@ -223,6 +224,7 @@ type Issue struct {
 	PrimaryArtifactID      string
 	VerificationArtifactID string
 	LastSeq                int64
+	RunEpoch               int64
 	RankRevision           *int64
 	Priority               *int
 	Resolved               *ResolvedPriority

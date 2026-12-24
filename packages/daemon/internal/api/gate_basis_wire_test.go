@@ -60,6 +60,11 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
+	issue := state.Issues["LEGION-207"]
+	check := productionChecksState().Issues[recordGoldenIssue].Check
+	issue.PullRequest = &PullRequestView{Repo: check.Repo, Number: check.PullRequest, Head: check.MergeCommit, State: "merged"}
+	issue.Check = check
+	state.Issues[issue.Key] = issue
 	onBasis := map[string]GatedStepStatus{"LEGION-207": GatedStepOpenOnBasis, "LEGION-214": GatedStepPendingOnBasis}
 	const operator = "192.0.2.1:41000"
 

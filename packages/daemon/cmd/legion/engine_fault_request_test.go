@@ -21,11 +21,14 @@ func TestEngineFaultRequestIsRegisteredAndRequiresItsKind(t *testing.T) {
 	if code := run(t.Context(), args, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "--body-file") {
 		t.Fatalf("test sender help: exit %d\n%s\n%s", code, &stdout, &stderr)
 	}
-	stdout.Reset()
-	stderr.Reset()
-	args = []string{"legion", "engine", "request", "--kind", "not-an-engine-kind"}
-	if code := run(t.Context(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--kind must name architect_authority") {
-		t.Fatalf("unsupported request kind: exit %d\n%s\n%s", code, &stdout, &stderr)
+	for _, kind := range []string{"not-an-engine-kind", "admission_grant", "close_request"} {
+		t.Run(kind, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"legion", "engine", "request", "--kind", kind, "--issue", "ACME-1", "--body-file", filepath.Join(t.TempDir(), "request.json")}
+			if code := run(t.Context(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--kind must name architect_authority") {
+				t.Fatalf("unsupported request kind %q: exit %d\n%s\n%s", kind, code, &stdout, &stderr)
+			}
+		})
 	}
 }
 

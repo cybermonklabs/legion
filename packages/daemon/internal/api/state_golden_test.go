@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -259,24 +258,9 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 	}
 }
 
-func TestStateNarrowedRepositoriesGolden(t *testing.T) {
-	t.Parallel()
-	server := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
-	body, taken := apifixture.WithoutContractMarks(t, stateStating(t, server, statePodAddr+":41000", repositoriesLiveContract-1), "daemon")
-	if want := map[string]int{"daemon": DaemonAPIVersion()}; !maps.Equal(taken, want) {
-		t.Errorf("the state served below repositoriesLiveContract has the daemon mark %v, want %v, this daemon's own contract", taken, want)
-	}
-	stateGolden(t, "state-narrowed-repositories.json", body)
-}
-
 func TestIssueRecordGolden(t *testing.T) {
 	t.Parallel()
 	stateGolden(t, "issue-record.json", populatedState(t).Issues[recordGoldenIssue])
-}
-
-func TestObservedStateGolden(t *testing.T) {
-	t.Parallel()
-	stateGolden(t, "observed-state.json", observedOf(populatedState(t)))
 }
 
 func TestHealthGolden(t *testing.T) {

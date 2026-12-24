@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
@@ -108,12 +109,12 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 func TestDispatchMessageRetryUsesItsFirstPostTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		beforeFirst  time.Duration
-		afterFirst   time.Duration
-		postErr      error
-		finishErr    error
-		wantPosts    int
+		name        string
+		beforeFirst time.Duration
+		afterFirst  time.Duration
+		postErr     error
+		finishErr   error
+		wantPosts   int
 	}{
 		{name: "old row still within its key window", beforeFirst: 23 * time.Hour, afterFirst: 2 * time.Hour, postErr: errors.New("lost POST reply"), wantPosts: 2},
 		{name: "ambiguous POST outside its key window", afterFirst: 24 * time.Hour, postErr: errors.New("lost POST reply"), wantPosts: 1},
@@ -206,6 +207,64 @@ func TestAgedDispatchMessageWithoutAPostStillDelivers(t *testing.T) {
 			}
 			if len(client.messages) != 1 || outboxRows(t, pool) != 0 {
 				t.Fatalf("first POST after %s: messages = %q, want one and a settled row", state, client.messages)
+			}
+		})
+	}
+}
+
+func TestAMessageAlreadyTriedBeforeTheUpgradeKeepsItsKeyAge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		attempts  int
+		lease     string
+		age       time.Duration
+		wantPosts int
+	}{
+		{name: "an expired retry", attempts: 1, age: 25 * time.Hour},
+		{name: "an interrupted post with an expired key", lease: "old-lease", age: 25 * time.Hour},
+		{name: "a retry inside its key window", attempts: 1, age: 23 * time.Hour, wantPosts: 1},
+		{name: "an old row not tried before the upgrade", age: 25 * time.Hour, wantPosts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			block, err := migrations.WayBack(20261223211939)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, block); err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := pool.QueryRow(ctx, `insert into outbox
+				(kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+				values ('dispatch_message', 'LEGION-208', '{"body":"Message from before the upgrade."}',
+					$1, $2, '', $3, $4, case when $4 <> '' then $3::timestamptz + interval '30 seconds' end)
+				returning id`, tc.attempts, now, now.Add(-tc.age), tc.lease).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.Open(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+				t.Fatalf("upgrade the message row: applied %d migrations, %v; want one", applied, err)
+			}
+			client := &outboxDispatch{}
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", now: func() time.Time { return now }}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.messages) != tc.wantPosts || outboxRows(t, pool) != 0 {
+				t.Fatalf("after upgrading %s: posts = %q, want %d and a settled row", tc.name, client.messages, tc.wantPosts)
+			}
+			if tc.wantPosts != 0 {
+				if want := fmt.Sprintf("legion-LEGION-outbox-%d", id); client.messageKeys[0] != want {
+					t.Fatalf("the upgraded row posts under %q, want its original key %q", client.messageKeys[0], want)
+				}
 			}
 		})
 	}

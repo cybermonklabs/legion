@@ -144,6 +144,7 @@ type outbox struct {
 	laneCount               func(int)
 	permits                 *lanePermits
 	wg                      sync.WaitGroup
+	stopPermits             *lanePermits
 }
 
 type outboxNotices interface {
@@ -955,7 +956,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if !ok {
 			return nil
 		}
-		return machine.Handle(ctx, supervise.RequestIssueClose{Claim: value.Claim, Generation: value.Generation, Session: value.Session})
+		stopping, cancel := context.WithTimeout(ctx, 7*time.Second)
+		defer cancel()
+		return machine.Handle(stopping, supervise.RequestIssueClose{Claim: value.Claim, Generation: value.Generation, Session: value.Session})
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:

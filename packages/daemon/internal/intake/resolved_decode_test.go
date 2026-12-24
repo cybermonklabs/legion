@@ -187,6 +187,34 @@ func detailFact(t *testing.T, body []byte) DispatchIssue {
 	return ObservedIssue(issue)
 }
 
+func TestLegacyIssueReadsKeepTheObservedRunEpochOrLeaveItUnknown(t *testing.T) {
+	t.Parallel()
+	event := resolvedEventLog(t, "resolved-only.json")[0]
+	listing := readHTTPBody(t, "listing-acme-1549.json")
+	detail := readHTTPBody(t, "detail-acme-1549.json")
+	for _, tc := range []struct {
+		name string
+		wire json.RawMessage
+		want int64
+	}{
+		{"observed epoch", json.RawMessage(`4`), 4},
+		{"unknown on an old server", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]json.RawMessage{"run_epoch": tc.wire}
+			for _, fact := range []DispatchIssue{
+				decodeIssueEvent(t, withPayloadFields(t, event, fields)),
+				listedFact(t, withRowFields(t, listing, fields)),
+				detailFact(t, withFields(t, detail, fields)),
+			} {
+				if fact.RunEpoch != tc.want {
+					t.Errorf("%s at revision %d carried run %d, want %d", fact.Key, fact.Seq, fact.RunEpoch, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 	t.Parallel()
 	owns := []struct {

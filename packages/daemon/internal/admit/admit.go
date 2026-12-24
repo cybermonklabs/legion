@@ -1001,23 +1001,24 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		return nil
 	}
 	issue := record.Issue{
-		Key:             observation.Key,
-		Tree:            observation.Key,
-		Project:         a.project,
-		Title:           observation.Title,
-		Parent:          record.ParentOf(observation.Parent),
-		OwnState:        record.IssueAdmitted,
-		Generation:      1,
-		Status:          "todo",
-		Rank:            observation.Rank,
-		Priority:        observation.Priority,
-		Resolved:        observation.Resolved,
-		HandedOver:      observation.HandedOver,
-		LastDispatchSeq: observation.Seq,
-		DispatchStatus:  observation.Status,
-		Repo:            resolution.Repo,
-		DefaultBranch:   resolution.DefaultBranch,
-		GitHubRepo:      resolution.GitHubRepo,
+		Key:              observation.Key,
+		Tree:             observation.Key,
+		Project:          a.project,
+		Title:            observation.Title,
+		Parent:           record.ParentOf(observation.Parent),
+		OwnState:         record.IssueAdmitted,
+		Generation:       1,
+		DispatchRunEpoch: observation.RunEpoch,
+		Status:           "todo",
+		Rank:             observation.Rank,
+		Priority:         observation.Priority,
+		Resolved:         observation.Resolved,
+		HandedOver:       observation.HandedOver,
+		LastDispatchSeq:  observation.Seq,
+		DispatchStatus:   observation.Status,
+		Repo:             resolution.Repo,
+		DefaultBranch:    resolution.DefaultBranch,
+		GitHubRepo:       resolution.GitHubRepo,
 	}
 	if issue.Ancestry, err = a.engine.Ancestry(ctx, tx, issue, observation.Ancestry); err != nil {
 		return fmt.Errorf("read whether %s ran as a tree of its own: %w", observation.Key, err)
@@ -1154,7 +1155,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
-		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
+		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq, RunEpoch: summary.RunEpoch,
 	}
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
@@ -1201,7 +1202,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	handed := observation.HandedOver
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
-		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
+		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, RunEpoch: observation.RunEpoch,
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
@@ -1298,6 +1299,7 @@ type observed struct {
 	Ancestry                           []string
 	HandedOver                         bool
 	Seq                                int64
+	RunEpoch                           int64
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1331,7 +1333,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
-	returningEpoch, err := record.CarryReturningA1Backlog(ctx, tx, a.store, stored, enginefault.ParkOldCursor())
+	returningEpoch, err := record.CarryReturningA1Backlog(ctx, tx, a.store, stored, o.Seq, o.RunEpoch, enginefault.ParkOldCursor())
 	if err != nil {
 		return err
 	}
@@ -1378,6 +1380,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		}
 	}
 	stored.Generation++
+	stored.DispatchRunEpoch = o.RunEpoch
 	stored.TreeGeneration = stored.Generation
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false

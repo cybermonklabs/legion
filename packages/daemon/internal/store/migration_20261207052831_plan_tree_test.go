@@ -49,6 +49,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 		t.Fatalf("plan_tasks after the migrations holds %v, want no column of the task tree or of a task's held start", got)
 	}
 
+	rollBackRunEpoch(t, store)
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
@@ -66,8 +67,8 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 		t.Fatalf("a task text beside no start after the way back = %v, want plan_tasks_children_wait_task_check to refuse it (23514)", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("the roll forward after the way back: %v", err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 7 {
+		t.Fatalf("the roll forward after the way back: applied %d migrations, %v; want seven", applied, err)
 	}
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{""}) {
 		t.Fatalf("plan_tasks after the roll forward holds %v, want no column of the task tree or of a task's held start", got)

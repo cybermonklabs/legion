@@ -50,7 +50,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{20261223213027, 20261223132952, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)
@@ -71,8 +71,9 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 			values ($1, 'implementer', '', '', 2, '', 3, 1, '{"reviewing-implementing": 2}', 2, false)`, duringRollback)
 		must(t, err)
 	})
-	_, err = st.Migrate(ctx)
-	must(t, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 7 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want seven", applied, err)
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range []string{converted, duringRollback} {
 			got, err := records.ReturnCounts(ctx, tx, key, 1, "default")

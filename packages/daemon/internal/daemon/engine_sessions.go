@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 
 func (w *workflowRuntime) attachEngineSessionHooks(deps *supervise.Deps) {
 	deps.CheckEngineLaunch = w.checkEngineLaunch
+	deps.CheckEngineDelivery = w.checkEngineDelivery
 	deps.PrepareEngineLaunch = w.prepareEngineLaunch
 	deps.RecordEngineReceipt = w.recordEngineReceipt
 	deps.RecordClaimEnd = w.recordClaimEnd
@@ -30,15 +32,14 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 		return runtime.LocatedEngineLaunch{}, false, nil
 	}
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		attempt, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
-		if err != nil || !found || attempt.State != record.SessionStarting || attempt.ReceiptAt != nil ||
-			attempt.Issue != c.Issue || attempt.Role != string(c.Role) || attempt.LaunchGeneration != c.Generation ||
-			attempt.SessionID == "" || (c.Session != "" && attempt.SessionID != c.Session) {
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
+		if err != nil {
 			return err
 		}
-		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
-		if err != nil || !found || !issue.CurrentForEngineSession(w.dispatchProject, attempt.RunEpoch, attempt.ModeEpoch) {
-			return err
+		attempt := run.Attempt
+		if !run.Current || attempt.State != record.SessionStarting || attempt.ReceiptAt != nil ||
+			attempt.LaunchGeneration != c.Generation || attempt.SessionID == "" || (c.Session != "" && attempt.SessionID != c.Session) {
+			return nil
 		}
 		launch = runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation,
 			AttemptID: attempt.ID, SessionID: attempt.SessionID}
@@ -60,47 +61,29 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	var replacing bool
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if !w.engineProjectionReady() {
-			return checkClaimWithoutEngineProjection(ctx, tx, c)
-		}
-		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
+		run, err := w.readClaimRun(ctx, tx, c)
 		if err != nil {
 			return err
 		}
-		if !found {
-			known, err := record.EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
-			if known {
-				return supervise.ErrStartLeft
-			}
-			return err
-		}
-		if issue.Status == "" {
+		if !run.Current {
 			return supervise.ErrStartLeft
 		}
+		if !run.Projected {
+			return nil
+		}
+		issue := run.Issue
 		if issue.Mode == "a1" {
-			current, err := engineProjectedClaimRunCurrent(ctx, tx, c, issue)
-			if err != nil {
-				return err
-			}
-			if !current {
-				return supervise.ErrStartLeft
-			}
 			runEpoch := issue.RunEpoch
-			if issue.Status == record.DoneStatus {
+			if run.PostClose {
 				runEpoch--
 			}
 			start = runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a1",
 				RunEpoch: runEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
 			return nil
 		}
-		if !issue.OpenForEngineSession(w.dispatchProject) {
-			return supervise.ErrStartLeft
-		}
-		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
-		if err != nil {
-			return err
-		}
-		if !found {
+		attempt = run.Attempt
+		var found bool
+		if run.Attempt.ID == "" {
 			if c.Role != claim.RoleArchitect {
 				return supervise.ErrStartLeft
 			}
@@ -168,27 +151,46 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 }
 
 func (w *workflowRuntime) pinArchitectAuthority(ctx context.Context, attempt *record.SessionAttempt) error {
+	var revision int64
 	if attempt.AuthorityEpoch == 0 {
 		issue, err := w.dispatch.IssueRow(ctx, attempt.Issue)
 		if err != nil {
 			return err
 		}
+		revision = issue.LastSeq
+	}
+	for retried := false; ; retried = true {
+		var id string
+		var epoch int64
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			attempt.AuthorityEpoch, err = record.QueueArchitectAuthority(ctx, tx, w.records, *attempt, issue.LastSeq, w.clockNow())
+			var err error
+			id, epoch, err = record.QueueArchitectAuthority(ctx, tx, w.records, *attempt, revision, w.clockNow())
 			return err
 		}); err != nil {
 			return err
 		}
+		attempt.AuthorityEpoch = epoch
+		answer, err := w.awaitEngineRequest(ctx, id)
+		if err != nil {
+			request, found, readErr := record.ReadEngineRequest(ctx, w.pool, id)
+			if readErr != nil {
+				return errors.Join(err, readErr)
+			}
+			switch {
+			case found && request.ArchitectAuthorityRevisionMoved() && !retried:
+				continue
+			case found && (request.ArchitectAuthorityRevisionMoved() || request.State == "owed"):
+				return fmt.Errorf("%w: %w", supervise.ErrLaunchWaits, err)
+			default:
+				return err
+			}
+		}
+		var granted engineevent.EngineRequestArchitectAuthorityResult
+		if err := json.Unmarshal(answer.Result, &granted); err != nil || granted.AuthorityEpoch != epoch {
+			return fmt.Errorf("Dispatch did not confirm authority epoch %d of architect attempt %s", epoch, attempt.ID)
+		}
+		return nil
 	}
-	answer, err := w.awaitEngineRequest(ctx, record.ArchitectAuthorityRequestID(attempt.ID))
-	if err != nil {
-		return err
-	}
-	var granted engineevent.EngineRequestArchitectAuthorityResult
-	if err := json.Unmarshal(answer.Result, &granted); err != nil || granted.AuthorityEpoch != attempt.AuthorityEpoch {
-		return fmt.Errorf("Dispatch did not confirm authority epoch %d of architect attempt %s", attempt.AuthorityEpoch, attempt.ID)
-	}
-	return nil
 }
 
 func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.Claim) error {
@@ -198,45 +200,27 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	var attempt record.SessionAttempt
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		current, err := w.engineClaimRunCurrent(ctx, tx, c)
+		run, err := w.readClaimRun(ctx, tx, c)
 		if err != nil {
 			return err
 		}
-		if !current {
+		if !run.ReceiptCurrent {
 			if enginefault.SkipReceiptEpoch() {
 				return nil
 			}
 			return claim.SameAgentRefusal
 		}
-		var found bool
-		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
-		if err != nil {
-			return err
-		}
-		if !found || attempt.State != record.SessionStarting {
-			ended, err := record.EngineLaunchWasRetired(ctx, tx, string(c.Token), c.Session, c.Generation)
-			if err != nil {
-				return err
-			}
-			if ended {
-				return claim.SameAgentRefusal
-			}
+		attempt = run.Attempt
+		if !run.Projected || run.Issue.Mode != "a2" {
 			return nil
 		}
-		if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
-			return claim.SameAgentRefusal
-		}
-		issue, found, err := record.ReadEngineIssue(ctx, tx, attempt.Issue)
-		if err != nil {
-			return err
-		}
-		if !found || issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
-			return claim.SameAgentRefusal
+		if attempt.State != record.SessionStarting {
+			return nil
 		}
 		if attempt.AgentKey == "" {
 			attempt.AgentKey = record.FreshSessionKey(attempt.ID)
 		}
-		factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionRunning, "running", issue.Revision, w.clockNow(), "")
+		factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionRunning, "running", run.Issue.Revision, w.clockNow(), "")
 		return err
 	}); err != nil || factID == "" {
 		return err
@@ -245,6 +229,13 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := w.readClaimRun(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if !run.ReceiptCurrent || run.Attempt.ID != attempt.ID {
+			return claim.SameAgentRefusal
+		}
 		_, ran, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
 		if err == nil && !ran {
 			return claim.SameAgentRefusal
@@ -285,20 +276,20 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	}
 	var queued bool
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		attempt, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
-		if err != nil || !found {
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
+		attempt := run.Attempt
+		if err != nil || attempt.ID == "" {
 			return err
 		}
 		if attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
 			return nil
 		}
-		issue, found, err := record.ReadEngineIssue(ctx, tx, attempt.Issue)
-		if err != nil {
-			return err
-		}
 		revision := attempt.Revision
-		if found {
-			revision = issue.Revision
+		if run.Projected {
+			if !run.Current {
+				return nil
+			}
+			revision = run.Issue.Revision
 		}
 		now := w.clockNow()
 		_, ended, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, now)

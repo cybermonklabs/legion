@@ -94,7 +94,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if due.Before(fact.At) {
 		due = fact.At
 	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID}, due); err != nil {
+	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID, Claim: fact.Claim}, due); err != nil {
 		return intake.Result{}, err
 	}
 	run.Wait = &wait

@@ -43,7 +43,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, version := range []int{noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
+	for _, version := range []int{outboxEpochScopeMigration, engineEpochMigration, noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
 		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
 		}
@@ -189,9 +189,9 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	if recorded != len(allMigrations)-9 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the nine ways back each delete one version",
-			recorded, len(allMigrations)-9)
+	if recorded != len(allMigrations)-11 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the eleven ways back each delete one version",
+			recorded, len(allMigrations)-11)
 	}
 }
 
@@ -242,9 +242,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 9 {
-		t.Fatalf("the roll-forward applied %d migrations, want the nine rolled-back migrations run a second time: each way back deletes its version row",
-			applied)
+	if applied != 11 {
+		t.Fatalf("the roll-forward applied %d migrations, want the eleven the ways back re-armed", applied)
 	}
 	var entry int64
 	var entryTask string

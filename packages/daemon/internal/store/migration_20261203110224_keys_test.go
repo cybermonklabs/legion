@@ -89,14 +89,15 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	}
 	recorded("after the migration")
 
+	rollBackRunEpoch(t, st)
 	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
 	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward: %v", err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 8 {
+		t.Fatalf("roll forward: applied %d migrations, %v; want eight", applied, err)
 	}
 	recorded("after the roll forward")
 }

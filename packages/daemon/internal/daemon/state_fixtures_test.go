@@ -131,14 +131,55 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 				if !prepared {
 					t.Fatal("the populated state has no prepared claim, so it cannot prove preparations stay off the wire")
 				}
+				seedStateEngineRun(s, composed.now)
 			}
-			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
-			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
+			handler := s.stateFixtureServer(composed)
+			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, stateFixtureBody(t, handler, "/legion/v1/state", 0)), "daemon", "caller")
+			own := api.DaemonAPIVersion()
+			if !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
 			testgolden.Check(t, apifixture.Path(tc.file), json.RawMessage(body), *updateStateFixtures, apifixture.StateFixturesRewrite)
+			if tc.name == "populated" {
+				observed := withNoSchemaVersion(t, stateFixtureBody(t, handler, "/legion/v1/state?view=observed", 0))
+				testgolden.Check(t, apifixture.Path("observed-state.json"), json.RawMessage(observed), *updateStateFixtures, apifixture.StateFixturesRewrite)
+
+				const repositoriesBeforeLive = 199
+				legacy := withNoSchemaVersion(t, stateFixtureBody(t, handler, "/legion/v1/state", repositoriesBeforeLive))
+				body, taken := apifixture.WithoutContractMarks(t, legacy, "daemon")
+				if !maps.Equal(taken, map[string]int{"daemon": own}) {
+					t.Fatalf("state served before repositories.live marked the daemon %v, want %d", taken, own)
+				}
+				testgolden.Check(t, apifixture.Path("state-narrowed-repositories.json"), body, *updateStateFixtures, apifixture.StateFixturesRewrite)
+			}
 		})
 	}
+}
+
+func seedStateEngineRun(s *seeding, at time.Time) {
+	const project, issue, epoch, revision = "LEGION", "LEGION-209", 4, 10
+	const id, session = "00000000-0000-4000-8000-000000000209", "ses_engine_209"
+	token := s.token(project, issue, claim.RoleArchitect)
+	s.in("a current engine run and its failed attempt", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: project,
+			Status: "in_progress", Revision: revision, RunEpoch: epoch, Mode: "a2", ModeEpoch: 1,
+			Legion: true, AppliedEventSeq: revision}); err != nil {
+			return err
+		}
+		if _, _, err := record.WantSessionAttempt(ctx, tx, record.SessionAttempt{ID: id, Issue: issue,
+			Role: string(claim.RoleArchitect), Claim: string(token), RunEpoch: epoch, Revision: revision,
+			ModeEpoch: 1, IntentAt: at}); err != nil {
+			return err
+		}
+		if _, _, err := record.StartSessionAttempt(ctx, tx, id, 1, session); err != nil {
+			return err
+		}
+		_, failed, err := record.FinishSessionAttempt(ctx, tx, id, 1, record.SessionFailed, "process_lost", at)
+		if err == nil && !failed {
+			return fmt.Errorf("the fixture's attempt %s was not marked failed", id)
+		}
+		return err
+	})
 }
 
 type composition struct {
@@ -157,6 +198,10 @@ type composition struct {
 }
 
 func (s *seeding) served(c composition) []byte {
+	return stateFixtureBody(s.t, s.stateFixtureServer(c), "/legion/v1/state", 0)
+}
+
+func (s *seeding) stateFixtureServer(c composition) http.Handler {
 	s.t.Helper()
 	cfg, log := c.cfg, quietLogger()
 	projectToken, err := claim.ProjectToken(cfg.Project)
@@ -206,12 +251,20 @@ func (s *seeding) served(c composition) []byte {
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
 	}
+	return api.NewServer("127.0.0.1", 0, opts).Handler
+}
+
+func stateFixtureBody(t *testing.T, handler http.Handler, route string, contract int) []byte {
+	t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request := httptest.NewRequest(http.MethodGet, route, nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, request)
+	if contract != 0 {
+		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
+	}
+	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
-		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
+		t.Fatalf("GET %s = %d %s, want 200", route, recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
 }

@@ -352,11 +352,11 @@ func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
 			st := migratedStore(t)
 			records := NewStore()
 			inTx(t, st, func(tx pgx.Tx) {
-				queueWaitingChecker(t, records, tx, at)
+				_, issue := queueWaitingChecker(t, records, tx, at)
 				if waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil || len(waiting[podWaitIssue]) != 1 || waiting[podWaitIssue][0].Role != "checker" {
 					t.Fatalf("the starts of %s that wait for their pod before the write = %+v, %v; want [checker]", podWaitIssue, waiting[podWaitIssue], err)
 				}
-				must(t, records.EnqueueStart(ctx, tx, podWaitStart(t, tc.next, "Do the next step.", at)))
+				must(t, records.EnqueueStart(ctx, tx, podWaitStart(t, issue, tc.next, "Do the next step.", at)))
 				var id int64
 				var role, lastError string
 				if err := tx.QueryRow(ctx, `select id, payload->>'role', coalesce(last_error, '') from outbox

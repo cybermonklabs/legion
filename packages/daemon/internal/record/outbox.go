@@ -19,7 +19,7 @@ type OutboxKind string
 const (
 	OutboxKindDispatchStatus           OutboxKind = "dispatch_status"
 	OutboxKindDispatchMessage          OutboxKind = "dispatch_message"
-	OutboxKindEngineRequest           OutboxKind = "engine_request"
+	OutboxKindEngineRequest            OutboxKind = "engine_request"
 	OutboxKindEngineRunStop            OutboxKind = "engine_run_stop"
 	OutboxKindNotice                   OutboxKind = "notice"
 	OutboxKindControllerNotice         OutboxKind = "controller_notice"
@@ -85,6 +85,7 @@ const (
 	LaneClaim        OutboxLane = "claim"
 	LaneDocuments    OutboxLane = "documents"
 	LaneRecord       OutboxLane = "record"
+	LaneRunStop      OutboxLane = "run_stop"
 	LaneState        OutboxLane = "state"
 	LaneWorker       OutboxLane = "worker"
 	LaneCorePoint    OutboxLane = "core_point"
@@ -92,12 +93,13 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindEngineRunStop, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindEngineRequest, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
+	LaneRunStop:      {OutboxKindEngineRunStop},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -297,6 +299,12 @@ type OutboxRow struct {
 	StateAt        time.Time
 	StateTx        int64
 	FirstPublish   *FirstPublish
+	runScoped      bool
+	runEpoch       int64
+	runGeneration  uint64
+	runClaim       claim.Token
+	runClaimRoot   bool
+	retroStart     bool
 }
 
 type FirstPublish struct {
@@ -313,7 +321,9 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
 	}
-	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
+	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}
+	row.scopeRun(payload)
+	return row, nil
 }
 
 func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {

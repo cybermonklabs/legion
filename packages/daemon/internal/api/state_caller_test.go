@@ -588,7 +588,18 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	t.Parallel()
-	full := stateFrom(t, withGoldenProjectRelease(populatedState(t)), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
+	state := withGoldenProjectRelease(legacyRunStateFixture(populatedState(t)))
+	const operator = "192.0.2.1:41000"
+	operatorView := stateServer(t, state, nil)
+	full := stateStating(t, operatorView, operator, DaemonAPIVersion())
+	beforeRunState := entryNumber(engineRunStateContract) - 1
+	legacyFull := stateStating(t, operatorView, operator, beforeRunState)
+	legacyIssue := keysOf(t, issuesOf(t, legacyFull)[recordGoldenIssue])
+	for _, field := range []string{"generation", "ancestry", "pullRequest", "check", "mergeWait"} {
+		if _, present := legacyIssue[field]; !present {
+			t.Fatalf("the legacy comparison state has no %s on %s", field, recordGoldenIssue)
+		}
+	}
 	fullWakes, fullCarried := wakesServed(t, full)
 	fullCalls, _ := stepsServed(t, full)
 	fullCount, fullCounted := claimsToRefreshServed(t, full)
@@ -651,7 +662,11 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(supervise.PodUpdateContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, contract: DaemonAPIVersion(), assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, release: true, basis: true, credential: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := stateFrom(t, withGoldenProjectRelease(populatedState(t)), tc.remote, tc.claims)
+			body := stateFrom(t, state, tc.remote, tc.claims)
+			reference := full
+			if tc.contract <= beforeRunState {
+				reference = legacyFull
+			}
 
 			wakes, carried := wakesServed(t, body)
 			if carried != tc.wakes {
@@ -668,7 +683,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				t.Errorf("the state %s says the lane has %d claims left, want the fixture's %d", body, count, fullCount)
 			}
 			if tc.rounds && tc.stall {
-				want := full
+				want := reference
 				if !tc.answers {
 					want = withoutAnswerKeys(t, want)
 				}
@@ -757,7 +772,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				}
 			}
 			var want, got map[string]any
-			if err := json.Unmarshal(withRepositoriesAt152(t, full), &want); err != nil {
+			if err := json.Unmarshal(withRepositoriesAt152(t, reference), &want); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.roles {
@@ -913,6 +928,9 @@ func servedShape(want map[string]any, contract int) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "rank")
 		}
+	}
+	if contract < entryNumber(engineAttemptStateContract) {
+		delete(want, "engineAttempts")
 	}
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)

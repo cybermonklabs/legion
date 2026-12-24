@@ -81,8 +81,9 @@ func observedPart(state State) State {
 
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	t.Parallel()
-	var seqHeld, seqServed, treesHeld int
+	var seqHeld, seqServed, treesHeld, observedGenerations int
 	seqAdded := entryNumber(stateSeqContract)
+	runState := entryNumber(engineRunStateContract)
 	for i, state := range stateFixtures(t) {
 		for _, caller := range callerKinds {
 			for _, contract := range observedContracts() {
@@ -116,6 +117,10 @@ func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 						i, caller.name, contract, gotKeys, wantKeys)
 				}
 				for key, wantIssue := range wantIssues {
+					if generation := state.Issues[key].Generation; contract >= runState && generation > 0 {
+						wantIssue.(map[string]any)["generation"] = float64(generation)
+						observedGenerations++
+					}
 					if gotIssue := gotIssues[key]; !reflect.DeepEqual(gotIssue, wantIssue) {
 						t.Errorf("state fixture %d, %s at contract %d: the observed view's %s is %v, and the whole state's observed members at that contract are %v",
 							i, caller.name, contract, key, gotIssue, wantIssue)
@@ -139,5 +144,8 @@ func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	if seqHeld == 0 || seqServed == 0 || treesHeld == 0 {
 		t.Fatalf("the comparison met %d bodies holding `stateSeq` back, %d serving it and %d holding `admission.trees` back, want each above 0: it proves nothing of the narrowing",
 			seqHeld, seqServed, treesHeld)
+	}
+	if observedGenerations == 0 {
+		t.Fatal("no observed issue at or above engine-run-state carried a generation from its source")
 	}
 }

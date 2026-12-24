@@ -640,20 +640,32 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	posted := make(chan engineevent.EngineSessionFactRequest, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
-		if r.Method != "POST" || r.URL.Path != "/api/v2/issues/"+c.Issue+"/session-facts" {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/issues/" + c.Issue:
+			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, c.Issue)
+		case "POST /api/v2/issues/" + c.Issue + "/session-facts":
+			var fact engineevent.EngineSessionFactRequest
+			if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
+				http.Error(rw, err.Error(), http.StatusBadRequest)
+				return
+			}
+			posted <- fact
+			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
+		case "POST /api/v2/issues/" + c.Issue + "/architect-authority":
+			var grant engineevent.EngineArchitectAuthorityRequest
+			if err := json.NewDecoder(r.Body).Decode(&grant); err != nil || grant.ExpectedRevision != 10 || grant.AuthorityEpoch < 1 {
+				t.Errorf("invalid replacement authority grant: %+v (%v)", grant, err)
+				rw.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"architect_authority","answer":"committed","current_revision":11,"result":{"authority_epoch":%d}}`, grant.RequestID, grant.AuthorityEpoch)
+		default:
 			http.NotFound(rw, r)
-			return
 		}
-		var fact engineevent.EngineSessionFactRequest
-		if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
-			http.Error(rw, err.Error(), http.StatusBadRequest)
-			return
-		}
-		posted <- fact
-		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
 	}))
 	defer server.Close()
-	w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
+	w.dispatch = dispatch.New(server.URL, 1, nil)
+	w.outbox.dispatch = w.dispatch
 	sup := w.outbox.supervisor
 	loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
 		Role: c.Role, Generation: c.Generation})
@@ -720,7 +732,7 @@ func TestA1RuntimeStartCarriesTheDispatchEpochWithoutAnA2Request(t *testing.T) {
 	if _, err := w.prepareEngineLaunch(ctx, c); !errors.Is(err, supervise.ErrStartLeft) {
 		t.Fatalf("unbound A1 runtime start = %v, want ErrStartLeft", err)
 	}
-	recordtest.Seed(t, w.pool, record.Issue{Key: issue, Tree: issue, Project: "TEST", Title: issue, Generation: 8,
+	recordtest.Seed(t, w.pool, record.Issue{Key: issue, Tree: issue, Project: "TEST", Title: issue, Generation: 8, DispatchRunEpoch: 3,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "in_progress"}, phase.Implementing)
 	start, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || start.Mode != "a1" || start.RunEpoch != 3 || start.ModeEpoch != 2 || start.AttemptID != "" || start.RequestID != "" {

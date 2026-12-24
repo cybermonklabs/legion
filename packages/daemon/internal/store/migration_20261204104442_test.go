@@ -112,6 +112,7 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 				values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
+			rollBackRunEpoch(t, st)
 			for run := 1; run <= 2; run++ {
 				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 					wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
@@ -119,12 +120,16 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 					t.Fatalf("way-back run %d left %q, want the other rows whole %q and all three feature kinds gone", run, got, pending)
 				}
 				if timesRecorded(t, st, stepRunsVersion) != 0 || timesRecorded(t, st, 20261208231848) != 0 || timesRecorded(t, st, generationBoundsVersion) != 0 ||
-					timesRecorded(t, st, signOffTimeVersion) != 0 {
+					timesRecorded(t, st, signOffTimeVersion) != 0 || timesRecorded(t, st, engineRunEpochVersion) != 0 || timesRecorded(t, st, outboxEpochScopeVersion) != 0 {
 					t.Fatalf("way-back run %d retained a converted migration version", run)
 				}
 			}
-			if _, err := st.Migrate(t.Context()); err != nil {
-				t.Fatalf("reapply the feature after its way back: %v", err)
+			want := 7
+			if historicalCatalog {
+				want++
+			}
+			if applied, err := st.Migrate(t.Context()); err != nil || applied != want {
+				t.Fatalf("reapply the feature after its way back: applied %d migrations, %v; want %d", applied, err, want)
 			}
 			if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
 				t.Fatalf("reapplication changed the retained rows: %q, want %q", got, pending)

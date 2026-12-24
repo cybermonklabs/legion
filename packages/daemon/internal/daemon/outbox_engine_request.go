@@ -75,15 +75,27 @@ func (r *outbox) applyEngineAnswer(ctx context.Context, tx pgx.Tx, issue string,
 	if answer.Answer != "refused" {
 		return nil
 	}
+	request, found, err := record.ReadEngineRequest(ctx, tx, answer.RequestID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("settled engine request %s is missing", answer.RequestID)
+	}
 	var reason string
 	if answer.Reason != nil {
 		reason = *answer.Reason
 	}
 	body := fmt.Sprintf("Dispatch refused the daemon's %s request %s at issue revision %d (%s). Read the current work record before deciding what to do next.",
 		answer.RequestKind, answer.RequestID, answer.CurrentRevision, reason)
-	row, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(claim.RoleArchitect), Body: body}, at)
+	architect, err := claim.NewToken(r.project, issue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
+	row, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(architect), Body: body}, at)
+	if err != nil {
+		return err
+	}
+	row.BindRunEpoch(request.RunEpoch)
 	return r.records.Enqueue(ctx, tx, row)
 }

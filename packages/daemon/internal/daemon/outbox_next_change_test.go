@@ -130,10 +130,8 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/api/v2/engine/snapshot":
-						fmt.Fprintf(w, `{"project":"LEGION","watermark":2,"issues":[{"issue_key":%q,"status":"done","revision":5,"run_epoch":2,"mode":"a1","mode_epoch":1,"legion":true,"created_at":%q}],"rank":{"ordered_keys":[]},"obligations":[],"session_requests":[],"plans":[],"architect_authority":[]}`,
-							issue, now.Format(time.RFC3339Nano))
-					case "/api/v2/engine/events":
-						fmt.Fprintf(w, `{"events":[%s],"next_after":2}`, wire)
+						fmt.Fprintf(w, `{"project":"LEGION","watermark":2,"issues":[{"issue_key":%q,"status":"done","revision":5,"run_epoch":2,"mode":"a1","mode_epoch":1,"legion":true,"created_at":%q,"a1_close_write_id":%q}],"rank":{"ordered_keys":[]},"obligations":[],"session_requests":[],"plans":[],"architect_authority":[]}`,
+							issue, now.Format(time.RFC3339Nano), *event.Payload.RequestID)
 					default:
 						t.Errorf("unexpected Dispatch read %s", r.URL)
 						http.NotFound(w, r)

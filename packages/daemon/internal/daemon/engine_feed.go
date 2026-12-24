@@ -156,7 +156,7 @@ func (w *workflowRuntime) projectEngineSnapshot(ctx context.Context, minimum int
 	if snapshot.Watermark < minimum {
 		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch snapshot watermark %d does not cover sequence %d", snapshot.Watermark, minimum)
 	}
-	proof, err := w.readEngineSnapshotProof(ctx, snapshot)
+	sessionEnds, err := w.readSnapshotSessionEnds(ctx, snapshot)
 	if err != nil {
 		return engineevent.EngineSnapshot{}, err
 	}
@@ -164,15 +164,12 @@ func (w *workflowRuntime) projectEngineSnapshot(ctx context.Context, minimum int
 		if err := record.ReplaceEngineSnapshot(ctx, tx, snapshot); err != nil {
 			return err
 		}
-		if err := record.ApplyA1CloseProof(ctx, tx, proof.closes); err != nil {
-			return err
-		}
-		for _, event := range proof.sessionEnds {
+		for _, event := range sessionEnds {
 			if err := projectEngineEvent(ctx, tx, event); err != nil {
 				return err
 			}
 		}
-		return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, "", w.clockNow())
+		return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, "", w.clockNow(), w.wakeEngineStop)
 	}); err != nil {
 		return engineevent.EngineSnapshot{}, err
 	}
@@ -306,17 +303,11 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 					return err
 				}
 			}
-			return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, event.IssueKey, w.clockNow())
+			return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, event.IssueKey, w.clockNow(), w.wakeEngineStop)
 		}
 		return nil
 	}); err != nil {
 		return err
-	}
-	if w.outbox != nil {
-		switch event.Value.(type) {
-		case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine:
-			w.outbox.wake(event.IssueKey, record.OutboxKindEngineRunStop)
-		}
 	}
 	if event.Type == engineevent.EngineEventWorkObligationOpened {
 		w.signalEngineWait()
@@ -328,6 +319,12 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		w.signalEngineWait()
 	}
 	return nil
+}
+
+func (w *workflowRuntime) wakeEngineStop(issue string) {
+	if w.outbox != nil {
+		w.outbox.wake(issue, record.OutboxKindEngineRunStop)
+	}
 }
 
 func engineEventPayload(wire []byte) ([]byte, error) {

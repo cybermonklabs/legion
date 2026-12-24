@@ -2,19 +2,8 @@
 -- Dispatch and back up the store before dropping the local close evidence.
 --
 -- begin;
--- create or replace function daemon_outbox_run_epoch(p_issue text, p_kind text, p_payload jsonb) returns bigint
--- language sql stable as $$
---     select case
---         when p_kind in ('engine_run_stop', 'state_change', 'state_admission', 'state_boot') then null
---         when p_kind = 'engine_request' then (select r.run_epoch from engine_requests r where r.request_id::text = p_payload->>'request_id')
---         when jsonb_typeof(p_payload->'generation') = 'number'
---             then daemon_legacy_run_epoch(p_issue, (p_payload->>'generation')::bigint)
---         else (select run_epoch from issues where key = p_issue)
---     end
--- $$;
--- drop function if exists daemon_outbox_epoch_current(text, jsonb, bigint, bigint, text, text, bigint);
--- drop function if exists daemon_outbox_post_close_start(text, jsonb);
--- drop function if exists daemon_outbox_epoch_scoped(text, jsonb);
+-- alter table outbox drop column if exists run_scoped, drop column if exists run_generation,
+--     drop column if exists run_revision, drop column if exists run_claim, drop column if exists retro_start;
 -- drop index if exists session_attempts_launch_identity;
 -- drop index if exists outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
@@ -37,51 +26,49 @@ alter table engine_issues add column a1_close_epoch bigint;
 create index session_attempts_launch_identity on session_attempts (claim_token, launch_generation, session_id)
 where session_id <> '';
 
-create function daemon_outbox_epoch_scoped(p_kind text, p_payload jsonb) returns boolean
-language sql immutable as $$
-    select case p_kind
-      when 'supervise' then coalesce(p_payload->>'op' = 'start', false)
-      when 'notice' then coalesce(p_payload->>'kind' not in ('child-status', 'child-closed'), false)
-      when 'controller_notice' then coalesce(p_payload->>'kind' not in
-        ('claim-write-refused', 'session-store-fault', 'worker-stalled', 'stall-stopped'), false)
-      else p_kind in ('engine_request', 'role_message', 'agent_message', 'phase_ended',
-                      'hook_prompt', 'cap_prompt', 'update_ask', 'merge_queue_read',
-                      'merge_queue_removal', 'conflict_confirm', 'merge_forward', 'wait_due')
-    end
-$$;
+alter table outbox add column run_scoped boolean not null default false,
+    add column run_generation bigint,
+    add column run_revision bigint,
+    add column run_claim text not null default '',
+    add column retro_start boolean not null default false;
 
-create function daemon_outbox_post_close_start(p_kind text, p_payload jsonb) returns boolean
-language sql immutable as $$
-    select p_kind = 'supervise' and p_payload->>'op' = 'start'
-       and (coalesce(p_payload->>'retroWake' = 'true', false) or
-            coalesce(p_payload->>'retroRun' not in ('', '0'), false))
-$$;
+update outbox o set run_scoped = true
+where (kind = 'supervise' and payload->>'op' = 'start')
+    or (kind = 'notice' and payload->>'kind' not in ('child-status', 'child-closed'))
+    or (kind = 'controller_notice' and payload->>'kind' not in
+        ('claim-write-refused', 'session-store-fault', 'worker-stalled', 'stall-stopped', 'core-obligation-alert'))
+    or kind in ('engine_request', 'role_message', 'agent_message', 'phase_ended',
+                'hook_prompt', 'cap_prompt', 'update_ask', 'merge_queue_read',
+                'merge_queue_removal', 'conflict_confirm', 'merge_forward', 'wait_due');
 
-create function daemon_outbox_epoch_current(p_kind text, p_payload jsonb, p_run bigint,
-                                           p_current bigint, p_mode text, p_status text, p_close bigint)
-returns boolean language sql immutable as $$
-    select case
-      when not daemon_outbox_epoch_scoped(p_kind, p_payload) then true
-      when p_current is null then p_run is null and p_kind <> 'engine_request'
-      when p_run is null then p_current = 1 and p_mode = 'a1' and p_kind <> 'engine_request'
-      when p_run = p_current then true
-      else coalesce(p_mode = 'a1' and p_status = 'done' and p_close = p_current
-                    and p_run = p_current - 1 and daemon_outbox_post_close_start(p_kind, p_payload), false)
-    end
-$$;
-create or replace function daemon_outbox_run_epoch(p_issue text, p_kind text, p_payload jsonb) returns bigint
-language sql stable as $$
-    select case
-        when not daemon_outbox_epoch_scoped(p_kind, p_payload) then null
-        when p_kind = 'engine_request' then (select r.run_epoch from engine_requests r where r.request_id::text = p_payload->>'request_id')
-        when jsonb_typeof(p_payload->'generation') = 'number' and (p_payload->>'generation')::bigint > 0
-            then daemon_legacy_run_epoch(p_issue, (p_payload->>'generation')::bigint)
-        else (select i.run_epoch from issues i where i.key = p_issue)
-    end
-$$;
+update outbox o set run_generation = case
+        when kind = 'supervise' and jsonb_typeof(payload->'generation') = 'number' then nullif((payload->>'generation')::bigint, 0)
+        else (select generation from issues where key = o.issue) end,
+    run_claim = coalesce(
+        case when kind = 'notice' then
+            case
+                when payload->>'kind' = 'core-obligation-owner' then coalesce(payload->>'claim', '')
+                when (payload->>'kind' = 'pr-merged-into-base'
+                  or (payload->>'role' = 'architect' and payload->>'kind' in ('worker-died', 'worker-stalled', 'provider-errors', 'claim-write-refused')))
+                  and not exists (select 1 from issues where key = o.issue and key = tree) then ''
+                else 'legion-' || lower(project) || '-' || lower(issue) || '-architect'
+            end
+        end,
+        case when kind = 'role_message' then payload->>'role' end,
+        nullif(payload->>'claim', ''),
+        case when kind = 'wait_due' then (select s.claim from step_starts s
+            where s.issue = o.issue and s.declared_wait->>'id' = o.payload->>'id' limit 1) end,
+        case when kind in ('supervise', 'agent_message', 'phase_ended', 'hook_prompt', 'cap_prompt', 'update_ask', 'notice')
+            then 'legion-' || lower(project) || '-' || lower(issue) || '-' || coalesce(payload->>'role', 'architect') end, ''),
+    retro_start = kind = 'supervise' and
+        (coalesce(payload->>'retroWake' = 'true', false) or coalesce(payload->>'retroRun' not in ('', '0'), false))
+where run_scoped;
 
-update outbox set run_epoch = null
-where run_epoch is not null and not daemon_outbox_epoch_scoped(kind, payload);
+update outbox o set run_epoch = case
+    when kind = 'engine_request' then (select r.run_epoch from engine_requests r where r.request_id::text = o.payload->>'request_id')
+    when run_generation is not null then daemon_legacy_run_epoch(issue, run_generation)
+    else (select i.run_epoch from issues i where i.key = o.issue)
+end where run_scoped;
 
 drop index outbox_project_kind_due;
 create index outbox_project_kind_due on outbox (project, kind, next_at)

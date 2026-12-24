@@ -421,9 +421,9 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		if block == runs {
 			if got, want := r.storeRows(`select version::text from schema_version
-				where version in (20261210084214, 20261209072212, 20261208231848, 20261207052831, 20261208143936)
+				where version in (20261223213027, 20261223132952, 20261210084214, 20261209072212, 20261208231848, 20261207052831, 20261208143936)
 				order by version`), []string{"20261207052831"}; !slices.Equal(got, want) {
-				r.t.Fatalf("before folding runs the selected versions are %v, want %v: the fresh fixture applied step commits after step runs, so commits are already undone", got, want)
+				r.t.Fatalf("before folding runs the selected versions are %v, want %v: the newer ways back must run before step runs", got, want)
 			}
 		}
 		if _, err := r.st.Pool().Exec(context.Background(), block); err != nil {

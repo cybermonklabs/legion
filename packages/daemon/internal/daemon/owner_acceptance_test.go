@@ -571,6 +571,8 @@ const noRoundCountMigration = 20261217084908
 
 const ownerPlanSelectionMigration = 20261221115720
 
+const outboxEpochScopeMigration = 20261223213027
+
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -589,7 +591,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
 			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
 			migration.Version == treeFenceMigration || migration.Version == sharedReturnReportsFenceMigration ||
-			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration
+			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration ||
+			migration.Version == engineEpochMigration || migration.Version == outboxEpochScopeMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

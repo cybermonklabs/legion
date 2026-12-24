@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -105,12 +108,21 @@ func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 
 type gatedSpawn struct {
 	*fake.Runtime
-	gate *gate
+	gate           *gate
+	blockedRelease claim.Token
+	releaseGate    *gate
 }
 
 func (g *gatedSpawn) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	g.gate.enter()
 	return g.Runtime.Spawn(ctx, spec)
+}
+
+func (g *gatedSpawn) Release(ctx context.Context, known runtime.Known) error {
+	if known.Claim == g.blockedRelease && g.releaseGate != nil {
+		g.releaseGate.enter()
+	}
+	return g.Runtime.Release(ctx, known)
 }
 
 type gatedPublisher struct {
@@ -890,6 +902,151 @@ func TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane(t *testing.
 	testwait.Eventually(t, "both starts ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 	if got := spawnedRoles(tree.rt); fmt.Sprint(got) != "[architect implementer]" || tree.provisions.Load() != 2 {
 		t.Fatalf("launched %v after %d provisions, want the architect then the implementer, each provisioned", got, tree.provisions.Load())
+	}
+}
+
+func TestEngineRunStopReachesSiblingBesideBlockedLifecycleWork(t *testing.T) {
+	for _, blocked := range []string{"start", "disconnected launcher"} {
+		t.Run(blocked, func(t *testing.T) {
+			tree := startLaneTree(t, nil)
+			ctx := testwait.Context(t)
+			sup := tree.runner.supervisor
+			install := func(role claim.Role) record.EngineRunStop {
+				t.Helper()
+				token, err := claim.NewToken("legion", tree.root.Key, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				loc, err := tree.rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: role, Generation: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := supervise.Claim{Token: token, Role: role, Issue: tree.root.Key, Tree: tree.root.Tree,
+					Project: "legion", Generation: 1, Session: "ses-" + string(role), State: supervise.StateIdle, Locator: &loc}
+				m, err := supervise.NewMachine(ctx, sup.deps, c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sup.mu.Lock()
+				sup.add(token, m)
+				sup.mu.Unlock()
+				return record.EngineRunStop{Claim: token, Generation: c.Generation, Session: c.Session}
+			}
+			sibling := install(claim.RoleImplementer)
+			rows := []record.OutboxRow{mustOutboxRow(t, tree.root.Key, sibling, tree.clock.Now())}
+			if blocked == "start" {
+				tree.holdArchitectStart(t)
+			} else {
+				first := install(claim.RoleTester)
+				tree.spawn.blockedRelease, tree.spawn.releaseGate = first.Claim, newGate()
+				t.Cleanup(tree.spawn.releaseGate.open)
+				rows = append([]record.OutboxRow{mustOutboxRow(t, tree.root.Key, first, tree.clock.Now())}, rows...)
+			}
+			tree.commit(t, "run-stop", rows...)
+			if tree.spawn.releaseGate != nil {
+				testwait.Eventually(t, "the tester's release to reach its disconnected launcher", func() bool {
+					return tree.spawn.releaseGate.entries() == 1
+				})
+			}
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the sibling's process to stop before the blocked call returns", func() bool {
+				for _, call := range tree.rt.Calls() {
+					if call.Method == "Release" && call.Released.Claim == sibling.Claim && call.Released.Locator != nil {
+						return true
+					}
+				}
+				return false
+			})
+		})
+	}
+}
+
+func TestEngineSnapshotWakesTheStopLaneBeforeTheSweep(t *testing.T) {
+	for _, path := range []string{"boot", "gap"} {
+		t.Run(path, func(t *testing.T) {
+			tree := startLaneTree(t, nil)
+			ctx := t.Context()
+			role := claim.RoleArchitect
+			token := mustClaimToken(t, tree.root.Key, role)
+			session := "old-process"
+			loc, err := tree.rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: role, Generation: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedSessionClaim(t, tree.pool, string(token), "legion", tree.root.Key, tree.root.Key, session)
+			if path == "gap" {
+				engine := record.EngineIssue{IssueKey: tree.root.Key, Project: "LEGION", Status: "in_progress",
+					RunEpoch: 1, Revision: 1, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 1}
+				if err := store.Transact(ctx, tree.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := record.PutEngineIssue(ctx, tx, engine); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `update claims set run_epoch=1 where token=$1`, token)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sup := tree.runner.supervisor
+			c := supervise.Claim{Token: token, Role: role, Issue: tree.root.Key, Tree: tree.root.Tree,
+				Project: "legion", Generation: 1, ServingGeneration: 1, Session: session, State: supervise.StateIdle, Locator: &loc}
+			w := &workflowRuntime{pool: tree.pool, records: tree.runner.records, dispatchProject: "LEGION", outbox: tree.runner, now: tree.clock.Now}
+			w.attachEngineSessionHooks(&sup.deps)
+			m, err := supervise.NewMachine(ctx, sup.deps, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup.mu.Lock()
+			sup.add(token, m)
+			sup.mu.Unlock()
+			server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/v2/engine/snapshot" {
+					t.Errorf("unexpected recovery read: %s", req.URL)
+					http.NotFound(out, req)
+					return
+				}
+				out.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(out, `{"project":"LEGION","watermark":5,"issues":[{"issue_key":%q,"status":"in_progress","revision":7,"run_epoch":2,"mode":"a1","mode_epoch":1,"legion":true,"created_at":%q}],"rank":{"ordered_keys":[]},"obligations":[],"session_requests":[],"plans":[],"architect_authority":[]}`,
+					tree.root.Key, tree.clock.Now().UTC().Format(time.RFC3339Nano))
+			}))
+			defer server.Close()
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			w.dispatch = client
+			w.engineEvents = engineJournalReaderFunc(func(context.Context, string, int64) (engineevent.EngineEventsPage, error) {
+				return engineevent.EngineEventsPage{}, nil
+			})
+			if path == "boot" {
+				_, err = w.readEngineSnapshotAtBoot(ctx)
+			} else {
+				cursor := int64(1)
+				err = w.recoverEngineGap(ctx, &cursor, 1, 5)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the old process to stop without an outbox sweep", func() bool {
+				for _, call := range tree.rt.Calls() {
+					if call.Method == "Release" && call.Released.Claim == token {
+						return true
+					}
+				}
+				return false
+			})
+			if path == "boot" {
+				if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, claim.SameAgentRefusal) {
+					t.Fatalf("old A1 process ready after the snapshot: %v, want refusal", err)
+				}
+				tree.spawn.gate.open()
+				tree.commit(t, "fresh-after-upgrade", tree.start(t, role))
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "a fresh architect from the resumed run", func() bool {
+					for _, call := range tree.rt.CallsOf("Spawn") {
+						if call.Spec.Claim == token && call.Spec.Generation > c.Generation && call.Spec.Session.RunEpoch == 2 {
+							return true
+						}
+					}
+					return false
+				})
+			}
+		})
 	}
 }
 
