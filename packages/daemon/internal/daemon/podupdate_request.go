@@ -145,6 +145,9 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
+	if err := waits.Err(); err != nil {
+		return api.PodUpdateResponse{}, nil, fmt.Errorf("the reads before the opening of %s's round: %w", issue, err)
+	}
 	clock := s.roundClockAt(now, holds[issue])
 	step := s.openPodUpdateUnderLimits(context.WithoutCancel(ctx), &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {

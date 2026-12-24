@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -810,6 +811,54 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
+	}
+}
+
+// A controller request whose bind of a pause's unbound stops is still waiting at its bound opens
+// no round: the bind's cancelled wait is no answer, so the request answers 503 POD_UPDATE_BUSY as
+// any read past the bound does. The negative control is a request that goes on to open the round.
+func TestPodUpdateTheControllerAsksForIsBusyWhenItsPauseStopBindOutlivesItsBound(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.stoppedInPod(claim.RoleImplementer, "")
+
+	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
+	conn, release, err := rig.s.supervisor.store.PG().Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection to hold the stop rows: %v", err)
+	}
+	t.Cleanup(release)
+	t.Cleanup(conn.Release)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the stop rows: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `select id from project_pause_stops where issue = $1 for update`, podUpdateIssue); err != nil {
+		t.Fatalf("lock the stop rows: %v", err)
+	}
+
+	rig.s.podRoundRecordBound = 300 * time.Millisecond
+	answer, asked, err := rig.s.postRequestedPodUpdate(rig.ctx, podUpdateIssue)
+	var refused *api.PodUpdateRefused
+	if !errors.As(err, &refused) || refused.Refusal != api.PodUpdateBusy {
+		t.Fatalf("the request answered %+v asking %v with error %v, want POD_UPDATE_BUSY while its bind of the stops waits past its bound", answer, asked, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("release the stop rows: %v", err)
+	}
+	for _, role := range roles {
+		handled := make(chan struct{})
+		rig.sup.drained(rig.tokens[role], handled)
+		testwait.Receive(t, "the "+string(role)+"'s machine to handle the events posted before", handled)
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Errorf("the %s records round %q after the busy request, want none", role, c.UpdateRound)
+		}
+	}
+	if asks := rig.asks(); len(asks) != 0 {
+		t.Errorf("the busy request left %d asks, want none: %+v", len(asks), asks)
 	}
 }
 
