@@ -127,5 +127,3 @@
 -- delete from schema_version where version = 20261220145250;
 -- commit;
 alter table phases add column states_serial bigint check (states_serial >= 0);
-update outbox set payload = payload - 'verdict'
-  where kind = 'notice' and payload ? 'verdict' and (payload->>'role' = 'tester' or payload->>'phase' = 'testing');
