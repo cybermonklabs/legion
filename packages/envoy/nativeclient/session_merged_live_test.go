@@ -874,11 +874,12 @@ func TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelow
 // passes on the session's clock, the registration goes again, the same change under a new request
 // id, and the service answers the retry with the same registration and the same watermark, which N
 // takes: its one registered write names that watermark and the registration_seq and
-// registration_stream of the commit answer. The late first answer is dropped and counted, and N's
-// watermark stays. Catches: a library that writes, on a scope change, a first watermark of its own,
-// such as its captured tail or the watermark of the context it moves from, in place of the
-// answer's, so the new context's first read reports no retention gap for mail another context never
-// accounted for.
+// registration_stream of the commit answer. N's first read then moves the watermark to copy 1,
+// stored more than an hour after it, and the late first answer, dropped and counted, leaves it
+// there. Catches: a library that writes, on a scope change, a first watermark of its own, such as
+// its captured tail or the watermark of the context it moves from, in place of the answer's, so the
+// new context's first read reports no retention gap for mail another context never accounted for;
+// and one that takes the late answer, which puts the answer's watermark back.
 func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswerReturns(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -934,6 +935,9 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 		}
 		return struct{}{}, false
 	})
+	// The first read follows the registration at once, and the late answer waits for its end, so a
+	// library that took that answer would put the answer's watermark back over the read's.
+	afterRead := r.viewOf(s, n, "the end of N's first read", func(v nativeclient.ContextView) bool { return v.ReadSeq >= first && !v.Reading })
 	// Answers of attempts the acknowledging registration replaced can be counted before it; the
 	// late answer is the next.
 	unmatched := 0
@@ -988,8 +992,8 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 		t.Fatalf("N wrote the registered positions %+v, want one under registration %d of %s with the answer's watermark %d at %s",
 			registered, a.Commit.RegistrationSeq, a.Commit.RegistrationStream, a.AccountedSeq, a.AccountedAt.Format(time.RFC3339Nano))
 	}
-	if v := r.viewOf(s, n, "N's view", func(nativeclient.ContextView) bool { return true }); v.RegistrationSeq != a.Commit.RegistrationSeq || v.AccountedSeq != a.AccountedSeq || !v.AccountedAt.Equal(a.AccountedAt) {
-		t.Fatalf("after the late answer N's view is %+v, want registration %d with the answer's watermark %d at %s", v, a.Commit.RegistrationSeq, a.AccountedSeq, a.AccountedAt.Format(time.RFC3339Nano))
+	if v := r.viewOf(s, n, "N's view", func(nativeclient.ContextView) bool { return true }); v.RegistrationSeq != a.Commit.RegistrationSeq || v.AccountedSeq != afterRead.AccountedSeq || !v.AccountedAt.Equal(afterRead.AccountedAt) {
+		t.Fatalf("after the late answer N's view is %+v, want registration %d with the watermark its first read left, %d at %s", v, a.Commit.RegistrationSeq, afterRead.AccountedSeq, afterRead.AccountedAt.Format(time.RFC3339Nano))
 	}
 }
 

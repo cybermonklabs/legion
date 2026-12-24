@@ -523,6 +523,21 @@ func TestARoleMailboxAClaimNoLongerNamesStaysBusyWhileItsHandleRuns(t *testing.T
 	})
 }
 
+// The session's end waits for a Handle of a role copy, as for one of its context's own: while the
+// host holds a copy of a mailbox the claim still names, the end's retirement answer closes nothing,
+// and the host's answer closes the session. Catches: an end that waits only for the context's own
+// host calls and for released mailboxes, and closes the connection under a role copy's Handle.
+func TestTheEndWaitsForARoleCopyWithTheHost(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.holdReads = true
+	delivery := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
+	retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
+	none[nativeclient.Close](t, r.retirementAnswer(retire, nil))
+	wantEnd(t, r.host(delivery.Ticket, nativeclient.HostApplied))
+}
+
 // A first write that meets a record of another pair, while a registration is in force, writes
 // the pair in force over it (takePair, from reconcilePosition) and keeps the restore boundary.
 // Catches: a reconciled pair change that drops restored_through.
