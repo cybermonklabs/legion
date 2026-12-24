@@ -286,7 +286,7 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 	}
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
-		fold, err := s.foldDocument(ctx, artifactID)
+		fold, err := s.foldDocument(store.WithoutRequestWriteCommit(ctx), artifactID)
 		if err != nil {
 			s.failRoom(artifactID, err)
 		}

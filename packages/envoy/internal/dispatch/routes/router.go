@@ -860,7 +860,7 @@ func (r *router) readRetainedAsset(ctx context.Context, list string, keys []stri
 		if answered, asset, ok := r.assets.lookup(list, keys); ok {
 			return retainedAnswer{key: answered, asset: asset}, nil
 		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)), retainedAssetFetchTimeout)
 		defer cancel()
 		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {

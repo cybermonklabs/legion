@@ -517,7 +517,10 @@ func packageLevel(variable *types.Var) bool {
 }
 
 func (r *reader) calledFunc(c *ast.CallExpr) *types.Func {
-	info := r.pass.TypesInfo
+	return calledIn(r.pass.TypesInfo, c)
+}
+
+func calledIn(info *types.Info, c *ast.CallExpr) *types.Func {
 	fun := ast.Unparen(c.Fun)
 	switch generic := fun.(type) {
 	case *ast.IndexExpr:

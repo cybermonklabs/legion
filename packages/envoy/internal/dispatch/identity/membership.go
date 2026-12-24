@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -58,7 +59,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 		if c == nil {
 			c = clock.Real()
 		}
-		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)), refreshTimeout)
 		defer cancel()
 		return m.refresh(refreshCtx, email)
 	}

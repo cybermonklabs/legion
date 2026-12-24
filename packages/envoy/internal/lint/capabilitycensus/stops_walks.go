@@ -211,9 +211,16 @@ var requestScoped = map[string]string{
 	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
 	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and the census " +
 		"holds each call of it to a route's request path and the context it answers to its run (scopedSetterFaults): withControllerAdmission " +
-		"returns it as r.WithContext (controller_rule.go). What the census does not prove: a context.WithoutCancel copy keeps the step for a " +
-		"side effect the request starts, which WithoutRequestWriteCommit takes off (pool.go), and request-local holders such as store.cutRow.ctx " +
-		"and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
+		"returns it as r.WithContext (controller_rule.go). A go statement or a context.WithoutCancel copy that keeps the context runs that " +
+		"request's own work, a side effect of it, so the step it keeps is the request's own: a side effect that writes nothing of the request's " +
+		"write takes it off itself (WithoutRequestWriteCommit, pool.go; ratelimit.Store.record), and work a runner can share with another " +
+		"request takes it off before any transaction, which the census holds (Census.RequestStrips). Request-local holders such as " +
+		"store.cutRow.ctx and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
+}
+
+var requestStrips = map[string]string{
+	"store.WithoutBeforeCommit":       "store.beforeRequestWriteCommitKey",
+	"store.WithoutRequestWriteCommit": "store.beforeRequestWriteCommitKey",
 }
 
 var admission = Admission{
