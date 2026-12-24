@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"os"
 	"reflect"
@@ -19,17 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// One listener, both address families: a hello over either is acked, the connection is
-// registered under the claim its boot token resolves to, and the arrival is a Hello event
-// carrying the claim's generation.
 func TestListenAcceptsAHelloOverUnixAndTCP(t *testing.T) {
 	for _, addr := range []string{"unix://" + shortSocketPath(t), "tcp://127.0.0.1:0"} {
 		t.Run(strings.SplitN(addr, ":", 2)[0], func(t *testing.T) {
 			h := startListener(t, harnessOptions{addr: addr})
 			got := h.listener.Addr()
 			if strings.HasPrefix(addr, "tcp://") {
-				// The kernel's port, not the :0 the listener was asked for: this is the address
-				// a shim is told to dial.
 				if !strings.HasPrefix(got, "tcp://127.0.0.1:") || strings.HasSuffix(got, ":0") {
 					t.Fatalf("Addr() = %q, want tcp://127.0.0.1:<bound port>", got)
 				}
@@ -80,6 +74,9 @@ func TestListenRefusesANonPositiveRPCTimeout(t *testing.T) {
 }
 
 func TestHelloRejectionsCloseLogAndChangeNothing(t *testing.T) {
+	stale := &resolver{fn: func(string) (claim.Token, uint64, bool, bool, error) {
+		return testClaim, testGeneration - 1, true, true, nil
+	}}
 	for _, test := range []struct {
 		name          string
 		reason        string
@@ -94,6 +91,7 @@ func TestHelloRejectionsCloseLogAndChangeNothing(t *testing.T) {
 		{"an empty boot token", "malformed hello", `{"type":"hello2","bootToken":""}` + "\n", nil, 0},
 		{"a boot token that is not a string", "malformed hello", `{"type":"hello2","bootToken":7}` + "\n", nil, 0},
 		{"an unknown boot token", "unknown boot token", `{"type":"hello2","bootToken":"boot-token-2"}` + "\n", nil, 1},
+		{"a stale generation", "stale worker generation", `{"type":"hello2","bootToken":"boot-token-1"}` + "\n", stale, 1},
 		{"no newline within MaxHelloBytes", "hello too long", strings.Repeat("a", shimwire.MaxHelloBytes+1), nil, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -119,10 +117,6 @@ func TestHelloRejectionsCloseLogAndChangeNothing(t *testing.T) {
 	}
 }
 
-// A token the daemon could not resolve — its store did not answer — is not refused: the hello says
-// nothing about the token, so the connection closes unacked with nothing written, the failed read
-// is logged once with its error, and nothing registers. The shim redials as it does after any hello
-// it gets no ack for, and a redial the store answers is acked.
 func TestAHelloTheDaemonCouldNotResolveClosesUnrefused(t *testing.T) {
 	var failed atomic.Bool
 	flaky := &resolver{fn: func(bootToken string) (claim.Token, uint64, bool, bool, error) {
@@ -148,7 +142,7 @@ func TestAHelloTheDaemonCouldNotResolveClosesUnrefused(t *testing.T) {
 	redial := dial(t, h.listener.Addr())
 	redial.writeRaw(`{"type":"hello2","bootToken":"boot-token-1"}` + "\n")
 	redial.expect(shimwire.TypeHelloAck)
-	if events := h.stop(); !slices.Equal(events, []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim, Generation: testGeneration}}) {
+	if events := h.stop(); !slices.Equal(events, []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim}}) {
 		t.Fatalf("events = %#v, want only the redial's hello and its close", events)
 	}
 	if lines := h.logs.Lines(); len(lines) != 1 {
@@ -156,10 +150,6 @@ func TestAHelloTheDaemonCouldNotResolveClosesUnrefused(t *testing.T) {
 	}
 }
 
-// Narrow, the start of the daemon's stop, closes every claim connection keep does not name, with
-// its Closed event, and keeps the ones it names; from then on a claim's hello is closed unacked,
-// unresolved and unlogged, so its shim keeps its frames for the next daemon, while a launcher's
-// hello is still answered.
 func TestNarrowKeepsTheNamedClaimsAndAnswersOnlyLaunchers(t *testing.T) {
 	const otherClaim claim.Token = "legion-acme-LEGION-2-tester"
 	two := &resolver{fn: func(bootToken string) (claim.Token, uint64, bool, bool, error) {
@@ -186,7 +176,7 @@ func TestNarrowKeepsTheNamedClaimsAndAnswersOnlyLaunchers(t *testing.T) {
 	h.listener.Narrow(func(token claim.Token) bool { return token == testClaim })
 
 	other.awaitClosed()
-	if event := h.next(); event != (Closed{Claim: otherClaim, Generation: testGeneration}) {
+	if event := h.next(); event != (Closed{Claim: otherClaim}) {
 		t.Fatalf("event = %#v, want the other claim's close", event)
 	}
 	if _, ok := h.listener.Conn(testClaim); !ok {
@@ -209,12 +199,11 @@ func TestNarrowKeepsTheNamedClaimsAndAnswersOnlyLaunchers(t *testing.T) {
 	if lines := h.logs.Lines(); len(lines) != 0 {
 		t.Fatalf("logs = %q, want nothing logged for a hello the stopping daemon does not answer", lines)
 	}
-	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim, Generation: testGeneration}}) {
+	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
 		t.Fatalf("events = %#v, want only the kept connection's close at the listener's end", events)
 	}
 }
 
-// A hello of exactly MaxHelloBytes is still a hello; the bound is on the line, not the frame.
 func TestAHelloAtTheByteBoundIsRead(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -226,8 +215,6 @@ func TestAHelloAtTheByteBoundIsRead(t *testing.T) {
 	}
 }
 
-// Silence is refused on the clock, not the byte bound, which never fires on a connection that
-// sends nothing — or a line that never ends (worker-stream-listener.ts:54-57).
 func TestAHelloNotCompletedInTimeIsRejected(t *testing.T) {
 	for name, payload := range map[string]string{"silence": "", "an unfinished line": `{"type":"hel`} {
 		t.Run(name, func(t *testing.T) {
@@ -248,8 +235,6 @@ func TestAHelloNotCompletedInTimeIsRejected(t *testing.T) {
 	}
 }
 
-// A peer that goes away before its hello is not a rejection: nothing was refused, and there is
-// nothing for an operator to read.
 func TestAConnectionThatClosesBeforeItsHelloLogsNothing(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -263,8 +248,6 @@ func TestAConnectionThatClosesBeforeItsHelloLogsNothing(t *testing.T) {
 	}
 }
 
-// A claim bound by a live connection keeps it: the second hello is refused and the first
-// stream is untouched.
 func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	first := h.connect(testToken)
@@ -274,11 +257,10 @@ func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
 	second.hello(testToken)
 	second.awaitClosed()
 
-	records := matchingRecords(h.logs, "worker-stream: rejected hello (already bound to a live stream)")
-	if len(records) != 1 || records[0].Level != slog.LevelWarn {
-		t.Fatalf("refusals = %#v, want one warning", records)
+	want := []string{"worker-stream: rejected hello (already bound to a live stream)"}
+	if got := h.logs.Lines(); !slices.Equal(got, want) {
+		t.Fatalf("logs = %q, want %q", got, want)
 	}
-	requireClaimAttrs(t, records[0], map[string]any{"claim": testClaim, "generation": uint64(3), "boundGeneration": uint64(3)})
 	if h.conn() != bound {
 		t.Fatal("the rejected hello replaced the live binding")
 	}
@@ -286,20 +268,17 @@ func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the first stream's TurnStart", event)
 	}
-	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim, Generation: testGeneration}}) {
+	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
 		t.Fatalf("remaining events = %#v, want only the first stream's Closed", events)
 	}
-	first.awaitClosed()
 }
 
-// The reconnect case: once a claim's connection has closed, the shim's next hello with the same
-// boot token binds a new connection in its place (worker-stream-listener.ts:106-115).
 func TestAHelloReplacesABindingWhoseConnectionClosed(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	first := h.connect(testToken)
 	old := h.conn()
 	first.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
+	if event := h.next(); event != (Closed{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	if _, ok := h.listener.Conn(testClaim); ok {
@@ -315,8 +294,6 @@ func TestAHelloReplacesABindingWhoseConnectionClosed(t *testing.T) {
 	}
 }
 
-// Bytes that follow the hello in the same write are the stream's first frames, never lost to
-// the hello's own read (worker-stream-listener.ts:86-103).
 func TestFramesInTheHellosOwnWriteAreRead(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -351,7 +328,6 @@ func TestAwaitReturnsWhenTheRegistrationLands(t *testing.T) {
 	if got != any(h.conn()) {
 		t.Fatal("Await returned a connection other than the registered one")
 	}
-	// Already registered: at once.
 	conn, err := h.listener.Await(context.Background(), testClaim)
 	if err != nil || conn != any(h.conn()) {
 		t.Fatalf("Await on a registered claim = %v, %v", conn, err)
@@ -368,9 +344,6 @@ func TestAwaitHonoursItsContext(t *testing.T) {
 	}
 }
 
-// The listener's context is its life: when it ends, every connection closes (each with its
-// Closed event), Events() closes after them, a waiter is released, and the unix socket file is
-// gone.
 func TestTheListenerEndsWithItsContext(t *testing.T) {
 	path := shortSocketPath(t)
 	h := startListener(t, harnessOptions{addr: "unix://" + path})
@@ -382,7 +355,7 @@ func TestTheListenerEndsWithItsContext(t *testing.T) {
 		return err
 	})
 	events := h.stop()
-	if !slices.Equal(events, []Event{Closed{Claim: testClaim, Generation: testGeneration}}) {
+	if !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
 		t.Fatalf("events after the context ended = %#v, want the one Closed", events)
 	}
 	if err := awaitResult(t, awaited); !errors.Is(err, ErrListenerClosed) {
@@ -401,9 +374,6 @@ func TestTheListenerEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// A daemon that died without unlinking its socket leaves the file behind; the next daemon on the
-// same state directory takes the path over. A path something still listens on is refused, and
-// a path that is not a socket is never removed.
 func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
 	path := shortSocketPath(t)
 	dead, err := net.Listen("unix", path)
@@ -476,7 +446,6 @@ func TestAV1HelloIsRefusedByName(t *testing.T) {
 	}
 }
 
-// launcherServe records the launcher connection a resolver accepted and the frames it read.
 type launcherServe struct{ frames chan shimwire.Frame }
 
 func (s *launcherServe) ServeLauncher(_ net.Conn, reader *bufio.Reader, _ *shimwire.Writer) {
@@ -495,8 +464,6 @@ func (s *launcherServe) ServeLauncher(_ net.Conn, reader *bufio.Reader, _ *shimw
 	}
 }
 
-// A role launcher's hello goes to the launcher acceptor, never to the claim resolver: an accepted
-// one is acknowledged and handed its connection, and no claim connection or agent event comes of it.
 func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	served := &launcherServe{frames: make(chan shimwire.Frame, 4)}
@@ -529,10 +496,6 @@ func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 	}
 }
 
-// The acknowledgement the listener writes is the one the resolver returned, member for member:
-// the memory guard's settings are decided where the launcher is accepted (sandbox's
-// LauncherResolver fills them for an issue pod alone), and a listener that wrote an ack of its
-// own would hand every launcher none, which turns every pod's guard off.
 func TestMemoryGuardTheListenerWritesTheResolversAcknowledgement(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -560,10 +523,6 @@ func TestMemoryGuardTheListenerWritesTheResolversAcknowledgement(t *testing.T) {
 	}
 }
 
-// What an accepted launcher's cache trimmer runs by travels on the ack the listener writes, and is
-// read here from that line as a launcher reads it: an acceptor that hands settings has them reach
-// the launcher whole, and one that hands none writes an ack with no member at all, the one absence
-// that means "run no trimmer" (shimwire.LauncherHelloAck.VolumeTrim, INFRA-2009).
 func TestTheLauncherHelloAckCarriesWhatItsAcceptorHanded(t *testing.T) {
 	for name, handed := range map[string]*shimwire.LauncherVolumeTrim{
 		"a daemon with trimmer settings": {HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60},
@@ -590,9 +549,6 @@ func TestTheLauncherHelloAckCarriesWhatItsAcceptorHanded(t *testing.T) {
 	}
 }
 
-// A launcher the acceptor refuses is closed with nothing sent and its reason logged. The hello
-// that arrives before any acceptor is installed is no longer one of these: it waits for the
-// acceptor instead of being refused by name, which is what the two tests below measure.
 func TestARefusedLauncherHelloIsClosedAndLogged(t *testing.T) {
 	const reason = "launcher token is not current"
 	h := startListener(t, harnessOptions{})
@@ -607,18 +563,10 @@ func TestARefusedLauncherHelloIsClosedAndLogged(t *testing.T) {
 	}
 }
 
-// The boot window: the worker stream accepts from the moment it is bound, while the pod runtime
-// installs its launcher acceptor only once that runtime is built and its informer caches have
-// synced. A launcher that dials in between used to be refused by name and to dial again a second
-// later, 904 times in one incident; it now waits, and the acceptor serves its hello on the
-// connection it was already sent on — no reconnect, and the window is one log line instead of one
-// per refusal. The ack it is served with carries the settings that acceptor handed, as an ack
-// written without a wait does.
 func TestALauncherHelloBeforeTheAcceptorIsServedAfterIt(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
 	p.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
-	// While no acceptor exists the hello is neither answered nor refused: it is parked.
 	select {
 	case frame := <-p.frames:
 		t.Fatalf("a hello sent before the acceptor was answered with %s", frame.FrameType())
@@ -637,7 +585,6 @@ func TestALauncherHelloBeforeTheAcceptorIsServedAfterIt(t *testing.T) {
 	if ack.VolumeTrim == nil || *ack.VolumeTrim != handed {
 		t.Fatalf("the ack served after the wait carries %v, want %+v", ack.VolumeTrim, handed)
 	}
-	// The same connection, and now the handler's: what the launcher sends next reaches it.
 	p.send(shimwire.LauncherState{})
 	select {
 	case frame := <-served.frames:
@@ -653,9 +600,6 @@ func TestALauncherHelloBeforeTheAcceptorIsServedAfterIt(t *testing.T) {
 	}
 }
 
-// The wait is bounded, because an acceptor that never arrives must not hold a launcher silent:
-// past the bound the hello gets the refusal it always got, named, logged once, with nothing
-// written to the connection, and the launcher dials again.
 func TestALauncherHelloIsRefusedOnceTheWaitRunsOut(t *testing.T) {
 	const launcherWait = 50 * time.Millisecond
 	h := startListener(t, harnessOptions{launcherWait: launcherWait})
@@ -682,10 +626,6 @@ func TestAHello2WithAMalformedIdentityIsRefused(t *testing.T) {
 	}
 }
 
-// A mark a consumer asks for (Drain) comes behind every event the listener had queued when it was
-// asked for, and before every event queued after: the hello of a connection registered before the
-// call, then the mark, then the answer of a frame sent after it. What the consumer closes is what
-// the asker waits on. An ended listener queues no mark, and its answer is closed at once.
 func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -705,7 +645,7 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	default:
 	}
 	close(mark.Done)
-	<-done
+	testwait.Receive(t, "the drain mark's answer once its consumer closed it", done)
 	p.send(shimwire.Raw{Type: "message_end", JSON: []byte(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}) {
 		t.Fatalf("third event = %#v, want the answer read after the mark", got)
@@ -718,202 +658,6 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	}
 }
 
-type writeFailureListener struct {
-	net.Listener
-	failAt   int
-	accepted int
-}
-
-func (l *writeFailureListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err == nil {
-		l.accepted++
-		if l.accepted == 1 {
-			conn = &writeFailureConn{Conn: conn, failAt: l.failAt}
-		}
-	}
-	return conn, err
-}
-
-type writeFailureConn struct {
-	net.Conn
-	writes int
-	failAt int
-}
-
-func (c *writeFailureConn) Write(p []byte) (int, error) {
-	c.writes++
-	if c.writes == c.failAt {
-		return 0, errors.New("accepted connection's injected write failure")
-	}
-	return c.Conn.Write(p)
-}
-
-func failAcceptedWrite(at int) func(string, string) (net.Listener, error) {
-	return func(network, address string) (net.Listener, error) {
-		listener, err := net.Listen(network, address)
-		if err != nil {
-			return nil, err
-		}
-		return &writeFailureListener{Listener: listener, failAt: at}, nil
-	}
-}
-
-type countedLauncher struct{ starts atomic.Int32 }
-
-func (l *countedLauncher) ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer) {
-	l.starts.Add(1)
-}
-
-func matchingRecords(log *logRecorder, message string) []slog.Record {
-	var records []slog.Record
-	for _, record := range log.Records() {
-		if record.Message == message {
-			records = append(records, record)
-		}
-	}
-	return records
-}
-
-func requireClaimAttrs(t *testing.T, record slog.Record, want map[string]any) {
-	t.Helper()
-	got := map[string]any{}
-	record.Attrs(func(attr slog.Attr) bool {
-		switch attr.Key {
-		case "claim", "generation", "boundGeneration":
-			got[attr.Key] = attr.Value.Any()
-		}
-		return true
-	})
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("%s attributes = %#v, want %#v", record.Message, got, want)
-	}
-}
-
-func TestEachRefusedHelloLineNamesWhatTheDaemonKnowsOfItsClaim(t *testing.T) {
-	const v1Reason = "hello v1: the shim predates hello2 (daemon API contract 8); rebuild the worker image or the pane's legion binary from this daemon's commit"
-	for _, row := range []struct {
-		name, reason, payload                                  string
-		bound, stale, newer, failAck, launcher, accept, refuse bool
-		known                                                  bool
-	}{
-		{name: "not json", reason: "not json", payload: "nope\n"},
-		{name: "nonobject", reason: "malformed hello", payload: "123\n"},
-		{name: "wrong type", reason: "malformed hello", payload: `{"type":"hi","bootToken":"boot-token-1"}` + "\n"},
-		{name: "missing token", reason: "malformed hello", payload: `{"type":"hello2"}` + "\n"},
-		{name: "empty token", reason: "malformed hello", payload: `{"type":"hello2","bootToken":""}` + "\n"},
-		{name: "nonstring token", reason: "malformed hello", payload: `{"type":"hello2","bootToken":7}` + "\n"},
-		{name: "bad identity", reason: "malformed hello", payload: `{"type":"hello2","bootToken":"boot-token-1","agentSecrets":{"thumbprint":"short","podToken":"a.b.c"}}` + "\n"},
-		{name: "too long", reason: "hello too long", payload: strings.Repeat("a", shimwire.MaxHelloBytes+1)},
-		{name: "timeout", reason: "hello timeout"},
-		{name: "v1", reason: v1Reason, payload: `{"type":"hello","bootToken":"boot-token-1"}` + "\n"},
-		{name: "bad launcher", reason: "malformed launcher hello", payload: `{"type":"launcher_hello"}` + "\n"},
-		{name: "no acceptor", reason: "launcher acceptor unavailable", launcher: true},
-		{name: "acceptor refusal", reason: "launcher token is not current", launcher: true, refuse: true},
-		{name: "default acceptor refusal", reason: "launcher refused", launcher: true, refuse: true, accept: true},
-		{name: "unknown token", reason: "unknown boot token"},
-		{name: "stale", reason: "stale worker generation", stale: true, known: true},
-		{name: "stale with binding", reason: "stale worker generation", stale: true, known: true, bound: true},
-		{name: "same bound", reason: "already bound to a live stream", known: true, bound: true},
-		{name: "older bound", reason: "already bound to a live stream of an older generation, which has been told to stop", known: true, bound: true, newer: true},
-		{name: "worker ack failure", reason: "connection closed before hello_ack", known: true, failAck: true},
-		{name: "launcher ack failure", reason: "connection closed before launcher_hello_ack", launcher: true, accept: true, failAck: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			resolve := &resolver{fn: func(token string) (claim.Token, uint64, bool, bool, error) {
-				if token == "bound" {
-					return testClaim, 3, false, true, nil
-				}
-				generation := uint64(3)
-				if row.stale {
-					generation = 2
-				} else if row.newer {
-					generation = 4
-				}
-				return testClaim, generation, row.stale, row.known, nil
-			}}
-			options := harnessOptions{resolver: resolve, rpcTimeout: 100 * time.Millisecond, launcherWait: 10 * time.Millisecond}
-			if row.failAck {
-				options.listen = failAcceptedWrite(1)
-			}
-			h := startListener(t, options)
-			if row.bound {
-				h.connect("bound")
-			}
-			handler := &countedLauncher{}
-			if row.accept || row.refuse {
-				h.listener.SetLauncherResolver(func(shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string) {
-					if row.refuse {
-						reason := "launcher token is not current"
-						if row.accept {
-							reason = ""
-						}
-						return nil, shimwire.LauncherHelloAck{}, reason
-					}
-					return handler, shimwire.LauncherHelloAck{}, ""
-				})
-			}
-			p := dial(t, h.listener.Addr())
-			switch {
-			case row.payload != "":
-				p.writeRaw(row.payload)
-			case row.launcher:
-				p.send(shimwire.LauncherHello{Token: "token", Sandbox: "sandbox", Role: "tester", PodUID: "pod", LauncherID: "launcher"})
-			case row.name != "timeout":
-				p.hello(testToken)
-			}
-			p.awaitHangUp()
-			message := "worker-stream: rejected hello (" + row.reason + ")"
-			// A hello_ack write that fails closes the connection inside the write
-			// (connWriter.closeOnError), before serve logs the refusal, so the hang-up can come
-			// ahead of the line.
-			awaitRecord(t, h.logs, message)
-			records := matchingRecords(h.logs, message)
-			if len(records) != 1 || records[0].Level != slog.LevelWarn {
-				t.Fatalf("refusal records = %#v; log = %q", records, h.logs.Lines())
-			}
-			want := map[string]any{}
-			if row.known {
-				generation := uint64(3)
-				if row.stale {
-					generation = 2
-				}
-				if row.newer {
-					generation = 4
-				}
-				want["claim"], want["generation"] = testClaim, generation
-				if row.bound {
-					want["boundGeneration"] = uint64(3)
-				}
-			}
-			requireClaimAttrs(t, records[0], want)
-			if !row.bound {
-				if _, bound := h.listener.Conn(testClaim); bound {
-					t.Fatal("refused hello registered a binding")
-				}
-			}
-			if starts := handler.starts.Load(); starts != 0 {
-				t.Fatalf("launcher handler started %d times after a refused hello", starts)
-			}
-			for _, event := range h.stop() {
-				if _, ok := event.(Hello); ok {
-					t.Fatalf("refused hello emitted %#v", event)
-				}
-			}
-		})
-	}
-}
-
-func awaitRecord(t *testing.T, log *logRecorder, message string) slog.Record {
-	t.Helper()
-	testwait.Eventually(t, message, func() bool { return len(matchingRecords(log, message)) != 0 })
-	return matchingRecords(log, message)[0]
-}
-
-// A pass mark (Pass) comes behind every event the listener had queued when it was asked for. Asked
-// once a connection is gone from Conn, it comes behind every frame that connection sent: here its
-// final totals and its Closed. What the consumer closes is what the asker waits on. An ended
-// listener queues no mark, and its answer is closed at once.
 func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -937,7 +681,7 @@ func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
 	if got, ok := h.next().(FinalTotals); !ok || got.Claim != testClaim || got.Totals.Read != 1 {
 		t.Fatalf("second event = %#v, want the final totals the connection sent", got)
 	}
-	if got := h.next(); got != (Closed{Claim: testClaim, Generation: testGeneration}) {
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
 		t.Fatalf("third event = %#v, want the connection's Closed", got)
 	}
 	mark, ok := h.next().(Passed)
@@ -950,7 +694,7 @@ func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
 	default:
 	}
 	close(mark.Done)
-	<-done
+	testwait.Receive(t, "the pass mark's answer once its consumer closed it", done)
 	h.stop()
 	select {
 	case <-h.listener.Pass():

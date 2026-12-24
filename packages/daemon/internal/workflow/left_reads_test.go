@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A leave drops the read of its issue's checks that waits to run where nothing will read it, and
-// keeps it where something will. No judge reads the close of an issue at done (checksJudged), so
-// with no open production check the read goes in the leave's own transaction. The next look of an
-// open production check reads the newest stored read whether or not the issue is in the workflow
-// (lookChecks), so with one open the read stays for that look.
 func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	t.Parallel()
 	t.Run("no production check reads it", func(t *testing.T) {
@@ -61,10 +56,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	})
 }
 
-// A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
-// move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
-// kind is gone once the move commits. The decisions name every kind of every lane whose rows an
-// issue keys, so a kind a lane adds fails this test until it is decided.
+// If this test fails because it is brittle, delete it.
 func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	t.Parallel()
 	kinds := issueKeyedKinds()
@@ -94,6 +86,9 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 
 	rig.stands(waitRoot, phase.Done, "backlog")
 	standing := standingIDs(rig, slices.Collect(maps.Values(ids)))
+	if !standing[ids[record.OutboxKindGatewayClass]] {
+		t.Error("the waiting gateway-class row is gone after the issue left; want it kept")
+	}
 	for _, kind := range kinds {
 		decision := leaveDecisions[kind]
 		if got, want := standing[ids[kind]], decision == keptByLeave; got != want {
@@ -102,7 +97,6 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	}
 }
 
-// leaveDecision is what a leave does to a row of its issue that waits to run.
 type leaveDecision string
 
 const (
@@ -111,18 +105,11 @@ const (
 	droppedWhereUnread  leaveDecision = "dropped where nothing reads it"
 )
 
-// leaveDecisions is the decision for each kind whose rows an issue keys: every kind of every lane
-// but projectKeyedKinds.
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
-	// Once the issue left, the read of its checks has a reader only in an open production check's
-	// next look, and the read of an ancestor's approval request only in a step that still waits on
-	// that request (dropUnreadRows).
-	record.OutboxKindCloseRead:        droppedWhereUnread,
-	record.OutboxKindPendingBasisSeed: droppedWhereUnread,
-	// The move is the issue's status now, so no status write queued before it may land over it:
-	// dispatchIssue calls record.Store.DropStatusWrites before the leave.
-	record.OutboxKindDispatchStatus: droppedByMainsLeave,
-	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
+	record.OutboxKindCloseRead:             droppedWhereUnread,
+	record.OutboxKindPendingBasisSeed:      droppedWhereUnread,
+	record.OutboxKindDispatchStatus:        droppedByMainsLeave,
+	record.OutboxKindGatewayClass:          keptByLeave,
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
 	record.OutboxKindIssueBundle:           keptByLeave,
@@ -165,17 +152,16 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindForwardMergeRead:      keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
+	record.OutboxKindAttestationRecord:     keptByLeave,
 	record.OutboxKindCorePoint:             keptByLeave,
 }
 
-// projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
-// is one issue's.
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
+	record.OutboxKindWorkerEvent,
 }
 
-// issueKeyedKinds is every kind of every lane (record.OutboxLanes) but projectKeyedKinds, sorted.
 func issueKeyedKinds() []record.OutboxKind {
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
@@ -189,8 +175,6 @@ func issueKeyedKinds() []record.OutboxKind {
 	return kinds
 }
 
-// rootToBacklog is a person's move of the root to the backlog, recorded as admission records it
-// after the engine (observe).
 func rootToBacklog(rig *waitRig) {
 	rig.t.Helper()
 	root := rig.issue(waitRoot)
@@ -198,7 +182,6 @@ func rootToBacklog(rig *waitRig) {
 		Title: root.Title, Rank: root.Rank, ResolvedRepo: waitRepo})
 }
 
-// openCheckCount is the number of key's open production checks.
 func openCheckCount(rig *waitRig, key string) int {
 	rig.t.Helper()
 	var checks []record.ProductionCheck
@@ -210,9 +193,6 @@ func openCheckCount(rig *waitRig, key string) int {
 	return len(checks)
 }
 
-// waitingPayloads is one payload of each kind whose rows an issue keys, for a row of waitRoot, each
-// time in it at now. The pending-basis seed names an ancestor's request no gate of the root waits
-// on.
 func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.OutboxPayload {
 	t.Helper()
 	implementer, err := claim.NewToken("legion", waitRoot, claim.RoleImplementer)
@@ -235,6 +215,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.TaskBranch{Generation: waitGeneration, Task: "t1", Attempt: 1},
 		record.TaskPullRequestsClose{Generation: waitGeneration, Numbers: []int{waitChildNumber}, Comment: "Merged in #42."},
 		record.TaskCopyRemove{Task: "gone", Branch: branch + ".gone"},
+		record.GatewayClass{Issue: waitRoot},
 		record.CheckWakeDue{Look: 1, OpenedAt: now, WakeAt: now, Reason: "the wake the checking agent named"},
 		record.CheckLook{Look: 1, OpenedAt: now},
 		record.CheckBound{OpenedAt: now},
@@ -270,6 +251,8 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "t1", Steps: []string{string(claim.RoleImplementer)}}}},
+		record.AttestationRecord{Generation: waitGeneration, Task: "t1", Attester: string(claim.RoleTester), Place: 2,
+			Step: "8b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", Entry: 1, Attempt: 1, SourceHead: headOne, ReadHead: headOne, Verdict: "pass"},
 		record.AgentMessage{Role: claim.RoleImplementer, Claim: implementer, Session: "session-208", Text: "A person's message to the implementer."},
 		record.CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 1,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
@@ -286,10 +269,6 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	return byKind
 }
 
-// seedWaitingRows queues one row of waitRoot of each of payloads, due at due, each of a shape the
-// record's decoder takes (record.DecodeOutboxPayload), and answers each row's id by kind. The outbox
-// holds one row of design_gates_publish and of role_holders_publish for an issue (a unique index on
-// its issue), so the seeded row of each takes the place of any the setup queued.
 func seedWaitingRows(rig *waitRig, payloads map[record.OutboxKind]record.OutboxPayload, due time.Time) map[record.OutboxKind]int64 {
 	rig.t.Helper()
 	for _, kind := range []record.OutboxKind{record.OutboxKindDesignGatesPublish, record.OutboxKindRoleHoldersPublish} {
@@ -314,7 +293,6 @@ func seedWaitingRows(rig *waitRig, payloads map[record.OutboxKind]record.OutboxP
 	return ids
 }
 
-// standingIDs is which of ids the outbox still holds.
 func standingIDs(rig *waitRig, ids []int64) map[int64]bool {
 	rig.t.Helper()
 	rows, err := rig.pool.Query(rig.t.Context(), `select id from outbox where id = any($1)`, ids)

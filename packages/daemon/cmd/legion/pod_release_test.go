@@ -15,22 +15,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// podReleaseIssue is the issue whose pod the pod release commands' test daemon keeps.
 const podReleaseIssue = "LEGION-208"
 
-// newPodReleaseCommandDaemon is a daemon of project LEGION as `legion issue confirm-pod-release`
-// and `legion issue pod-release-records` reach it: the real api.NewServer over a database of the
-// test's own (Options.PodReleases), on a loopback port, with the operator token pauseOperatorToken,
-// and a runtime that names pod-a as podReleaseIssue's pod (Options.IssuePods).
 func newPodReleaseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	t.Helper()
 	st := testpg.CloneStore(t, "legion_cmd_pod_release")
@@ -46,9 +41,6 @@ func newPodReleaseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 		tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
 }
 
-// declineUnreadablePod records, as the daemon's close of a left pod records it, that no path of
-// podReleaseIssue's pod pod could read its workspace at at: the decline, its observation and the two
-// notices of kind workspace-no-reader.
 func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Time) {
 	t.Helper()
 	words := "The daemon keeps the pod " + pod + " of " + podReleaseIssue + ". No path of the pod can read its workspace."
@@ -71,16 +63,6 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 	}
 }
 
-// The operator's half: `legion issue confirm-pod-release` drives the daemon's confirmation of an
-// issue pod that no path can read, and `legion issue pod-release-records` reads what the daemon
-// holds of it. Before any read of the pod found it unreadable, the confirmation is refused
-// POD_NOT_NO_READER; once one did, a confirmation of another pod than the issue's pod now is
-// refused POD_UID_MISMATCH. Neither records anything. The confirmation of the exact uid is recorded
-// as the operator's, with the person, the reference and the reason, and printed; the same request
-// again prints the first record unchanged. The records print the observation, its evidence, the
-// delivery record of the architect's notice and of the controller's, and the confirmation with who
-// recorded it and when, and, once a later read of the same pod finds no reader again, that newest
-// read with its evidence. A call with no --pod-uid is a usage error that reaches nothing.
 func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	t.Parallel()
 	d := newPodReleaseCommandDaemon(t)
@@ -112,7 +94,7 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	declineUnreadablePod(t, d.store, "pod-a", observed)
 	observation := records().Observations[0]
 	delivered := observed.Add(time.Minute)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), d.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, d.store.Pool(), "end the two notices", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, observation.Architect.OutboxID, store.NoReaderDelivered, delivered); err != nil {
 			return err
 		}
@@ -158,8 +140,6 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 		t.Fatalf("pod-release-records printed\n%s\nwant\n%s", out, want)
 	}
 
-	// A later read of the same pod that finds no reader again is the observation's newest read:
-	// the records print it with its evidence, and the observation keeps its first moment.
 	declineUnreadablePod(t, d.store, "pod-a", observed.Add(2*time.Hour))
 	again := podReleaseIssue + ": pods that no path could read: 1; confirmations: 1\n" +
 		strings.Replace(observationLines, "  architect's notice", "  read again at 2026-12-07T06:00:00Z, and no path could read it\n"+
@@ -170,15 +150,12 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	}
 }
 
-// The normal output still uses podReleaseRecordsPrinter and decodeAnswer, the strict success
-// reader used before warnings existed. A warning travels only in the header: the same records
-// must parse without relaxing that reader, and --json must print the body byte for byte.
 func TestConfirmPodReleaseCommandShowsHeaderWarningWithoutChangingSuccess(t *testing.T) {
 	t.Parallel()
 	const warning = "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +
 		"Idle release, an update round and a launch cannot use this confirmation. " +
 		"Only a later left-pod close may use it once LEGION-208 has left the workflow and no retro holds the pod. " +
-		"To preserve work on the disk, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\"."
+		"To preserve work on the disk, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, \"Carrying unpushed work out of an issue's pod\"."
 	const records = `{"observations":[],"confirmations":[{"id":3,"podUid":"pod-a","caller":{"kind":"operator"},` +
 		`"confirmedBy":"a person","source":"dispatch://ACME-1115/ask/7","reason":"The person lets the workspace go.",` +
 		`"confirmedAt":"2026-12-07T05:00:00Z","startedRow":0}]}` + "\n"

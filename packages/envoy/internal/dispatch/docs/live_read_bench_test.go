@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be
-// taken: walking the live tree with no lock (walk, which races the room's peers), through a copy
-// taken under the document's lock (copy), and through the live-document read (crdt.Doc.View, view).
 func BenchmarkLiveDocumentRead(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)
@@ -81,14 +78,6 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 	}
 }
 
-// BenchmarkKeystrokeBesideReads measures how long a peer's keystroke holds up the room's other
-// browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
-// each through a copy or through readLive (crdt.Doc.View). ygo broadcasts a peer's update only
-// once the room's update observer has returned, so a keystroke's latency here is its transaction
-// on the live document, under whose lock the room's commit note classifies it (roomRendering.note:
-// a splice of the block it changed), and the observer's whole turn with the room's log
-// (roomRendering.observe). 120 keystrokes 20 ms apart on a 200 KiB document; each run reports the
-// latencies' percentiles in milliseconds.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	live := benchmarkLiveDocument(b, 200<<10)
 	texts := paragraphTexts(live)
@@ -135,8 +124,6 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					var reading sync.WaitGroup
 					if reader.read != nil {
 						reading.Go(func() {
-							// Back to back it reads again as soon as a read returns; a closed stop ends
-							// it before its next read.
 							for {
 								select {
 								case <-stop:
@@ -176,9 +163,6 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	}
 }
 
-// benchmarkRendering is live's rendering state as a room keeps it (keepRendering), with its log
-// base dropped and its note armed. The log is closed when the test or benchmark ends, so live does
-// not go on logging for it.
 func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt.Doc) *roomRendering {
 	tb.Helper()
 	log := live.OpenUpdateLog()
@@ -189,11 +173,6 @@ func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt
 	return rendering
 }
 
-// benchmarkLiveDocument is a live document holding about size bytes of a spec's markdown - headings,
-// marked paragraphs, lists, tables and code - after 2,000 keystrokes typed and deleted across it,
-// so its delete set is a document's that people have edited. A 524 KiB document of this markdown
-// passes the element limit of one document's markdown (pmdoc.MaxDocumentElements, 65,536
-// elements) and is refused ("document too large to store"), so the benchmarks ask for 200 KiB.
 func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder

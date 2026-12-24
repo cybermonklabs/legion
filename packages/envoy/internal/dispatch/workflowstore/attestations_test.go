@@ -43,7 +43,7 @@ func putAttestation(t *testing.T, pool *store.Pool, write AttestationWrite, at t
 	t.Helper()
 	written, err := tryPutAttestation(pool, write, at)
 	if err != nil {
-		t.Fatalf("write attestation %s: %v", AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place), err)
+		t.Fatalf("write attestation of %s by %s on %s: %v", write.Task, write.Attester, write.Issue, err)
 	}
 	return written
 }
@@ -66,20 +66,17 @@ func issueAttestations(t *testing.T, pool *store.Pool, issue string) []Attestati
 // attestationOf is write as the read answers it, written by the daemon at at.
 func attestationOf(write AttestationWrite, at time.Time) Attestation {
 	return Attestation{
-		ID: AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place), Issue: write.Issue,
+		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, write.PullRequest),
+		Issue: write.Issue, TaskBlockID: write.TaskBlockID, AttesterBlockID: write.AttesterBlockID,
 		Project: write.Project, Generation: write.Generation, Task: write.Task, Attester: write.Attester,
-		Place: write.Place, Step: write.Step, Entry: write.Entry, Attempt: write.Attempt,
+		Place: write.Place, PullRequest: write.PullRequest, Step: write.Step, Entry: write.Entry, Attempt: write.Attempt,
 		SourceHead: write.SourceHead, ReadHead: write.ReadHead, Verdict: write.Verdict, Report: write.Report,
 		Writer: daemon, WrittenAt: at,
 	}
 }
 
-// An attestation is one node per key, part of its issue: the write answers it, the read lists it
-// with its writer and its moment, and a second attestation of the same task by another step is a
-// node of its own, listed in key order. The same write again appends nothing. A write of a lower
-// attempt changes nothing, though its entry is higher. A write of the same attempt and entry
-// replaces the fact, as the daemon's own row is replaced, and a write of a higher attempt replaces
-// it whole, a report it names none of included, the writer's moment with it.
+// A replay appends nothing. A late older attempt or entry is retained as its own run,
+// but does not change the source's current record.
 func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first := testerOfA(uuid.NewString())
@@ -100,30 +97,33 @@ func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.
 
 	before := wholeLog(t, pool)
 	putAttestation(t, pool, first, minute(2))
+	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
+		t.Fatalf("replaying the same write appended %d tuples", len(after)-len(before))
+	}
 	lower := first
 	lower.Attempt, lower.Entry, lower.Verdict = 0, 9, VerdictPass
-	putAttestation(t, pool, lower, minute(3))
-	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the same write and a lower attempt appended %d tuples, want none", len(after)-len(before))
+	if got := putAttestation(t, pool, lower, minute(3)); !reflect.DeepEqual(got, written) {
+		t.Fatalf("older attempt changed the current fact to %+v", got)
 	}
+	requireOnlyRunAppends(t, pool, before)
+	before = wholeLog(t, pool)
 
 	same := first
 	same.Verdict = VerdictPass
 	if replaced := putAttestation(t, pool, same, minute(4)); !reflect.DeepEqual(replaced, attestationOf(same, minute(4))) {
 		t.Fatalf("a write of the same attempt and entry answered %+v, want its verdict %s", replaced, VerdictPass)
 	}
-	if tuples := len(wholeLog(t, pool)) - len(before); tuples != 1 {
-		t.Fatalf("replacing the verdict alone appended %d tuples, want 1", tuples)
+	if tuples := len(wholeLog(t, pool)) - len(before); tuples != 2 {
+		t.Fatalf("replacing the verdict appended %d tuples, want one per node", tuples)
 	}
 
-	// The same attempt orders by entry: a lower entry changes nothing, a higher one replaces.
 	held := wholeLog(t, pool)
 	lowerEntry := same
 	lowerEntry.Entry, lowerEntry.Verdict = 0, VerdictFail
-	putAttestation(t, pool, lowerEntry, minute(5))
-	if after := wholeLog(t, pool); !reflect.DeepEqual(after, held) {
-		t.Fatalf("a write of the same attempt and a lower entry appended %d tuples, want none", len(after)-len(held))
+	if got := putAttestation(t, pool, lowerEntry, minute(5)); !reflect.DeepEqual(got, attestationOf(same, minute(4))) {
+		t.Fatalf("older entry changed the current fact to %+v", got)
 	}
+	requireOnlyRunAppends(t, pool, held)
 	higherEntry := same
 	higherEntry.Entry, higherEntry.Verdict = 2, VerdictFail
 	if replaced := putAttestation(t, pool, higherEntry, minute(6)); !reflect.DeepEqual(replaced, attestationOf(higherEntry, minute(6))) {
@@ -135,6 +135,102 @@ func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.
 		2, 1, commitOf("d"), commitOf("e"), VerdictRead, "", uuid.NewString()
 	if replaced := putAttestation(t, pool, later, minute(5)); !reflect.DeepEqual(replaced, attestationOf(later, minute(5))) {
 		t.Fatalf("a higher attempt answered %+v, want its whole fact, %+v", replaced, attestationOf(later, minute(5)))
+	}
+}
+
+func TestAttestationKeysKeepLegacyAndDistinguishBlockIDPairs(t *testing.T) {
+	legacy := AttestationID("LEG-1", 1, "a", "c", 1, "", "", nil)
+	if legacy != "LEG-1/1/a/c/1" {
+		t.Fatalf("legacy key = %q, want LEG-1/1/a/c/1", legacy)
+	}
+	seen := map[string]bool{legacy: true}
+	for _, pair := range [][2]string{
+		{"a/attester:b", "c"}, {"a", "b/attester:c"}, {"a%2Fattester:b", "c"},
+		{"", "a"}, {"a", ""},
+	} {
+		id := AttestationID("LEG-1", 1, "a", "c", 1, pair[0], pair[1], nil)
+		if seen[id] {
+			t.Fatalf("block ID pair %q reused key %q", pair, id)
+		}
+		seen[id] = true
+	}
+	pull := &StepPullRequest{Repo: "AcMe/WidGets", Number: 12}
+	const want = "LEG-1/1/a/c/1/task:a%2Fb/attester:c-id/acme/widgets/12"
+	if got := AttestationID("LEG-1", 1, "a", "c", 1, "a/b", "c-id", pull); got != want {
+		t.Fatalf("named block-scoped key = %q, want %q", got, want)
+	}
+}
+
+func TestAttestationVisibilityUsesTheRegisteredPlanOfItsGeneration(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	legacy := testerOfA(uuid.NewString())
+	scoped := legacy
+	scoped.TaskBlockID, scoped.AttesterBlockID = uuid.NewString(), uuid.NewString()
+	scoped.Step, scoped.Attempt = uuid.NewString(), 0
+	putAttestation(t, pool, legacy, minute(0))
+	putAttestation(t, pool, scoped, minute(1))
+
+	assertVisible := func(want ...Attestation) {
+		t.Helper()
+		if got := issueAttestations(t, pool, legacy.Issue); !reflect.DeepEqual(got, want) {
+			t.Fatalf("visible attestations = %+v, want %+v", got, want)
+		}
+	}
+	assertVisible(attestationOf(legacy, minute(0)))
+
+	plan := PlanWrite{
+		ID: uuid.NewString(), Issue: legacy.Issue, Generation: new(legacy.Generation), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 1},
+		Tasks:    []PlanTask{{ID: "a", Steps: []string{"implementer"}}, {ID: "c", Steps: []string{"tester"}}},
+	}
+	putPlan(t, pool, plan, minute(2))
+	assertVisible(attestationOf(legacy, minute(0)))
+
+	partial := plan
+	partial.Document.Version++
+	partial.Tasks = []PlanTask{plan.Tasks[0], plan.Tasks[1], {ID: "d", BlockID: uuid.NewString(), Steps: []string{"reviewer"}}}
+	putPlan(t, pool, partial, minute(2))
+	assertVisible()
+
+	plan.Document.Version = partial.Document.Version + 1
+	plan.Tasks[0].BlockID = scoped.TaskBlockID
+	plan.Tasks[1].BlockID = scoped.AttesterBlockID
+	plan.Tasks[1].Steps = []string{"implementer"}
+	putPlan(t, pool, plan, minute(3))
+	assertVisible(attestationOf(scoped, minute(1)))
+
+	wrongTarget, wrongAttester := scoped, scoped
+	wrongTarget.TaskBlockID, wrongAttester.AttesterBlockID = uuid.NewString(), uuid.NewString()
+	putAttestation(t, pool, wrongTarget, minute(4))
+	putAttestation(t, pool, wrongAttester, minute(5))
+	otherGeneration := legacy
+	otherGeneration.Generation++
+	putAttestation(t, pool, otherGeneration, minute(6))
+	putPlan(t, pool, defaultPlan(uuid.NewString(), legacy.Issue, otherGeneration.Generation), minute(7))
+	assertVisible(attestationOf(scoped, minute(1)), attestationOf(otherGeneration, minute(6)))
+
+	named := scoped
+	named.PullRequest = &StepPullRequest{Repo: "acme/widgets", Number: 12}
+	named.Verdict, named.Step = VerdictPass, uuid.NewString()
+	named.Attempt++
+	putAttestation(t, pool, named, minute(8))
+	wrongTarget.PullRequest, wrongAttester.PullRequest = named.PullRequest, named.PullRequest
+	wrongTarget.Attempt, wrongAttester.Attempt = 20, 20
+	putAttestation(t, pool, wrongTarget, minute(9))
+	putAttestation(t, pool, wrongAttester, minute(10))
+	assertVisible(attestationOf(scoped, minute(1)), attestationOf(named, minute(8)), attestationOf(otherGeneration, minute(6)))
+}
+
+func requireOnlyRunAppends(t *testing.T, pool *store.Pool, before []loggedTuple) {
+	t.Helper()
+	after := wholeLog(t, pool)
+	if len(after) <= len(before) || !reflect.DeepEqual(after[:len(before)], before) {
+		t.Fatal("the older write did not append its run to the tuple log")
+	}
+	for _, appended := range after[len(before):] {
+		if appended.fromKind != KindAttestationRun {
+			t.Fatalf("the older write changed a %s node", appended.fromKind)
+		}
 	}
 }
 
@@ -158,6 +254,8 @@ func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
 		{"read_head", func(w *AttestationWrite) { w.ReadHead = strings.ToUpper(commitOf("c")) }},
 		{"verdict", func(w *AttestationWrite) { w.Verdict = "approved" }},
 		{"report", func(w *AttestationWrite) { w.Report = "rec-c" }},
+		{"pull_request", func(w *AttestationWrite) { w.PullRequest = &StepPullRequest{Repo: "acme/widgets", Number: -1} }},
+		{"repo", func(w *AttestationWrite) { w.PullRequest = &StepPullRequest{Repo: "acme", Number: 12} }},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			write := testerOfA(uuid.NewString())
@@ -175,6 +273,40 @@ func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	putAttestation(t, pool, testerOfA(uuid.NewString()), minute(0))
 }
 
+// An attestation's heads are commits as every commit Dispatch takes is (commitid.Valid): a task in
+// a SHA-256 repository has heads of 64 lowercase hex digits, so an attestation at two such heads
+// lands and reads back as written. Only the two lengths of a whole commit id are a head: one of 63
+// or 65 digits is refused naming the field, and writes nothing.
+func TestAnAttestationAtTheHeadsOfASHA256RepositoryLands(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := testerOfA(uuid.NewString())
+	write.SourceHead, write.ReadHead = strings.Repeat("a", 64), strings.Repeat("c", 64)
+	if got, want := putAttestation(t, pool, write, minute(0)), attestationOf(write, minute(0)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the write answered %+v, want %+v", got, want)
+	}
+	if got, want := issueAttestations(t, pool, "LEG-1"), []Attestation{attestationOf(write, minute(0))}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the read answered %+v, want %+v", got, want)
+	}
+	for _, tc := range []struct{ field, head string }{
+		{"source_head", strings.Repeat("a", 63)}, {"read_head", strings.Repeat("c", 65)},
+	} {
+		bad := testerOfA(uuid.NewString())
+		bad.Attester = "d"
+		if tc.field == "source_head" {
+			bad.SourceHead = tc.head
+		} else {
+			bad.ReadHead = tc.head
+		}
+		before := wholeLog(t, pool)
+		if _, err := tryPutAttestation(pool, bad, minute(1)); !errors.Is(err, ErrAttestationInput) || !strings.Contains(err.Error(), tc.field) {
+			t.Fatalf("a %s of %d digits answered %v, want ErrAttestationInput naming %s", tc.field, len(tc.head), err, tc.field)
+		}
+		if after := wholeLog(t, pool); len(after) != len(before) {
+			t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
+		}
+	}
+}
+
 // acceptanceOf is the identity of an acceptance run of task default of LEG-1, at place 4, with the
 // pull request acme/widgets#12 it accepts.
 func acceptanceOf(id string) StepWrite {
@@ -187,7 +319,8 @@ func acceptanceOf(id string) StepWrite {
 
 func tryPutOwn(pool *store.Pool, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutOwnAcceptance(ctx, tx, write, actor, at)
+		step, _, err := PutOwnAcceptance(ctx, tx, write, actor, at)
+		return step, err
 	})
 }
 
@@ -289,6 +422,37 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	}
 }
 
+func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
+		Tasks: []PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}}}, minute(0))
+
+	older := acceptedAt(uuid.NewString(), commitOf("e"))
+	older.Place, older.StartedAt = new(3), new(minute(0))
+	proven := daemon
+	proven.Proven = true
+	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		step, _, err := PutStep(ctx, tx, older, proven, minute(1))
+		return step, err
+	}); err != nil {
+		t.Fatalf("record the older proven run: %v", err)
+	}
+	selected, err := AcceptanceSteps(t.Context(), pool, "LEG-1")
+	if err != nil || len(selected) != 1 || selected[0].ID != older.ID ||
+		!selected[0].MadeBy.Proven || selected[0].Result != ResultPassed {
+		t.Fatalf("acceptance before the new run = %+v, %v; want proven passed run %s", selected, err, older.ID)
+	}
+
+	newer := startOf(acceptanceOf(uuid.NewString()), minute(2))
+	newer.Place = new(3)
+	put(t, pool, newer, minute(2))
+	selected, err = AcceptanceSteps(t.Context(), pool, "LEG-1")
+	if err != nil || len(selected) != 1 || selected[0].ID != newer.ID ||
+		selected[0].MadeBy.Proven || selected[0].Result != "" {
+		t.Fatalf("acceptance after the new run = %+v, %v; want newer unproven run %s, not older pass %s", selected, err, newer.ID, older.ID)
+	}
+}
+
 // acceptedAt is alice's acceptance of acme/widgets#12 at head, passed, under id: the write a client
 // that names the head in the write that makes the run sends (DISP's acceptance clients).
 func acceptedAt(id, head string) StepWrite {
@@ -370,8 +534,8 @@ func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 		})
 	}
 	put(t, pool, startOf(implementer(derived), minute(1)), minute(1))
-	if maker := stepOf(t, pool, "LEG-1", derived).MadeBy; !reflect.DeepEqual(maker, daemon) || !stepOf(t, pool, "LEG-1", derived).MadeByDaemon() {
-		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", maker)
+	if step := stepOf(t, pool, "LEG-1", derived); !reflect.DeepEqual(step.MadeBy, daemon) {
+		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", step.MadeBy)
 	}
 }
 
