@@ -114,12 +114,12 @@ private theorem cancel (m : OpaqueMerge.State) :
   · rintro _ ⟨kind, _⟩ _ shown; cases kind <;> cases shown
   · rintro _ ⟨kind, _⟩ shown; cases kind <;> cases shown
 
-private def blocked (m : OpaqueMerge.State) :=
+private def blocked (m : OpaqueMerge.State) : RuleRunner.State :=
   let s := cancelled m
   let next := adm s (.eligibility 1) { (fleet s).admission with
     eligibility := put (fleet s).eligibility 1 (some blockChild.eligibility) }
   { next with
-    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 }
+    gap := s.gap.map fun (cursor : GapControls.Cursor) => { cursor with published := cursor.published + 1 }
     native := { next.native with
       blockers := fun i => if i = 1 then [0] else s.native.blockers i
       lastVerdict := put s.native.lastVerdict 1 (some 2) } }
@@ -165,7 +165,7 @@ private theorem refuse (m : OpaqueMerge.State) :
     cases kind <;> try cases written
     by_cases exactId : id = 4
     · subst id; cases written
-    · simp [NativeDrain.captureCommit, action, Ne.symm exactId] at written
+    · simp [NativeDrain.captureCommit, Ne.symm exactId] at written
 
 def released (m : OpaqueMerge.State) :=
   let s := refused m
