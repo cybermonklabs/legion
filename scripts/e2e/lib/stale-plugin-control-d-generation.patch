@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 2de05fe1856..f86f5b916f8 100644
+index 97c041c4fa..0a7c9e5b39 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -66,6 +66,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+@@ -25,6 +25,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
@@ -14,7 +14,7 @@ index 2de05fe1856..f86f5b916f8 100644
  		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
  		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
-index 76bd8d72229..db83934543c 100644
+index 0c7744bf86..0c10c78443 100644
 --- a/packages/daemon/internal/api/claims.go
 +++ b/packages/daemon/internal/api/claims.go
 @@ -14,6 +14,7 @@ import (
@@ -25,7 +25,7 @@ index 76bd8d72229..db83934543c 100644
  	"time"
  
  	"github.com/sjawhar/legion/daemon/internal/capabilities"
-@@ -159,6 +160,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
+@@ -116,6 +117,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
  		s.claimFailure(w, r, "register", launch.Claim, err)
  		return
  	}
@@ -34,7 +34,7 @@ index 76bd8d72229..db83934543c 100644
  	c := m.Claim()
  	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
  		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-@@ -777,6 +780,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
+@@ -565,6 +568,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
  	return m, held, true
  }
  
@@ -74,6 +74,6 @@ index 76bd8d72229..db83934543c 100644
 +	return m, held, true
 +}
 +
- // claimFailure answers an agent request its machine did not take: a claim refusal with its own
- // status and sentence (the plugin exits on the registration's 403 or 409), a request the claim's
- // state does not allow with 409 and the machine's reason, and anything else — the store refusing
+ func (s *server) claimFailure(w http.ResponseWriter, r *http.Request, request string, token claim.Token, err error) {
+ 	var refusal claim.Refusal
+ 	if errors.As(err, &refusal) {

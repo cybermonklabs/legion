@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 51408e9..bee157f 100644
+index 4191e6f417..2959ddb1c7 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -696,7 +696,8 @@ func ReplacementHold(c Claim, report ActivityReport, readErr error) RefreshHold
- // (reportHold), so a reader reaches the store only then (holdsReplacement).
+@@ -225,7 +225,8 @@ func ReplacementHold(c Claim, report ActivityReport, readErr error) RefreshHold
+ 
  func claimHold(c Claim) (hold RefreshHold, decided bool) {
  	switch {
 -	case c.Locator == nil, claim.IsController(c.Role, c.Issue, c.Tree):

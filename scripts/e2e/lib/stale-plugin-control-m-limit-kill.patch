@@ -1,32 +1,32 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index ad9c1d3ad7..8cdee61387 100644
+index 7ee595b55c..e24025d9f7 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
-@@ -475,6 +475,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
- 	// callbacks whose receiver is supervision itself, set here before any machine exists, as every
- 	// answer the workflow lends supervision is on the plan built before it.
+@@ -253,6 +253,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
+ 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
+ 	supervisionOf.planRole = planRole
  	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
 +	// Control arm m-limit-kill: the limit past which a held replacement goes through.
 +	sup.deps.RefreshHeldLimit = cfg.WorkerBackground
  	supervisionOf.holdReviewDeliveries(sup)
- 	// A release whose record did not commit clears the mark, and every task the machines held
- 	// back while it stood is sent then rather than at each claim's next event. Set here, at boot,
+ 	p.release.unmarked = sup.sendHeldTasks
+ 	return supervisionOf, nil
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
-index 57be868ec9..408b1e70b2 100644
+index 6719e1a4f3..5f92d80462 100644
 --- a/packages/daemon/internal/supervise/machine.go
 +++ b/packages/daemon/internal/supervise/machine.go
-@@ -1700,6 +1700,9 @@ type Deps struct {
- 	// and it logs its own failures. It runs inside the decision, under the bound of a store call
- 	// (bounded), so it must not wait on this machine. nil tells nothing.
- 	RefreshHeld func(ctx context.Context, c Claim, held RefreshHeld)
+@@ -492,6 +492,9 @@ type Deps struct {
+ 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+ 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
+ 	RefreshHeld             func(ctx context.Context, c Claim, held RefreshHeld)
 +	// Control arm m-limit-kill: RefreshHeldLimit is `worker_background_hours`, past which a held
 +	// replacement goes through.
 +	RefreshHeldLimit time.Duration
- 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
- 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
- 	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
+ 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
+ 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
+ 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 4fd68bbfbd..c9c9673385 100644
+index 4191e6f417..8d4b244514 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
 @@ -3,6 +3,8 @@ package supervise
@@ -38,7 +38,7 @@ index 4fd68bbfbd..c9c9673385 100644
  
  	"github.com/sjawhar/legion/daemon/internal/claim"
  	"github.com/sjawhar/legion/daemon/internal/runtime"
-@@ -851,6 +853,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -275,6 +277,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
  		return false
  	}
@@ -52,7 +52,7 @@ index 4fd68bbfbd..c9c9673385 100644
  	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
  	if tell := m.deps.RefreshHeld; tell != nil {
  		telling, cancel := m.bounded(ctx)
-@@ -875,6 +884,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -299,6 +308,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  	return true
  }
  
@@ -60,6 +60,6 @@ index 4fd68bbfbd..c9c9673385 100644
 +// keyed by the claim's token and its launch generation.
 +var limitHeldSince sync.Map
 +
- // recordActivity is the RequestActivity row: the activity report of a process whose plugin this
- // daemon does not speak, which internal/api hands the machine rather than the store, so that the
- // report is written in the order of the machine's own decisions and fenced by its launch and its
+ func recordActivity(m *Machine, ctx context.Context, ev Event) error {
+ 	r := ev.(RequestActivity)
+ 	if m.deps.PutClaimActivity == nil {

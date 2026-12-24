@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 3581f58322..fd953ae980 100644
+index 6e336526bc..6ca052ccd5 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -178,6 +178,11 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
- // that the claim the teller was handed does not show can be older than the telling.
+@@ -209,6 +209,11 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
+ 
  func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, []string, *supervise.Delivery) {
  	task := waitingTask(c)
 +	// Control arm m-limit-repeat: a hold past its limit is told at every decision and every sweep,

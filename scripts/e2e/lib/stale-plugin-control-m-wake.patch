@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 51408e9..bc2b0ae 100644
+index 4191e6f417..040a3be656 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -457,7 +457,8 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+@@ -114,7 +114,8 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
  			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
  		return true
  	}
@@ -11,4 +11,4 @@ index 51408e9..bc2b0ae 100644
 +	return false
  }
  
- // staleRegistration is what register and reregister run once they have recorded the plugin
+ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {

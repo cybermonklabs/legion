@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
-index fadc545a77b..b642137f166 100644
+index 0c7744bf86..b533f18466 100644
 --- a/packages/daemon/internal/api/claims.go
 +++ b/packages/daemon/internal/api/claims.go
-@@ -926,10 +926,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
- // asked has answered it already: a pending delivery is handed to no claim that is not ready or
- // idle (supervise's staleRefusesClaim, sendPending).
+@@ -636,10 +636,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
+ }
+ 
  func (s *server) staleClaim(c supervise.Claim) (int, bool) {
 -	if c.State == supervise.StateWorking {
 -		return c.PluginContract, false
@@ -14,4 +14,4 @@ index fadc545a77b..b642137f166 100644
 +	return c.PluginContract, false
  }
  
- // logStaleRefusal is the one log line every stale-caller refusal writes: never the body,
+ func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue string, got int) {
