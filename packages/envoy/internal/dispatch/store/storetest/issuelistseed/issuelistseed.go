@@ -44,6 +44,18 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+func begin(ctx context.Context, db DB) (pgx.Tx, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
+}
+
 // Profile is a corpus Seed writes: Production, Tenfold, AccessTree or Scale(n).
 type Profile struct {
 	name   string
@@ -221,7 +233,7 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 
 func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {
 	l.count()
-	tx, err := db.Begin(ctx)
+	tx, err := begin(ctx, db)
 	if err != nil {
 		return Corpus{}, fmt.Errorf("issuelistseed: begin the seed of %s: %w", profile, err)
 	}
@@ -351,7 +363,7 @@ func (l *layout) writeLargestProjectReader(ctx context.Context, tx pgx.Tx) error
 // project as Seed writes it on Tenfold's (listLargestProjectReader), in one transaction on the
 // database db reaches: for a test that counts the walk reader's forms over a smaller corpus.
 func WriteLargestProjectReader(ctx context.Context, db DB, corpus Corpus) error {
-	tx, err := db.Begin(ctx)
+	tx, err := begin(ctx, db)
 	if err != nil {
 		return fmt.Errorf("issuelistseed: begin the walk reader's write: %w", err)
 	}
@@ -673,7 +685,7 @@ func (l *layout) writeBoard(ctx context.Context, tx pgx.Tx) error {
 // each reader's mark at 0, so unread=true answers it alike whether it reads the reader's marks or
 // the issues. It writes in one transaction and answers corpus with their counts.
 func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
-	tx, err := db.Begin(ctx)
+	tx, err := begin(ctx, db)
 	if err != nil {
 		return corpus, fmt.Errorf("issuelistseed: begin the board's write: %w", err)
 	}

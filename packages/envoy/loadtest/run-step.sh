@@ -333,7 +333,7 @@ stats_psql() {
   local bindir port
   bindir=$(jq -er .pg_bindir "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no pg_bindir, whose psql takes the stats snapshots"
   port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no Postgres port"
-  "$bindir/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
+  PGOPTIONS='-c statement_timeout=0' "$bindir/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
 }
 
 stats_snapshot() {

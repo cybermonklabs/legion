@@ -1345,7 +1345,7 @@ run_lint_counts() {
 stack_psql() {
   local db=$1
   shift
-  "$pg_bin/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d "$db" "$@"
+  PGOPTIONS='-c statement_timeout=0' "$pg_bin/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d "$db" "$@"
 }
 
 
