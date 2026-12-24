@@ -28,7 +28,7 @@ Each item below names a function, then what it does.
 
   starts CMD in the background, appending to NAME's log, and sets `NAME_pid`, the leader of a process group of its own (monitor mode), with its start recorded (`record_start`).
   A service that has already exited when its start is read, or is a zombie, is recorded `gone`, so `stop_pid` and `signal_group` send it nothing and say nothing, and `start_process` still succeeds, so a driver's `set -e` never ends the run there with no line saying why: `await_start` names the service's log.
-  A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once; `lib/unread-proc.test.ts` holds both, and that the broker walkthrough rig (`docs/site/media/broker/rig.sh`) starts no service through one
+  A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once.
 
 - `start_with_settings NAME NAME=value… -- CMD…`
 
@@ -62,8 +62,9 @@ Each item below names a function, then what it does.
 
 - `keep_port NAME PORT_VAR`
 
-  starts the keeper NAME (`held-port.py keep`, its socket `$work/NAME.sock`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
-  The caller's cleanup stops it (`NAME_pid`).
+  starts the keeper NAME (`held-port.py keep`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
+  Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
+  The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 
@@ -89,16 +90,18 @@ Each item below names a function, then what it does.
   It is how a proof refuses a port of its own that is already answering, before it starts anything.
   It asks a different question from `listening_holders` below, which reads who holds a socket that is already listening
 
-- `listening_holders PORT`
+- `listening_holders PORT [HOST]`
 
-  prints the pid of every process holding the one socket listening on `127.0.0.1:PORT`, where every service of a rig listens (`held-port.py`'s default host, `port_answers`' address):
-  its inode from the `LISTEN` row of `/proc/net/tcp` whose local address is `127.0.0.1:PORT`, its holders from `/proc/*/fd`.
+  prints the pid of every process holding the one socket listening on `HOST:PORT`, one per line in numeric order.
+  HOST defaults to `127.0.0.1` (`held-port.py`'s default host, `port_answers`' address) and must be dotted `127.a.b.c` with decimal octets in `0..255`.
+  It reads the socket's inode from the `LISTEN` row of `/proc/net/tcp` whose local address is exactly `HOST:PORT`, and its holders from `/proc/*/fd`.
   A socket on the same port of another address is none of it:
   the kernel's bind of port 0 on `127.0.0.1` hands out a port that another process already listens on at another loopback address, as a Go test on a devbox did on `127.162.56.110`, and a count of every `LISTEN` row with that port read two sockets and failed.
   The table writes an address in the host's byte order, so `127.0.0.1` is `0100007F` on a little-endian host, where `7F000001` is `1.0.0.127`, an address a socket can hold too (`IP_FREEBIND`): each call reads the byte order with `od` and takes the one spelling, and exits 2 when `od` does not tell it.
   The shell's glob hands every `/proc/<pid>/fd` to `find` on stdin, never as its arguments, which past ARG_MAX (about 80,000 processes) could not start, and the empty answer read as no holder.
   An fd directory this user may not read, or whose process ended during the walk, is none of the answer; any other complaint of the walk's prints and fails with 2.
-  It fails when no socket, or more than one, listens on `127.0.0.1:PORT`
+  It fails with 1 when no socket, or more than one, listens on `HOST:PORT`.
+  It fails with 2, saying why, when HOST is invalid, `/proc/net/tcp` cannot be read, the byte order cannot be determined, or the proc root lists no process's fd directory
 
 - `held_only_by PORT PID…`
 
@@ -125,6 +128,7 @@ Each item below names a function, then what it does.
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
+  [`host_tools`](./host-tools.md#libhost-toolssh) links a directory of the same kind by another rule.
   A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
   Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
   the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory

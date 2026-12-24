@@ -2,15 +2,9 @@ import ts from "typescript";
 import type { DesignRule } from "../rule";
 import { bare } from "../typescript";
 
-/** The calls whose arguments are class names. */
 const CLASS_CALLS = new Set(["cn", "clsx", "cx", "classNames", "twMerge", "twJoin"]);
-/** Text that a class name's own value would follow: a utility's dash, an arbitrary value's
- *  bracket or parenthesis, or a variant's colon. */
 const OPEN = /[-[(:]$/;
 
-/** Whether `node` is where class names go: a `className` or `class` attribute, an argument of a
- *  class call or of `classList.add`, `toggle` or `replace`, a value set to `.className`, or the
- *  value of `setAttribute("class", …)`. */
 function classPosition(node: ts.Node): ts.Node[] {
   if (ts.isJsxAttribute(node) && /^(className|class)$/.test(node.name.getText())) {
     return node.initializer === undefined ? [] : [node.initializer];
@@ -52,9 +46,6 @@ function classPosition(node: ts.Node): ts.Node[] {
   return [];
 }
 
-/** The parts of `node` that build a class name from pieces: a template whose fixed text before a
- *  substitution ends where a class's value goes, a concatenation whose left text does, or a
- *  `join` with a dash. */
 function builtParts(node: ts.Node): ts.Node[] {
   const found: ts.Node[] = [];
   const visit = (child: ts.Node) => {

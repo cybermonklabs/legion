@@ -29,7 +29,8 @@
 # Missing cleanup, true and other values, including no and off, are refused.
 # A refusal names the workflow job. An aliased step is checked in every job that runs it.
 # A pass counts the buildx steps checked and adds no buildx clause when there are none.
-# why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+# With the default, true, the action's post step removes the builder it made, time spent on a
+# GitHub-hosted runner that GitHub discards when the job ends.
 #
 # Scope: every workflow (.github/workflows/*.yml, *.yaml) and every composite action
 # (**/action.yml, **/action.yaml), read as YAML, every step's `uses:` and every job's `uses:`
@@ -107,6 +108,10 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_action_pins holds only the files this list keeps, as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this check
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 targets = [
     path

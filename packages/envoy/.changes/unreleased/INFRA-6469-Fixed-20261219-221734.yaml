@@ -4,9 +4,8 @@ body: |-
   usable answer after a timeout, interruption or connection failure, it names the request and warns
   that the hub may have applied the write. A refusal returned by the hub is reported as before.
   The webhook listener's startup uses the same create for the CI events stream: each create now
-  waits at most ten seconds for its answer, while startup keeps its 36-second guard. If the guard
-  allows another attempt after an unanswered create, the listener reads the stream and sends another
-  create only if that read reports it missing.
+  waits at most ten seconds for its answer. If the startup guard allows another attempt, the
+  listener reads the stream and sends another create only if that read reports it missing.
 time: 2026-12-19T22:17:34Z
 custom:
   Issue: INFRA-6469

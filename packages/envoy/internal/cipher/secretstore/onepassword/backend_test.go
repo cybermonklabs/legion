@@ -17,9 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// TestParseConfig: the 1Password store's entry requires its three variables, refuses each that
-// is not of its form and a prefix that is no title prefix, each refusal naming its variable, and
-// answers the vault as its settings field.
+// If this test fails because it is brittle, delete it.
 func TestParseConfig(t *testing.T) {
 	good := map[string]string{
 		"BROKER_ONEPASSWORD_VAULT":          testVault,
@@ -47,10 +45,19 @@ func TestParseConfig(t *testing.T) {
 		{"BROKER_ONEPASSWORD_DAILY_REQUESTS", "1000001", testPrefix, `BROKER_ONEPASSWORD_DAILY_REQUESTS must be a whole number from 10 to 1000000, got "1000001"`},
 		{"BROKER_ONEPASSWORD_DAILY_REQUESTS", "900.5", testPrefix, `BROKER_ONEPASSWORD_DAILY_REQUESTS must be a whole number from 10 to 1000000, got "900.5"`},
 	} {
-		_, err := onepassword.Backend{}.ParseConfig(c.prefix, with(c.name, c.value))
+		_, err := parse(c.prefix, with(c.name, c.value))
 		if err == nil || err.Error() != c.want {
-			t.Errorf("ParseConfig with %s=%q = %v, want %q", c.name, c.value, err, c.want)
+			t.Errorf("ParseConfig and ParseOpen with %s=%q = %v, want %q", c.name, c.value, err, c.want)
 		}
+	}
+	policyAlone := func(n string) string {
+		if slices.Contains((onepassword.Backend{}).OpenVariables(), n) {
+			t.Errorf("ParseConfig read %s, which is no policy setting", n)
+		}
+		return good[n]
+	}
+	if _, err := (onepassword.Backend{}).ParseConfig(testPrefix, policyAlone); err != nil {
+		t.Errorf("ParseConfig: %v", err)
 	}
 	for _, prefix := range []string{"", "cipher", "Cipher-", "cipher_", "production/agent-secrets/", "cipher -", strings.Repeat("a", 64) + "-"} {
 		_, err := onepassword.Backend{}.ParseConfig(prefix, with("", ""))
@@ -60,7 +67,7 @@ func TestParseConfig(t *testing.T) {
 		}
 	}
 	for _, prefix := range []string{testPrefix, "agent-secrets-", strings.Repeat("a", 63) + "-"} {
-		cfg, err := onepassword.Backend{}.ParseConfig(prefix, with("", ""))
+		cfg, err := parse(prefix, with("", ""))
 		if err != nil {
 			t.Fatalf("ParseConfig(prefix %q): %v", prefix, err)
 		}
@@ -70,9 +77,7 @@ func TestParseConfig(t *testing.T) {
 	}
 }
 
-// TestTheBackendIsTheOnePasswordStore: the registry entry names the store onepassword, keeps the
-// SDK to its own package, is no development store, reads its three variables, and holds the fleet
-// to one reread every 10 seconds with a burst of four.
+// If this test fails because it is brittle, delete it.
 func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	b := onepassword.Backend{}
 	if b.Name() != "onepassword" || b.ID() != "onepassword" || b.Development() {
@@ -81,8 +86,11 @@ func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	if got := b.ServiceSDKs(); !slices.Equal(got, []string{"github.com/1password/onepassword-sdk-go"}) {
 		t.Errorf("ServiceSDKs = %v, want the 1Password SDK", got)
 	}
-	if got, want := b.Variables(), []string{"BROKER_ONEPASSWORD_VAULT", "BROKER_ONEPASSWORD_TOKEN_FILE", "BROKER_ONEPASSWORD_DAILY_REQUESTS"}; !slices.Equal(got, want) {
+	if got, want := b.Variables(), []string{"BROKER_ONEPASSWORD_VAULT"}; !slices.Equal(got, want) {
 		t.Errorf("Variables = %v, want %v", got, want)
+	}
+	if got, want := b.OpenVariables(), []string{"BROKER_ONEPASSWORD_TOKEN_FILE", "BROKER_ONEPASSWORD_DAILY_REQUESTS"}; !slices.Equal(got, want) {
+		t.Errorf("OpenVariables = %v, want %v", got, want)
 	}
 	if got, want := b.RereadBudget(), (ratelimit.Limit{Every: 10 * time.Second, Burst: 4}); got != want {
 		t.Errorf("RereadBudget = %+v, want %+v", got, want)
@@ -93,15 +101,6 @@ func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	}
 }
 
-// TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt: a token file that cannot be read, a
-// blank one, and one whose token holds white space are each refused naming
-// BROKER_ONEPASSWORD_TOKEN_FILE, before any 1Password call, and the refusal prints neither the
-// file's path nor its contents. The variable names a secret's file, and a person who pasted the
-// token itself into it is the case that matters: the broker logs this refusal as its fatal line.
-//
-// The token-shaped rows are the control: the variable set to a token, which is read as a path
-// that does not exist, and a file holding a token with a line break inside it. A refusal that
-// printed the variable's value or the file's contents would name the token, and fail here.
 func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 	const token = "ops_eyJzaWduSW5BZGRyZXNzIjoiZXhhbXBsZS4xcGFzc3dvcmQuY29tIn0"
 	dir := t.TempDir()
@@ -124,9 +123,9 @@ func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 		{"a token with a line break inside it", broken, "holds white space inside its token", []string{broken, token[:20], token[20:]}},
 	} {
 		vars := map[string]string{"BROKER_ONEPASSWORD_VAULT": testVault, "BROKER_ONEPASSWORD_TOKEN_FILE": row.file, "BROKER_ONEPASSWORD_DAILY_REQUESTS": "900"}
-		cfg, err := onepassword.Backend{}.ParseConfig(testPrefix, func(n string) string { return vars[n] })
+		cfg, err := parse(testPrefix, func(n string) string { return vars[n] })
 		if err != nil {
-			t.Fatalf("%s: ParseConfig: %v", row.name, err)
+			t.Fatalf("%s: ParseConfig and ParseOpen: %v", row.name, err)
 		}
 		_, err = (onepassword.Backend{}).OpenStore(context.Background(), cfg, secretstore.OpenEnv{})
 		if err == nil || !strings.Contains(err.Error(), row.want) {
@@ -141,10 +140,6 @@ func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 	}
 }
 
-// TestOpenStoreWordsAFailedSignInByItsClass reaches OpenStore's sign-in: a token file of one
-// token-shaped line, which the SDK refuses, and a database, so nothing before the sign-in refuses
-// it. The refusal names the call and the variable, as a secretstore.Failure of this package's
-// words, and prints neither the token nor the SDK's own text.
 func TestOpenStoreWordsAFailedSignInByItsClass(t *testing.T) {
 	const token = "ops_notAServiceAccountToken0000000000000000000000"
 	file := filepath.Join(t.TempDir(), "token")
@@ -152,7 +147,7 @@ func TestOpenStoreWordsAFailedSignInByItsClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	vars := map[string]string{"BROKER_ONEPASSWORD_VAULT": testVault, "BROKER_ONEPASSWORD_TOKEN_FILE": file, "BROKER_ONEPASSWORD_DAILY_REQUESTS": "900"}
-	cfg, err := onepassword.Backend{}.ParseConfig(testPrefix, func(n string) string { return vars[n] })
+	cfg, err := parse(testPrefix, func(n string) string { return vars[n] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +163,14 @@ func TestOpenStoreWordsAFailedSignInByItsClass(t *testing.T) {
 	}
 }
 
-// refusingDatabase is a database the store is given and never reaches: OpenStore signs in before
-// any spend.
+func parse(prefix string, getenv func(string) string) (secretstore.Config, error) {
+	cfg, err := onepassword.Backend{}.ParseConfig(prefix, getenv)
+	if err != nil {
+		return nil, err
+	}
+	return onepassword.Backend{}.ParseOpen(cfg, getenv)
+}
+
 type refusingDatabase struct{}
 
 func (refusingDatabase) InTx(context.Context, func(secretstore.Tx) error) error {

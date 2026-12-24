@@ -1,77 +1,4 @@
 #!/usr/bin/env bash
-# The probe of scripts/e2e/repository-cache-burst-job.sh, run inside the worker image by one
-# Kubernetes Job of three containers that share one volume at /scratch. It is verification check o2
-# of INFRA-5789: with the repository cache's bucket on, 20 `workspace-init provision` runs at once
-# leave the cache's CPU below 0.2 CPU, each logging the bucket as its source; with it off, the same
-# 20 read /tar and drive the cache's CPU above 0.5 CPU. Cloud Storage is a double (package fakegcs of
-# packages/daemon/internal/repocache, compiled in the Job from the tested checkout), because no
-# identity a Job may use can sign an address (iam.serviceAccounts.signBlob): what the burst proves
-# is the cache's CPU and every fetch's source, and a real bucket's signed addresses are the
-# production check's to prove.
-#
-# One text, three roles, chosen by the first argument; the container's name says which:
-#
-#   double    compiles the double and serves it on loopback. Its CPU is not measured.
-#   cache     the conductor. It runs the image's real `legion workspace-init cache` as a process of
-#             its own and reads only THIS container's cumulative CPU counter (cgroup v2 cpu.stat
-#             usage_usec, or v1 cpuacct.usage), found from /proc/self/cgroup and
-#             /proc/self/mountinfo, so the double's and the fetches' CPU is not in it. This
-#             container's request and limit are the production cache's default, 1 CPU and 4Gi.
-#   fetchers  runs the image's real `legion workspace-init provision`, 20 at once, each on an issue
-#             root and a TMPDIR of its own, released together by a file on the shared volume.
-#
-# The sequence, all of it in the cache container's log, which the harness reads:
-#
-#   1. The image, `legion version`, the tested revision, the volume and the cgroup files the counter
-#      is found from (sanitized: no pod uid), and the counter read twice.
-#   2. The image's real `legion config check` on a fixture legion.yaml with both
-#      runtime.kubernetes.repository_cache keys (it must pass), on one with neither (it must pass),
-#      and on one with the bucket alone (it must refuse, naming the missing key).
-#   3. Attribution. A 3-second CPU loop in the fetchers container must move this container's
-#      counter by under 0.5 CPU-seconds, and the same loop here by 2.4 to 3.6. The measuring loop's
-#      own cost, idle for 20 seconds, must be under 0.02 CPU, a tenth of the enabled ceiling. A
-#      preflight Job measured 0.090 and 2.970 for the first two with this shape. A failed
-#      attribution is VOID: nothing is proved.
-#   4. The enabled arm: the cache starts with STORAGE_EMULATOR_HOST at the double and
-#      LEGION_REPOSITORY_CACHE_BUCKET at the fixture bucket (first clone from GitHub, then its
-#      first upload of every pack and index to the double). The probe waits for /healthz ready and
-#      for GET /packs to answer 200 with a manifest that names every pack and index of the clone
-#      with its size (printed: the count, the bytes and the names, never an address), takes the
-#      counter, releases the 20 provisions (each called a fetch below, as the fetchers container
-#      runs them), takes it every 10 seconds and when the last fetch exits,
-#      and stops the cache. --refresh is 24h, so no refresh or repack lands in a timed interval.
-#   5. The 20 roots are deleted. The disabled arm starts the cache on the SAME clone root with
-#      neither variable (its start-up fetch from GitHub is before the release) and does the same.
-#      Each arm prints the clone's refs count and pack sizes once.
-#   6. The verdict, one line, computed from the samples and the facts alone (compute_verdict):
-#      each interval's CPU is its counter's change over its wall seconds, the final partial
-#      interval included. PASS needs, in the enabled arm, 20 fetches that exit 0, each with
-#      `workspace-init: source=bucket`, its `workspace-init: bucket object=` lines those of the
-#      manifest it was given (name, size, SHA-256), no
-#      `source=/tar`, at least one sample whose /healthz read answered and no /tar stream in
-#      flight at any sample, and every interval below 0.2 CPU; and, in the disabled arm, 20
-#      fetches that exit 0, each with `source=/tar reason=/packs is not served`, /packs answering
-#      404, and at least one FULL interval (9.5 s or more) above 0.5 CPU.
-#      A disabled arm with no such interval is VOID, not a pass: the run is too short to tell the
-#      arms apart. A fetch's output is searched for X-Goog-Signature, Bearer, Authorization and both
-#      tokens before anything of it is printed; one hit fails the run and prints nothing of that
-#      file. The last line is `JOB-RESULT pass`, `JOB-RESULT fail` or `JOB-RESULT void`, and the
-#      probe exits 0 on each: the harness reads the line, and a non-zero exit would have the Job
-#      start the whole run again. A leak fails the run even where it stopped before any arm ended.
-#
-# `self-test` runs, with no Job, on any Linux host with bash 4 or later, GNU coreutils, jq and awk,
-# the checks that need no cluster: the cgroup parser against the files under
-# testdata/repository-cache-burst (cgroup-v1.* is the shape of a gVisor pod as measured, with the
-# container id made up; cgroup-v2.* is the unified layout of a containerd pod, written from the
-# documented format, not captured), the counter reads, the manifest check, and the verdict against
-# synthetic series: one passing, an enabled interval at 0.25, one at exactly 0.2, a disabled arm
-# that never crosses 0.5 in a full interval (void), one that crosses it only in a partial interval
-# (void), a wrong source, an enabled arm whose /healthz was never read (fail) and one read once
-# (pass), a leak, a run stopped void before any arm ended with a leak (fail) and without one
-# (void), and a failed attribution.
-#
-# Environment (set by the harness): BURST_REPO (owner/name), BURST_IMAGE, BURST_IMAGE_REVISION,
-# BURST_REVISION (the tested checkout's commit), BURST_DEADLINE (the Job's deadline, seconds).
 set -u
 
 export TZ=UTC
@@ -93,29 +20,24 @@ fixture_account=legion-repository-cache
 emulator_email=legion-repository-cache@emulator.invalid
 
 fetch_count=20
-interval_us=10000000          # the sampling period
-full_interval_us=9500000      # an interval at least this wide is a full 10-second one
-enabled_ceiling=0.2           # every enabled interval is below this many CPU
-control_floor=0.5             # a disabled full interval is above this many CPU
+interval_us=10000000
+full_interval_us=9500000
+enabled_ceiling=0.2
+control_floor=0.5
 attrib_loop_s=3
-attrib_other_max=0.5          # CPU-seconds the other container's loop may move this container's counter
+attrib_other_max=0.5
 attrib_own_min=2.4
 attrib_own_max=3.6
 sampler_idle_s=20
-sampler_idle_max=0.02         # CPU the measuring loop may cost (CPU-seconds a second), a tenth of enabled_ceiling
-clone_wait_s=7200             # the first clone of a large repository (workspace.CacheFetchTimeout)
-packs_wait_s=3600             # the first upload of every pack and index to the double
-arm_budget_s=5400             # one arm's 20 provisions (fill, jj steps and checkout)
-double_wait_s=900             # the double's build
+sampler_idle_max=0.02
+clone_wait_s=7200
+packs_wait_s=3600
+arm_budget_s=5400
+double_wait_s=900
 deadline_s=${BURST_DEADLINE:-21600}
 
-# --------------------------------------------------------------------------------------------
-# Helpers every role uses.
-# --------------------------------------------------------------------------------------------
 say() { printf '[%(%FT%TZ)T] %s\n' -1 "$*"; }
 
-# nap <seconds>: sleep with no fork, so the conductor's waiting costs the cache's counter nothing
-# worth reading. It reads a pipe nothing writes to until the timeout.
 nap_fd=""
 open_nap() {
   local fifo
@@ -124,8 +46,6 @@ open_nap() {
 }
 nap() { read -r -t "$1" -u "$nap_fd" _ 2> /dev/null || true; }
 
-# wait_file <path> <seconds> [<poll seconds>]: 0 once the file exists, 1 at the limit, 2 when the
-# run was aborted or has finished.
 wait_file() {
   local path=$1 limit_us=$(($2 * 1000000)) poll=${3:-1} started=${EPOCHREALTIME/./}
   while [ ! -e "$path" ]; do
@@ -135,7 +55,6 @@ wait_file() {
   done
 }
 
-# group <n>: n with its digits grouped in threes.
 group() {
   local n=$1 grouped=""
   [[ $n =~ ^[0-9]+$ ]] || { printf '%s' "$n"; return; }
@@ -146,8 +65,6 @@ group() {
   printf '%s%s' "$n" "$grouped"
 }
 
-# show_log <file> [<lines>]: the last lines of a log, each after a "| ", unless the file holds a
-# header, a credential or a token (leak_scan), which it names and prints nothing of.
 show_log() {
   [ -s "$1" ] || { echo "| (empty: $1)"; return; }
   if ! leak_scan "$1" > /dev/null; then
@@ -157,8 +74,6 @@ show_log() {
   tail -n "${2:-20}" "$1" | sed 's/^/| /'
 }
 
-# leak_scan <file>…: 0 when no file holds X-Goog-Signature (or any X-Goog- parameter), Bearer,
-# Authorization, or either token; else 1, saying which pattern in which file, never the line.
 leak_scan() {
   local file hit=0 token
   for file in "$@"; do
@@ -178,13 +93,8 @@ leak_scan() {
   [ "$hit" -eq 0 ]
 }
 
-# --------------------------------------------------------------------------------------------
-# The CPU counter: which file of which cgroup holds THIS container's cumulative CPU, and its read.
-# --------------------------------------------------------------------------------------------
 counter_kind="" counter_file="" counter_why=""
 
-# cgroup_relative <mount root> <cgroup path>: sets cgroup_rel to the path below the mount's root,
-# with no trailing slash, and answers 1 where the cgroup is outside the mount.
 cgroup_rel=""
 cgroup_relative() {
   local root=$1 path=$2
@@ -201,9 +111,6 @@ cgroup_relative() {
   cgroup_rel=${cgroup_rel%/}
 }
 
-# find_counter <cgroup file> <mountinfo file>: sets counter_kind (v1 or v2) and counter_file, from
-# the cgroup path of /proc/self/cgroup and the mount of /proc/self/mountinfo that holds it: a v1
-# cpuacct mount's cpuacct.usage (nanoseconds), else a cgroup2 mount's cpu.stat (usage_usec).
 find_counter() {
   local cgroup_file=$1 mountinfo_file=$2 id controllers path line cg1="" cg2="" v1="" v2="" i dash
   local -a f
@@ -249,7 +156,6 @@ find_counter() {
   fi
 }
 
-# read_counter: sets counter_us to the container's cumulative CPU in microseconds, with no fork.
 counter_us=""
 read_counter() {
   local k v=""
@@ -270,8 +176,6 @@ read_counter() {
   esac
 }
 
-# print_cgroup_files <cgroup file> <mountinfo file>: both, once, as a reader of the log sees them:
-# the cgroup file whole and the mountinfo lines of the cgroup mounts, with no pod uid.
 print_cgroup_files() {
   local uid='[0-9a-fA-F]{8}[-_][0-9a-fA-F]{4}[-_][0-9a-fA-F]{4}[-_][0-9a-fA-F]{4}[-_][0-9a-fA-F]{12}'
   echo "cat /proc/self/cgroup:"
@@ -280,14 +184,9 @@ print_cgroup_files() {
   awk '/ - cgroup2? / || $5 == "/sys/fs/cgroup"' "$2" | sed -E "s/pod$uid/pod<uid>/g; s/$uid/<uid>/g; s/^/  /"
 }
 
-# --------------------------------------------------------------------------------------------
-# Samples, intervals and the verdict.
-# --------------------------------------------------------------------------------------------
 samples=""
 sample_us=""
 
-# take_sample <arm> <kind>: one line of the samples file, `<arm> <kind> <clock µs> <counter µs>`,
-# and the same on the log. No fork: the sampler's own cost is in the counter it reads.
 take_sample() {
   local t=${EPOCHREALTIME/./}
   read_counter || { say "the CPU counter could not be read"; return 1; }
@@ -296,9 +195,6 @@ take_sample() {
   printf 'SAMPLE %s %s clock_us=%s cpu_us=%s\n' "$1" "$2" "$t" "$counter_us"
 }
 
-# intervals <samples file>: for each arm, one line per pair of consecutive samples:
-# `<arm> <n> <wall s> <cpu s> <CPU> <full 0|1>`, CPU being the counter's change over the wall time;
-# a pair whose wall time is not positive or whose counter fell has CPU -1.
 intervals() {
   awk -F'\t' -v full="$full_interval_us" '
     $1 != arm { arm = $1; n = 0; have = 0 }
@@ -315,8 +211,6 @@ intervals() {
     }' "$1"
 }
 
-# arm_figures <intervals file> <arm>: `<count> <max CPU> <full count> <max full CPU> <invalid>`
-# of one arm; max CPU is -1 with none.
 arm_figures() {
   awk -F'\t' -v arm="$2" '
     BEGIN { n = 0; mx = -1; fn = 0; fmx = -1; bad = 0 }
@@ -330,7 +224,6 @@ arm_figures() {
 }
 
 declare -a failed_checks=() void_checks=()
-# check <name> <pass|fail|void> <got> <want> [why]: one CHECK line, kept for the verdict.
 check() {
   local name=$1 word=$2 got=${3//$'\n'/ } want=${4//$'\n'/ } why=${5:-}
   why=${why//$'\n'/ }
@@ -347,17 +240,9 @@ check() {
   esac
 }
 
-# below <a> <b>: a < b as numbers.
 below() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 < b + 0) }'; }
 above() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
 
-# compute_verdict <samples file> <facts file> [<arm>…]: prints every interval and every CHECK of the
-# arms named (both by default), then sets verdict_word to fail (a property did not hold), void
-# (nothing is proved: the control did not discriminate or attribution failed) or pass; fail
-# outranks void. The facts file is `key=value` lines: attribution (pass|fail), leak (0|1), and for
-# each arm `<arm>.fetches`, `.ok` (exit 0), `.timeout`, `.streams_reads` (the samples whose /healthz
-# read answered), and for enabled `.bucket`, `.tar`, `.objects_match`, `.streams_max`,
-# `.packs_complete`, for disabled `.unserved`, `.packs_status`.
 verdict_word=""
 compute_verdict() {
   local -A fact=()
@@ -429,9 +314,6 @@ compute_verdict() {
   fi
 }
 
-# stopped_verdict <fail|void> <facts file>: sets verdict_word for a run that stopped before any arm
-# took its end sample, which leaves no arm to judge: the stop's own word, or fail where the facts
-# record a leak, since an output that holds a credential fails the run whatever else it proved.
 stopped_verdict() {
   verdict_word=$1
   if grep -qx 'leak=1' "$2" 2> /dev/null; then
@@ -440,15 +322,8 @@ stopped_verdict() {
   fi
 }
 
-# --------------------------------------------------------------------------------------------
-# The manifest check: /packs' answer against the clone it was made from.
-# --------------------------------------------------------------------------------------------
 manifest_summary=""
 
-# manifest_complete <manifest file> <clone dir> <repo> <bucket> <tsv out>: 0 when the file is a
-# manifest of that bucket whose objects are every pack and index of the clone, each with the clone
-# file's size, every pack with its index; the tsv out then holds `name size sha256` for each. It
-# prints nothing of an address; manifest_summary is the line to print.
 manifest_complete() {
   local file=$1 clone=$2 repository=$3 bucket=$4 out=$5 prefix local_list got want f
   manifest_summary=""
@@ -482,11 +357,8 @@ manifest_complete() {
   manifest_summary="objects=$(wc -l < "$out") bytes=$(group "$(awk -F'\t' '{ s += $2 } END { printf "%d", s }' "$out")") refs=$(jq '.refs | length' "$file")"
 }
 
-# --------------------------------------------------------------------------------------------
-# self-test: everything here runs on any Linux host with bash 4 or later, GNU coreutils, jq and awk.
-# --------------------------------------------------------------------------------------------
 self_failures=0
-expect() { # expect <name> <got> <want>
+expect() {
   if [ "$2" = "$3" ]; then
     echo "ok   $1"
   else
@@ -495,12 +367,10 @@ expect() { # expect <name> <got> <want>
   fi
 }
 
-# mk_samples <out> <<< "<arm> <kind> <seconds> <cpu seconds>"…: a samples file from decimal seconds.
 mk_samples() {
   awk '{ printf "%s\t%s\t%d\t%d\n", $1, $2, ($3 * 1e6) + 1795000000000000, $4 * 1e6 }' > "$1"
 }
 
-# mk_facts <out> <key=value>…: a facts file of the passing run, with the given keys replaced.
 mk_facts() {
   local out=$1 k
   shift
@@ -575,8 +445,6 @@ self_test() {
   expect "an answer that is no manifest is refused" "$?" 1
 
   echo "== the verdict, against synthetic series"
-  # A passing run: the enabled arm well under 0.2 CPU in each interval, the last one partial; the
-  # disabled arm over 0.5 in full intervals.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 100.5
@@ -595,7 +463,6 @@ SERIES
   expect "its enabled intervals are 0.05, 0.07 and 0.04 CPU" "$(grep -c -E 'INTERVAL enabled #[123] .* CPU=0\.0[0-9]+' <<< "$out")" 3
   expect "its last interval is partial" "$(grep -c -E 'INTERVAL enabled #3 .* partial$' <<< "$out")" 1
 
-  # An enabled interval at 0.25 CPU fails.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 100.5
@@ -611,7 +478,6 @@ SERIES
   expect "an enabled interval at 0.25 CPU fails" "$verdict_word" fail
   expect "and names the 0.2 ceiling" "$(grep -c 'FAIL.*enabled: every interval below 0.2 CPU\|enabled: every interval below 0.2 CPU.*FAIL' <<< "$out")" 1
 
-  # An enabled interval at exactly 0.2 CPU is not below 0.2.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 102.0
@@ -623,7 +489,6 @@ SERIES
   compute_verdict "$samples_file" "$facts_file" > /dev/null
   expect "an enabled interval at exactly 0.2 CPU fails" "$verdict_word" fail
 
-  # A partial last interval that is the one over the ceiling still fails.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 100.1
@@ -635,7 +500,6 @@ SERIES
   compute_verdict "$samples_file" "$facts_file" > /dev/null
   expect "a partial enabled interval over the ceiling fails" "$verdict_word" fail
 
-  # A disabled arm that never crosses 0.5 in a full interval is void.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 100.5
@@ -650,7 +514,6 @@ SERIES
   expect "a disabled arm below 0.5 in each full interval is void" "$verdict_word" void
   expect "and says it is the control that did not discriminate" "$(grep -c 'a full interval above 0.5 CPU (the control).*VOID' <<< "$out")" 1
 
-  # A disabled arm over 0.5 only in a partial interval is void too.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 100.5
@@ -662,7 +525,6 @@ SERIES
   compute_verdict "$samples_file" "$facts_file" > /dev/null
   expect "a disabled arm over 0.5 only in a partial interval is void" "$verdict_word" void
 
-  # A disabled arm whose only full interval is just under the width of one is partial.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 100.5
@@ -673,7 +535,6 @@ SERIES
   compute_verdict "$samples_file" "$facts_file" > /dev/null
   expect "an interval of 9.4 seconds is no full interval" "$verdict_word" void
 
-  # A run whose enabled arm failed and whose control did not discriminate is a failure, not void.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 103.0
@@ -740,7 +601,6 @@ SERIES
   : > "$facts_file"
   stopped_verdict void "$facts_file" > /dev/null
   expect "a run stopped void before the leak scan ran is void" "$verdict_word" void
-  # A counter that fell is unreadable, which fails.
   mk_samples "$samples_file" << 'SERIES'
 enabled start 0 100
 enabled tick 10.000 99.0
@@ -782,9 +642,6 @@ SERIES
   return 1
 }
 
-# --------------------------------------------------------------------------------------------
-# Role: double.
-# --------------------------------------------------------------------------------------------
 role_double() {
   open_nap || exit 2
   mkdir -p "$double_dir"/{home,gocache,gopath,tmp,objects}
@@ -837,10 +694,7 @@ role_double() {
   exit 0
 }
 
-# --------------------------------------------------------------------------------------------
-# Role: fetchers.
-# --------------------------------------------------------------------------------------------
-fetch_worker() { # fetch_worker <arm> <n>: waits at the barrier, then one provision on a root of its own
+fetch_worker() {
   local arm=$1 n=$2 start finish status
   local dir=$fetch_dir/$arm
   mkdir -p "$dir/tmp-$n"
@@ -849,8 +703,6 @@ fetch_worker() { # fetch_worker <arm> <n>: waits at the barrier, then one provis
     nap 0.02
   done
   start=${EPOCHREALTIME/./}
-  # As the pod's one init container runs it: the provisioning token, the cache's address and token,
-  # and an in-memory TMPDIR of its own (here a directory of its own); its root is the issue volume.
   TMPDIR=$dir/tmp-$n LEGION_PROVISION_TOKEN_FILE=$run/secrets/provision-token \
     LEGION_REPOSITORY_CACHE_URL="http://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$run/secrets/cache-token \
     timeout -k 30 "$arm_budget_s" legion workspace-init provision --issue "BURST-$n" --repo "$repo" \
@@ -870,7 +722,6 @@ role_fetchers() {
   unset STORAGE_EMULATOR_HOST LEGION_REPOSITORY_CACHE_BUCKET GCE_METADATA_HOST LEGION_REPOSITORY_CACHE_URL
   say "== fetchers: the image's legion $(legion version 2>&1 | head -n 1), $fetch_count provisions an arm"
 
-  # Attribution: a CPU loop here, for the conductor to read as another container's.
   if wait_file "$run/attrib/other-go" "$deadline_s"; then
     timeout "$attrib_loop_s" bash -c 'while :; do :; done'
     : > "$run/attrib/other-done"
@@ -908,9 +759,6 @@ role_fetchers() {
   exit 0
 }
 
-# --------------------------------------------------------------------------------------------
-# Role: cache, the conductor.
-# --------------------------------------------------------------------------------------------
 cache_pid=""
 clone=""
 stop_kind=""
@@ -931,13 +779,12 @@ leak_hit=0
 ready_health=""
 f_fetches=0 f_ok=0 f_bucket=0 f_tar=0 f_unserved=0 f_match=0
 
-# stop_run <fail|void> <why>: the run ends here, with that verdict unless its checks decide worse.
 stop_run() {
   stop_kind=$1 stop_why=$2
   say "STOPPED ($1): $2"
 }
 
-start_cache() { # start_cache <arm>
+start_cache() {
   local arm=$1 how
   local -a envs=()
   mkdir -p "$cache_dir/logs" "$cache_dir/home" "$cache_dir/tmp" "$cache_dir/root"
@@ -946,7 +793,6 @@ start_cache() { # start_cache <arm>
     envs=("STORAGE_EMULATOR_HOST=$double_listen" "LEGION_REPOSITORY_CACHE_BUCKET=$fixture_bucket")
     how="STORAGE_EMULATOR_HOST and LEGION_REPOSITORY_CACHE_BUCKET set"
   fi
-  # The disabled arm's process has neither variable, and the enabled arm's has exactly these two.
   env -u STORAGE_EMULATOR_HOST -u LEGION_REPOSITORY_CACHE_BUCKET -u GCE_METADATA_HOST \
     HOME="$cache_dir/home" TMPDIR="$cache_dir/tmp" "${envs[@]}" \
     LEGION_PROVISION_TOKEN_FILE="$run/secrets/provision-token" LEGION_REPOSITORY_CACHE_TOKEN_FILE="$run/secrets/cache-token" \
@@ -971,7 +817,6 @@ stop_cache() {
   cache_pid=""
 }
 
-# wait_ready <limit s>: 0 when /healthz answers ready, 1 at the limit, 2 when the cache ended.
 wait_ready() {
   local started=$SECONDS health
   while :; do
@@ -985,9 +830,6 @@ wait_ready() {
   done
 }
 
-# wait_packs <limit s> <tsv out>: 0 once GET /packs answers 200 with a manifest of every pack and
-# index of the clone; the manifest is read into a file that is removed at once, since it holds
-# signed addresses.
 wait_packs() {
   local started=$SECONDS status body=$cache_dir/tmp/manifest.json
   while :; do
@@ -1006,14 +848,12 @@ wait_packs() {
   done
 }
 
-# packs_status: the HTTP status GET /packs answers with the cache's token, 000 with none.
 packs_status() {
   local status
   status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -H "@$run/secrets/auth-header" "http://$cache_listen/packs" 2> /dev/null) || true
   printf '%s' "${status:-000}"
 }
 
-# read_streams: sets streams_now to /healthz's `streams`, the /tar requests in flight, with no fork.
 read_streams() {
   local reply="" line="" hfd tries=0
   streams_now=""
@@ -1029,9 +869,6 @@ read_streams() {
   streams_now=${BASH_REMATCH[1]}
 }
 
-# clone_record <arm>: the clone's refs and pack sizes, once per arm; sets default_branch,
-# pack_bytes and tree_bytes, the bytes of the default branch's files, which each provision checks
-# out in its issue's workspace.
 clone_record() {
   local arm=$1 refs head f size total=0
   refs=$(/usr/bin/git --git-dir="$clone" for-each-ref --format='%(refname)' 2> /dev/null | wc -l)
@@ -1050,10 +887,6 @@ clone_record() {
   echo "CLONE $arm: the default branch's files $(group "${tree_bytes:-0}") bytes"
 }
 
-# collect_fetches <arm>: reads the 20 results and logs of an arm's provisions, prints one line for
-# each, and sets the f_* figures. Nothing derived from a log is printed unless the arm's logs pass
-# leak_scan. For the enabled arm the manifest's objects are in arm_manifest_tsv, which each
-# provision's object lines must equal.
 re_summary='^workspace-init: ([0-9,]+) bytes from the repository cache [^ ]+ (\(bucket\) )?in ([^,]+), its history verified in ([^;]+); ([0-9,]+) bytes from GitHub for the delta \(([0-9]+) refs?\)$'
 collect_fetches() {
   local arm=$1
@@ -1115,9 +948,6 @@ collect_fetches() {
   done
 }
 
-# run_arm <enabled|disabled>: the arm's cache, the release of the fetches, the samples and the end.
-# It answers 0 once the fetches were released and ended, 1 when the arm could not start (the run is
-# stopped, stop_kind says how).
 run_arm() {
   local arm=$1 started=$SECONDS released next target k rc avail double_bytes need name size sha
   arm_timeout=0 streams_max=0 streams_reads=0
@@ -1143,9 +973,6 @@ run_arm() {
   fi
 
   if [ "$arm" = enabled ]; then
-    # Room for the double's copy and the 20 fresh issue roots, read now that the clone's size is
-    # known: each root holds the clone's packs, jj's import of them (a quarter more, as a margin) and
-    # the workspace's checkout of the default branch's files (a tenth more, for the filesystem).
     avail=$(df -B1 --output=avail "$scratch" | tail -n 1 | tr -d ' ')
     double_bytes=$(du -sb "$double_dir/objects" 2> /dev/null | cut -f1)
     need=$(awk -v p="$pack_bytes" -v w="${tree_bytes:-0}" -v d="${double_bytes:-0}" -v n="$fetch_count" 'BEGIN { c = p - d; if (c < 0) c = 0; printf "%d", (p * 1.25 + w * 1.1) * n + c + 2147483648 }')
@@ -1184,7 +1011,6 @@ run_arm() {
     return 1
   fi
 
-  # The release: the counter just before, then the barrier file the 20 workers wait on.
   if ! take_sample "$arm" start; then
     stop_cache
     stop_run void "the counter could not be read"
@@ -1236,7 +1062,6 @@ run_arm() {
   return 0
 }
 
-# record_arm_facts <arm>: reads the arm's fetches and appends what the verdict needs to the facts.
 record_arm_facts() {
   local arm=$1
   collect_fetches "$arm"
@@ -1250,9 +1075,6 @@ record_arm_facts() {
   } >> "$facts"
 }
 
-# write_config <file> <none|both|bucket>: the smallest legion.yaml `legion config check` accepts for
-# a Kubernetes deployment (every value a placeholder), with the cache's two keys, none of them, or
-# the bucket alone.
 write_config() {
   {
     cat << YAML
@@ -1262,7 +1084,7 @@ bind: 10.0.0.5
 daemon_url: http://legion-daemon-widgets.legion.svc:13370
 operator_token_file: ./operator-token
 dispatch_url: https://dispatch.example.com
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
@@ -1283,6 +1105,7 @@ runtime:
     storage_class: standard
     session_store: postgres
     session_dsn_secret: SESSION_DSN
+    agent_secrets: {url: https://secrets.example.com, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}
 YAML
     case $2 in
       both) printf '    repository_cache:\n      bucket: %s\n      service_account: %s\n' "$fixture_bucket" "$fixture_account" ;;
@@ -1291,10 +1114,6 @@ YAML
   } > "$1"
 }
 
-# config_check: the image's real `legion config check` on the three fixtures: both keys (OK),
-# neither (OK), the bucket alone (refused, naming service_account). It ends the run (fail) at the
-# first answer that is not that, since an image that refuses its own documented keys has no burst
-# worth an hour.
 config_check() {
   local dir=$cache_dir/config variant out status f
   rm -rf "$dir"
@@ -1303,8 +1122,6 @@ config_check() {
     printf 'x\n' > "$dir/$f"
     chmod 0600 "$dir/$f"
   done
-  # A kubeconfig the check reads and never dials (a TEST-NET-1 address): a Job's pod mounts no
-  # ServiceAccount token, so a fixture naming none would send the check to in-cluster credentials.
   cat > "$dir/kubeconfig" << 'KUBECONFIG'
 apiVersion: v1
 kind: Config
@@ -1337,11 +1154,6 @@ KUBECONFIG
   done
 }
 
-# attribution: the counter is this container's alone. Another container's 3-second CPU loop must
-# move it by under attrib_other_max CPU-seconds, this container's own by attrib_own_min to
-# attrib_own_max, and the measuring loop's own cost, idle for sampler_idle_s seconds, must be under
-# sampler_idle_max CPU, a tenth of the ceiling it is read against. Otherwise the run is void: no
-# figure of it could be believed.
 attribution() {
   local before after other own idle limit ok=1 started_us
   mkdir -p "$run/attrib"
@@ -1390,7 +1202,6 @@ attribution() {
   fi
 }
 
-# leak_check_all: every output the run kept, scanned once more at the end; the verdict reads it.
 leak_check_all() {
   local -a files=("$cache_dir"/logs/*.log "$fetch_dir"/enabled/fetch-*.log "$fetch_dir"/disabled/fetch-*.log "$double_dir"/*.log)
   if leak_scan "${files[@]}" && [ "$leak_hit" -eq 0 ]; then
@@ -1401,12 +1212,10 @@ leak_check_all() {
   fi
 }
 
-# has_sample <arm> <kind>: whether the samples hold that line.
 has_sample() {
   awk -F'\t' -v arm="$1" -v kind="$2" '$1 == arm && $2 == kind { found = 1 } END { exit !found }' "$samples"
 }
 
-# role_cache_finish: the checks, the context and the one line, last.
 role_cache_finish() {
   local word
   local -a judged=()
@@ -1443,8 +1252,6 @@ role_cache_finish() {
   echo "JOB-RESULT $word"
 }
 
-# on_exit: an end the conductor did not plan is a void run; the line is printed and the other
-# containers are told to end.
 on_exit() {
   if [ "$finished" -eq 0 ]; then
     stop_cache
@@ -1544,9 +1351,6 @@ role_cache() {
   role_cache_finish
 }
 
-# --------------------------------------------------------------------------------------------
-# The role the container runs.
-# --------------------------------------------------------------------------------------------
 case ${1:-} in
   self-test)
     self_test
