@@ -18,16 +18,17 @@ go_library(
     ],
 )
 
+# keep
 go_test(
     name = "filetool_test",
     size = "small",  # keep
+    # deadline would wrap the binary in a rule the control runner cannot invoke.
+    timeout = "short",  # keep
     srcs = [
         "filetool_test.go",
         "helpers_test.go",
         "safety_test.go",
     ],
-    # deadline would wrap the binary in a rule the control runner cannot invoke.
-    timeout = "short",  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         ":filetool",
@@ -37,6 +38,7 @@ go_test(
 )
 
 go_test(
+    # keep
     name = "filetool_publish_test",
     size = "small",  # keep
     srcs = [
