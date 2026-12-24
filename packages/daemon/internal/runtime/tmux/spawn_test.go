@@ -1,8 +1,11 @@
 package tmux
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestTreeName(t *testing.T) {
@@ -431,9 +435,13 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec := testSpec()
 	spec.Env, spec.Secrets = nil, nil
 	spec.IssueTrailer = spec.Issue
-	spec.Session = runtime.SessionStart{Mode: "a2", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1}
+	spec.Session = runtime.SessionStart{
+		Mode: "a2", Role: "reviewer", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1,
+		ReviewRoundID: "f2475550-bfd9-4c92-a8e6-de899967c20a",
+	}
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
+		Checkout: workspace.Copy{TargetRef: "refs/legion/target/fixture"},
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
@@ -465,6 +473,39 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	}
 	if ownedNames["PUBLIC_LEAK_CHECK"] {
 		t.Error("PUBLIC_LEAK_CHECK is in ownedNames, so a spec that points its pane at another copy of the check is refused")
+	}
+}
+
+func TestAPinnedTargetGivesTheReviewHeadAndGitAndABaseOnlyWhenNamed(t *testing.T) {
+	t.Parallel()
+	const head, base = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	spec := testSpec()
+	for _, tc := range []struct {
+		name     string
+		checkout workspace.Copy
+		want     map[string]string
+	}{
+		{"no target", workspace.Copy{}, map[string]string{}},
+		{"a head alone", workspace.Copy{TargetRef: "refs/legion/target/r", Head: head},
+			map[string]string{workspace.ReviewHeadEnv: head, workspace.ReviewGitExecEnv: "/usr/bin/git"}},
+		{"a head and a base", workspace.Copy{TargetRef: "refs/legion/target/r", Head: head, Base: base},
+			map[string]string{workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base, workspace.ReviewGitExecEnv: "/usr/bin/git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", Checkout: tc.checkout, ReviewGit: "/usr/bin/git"}
+			got := map[string]string{}
+			pairs := panePairs(spec, in, secretFiles("/state", spec))
+			for i := 1; i < len(pairs); i += 2 {
+				name, value, _ := strings.Cut(pairs[i], "=")
+				if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv || name == workspace.ReviewGitExecEnv {
+					got[name] = value
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("the pane is told %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -583,5 +624,63 @@ func TestAPaneWorksInTheWorkspaceItsRuntimeLocates(t *testing.T) {
 	}
 	if info, err := os.Stat(own); err != nil || !info.IsDir() {
 		t.Fatalf("the issue's own workspace %s was not made: %v", own, err)
+	}
+}
+
+func TestAnA1ReviewerOnAnIssueWithNoWorkspaceIsProvisionedThenPreparedThenStarted(t *testing.T) {
+	t.Parallel()
+	const head, base, git = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "/usr/bin/git"
+	launch := func(t *testing.T, refuse error) (*fakeServerRuntime, workspace.Workspace, runtime.SpawnSpec, []string, error) {
+		t.Helper()
+		f := newFakeServerRuntimeWith(t, nil, quietLog(), nil)
+		spec := f.spec(t, claim.RoleReviewer)
+		located, err := workspace.Location(f.stateDir, spec.Repository, spec.Issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(located.Dir); err != nil {
+			t.Fatal(err)
+		}
+		spec.ReviewHead, spec.ReviewBase = head, base
+		spec.Env[workspace.ReviewHeadEnv], spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewGitExecEnv] = head, base, git
+		var steps []string
+		f.provisionSession = func(_ context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
+			steps = append(steps, fmt.Sprintf("provision %s %s %s %q", req.Issue, req.Repo, req.DefaultBranch, target.Ref))
+			return workspace.Copy{Workspace: located}, os.MkdirAll(located.Dir, 0o700)
+		}
+		f.prepareReview = func(_ context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
+			if _, err := os.Stat(located.Dir); err != nil {
+				return fmt.Errorf("the review objects go into the provisioned workspace: %w", err)
+			}
+			started := slices.ContainsFunc(f.argvs, func(argv []string) bool { return verb(argv) == "new-window" })
+			steps = append(steps, fmt.Sprintf("prepare %s %s %s %s..%s started=%t", issue, repo, git, base, head, started))
+			return refuse
+		}
+		_, err = f.Spawn(t.Context(), spec)
+		return f, located, spec, steps, err
+	}
+
+	f, located, spec, steps, err := launch(t, nil)
+	if err != nil {
+		t.Fatalf("Spawn of the reviewer: %v", err)
+	}
+	want := []string{
+		`provision LEGION-43 acme/widgets main ""`,
+		"prepare LEGION-43 acme/widgets " + git + " " + base + ".." + head + " started=false",
+	}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("the reviewer's launch ran %q, want %q", steps, want)
+	}
+	if got := strings.Join(f.pairs(t), "\n"); !strings.Contains(got, "LEGION_WORKSPACE="+located.Dir+"\n") {
+		t.Errorf("the reviewer did not start in its issue's provisioned workspace %s: %s", located.Dir, got)
+	}
+
+	refused := errors.New("the recorded commit is unavailable")
+	f, _, spec, _, err = launch(t, refused)
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), string(spec.Claim)) {
+		t.Errorf("Spawn of a reviewer whose commits cannot be prepared = %v, want the refusal naming the claim", err)
+	}
+	if slices.ContainsFunc(f.argvs, func(argv []string) bool { return verb(argv) == "new-window" }) {
+		t.Error("a reviewer whose commits could not be prepared was started")
 	}
 }

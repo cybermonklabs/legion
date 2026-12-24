@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type overrides struct {
@@ -127,7 +128,8 @@ type plan struct {
 	repository              func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
-	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	provisionLaunch         func(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error)
+	defaultBranch           func(ctx context.Context, repo ghrepo.Repository) (string, error)
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)

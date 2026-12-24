@@ -435,6 +435,10 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 }
 
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	return provisionTaskCopy(ctx, checkout, run, issueWorkspace, branch, "", log)
+}
+
+func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace, branch, at string, log func(string)) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -494,6 +498,13 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	} else if at != "" {
+		if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "import"); err != nil {
+			return Workspace{}, err
+		}
+		if err := registerWorkspace(ctx, run, task, at, nil); err != nil {
 			return Workspace{}, err
 		}
 	} else {

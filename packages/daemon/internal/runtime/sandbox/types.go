@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -126,6 +127,7 @@ type Store interface {
 
 type Options struct {
 	Namespace, Project, DispatchProject      string
+	SessionWork                              handle.SessionWork
 	RetireProjectRulesConfigMap              string
 	RetireProjectRulesApply                  bool
 	Store                                    Store

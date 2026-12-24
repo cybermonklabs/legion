@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -324,7 +325,14 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		}
 	case paneuser.ActPrepareReview:
 		var located workspace.Workspace
-		if located, err = workspaceOf(wanted.Workspace); err == nil {
+		if located, err = workspaceOf(wanted.Workspace); err == nil && wanted.Checkout != nil {
+			var copy workspace.Copy
+			if copy, err = prepareCheckout(ctx, run, wanted, located, origin, daemons); err == nil {
+				done.Workspace, done.Checkout = daemon.WorkspaceAt(copy.Workspace), &paneuser.CheckoutResult{Head: copy.Head, Base: copy.Base}
+				err = shareWithTheDaemon(copy.Workspace)
+			}
+			done.CheckoutMismatch = errors.Is(err, runtime.ErrCheckoutMismatch)
+		} else if err == nil {
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
 	default:
@@ -579,11 +587,19 @@ func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.Wo
 	if err := daemons.broke(); err != nil {
 		return err
 	}
-	var origin workspace.ReviewOrigin
-	if wanted.OriginURL != "" {
-		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(gitOrigin)
+	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, reviewOriginOf(wanted, gitOrigin, daemons))
+}
+
+func prepareCheckout(ctx context.Context, run workspace.Runner, wanted paneuser.WorkspaceRequest, located workspace.Workspace, gitOrigin workspace.GitOrigin, daemons *theDaemonsOwn) (workspace.Copy, error) {
+	return workspace.PrepareCheckout(ctx, run, located, reviewOriginOf(wanted, gitOrigin, daemons), storeAndCloneLockOf(daemons, located.Clone),
+		workspace.Checkout(*wanted.Checkout), daemons.log)
+}
+
+func reviewOriginOf(wanted paneuser.WorkspaceRequest, gitOrigin workspace.GitOrigin, daemons *theDaemonsOwn) workspace.ReviewOrigin {
+	if wanted.OriginURL == "" {
+		return workspace.ReviewOrigin{}
 	}
-	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
+	return workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(gitOrigin)
 }
 
 func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {

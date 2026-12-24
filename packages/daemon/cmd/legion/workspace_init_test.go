@@ -95,17 +95,37 @@ if [ "$2" = fetch ] && [ -n "$github" ]; then
 	fi
 	first="$1"
 	shift 2
-	while [ "$1" = "--no-tags" ] || [ "$1" = "--prune" ] || [ "$1" = "--quiet" ]; do
+	options=
+	while [ "${1#-}" != "$1" ]; do
+		case "$1" in
+		--no-tags | --prune | --quiet) ;;
+		*) options="$options $1" ;;
+		esac
 		shift
 	done
 	shift
-	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" fetch --no-tags --prune --quiet "$WINIT_REMOTE" "$@"
+	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" fetch --no-tags --prune --quiet $options "$WINIT_REMOTE" "$@"
 fi
 if [ "$2 $3 $4 $5" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]; then
 	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
 	first="$1"
 	shift 5
 	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
+fi
+transfer=
+for arg in "$@"; do
+	case "$arg" in fetch | ls-remote) transfer=1 ;; esac
+done
+if [ -n "$github" ] && [ -n "$transfer" ]; then
+	for arg in "$@"; do
+		shift
+		if [ "$arg" = https://github.com/acme/widgets ]; then
+			set -- "$@" "$WINIT_REMOTE"
+		else
+			set -- "$@" "$arg"
+		fi
+	done
+	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$@"
 fi
 exec "$WINIT_REAL_GIT" "$@"
 `

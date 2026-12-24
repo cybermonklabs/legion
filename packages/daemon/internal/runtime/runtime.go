@@ -207,7 +207,7 @@ type PlanSlotsDrift interface {
 }
 
 type WorkerImageReader interface {
-	WorkerImageReference(issue string) (image string, found bool)
+	WorkerImageReference(loc Locator) (image string, found bool)
 }
 
 type IssuePodReviewCommits interface {
@@ -382,6 +382,10 @@ type WorkspaceWorkReader interface {
 
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+}
+
+type PodWorkspaceOfReader interface {
+	PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -710,16 +714,17 @@ type DeathCause struct {
 }
 
 type Observation struct {
-	Locator     Locator
-	Kind        ObservationKind
-	At          time.Time
-	Detail      string
-	Displaced   bool
-	AfterTurn   bool
-	OutOfMemory bool
-	EndReading  PodEndReading
-	Cause       DeathCause
-	PodEnd      string
+	Locator          Locator
+	Kind             ObservationKind
+	At               time.Time
+	Detail           string
+	CheckoutMismatch bool
+	Displaced        bool
+	AfterTurn        bool
+	OutOfMemory      bool
+	EndReading       PodEndReading
+	Cause            DeathCause
+	PodEnd           string
 }
 
 const PodEndRunes = 400

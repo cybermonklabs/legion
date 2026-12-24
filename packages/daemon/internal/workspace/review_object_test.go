@@ -27,19 +27,7 @@ type reviewFixture struct {
 
 func newReviewFixture(t *testing.T) *reviewFixture {
 	t.Helper()
-	root := t.TempDir()
-	ws, err := Location(root, ghrepo.MustParse("example/review"), "LEGION-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(ws.Clone, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f := &reviewFixture{t: t, root: root, ws: ws, git: fixturegit.CompiledGit(t), fixture: fixturegit.Isolated(t, root)}
-	init := fixturegit.InitWorkTree("", "main")
-	init[0] = f.git
-	f.fixture.Run(ws.Clone, init...)
-	return f
+	return newReviewFixtureIn(t, "sha1")
 }
 
 func (f *reviewFixture) commit(message string, files map[string]string) string {
@@ -90,8 +78,37 @@ func (f *reviewFixture) corrupt(oid string) {
 
 func setReviewStagingRoot(t *testing.T, root string) {
 	previous := reviewStagingRoot
-	reviewStagingRoot = root
+	reviewStagingRoot = func() string { return root }
 	t.Cleanup(func() { reviewStagingRoot = previous })
+}
+
+//nolint:paralleltest // sets TMPDIR for the process.
+func TestReviewReadsStageInTheProcesssTempDirectory(t *testing.T) {
+	f := newReviewFixture(t)
+	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
+	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo\n"})
+	f.checkout(head)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	run := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
+	if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, head, ""); err != nil {
+		t.Fatal(err)
+	}
+	staged := 0
+	for _, argv := range run.argv {
+		for _, arg := range argv {
+			dir := strings.TrimPrefix(arg, "--git-dir=")
+			if strings.HasPrefix(filepath.Base(dir), "legion-review-read-") {
+				staged++
+				if filepath.Dir(dir) != tmp {
+					t.Errorf("review metadata staged in %s, want under TMPDIR %s", dir, tmp)
+				}
+			}
+		}
+	}
+	if staged == 0 {
+		t.Fatalf("control: no command named the review metadata, so the case proves nothing: %q", run.argv)
+	}
 }
 
 func setReviewLimits(t *testing.T, change func(*reviewBounds)) {
@@ -132,7 +149,7 @@ func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +172,7 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}

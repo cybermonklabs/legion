@@ -12,12 +12,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+type DefaultBranchReader func(context.Context, ghrepo.Repository) (string, error)
+
 type SessionWork struct {
-	Resolver *Resolver
-	Prompts  *prompts.Composer
-	ReadRole RoleReader
+	Resolver          *Resolver
+	Prompts           *prompts.Composer
+	ReadRole          RoleReader
+	ReadDefaultBranch DefaultBranchReader
+}
+
+func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer) SessionWork {
+	return SessionWork{Resolver: New(dispatchURL, tokenFile), Prompts: composer}
 }
 
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
@@ -32,13 +40,43 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 		return Work{}, err
 	}
 	if work.Checkout != nil {
-		repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+		repo, err := CheckoutRepository(work)
 		if err != nil {
-			return Work{}, fmt.Errorf("read runtime checkout: %w", err)
+			return Work{}, err
+		}
+		if s.ReadDefaultBranch != nil {
+			if spec.DefaultBranch, err = s.ReadDefaultBranch(ctx, repo); err != nil {
+				return Work{}, fmt.Errorf("read the default branch of %s: %w", repo, err)
+			}
 		}
 		spec.Repository = repo
 	}
+	if spec.Session.Mode == "a2" && work.ReviewRound != nil {
+		spec.Session.ReviewRoundID = work.ReviewRound.RoundID
+	}
 	return work, nil
+}
+
+func CheckoutRepository(work Work) (ghrepo.Repository, error) {
+	repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+	if err != nil {
+		return ghrepo.Repository{}, fmt.Errorf("read runtime checkout: %w", err)
+	}
+	return repo, nil
+}
+
+func Checkout(work Work) workspace.Checkout {
+	if work.Checkout == nil {
+		return workspace.Checkout{}
+	}
+	value := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	c := work.Checkout
+	return workspace.Checkout{Ref: c.Ref, Commit: value(c.Commit), Base: value(c.Base), CopyKey: value(c.CopyKey), RequestID: work.RequestID}
 }
 
 func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work Work) error {
@@ -90,6 +128,7 @@ func workInstructions(work Work) string {
 	} else if work.TaskText != nil {
 		out.WriteString(*work.TaskText)
 	}
+	writeCheckout(&out, work)
 	if len(work.Inputs) > 0 {
 		out.WriteString("\n\n### Inputs\n")
 	}
@@ -110,4 +149,26 @@ func workInstructions(work Work) string {
 		}
 	}
 	return out.String()
+}
+
+func writeCheckout(out *strings.Builder, work Work) {
+	c := Checkout(work)
+	if c.Ref == "" {
+		return
+	}
+	out.WriteString("\n\n### Checkout\n\n")
+	if c.Commit != "" {
+		fmt.Fprintf(out, "- Commit `%s` of `%s`", c.Commit, c.Ref)
+	} else {
+		fmt.Fprintf(out, "- The tip of `%s` when this session started", c.Ref)
+	}
+	fmt.Fprintf(out, ", pinned in the issue's Git store as `%s`.", c.TargetRef())
+	if c.Base != "" {
+		fmt.Fprintf(out, "\n- Base `%s`, pinned as `refs/legion/base/%s`.", c.Base, c.RequestID)
+	}
+	if c.CopyKey != "" {
+		fmt.Fprintf(out, "\n- A working copy of its own, keyed `%s`, checked out at that commit.", c.CopyKey)
+	} else {
+		out.WriteString("\n- The issue's shared working copy, which other sessions also use. Its checkout does not move to this commit.")
+	}
 }

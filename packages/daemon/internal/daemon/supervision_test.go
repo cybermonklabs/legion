@@ -248,11 +248,6 @@ func TestEngineWorkerLaunchUsesRepositoryDefaultBranch(t *testing.T) {
 			}
 			return launchRepository{Repo: repo, DefaultBranch: defaultBranch}, nil
 		},
-		hostWorkspaces: true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error {
-			t.Fatal("the daemon provisioned a worker workspace before the runtime resolved its checkout")
-			return nil
-		},
 	}
 	start := runtime.SessionStart{Issue: issue, Role: string(claim.RoleImplementer), Mode: "a2", RuntimeHandle: "rh_worker"}
 	spec, err := builder.EngineSpawnSpec(t.Context(), supervise.Claim{Issue: issue, Role: claim.RoleImplementer}, start)

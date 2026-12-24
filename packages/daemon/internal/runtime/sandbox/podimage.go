@@ -29,9 +29,16 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
-func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
-	pod := r.liveIssuePod(issue)
-	if pod == nil {
+func (r *Runtime) WorkerImageReference(loc runtime.Locator) (string, bool) {
+	if r.checkLocator(loc) != nil {
+		return "", false
+	}
+	s, err := r.storedSandbox(loc.Sandbox.Name)
+	if err != nil || s == nil {
+		return "", false
+	}
+	pod := r.storedPod(loc.Sandbox.Name)
+	if !ownedBy(pod, s.UID) || terminal(pod) || string(pod.UID) != loc.Sandbox.PodUID {
 		return "", false
 	}
 	for _, container := range pod.Spec.Containers {

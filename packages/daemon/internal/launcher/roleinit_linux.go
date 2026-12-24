@@ -88,7 +88,12 @@ func roleWorkspace(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := prepareReviewObjects(ctx, dir); err != nil {
+	if payload := os.Getenv(workspace.CheckoutLaunchEnv); payload != "" {
+		var err error
+		if dir, err = attachCheckout(ctx, dir, payload); err != nil {
+			return err
+		}
+	} else if err := prepareReviewObjects(ctx, dir); err != nil {
 		return err
 	}
 	if err := os.Chdir(dir); err != nil {

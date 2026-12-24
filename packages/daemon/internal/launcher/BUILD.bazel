@@ -15,6 +15,7 @@ go_library(
         "process.go",
         "process_linux.go",
         "roleinit.go",
+        "roleinit_checkout_linux.go",
         "roleinit_linux.go",
         "roleinit_other.go",
         "sessionpeer.go",

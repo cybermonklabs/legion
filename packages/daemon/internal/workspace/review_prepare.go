@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
@@ -79,28 +80,42 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 }
 
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
-	var origin GitOrigin
-	if gitBase != "" {
-		var err error
-		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
-			return fmt.Errorf("%s %w", GitBaseURLVariable, err)
-		}
-		workspace, err := layoutWorkspace(dir)
-		if err != nil {
-			return err
-		}
-		origin.CAFile, _ = keptOriginCA(workspace.Clone)
-	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	origin, err := podReviewOrigin(dir, gitBase)
 	if err != nil {
 		return err
 	}
-	defer store.close()
-	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
+	return PrepareReviewObjects(ctx, run, dir, base, head, origin)
+}
+
+func PreparePodCheckout(ctx context.Context, run Runner, dir, gitBase string, target Checkout, log func(string)) (Copy, error) {
+	issue, err := layoutWorkspace(dir)
+	if err != nil {
+		return Copy{}, err
+	}
+	origin, err := podReviewOrigin(dir, gitBase)
+	if err != nil {
+		return Copy{}, err
+	}
+	return PrepareCheckout(ctx, run, issue, origin, CloneLock(issue.Clone), target, log)
+}
+
+func podReviewOrigin(dir, gitBase string) (ReviewOrigin, error) {
+	workspace, err := layoutWorkspace(dir)
+	if err != nil {
+		return ReviewOrigin{}, err
+	}
+	var origin GitOrigin
+	if gitBase != "" {
+		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
+			return ReviewOrigin{}, fmt.Errorf("%s %w", GitBaseURLVariable, err)
+		}
+		origin.CAFile, _ = keptOriginCA(workspace.Clone)
+	}
+	return OriginWithHelper(origin.URL(workspace.Repo)).Trusting(origin), nil
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
+	if !store.isID(base) || !store.isID(head) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 
@@ -226,7 +241,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	for i := range 2 {
 		id := pinned
 		if i == 1 {
-			id = reviewNegotiationTip(filepath.Dir(store.objects))
+			id = reviewNegotiationTip(filepath.Dir(store.objects), store.isID)
 			if id == pinned {
 				break
 			}
@@ -304,7 +319,9 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if fetch.refetch {
 		args = append(args, "--refetch")
 	}
-	args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	if fetch.depth > 0 {
+		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	}
 	if fetch.have != "" {
 		args = append(args, "--negotiation-tip="+fetch.have)
 	}
@@ -324,4 +341,116 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 		return fetchErr
 	}
 	return nil
+}
+
+func (store *reviewObjectStore) fetchCheckout(ctx context.Context, origin ReviewOrigin, target Checkout) (head, base string, err error) {
+	if target.Commit != "" && !store.isID(target.Commit) {
+		return "", "", fmt.Errorf("%w: checkout needs a full commit ID, got %q", runtime.ErrCheckoutMismatch, target.Commit)
+	}
+	ref, err := store.checkoutRef(ctx, target.Ref)
+	if err != nil {
+		return "", "", err
+	}
+	baseRef := ""
+	if target.Base != "" {
+		if baseRef, err = store.checkoutRef(ctx, target.Base); err != nil {
+			return "", "", err
+		}
+	}
+	tips, err := store.remoteTips(ctx, origin, ref, baseRef)
+	if err != nil {
+		return "", "", err
+	}
+	tip := tips[ref]
+	head, base = cmp.Or(target.Commit, tip), tips[baseRef]
+	var absent []string
+	for _, id := range []string{tip, base} {
+		if id == "" || slices.Contains(absent, id) {
+			continue
+		}
+		result, err := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
+		if err != nil {
+			return "", "", err
+		}
+		if result.ExitCode != 0 {
+			absent = append(absent, id)
+		}
+	}
+	if len(absent) > 0 {
+		have, err := store.reviewFetchTip(ctx, "")
+		if err != nil {
+			return "", "", err
+		}
+		if err := store.fetchCommits(ctx, origin, reviewFetch{ids: absent, have: have}); err != nil {
+			return "", "", err
+		}
+	}
+	if head != tip {
+		reached, err := store.gitRun(ctx, store.objects, "", "merge-base", "--is-ancestor", head, tip)
+		if err != nil {
+			return "", "", err
+		}
+		if reached.ExitCode != 0 {
+			return "", "", fmt.Errorf("%w: commit %s is not reachable from %s", runtime.ErrCheckoutMismatch, head, target.Ref)
+		}
+	}
+	return head, base, nil
+}
+
+func (store *reviewObjectStore) checkoutRef(ctx context.Context, name string) (string, error) {
+	if store.isID(name) || name == "HEAD" {
+		return name, nil
+	}
+	ref := name
+	if !strings.HasPrefix(ref, "refs/") {
+		ref = "refs/heads/" + ref
+	}
+	if _, err := store.gitOK(ctx, store.objects, "", "check-ref-format", ref); err != nil {
+		return "", fmt.Errorf("%w: invalid ref %q", runtime.ErrCheckoutMismatch, name)
+	}
+	return ref, nil
+}
+
+func (store *reviewObjectStore) remoteTips(ctx context.Context, origin ReviewOrigin, refs ...string) (map[string]string, error) {
+	tips := map[string]string{"": ""}
+	var listed []string
+	for _, ref := range refs {
+		if store.isID(ref) {
+			tips[ref] = ref
+		} else if ref != "" {
+			listed = append(listed, ref)
+		}
+	}
+	if len(listed) == 0 {
+		return tips, nil
+	}
+	if origin.IsZero() {
+		return nil, fmt.Errorf("the checkout names %s and no fetch is configured", strings.Join(listed, ", "))
+	}
+	cred, err := origin.credential()
+	if err != nil {
+		return nil, fmt.Errorf("prepare the read credential for the checkout's refs: %w", err)
+	}
+	defer func() { _ = cred.remove() }()
+	args := slices.Concat(reviewGit, []string{"--git-dir=" + store.metadata, "ls-remote", origin.URL}, listed)
+	result, runErr := store.run.Run(ctx, Command{Argv: args, Env: append(store.env(store.objects), cred.env...), Dir: store.metadata, Timeout: store.run.Timeout()})
+	result.Stderr = cred.scrub(result.Stderr)
+	if _, err := checkedResult(args, result, runErr); err != nil {
+		return nil, fmt.Errorf("list the checkout's refs: %s", cred.scrub(err.Error()))
+	}
+	listing, err := parseRemoteListing(result.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range listed {
+		tip := listing.Refs[ref]
+		if ref == "HEAD" {
+			tip = listing.HeadID
+		}
+		if !store.isID(tip) {
+			return nil, fmt.Errorf("%w: %s is not on the remote", runtime.ErrCheckoutMismatch, ref)
+		}
+		tips[ref] = tip
+	}
+	return tips, nil
 }

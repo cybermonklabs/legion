@@ -36,7 +36,6 @@ type virtualCopy struct {
 
 func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
 	cloneDir := workspace.Clone
-	workspaceName := filepath.Base(workspace.Dir)
 	remote := workspace.Bookmark + "@origin"
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
 	if err != nil {
@@ -102,6 +101,12 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
 		}
 	}
+	return registerWorkspace(ctx, run, workspace, revision, virtual)
+}
+
+func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string, virtual *virtualCopy) error {
+	cloneDir := workspace.Clone
+	workspaceName := filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
@@ -342,7 +347,8 @@ func nonEmptyLines(value string) []string {
 }
 
 func ownCommitsRevset(workspaceName string) string {
-	return "::" + workspaceName + "@ ~ ::(working_copies() ~ " + workspaceName + "@) ~ ::(bookmarks() | remote_bookmarks() | tags())"
+	name := jjString(workspaceName)
+	return "::" + name + "@ ~ ::(working_copies() ~ " + name + "@) ~ ::(bookmarks() | remote_bookmarks() | tags())"
 }
 
 const removingSuffix = ".removing"
@@ -430,5 +436,6 @@ func workspaceRegistered(ctx context.Context, run Runner, cloneDir, workspaceNam
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(nonEmptyLines(out.Stdout), workspaceName), nil
+	names := nonEmptyLines(out.Stdout)
+	return slices.Contains(names, workspaceName) || slices.Contains(names, jjString(workspaceName)), nil
 }

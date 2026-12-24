@@ -13,13 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
@@ -258,10 +256,6 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 
 func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
 	stateDir := t.TempDir()
 	repo := ghrepo.MustParse("acme/widgets")
 	located, err := workspace.Location(stateDir, repo, "S1-2")
@@ -308,30 +302,18 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	if err := r.provisionIn(context.Background(), "S1-2", repo, "main", false); !errors.Is(err, checkoutFailed) {
 		t.Fatalf("the first provision = %v, want its checkout's failure", err)
 	}
-	s := specs{
-		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-		repository: func(context.Context, string) (launchRepository, error) {
-			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
-		},
-		hostWorkspaces:  true,
-		ensureWorkspace: r.ensureWorkspace,
+	launch := workspace.Request{Repo: repo, Issue: "S1-2", DefaultBranch: "main"}
+	if _, err := r.provisionLaunch(context.Background(), launch, workspace.Checkout{}); err != nil {
+		t.Fatalf("the launch after the failed checkout: %v", err)
 	}
-	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	relaunched := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer, Session: "ses-1"}
-	if _, err := s.SpawnSpec(context.Background(), relaunched); err != nil {
-		t.Fatalf("SpawnSpec after the failed checkout: %v", err)
-	}
-	testwait.Receive(t, "the issue's turn after SpawnSpec finished the failed checkout", turnTaken)
+	testwait.Receive(t, "the issue's turn after the launch finished the failed checkout", turnTaken)
 	if provisions != 2 || !checkedOut {
 		t.Fatalf("the launch after the failed checkout left %d provisions in all and the checkout finished=%t, want a second provision that finished it", provisions, checkedOut)
 	}
-	if _, err := s.SpawnSpec(context.Background(), relaunched); err != nil {
-		t.Fatalf("SpawnSpec into the whole workspace: %v", err)
+	if _, err := r.provisionLaunch(context.Background(), launch, workspace.Checkout{}); err != nil {
+		t.Fatalf("the launch into the whole workspace: %v", err)
 	}
-	testwait.Receive(t, "the issue's turn after SpawnSpec into the whole workspace", turnTaken)
+	testwait.Receive(t, "the issue's turn after the launch into the whole workspace", turnTaken)
 	if provisions != 2 {
 		t.Errorf("a launch into the whole workspace provisioned it again (%d provisions in all), want none", provisions)
 	}
@@ -402,7 +384,8 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 		t.Fatal(err)
 	}
 
-	if err := r.ensureWorkspace(ctx, "WIDGETS-7", repo, "main"); err != nil {
+	launch := workspace.Request{Repo: repo, Issue: "WIDGETS-7", DefaultBranch: "main"}
+	if _, err := r.provisionLaunch(ctx, launch, workspace.Checkout{}); err != nil {
 		t.Fatalf("the launch into the whole workspace that kept its marker: %v", err)
 	}
 	if provisions != 2 {
@@ -420,7 +403,7 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	if err := os.WriteFile(notes, []byte(wantNotes), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.ensureWorkspace(ctx, "WIDGETS-7", repo, "main"); err != nil {
+	if _, err := r.provisionLaunch(ctx, launch, workspace.Checkout{}); err != nil {
 		t.Fatalf("the launch after the agent's sparse clear: %v", err)
 	}
 	if provisions != 3 {
@@ -431,6 +414,47 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	requireFile("after the launch that followed the agent's sparse clear", work, wantWork)
 	if at, ok, err := workspace.Created(located.Dir); err != nil || !ok || !at.Equal(created) {
 		t.Errorf("the creation record after the agent's sparse clear and the next launch = %s, %t, %v; want the first provision's %s, as no reset rewrote it", at, ok, err, created)
+	}
+}
+
+func TestALaunchPreparesItsCheckoutInTheIssuesProvisionedCopy(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(stateDir, repo, "S1-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	located.DefaultBranch = "main"
+	target := workspace.Checkout{Ref: "main", CopyKey: "review", RequestID: "8d3c3a34-6f0e-4d38-9a39-0e52e7e7c4e1"}
+	var acts []string
+	r := &outbox{
+		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+		acts: outboxActs{
+			unprovisioned: func(context.Context, workspace.Workspace) (string, error) {
+				acts = append(acts, "state")
+				return "", nil
+			},
+			prepareCheckout: func(_ context.Context, working workspace.Workspace, asked workspace.Checkout) (workspace.Copy, error) {
+				acts = append(acts, "checkout")
+				if working != located || asked != target {
+					t.Errorf("the checkout ran in %+v for %+v, want %+v for %+v", working, asked, located, target)
+				}
+				return workspace.Copy{Workspace: working, Head: "1111111111111111111111111111111111111111", TargetRef: asked.TargetRef()}, nil
+			},
+		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
+	}
+	launch := workspace.Request{Repo: repo, Issue: "S1-3", DefaultBranch: "main"}
+	copy, err := r.provisionLaunch(t.Context(), launch, target)
+	if err != nil || copy.TargetRef != target.TargetRef() || !slices.Equal(acts, []string{"state", "checkout"}) {
+		t.Fatalf("the launch with a checkout = %+v, %v after %v; want its pinned copy after the workspace's state read", copy, err, acts)
+	}
+	acts = nil
+	if copy, err := r.provisionLaunch(t.Context(), launch, workspace.Checkout{}); err != nil || copy.Workspace != located || !slices.Equal(acts, []string{"state"}) {
+		t.Fatalf("control: the launch with no checkout = %+v, %v after %v; want the shared copy and no checkout", copy, err, acts)
 	}
 }
 

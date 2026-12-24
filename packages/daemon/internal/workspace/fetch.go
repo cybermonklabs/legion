@@ -231,6 +231,8 @@ const InitExitUsage = 2
 
 const InitExitOutsideVolume = 3
 
+const InitExitCheckoutMismatch = 4
+
 var ErrOutsideVolume = errors.New("the cause is outside the issue's volume")
 
 func OutsideVolume(err error) error {
@@ -733,17 +735,26 @@ var errHistoryNotWhole = errors.New("the repository cache's history is not whole
 var errHistoryCheckRanOut = errors.New("ran out while checking the repository cache's history is whole")
 
 func ObjectHash(ctx context.Context, run Runner, gitDir string) (func() hash.Hash, error) {
-	named, err := CacheGit(ctx, run, gitDir, "rev-parse", "--show-object-format")
+	format, err := objectFormat(ctx, run, gitDir)
 	if err != nil {
 		return nil, err
 	}
-	switch format := strings.TrimSpace(named.Stdout); format {
-	case "sha1":
-		return sha1.New, nil
-	case "sha256":
+	if format == "sha256" {
 		return sha256.New, nil
+	}
+	return sha1.New, nil
+}
+
+func objectFormat(ctx context.Context, run Runner, gitDir string) (string, error) {
+	named, err := CacheGit(ctx, run, gitDir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", err
+	}
+	switch format := strings.TrimSpace(named.Stdout); format {
+	case "sha1", "sha256":
+		return format, nil
 	default:
-		return nil, fmt.Errorf("the repository at %s names its objects with %q, which this fetch does not know", gitDir, format)
+		return "", fmt.Errorf("the repository at %s names its objects with %q, which this fetch does not know", gitDir, format)
 	}
 }
 

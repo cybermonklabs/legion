@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -215,16 +216,11 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
-		opts.RuntimeTokenFile, opts.PromptComposer = cfg.DispatchRuntimeTokenFile, p.prompts
+		opts.SessionWork = handle.NewSessionWork(opts.DispatchURL, cfg.DispatchRuntimeTokenFile, p.prompts)
+		opts.SessionWork.ReadDefaultBranch, opts.ProvisionSession, opts.PrepareReview = p.defaultBranch, p.provisionLaunch, p.prepareReview
 		if tokens != nil {
-			opts.OverlayGit, opts.OverlayOrigin = reads.tools["git"], cfg.GitOrigin
-			opts.OverlayReadToken = func(ctx context.Context, repo ghrepo.Repository) (string, error) {
-				if !served(repo) {
-					return "", fmt.Errorf("the project does not serve overlay repository %s", repo)
-				}
-				lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
-				return lease.Token, err
-			}
+			opts.ReviewGit = reads.tools["git"]
+			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, sessionRepositoryReadToken(tokens, served))
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
@@ -242,6 +238,19 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 			log.Info("tmux runtime: removed variables the pane environment does not carry", "removed", removed)
 		}
 		return rt, nil
+	}
+}
+
+func sessionRepositoryReadToken(tokens appauth.Source, served func(ghrepo.Repository) bool) func(context.Context, ghrepo.Repository) (string, error) {
+	if tokens == nil {
+		return nil
+	}
+	return func(ctx context.Context, repo ghrepo.Repository) (string, error) {
+		if !served(repo) {
+			return "", fmt.Errorf("the project does not serve overlay repository %s", repo)
+		}
+		lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
+		return lease.Token, err
 	}
 }
 

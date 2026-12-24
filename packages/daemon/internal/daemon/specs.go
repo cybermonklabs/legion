@@ -62,8 +62,6 @@ type specs struct {
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
 	hostWorkspaces          bool
-	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit               string
 	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
@@ -132,11 +130,6 @@ func (s specs) EngineSpawnSpec(ctx context.Context, c supervise.Claim, start run
 			return runtime.SpawnSpec{}, err
 		}
 		spec.Repository, spec.DefaultBranch = repository.Repo, repository.DefaultBranch
-		if start.Architect && s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
-			if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
-				return runtime.SpawnSpec{}, err
-			}
-		}
 	}
 	if s.gitBase != "" {
 		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
@@ -230,14 +223,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	var reviewerEnv map[string]string
-	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
-		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
-		}
-		if reviews {
-			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
-				return runtime.SpawnSpec{}, err
-			}
+	if reviews && s.hostWorkspaces && !spec.Repository.IsZero() {
+		if reviewerEnv, err = s.reviewerEnvironment(c, spec); err != nil {
+			return runtime.SpawnSpec{}, err
 		}
 	}
 	architect, err := s.ownerOf(ctx, c)
@@ -287,15 +275,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	return spec, nil
 }
 
-func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
+func (s specs) reviewerEnvironment(c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
 	var executable string
-	if s.prepareReview != nil && spec.ReviewHead != "" {
+	if spec.ReviewHead != "" {
 		executable = s.reviewGit
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
-		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
-			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
 	return map[string]string{

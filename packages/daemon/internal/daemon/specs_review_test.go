@@ -51,7 +51,7 @@ func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
 	}
 	s := launchSpecs(config.Config{}, &p, quietLogger(), true, nil, nil, nil)
 	s.stateDir = t.TempDir()
-	env, err := s.reviewerEnvironment(t.Context(), supervise.Claim{}, runtime.SpawnSpec{
+	env, err := s.reviewerEnvironment(supervise.Claim{}, runtime.SpawnSpec{
 		ReviewHead: "0123456789abcdef0123456789abcdef01234567",
 	})
 	if err != nil {
@@ -63,7 +63,7 @@ func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
 	}
 }
 
-func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
+func TestAHostReviewerIsToldItsRecordedCommitsAndTheGitItsRuntimePreparesThemWith(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -71,8 +71,8 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	}
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const base = "1123456789abcdef0123456789abcdef01234567"
-	var ensured, headsRead []string
-	var refuse, refuseHead error
+	var headsRead []string
+	var refuseHead error
 	repo := ghrepo.MustParse("acme/widgets")
 	bot := runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}
 	state := t.TempDir()
@@ -85,17 +85,9 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			return bot, nil
 		},
 		hostWorkspaces: true,
-		ensureWorkspace: func(_ context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
-			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
-			return nil
-		},
 		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
-		},
-		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, _, base, at string) error {
-			ensured = append(ensured, "review objects "+issue+" "+repo.String()+" "+base+".."+at)
-			return refuse
 		},
 		reviewGit: "/usr/bin/git",
 	}
@@ -112,11 +104,8 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnSpec of the reviewer: %v", err)
 	}
-	if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
-		t.Errorf("the reviewer's launch ensured %q, want %q", ensured, want)
-	}
-	if spec.ReviewHead != head || !slices.Equal(headsRead, []string{"S1-2"}) {
-		t.Errorf("the reviewer's spec names head %q after reading the heads of %q, want %s read once for S1-2", spec.ReviewHead, headsRead, head)
+	if spec.ReviewHead != head || spec.ReviewBase != base || !slices.Equal(headsRead, []string{"S1-2"}) {
+		t.Errorf("the reviewer's spec names %s..%s after reading the heads of %q, want %s..%s read once for S1-2", spec.ReviewBase, spec.ReviewHead, headsRead, base, head)
 	}
 	for name := range spec.Env {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -124,7 +113,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		}
 	}
 	if got := spec.Env[workspace.ReviewGitExecEnv]; got != "/usr/bin/git" {
-		t.Errorf("the reviewer's %s = %q, want the git that prepared its objects", workspace.ReviewGitExecEnv, got)
+		t.Errorf("the reviewer's %s = %q, want the compiled git its runtime prepares its commits with", workspace.ReviewGitExecEnv, got)
 	}
 	want := bot.Env()
 	want[workspace.ReviewHeadEnv], want[workspace.ReviewBaseEnv] = head, base
@@ -134,13 +123,10 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		}
 	}
 
-	ensured, headsRead = nil, nil
+	headsRead = nil
 	spec, err = launch(claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("SpawnSpec of the implementer: %v", err)
-	}
-	if want := []string{"workspace S1-2 acme/widgets@release/v7.1"}; !slices.Equal(ensured, want) {
-		t.Errorf("the implementer's launch ensured %q, want %q", ensured, want)
 	}
 	if spec.ReviewHead != "" || len(headsRead) != 0 {
 		t.Errorf("the implementer's spec names head %q after reading the heads of %q, want none read", spec.ReviewHead, headsRead)
@@ -151,27 +137,24 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		}
 	}
 
-	refuse = errors.New("the recorded commit is unavailable")
 	reviewer, err := claim.NewToken("s1", "S1-2", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := launch(claim.RoleReviewer); !errors.Is(err, refuse) || !strings.Contains(err.Error(), string(reviewer)) {
-		t.Errorf("SpawnSpec with an unavailable commit = %v, want the refusal naming the claim", err)
+	s.reviewGit = ""
+	if _, err := launch(claim.RoleReviewer); err == nil || !strings.Contains(err.Error(), string(reviewer)) || !strings.Contains(err.Error(), "compiled Git") {
+		t.Errorf("SpawnSpec of a reviewer with no compiled Git = %v, want the refusal naming the claim", err)
 	}
-	refuse, refuseHead = nil, errors.New("the store did not answer")
+	s.reviewGit, refuseHead = "/usr/bin/git", errors.New("the store did not answer")
 	if _, err := launch(claim.RoleReviewer); err == nil || !strings.Contains(err.Error(), string(reviewer)) || !strings.Contains(err.Error(), "the store did not answer") {
 		t.Errorf("SpawnSpec with a head read that failed = %v, want the refusal naming the claim", err)
 	}
 
-	ensured, headsRead, refuseHead = nil, nil, nil
+	headsRead, refuseHead = nil, nil
 	s.hostWorkspaces = false
 	spec, err = launch(claim.RoleReviewer)
 	if err != nil {
 		t.Fatalf("SpawnSpec under a runtime that provisions its own: %v", err)
-	}
-	if len(ensured) != 0 {
-		t.Errorf("a pod reviewer's launch ensured %q on the host, want nothing", ensured)
 	}
 	if spec.ReviewHead != head || spec.ReviewBase != base {
 		t.Errorf("pod review commits = %s..%s, want %s..%s", spec.ReviewBase, spec.ReviewHead, base, head)
@@ -199,12 +182,12 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var ensured, headsRead []string
+			var headsRead []string
 			s := planCriticSpecs(t, "s1", "S1-2", tc.planned, marker,
 				func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
 					headsRead = append(headsRead, issue)
 					return head, base, nil
-				}, &ensured)
+				})
 			token, err := claim.NewToken("s1", tc.issue, "critic")
 			if err != nil {
 				t.Fatal(err)
@@ -217,17 +200,14 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 				if spec.ReviewHead != head || spec.ReviewBase != base || !slices.Equal(headsRead, []string{tc.issue}) {
 					t.Errorf("the critic's spec names %s..%s after reading the heads of %q, want %s..%s read once for %s", spec.ReviewBase, spec.ReviewHead, headsRead, base, head, tc.issue)
 				}
-				if want := []string{tc.issue + " " + base + ".." + head}; !slices.Equal(ensured, want) {
-					t.Errorf("the critic's launch prepared %q, want %q, as the reviewer's does", ensured, want)
-				}
 				if spec.Env[workspace.ReviewHeadEnv] != head || spec.Env[workspace.ReviewBaseEnv] != base || spec.Env[workspace.ReviewGitExecEnv] != "/usr/bin/git" {
 					t.Errorf("the critic is told %s=%q, %s=%q and %s=%q, want the reviewer's recorded commits and Git",
 						workspace.ReviewHeadEnv, spec.Env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, spec.Env[workspace.ReviewBaseEnv],
 						workspace.ReviewGitExecEnv, spec.Env[workspace.ReviewGitExecEnv])
 				}
 			} else {
-				if spec.ReviewHead != "" || spec.ReviewBase != "" || len(headsRead) != 0 || len(ensured) != 0 {
-					t.Errorf("the critic's spec names %s..%s after reading the heads of %q and preparing %q, want none", spec.ReviewBase, spec.ReviewHead, headsRead, ensured)
+				if spec.ReviewHead != "" || spec.ReviewBase != "" || len(headsRead) != 0 {
+					t.Errorf("the critic's spec names %s..%s after reading the heads of %q, want none", spec.ReviewBase, spec.ReviewHead, headsRead)
 				}
 				for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
 					if value, told := spec.Env[name]; told {
@@ -241,7 +221,7 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 }
 
 func planCriticSpecs(t *testing.T, project, issue string, planned planwords.Type, marker string,
-	reviewCommits func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error), prepared *[]string) specs {
+	reviewCommits func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error)) specs {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -257,13 +237,8 @@ func planCriticSpecs(t *testing.T, project, issue string, planned planwords.Type
 		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
-		hostWorkspaces:  true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		prepareReview: func(_ context.Context, issue string, _ ghrepo.Repository, _, base, at string) error {
-			*prepared = append(*prepared, issue+" "+base+".."+at)
-			return nil
-		},
-		reviewGit: "/usr/bin/git",
+		hostWorkspaces: true,
+		reviewGit:      "/usr/bin/git",
 	}
 }
 
@@ -605,11 +580,9 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var prepared []string
-	builder := planCriticSpecs(t, "capture", "CAPTURE-1", planwords.TypeReview, marker, w.reviewCommits, &prepared)
+	builder := planCriticSpecs(t, "capture", "CAPTURE-1", planwords.TypeReview, marker, w.reviewCommits)
 	launch := func(what string, c supervise.Claim, head, wantBase string) runtime.SpawnSpec {
 		t.Helper()
-		prepared = nil
 		spec, err := builder.SpawnSpec(ctx, c)
 		if err != nil {
 			t.Fatalf("%s: SpawnSpec of the plan's critic: %v", what, err)
@@ -621,13 +594,6 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 			t.Fatalf("%s: the plan's critic is told %s=%q and %s=%q, want %q and %q", what,
 				workspace.ReviewHeadEnv, spec.Env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, spec.Env[workspace.ReviewBaseEnv], head, wantBase)
 		}
-		var want []string
-		if head != "" {
-			want = []string{"CAPTURE-1 " + wantBase + ".." + head}
-		}
-		if !slices.Equal(prepared, want) {
-			t.Fatalf("%s: the plan's critic's launch prepared %q, want %q", what, prepared, want)
-		}
 		requirePlanCriticLaunch(t, what+": the plan's critic", spec, marker)
 		return spec
 	}
@@ -635,7 +601,7 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	setStep("critic", "critic")
 	spec := launch("the critic's agent on its own step", critic, taskHead, base)
 	if spec.Env[workspace.ReviewGitExecEnv] != "/usr/bin/git" {
-		t.Errorf("the plan's critic is told %s=%q, want the Git that prepared its commits", workspace.ReviewGitExecEnv, spec.Env[workspace.ReviewGitExecEnv])
+		t.Errorf("the plan's critic is told %s=%q, want the compiled Git its runtime prepares its commits with", workspace.ReviewGitExecEnv, spec.Env[workspace.ReviewGitExecEnv])
 	}
 
 	setStep(claim.RoleReviewer, "reviewer-2")

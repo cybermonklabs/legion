@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -52,8 +54,9 @@ func windowKey(spec runtime.SpawnSpec) string {
 
 var runtimeOwned = map[string]bool{
 	runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
-	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
-	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
+	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true, shimwire.ReviewRoundVariable: true,
+	workspace.CheckoutTargetEnv: true,
+	"LEGION_TREE":               true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
@@ -182,6 +185,8 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 
 type PaneInputs struct {
 	StateDir, Workspace, DaemonURL, EnvoyURL, DispatchURL, DispatchTokenFile string
+	Checkout                                                                 workspace.Copy
+	ReviewGit                                                                string
 	NATSURLs                                                                 []string
 	PaneStateDir                                                             string
 	DispatchBroker                                                           []string
@@ -224,6 +229,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_SLACK_CHANNELS", "")
 	} else {
 		add("LEGION_WORKSPACE", in.Workspace)
+		for _, v := range in.Checkout.Variables(in.ReviewGit) {
+			add(v[0], v[1])
+		}
 	}
 	if len(in.NATSURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(in.NATSURLs, ","))
@@ -377,11 +385,40 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
+func (r *Runtime) launchWorkspace(ctx context.Context, spec runtime.SpawnSpec, work handle.Work) (workspace.Copy, error) {
+	req := workspace.Request{StateDir: r.stateDir, Repo: spec.Repository, Issue: spec.Issue, DefaultBranch: spec.DefaultBranch}
+	target := handle.Checkout(work)
+	if target.Ref != "" {
+		var err error
+		if req.Repo, err = handle.CheckoutRepository(work); err != nil {
+			return workspace.Copy{}, err
+		}
+		if r.sessionWork.ReadDefaultBranch != nil {
+			if req.DefaultBranch, err = r.sessionWork.ReadDefaultBranch(ctx, req.Repo); err != nil {
+				return workspace.Copy{}, fmt.Errorf("read the default branch of %s: %w", req.Repo, err)
+			}
+		}
+	}
+	if spec.Role == claim.RoleController || req.Repo.IsZero() || r.provisionSession == nil {
+		dir, err := r.workspaceDir(spec)
+		return workspace.Copy{Workspace: workspace.Workspace{Dir: dir}}, err
+	}
+	provisioned, err := r.provisionSession(ctx, req, target)
+	if err != nil || spec.ReviewHead == "" {
+		return provisioned, err
+	}
+	if err := r.prepareReview(ctx, spec.Issue, req.Repo, spec.Env[workspace.ReviewGitExecEnv], spec.ReviewBase, spec.ReviewHead); err != nil {
+		return workspace.Copy{}, fmt.Errorf("prepare review: %w", err)
+	}
+	return provisioned, nil
+}
+
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	var work handle.Work
 	engineWork := spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != ""
 	if engineWork {
-		work, err := r.sessionWork.Resolve(ctx, &spec)
-		if err != nil {
+		var err error
+		if work, err = r.sessionWork.Resolve(ctx, &spec); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 		if err := r.sessionWork.Compose(ctx, &spec, work); err != nil {
@@ -406,10 +443,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}
-	workDir, err := r.workspaceDir(spec)
+	checked, err := r.launchWorkspace(ctx, spec, work)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	workDir := checked.Dir
 	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
 		var found string
@@ -504,6 +542,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
+		Checkout: checked, ReviewGit: r.reviewGit,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),

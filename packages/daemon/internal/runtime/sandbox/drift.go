@@ -225,7 +225,7 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 }
 
 func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issuePodSandbox(issue, podUID)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
@@ -337,11 +337,50 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issuePodSandbox(issue, podUID)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
+}
+
+func (r *Runtime) KeyedPod(issue, podUID string) (string, bool) {
+	name, err := r.issuePodSandbox(issue, podUID)
+	if err != nil {
+		return "", false
+	}
+	shared, _ := issueSandboxName(r.project, issue)
+	return name, name != shared && r.holdsPod(name, podUID)
+}
+
+func (r *Runtime) issuePodSandbox(issue, podUID string) (string, error) {
+	token, err := issueToken(r.project, issue)
+	if err != nil {
+		return "", err
+	}
+	shared := SandboxName(token)
+	if r.holdsPod(shared, podUID) {
+		return shared, nil
+	}
+	for _, obj := range r.sandboxes.GetStore().List() {
+		name := obj.(*unstructured.Unstructured).GetName()
+		if KeyedSandbox(token, name) && r.holdsPod(name, podUID) {
+			return name, nil
+		}
+	}
+	return shared, nil
+}
+
+func (r *Runtime) holdsPod(name, podUID string) bool {
+	if pod := r.storedPod(name); pod != nil && string(pod.UID) == podUID {
+		return true
+	}
+	u, err := r.storedObject(name)
+	if err != nil || u == nil {
+		return false
+	}
+	displaced, _, _ := unstructured.NestedString(u.Object, "metadata", "annotations", roundDisplacedAnnotation)
+	return displaced == podUID
 }
 
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {

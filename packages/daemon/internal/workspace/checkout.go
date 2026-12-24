@@ -72,7 +72,7 @@ func resetUnfinishedWorkspace(ctx context.Context, run Runner, workspace Workspa
 		return err
 	}
 	if registered {
-		onWorkingCopy, err := runCheckedOnClone(ctx, run, cloneDir, "log", "-r", workspaceName+"@ & bookmarks("+exactName(workspace.Bookmark)+")", "--no-graph", "-T", `commit_id ++ "\n"`)
+		onWorkingCopy, err := runCheckedOnClone(ctx, run, cloneDir, "log", "-r", jjString(workspaceName)+"@ & bookmarks("+exactName(workspace.Bookmark)+")", "--no-graph", "-T", `commit_id ++ "\n"`)
 		if err != nil {
 			return err
 		}
