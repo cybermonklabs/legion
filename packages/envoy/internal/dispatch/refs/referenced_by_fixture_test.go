@@ -639,6 +639,15 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		reserveForAuthor(s.t, s.tx, stored, row.id)
 		s.storeTuple(stored, row.id, graphstore.TuplePartOf, "issue", "ACME-1", s.at(148+at))
 	}
+	const findingRisk, riskLens = "77777777-7777-4777-8777-777777777779", "77777777-7777-4777-8777-77777777777a"
+	reservedRisk := fixture.reservedRows[8].id
+	for _, placed := range []struct{ kind, id, toKind, toID string }{
+		{graphstore.KindRisk, findingRisk, StoredKindOf(graphstore.KindLensBlock), findingRow},
+		{graphstore.KindLens, riskLens, graphstore.KindRisk, reservedRisk},
+	} {
+		s.storeNode(placed.kind, placed.id, "ACME", s.at(152))
+		s.storeTuple(placed.kind, placed.id, graphstore.TuplePartOf, placed.toKind, placed.toID, s.at(152))
+	}
 
 	commentReply := scanFixture(s.t, s.tx, "reply to the reserved comment", `
 		insert into comments (issue_key, author, body, reply_to, created_at)
@@ -682,6 +691,8 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		{"a risk of a lens reserved for alice", graphstore.KindRisk, lensRisk, model.NodeParent{Kind: graphstore.KindLens, ID: lens}, ""},
 		{"a risk on a block of a document reserved for alice", graphstore.KindRisk, documentRisk, model.NodeParent{Kind: BlockNodeKind, ID: documentBlock}, ""},
 		{"a risk on a block of a comment reserved for alice", graphstore.KindRisk, blockRisk, model.NodeParent{Kind: BlockNodeKind, ID: headBlock}, ""},
+		{"a risk on a lens finding reserved for alice", graphstore.KindRisk, findingRisk, model.NodeParent{Kind: graphstore.KindLensBlock, ID: findingRow}, ""},
+		{"a lens on a risk reserved for alice", graphstore.KindLens, riskLens, model.NodeParent{Kind: graphstore.KindRisk, ID: reservedRisk}, ""},
 	}
 	for at, reply := range replies {
 		s.mention(reply.kind, reply.id, "ACME-1", s.at(134+at))
@@ -689,7 +700,8 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 	fixture.reservedDocument, fixture.replies = document, replies
 	fixture.reserved = referencedByWithheld{
 		documents: []string{ArtifactRef(nil, "ACME", nil, "reserved-md", "doc", false)},
-		names:     []string{head, ask, message, headBlock, askBlock, messageBlock, document, documentBlock, "ACME-6", session, "ACME/core", lens},
+		names: []string{head, ask, message, headBlock, askBlock, messageBlock, document, documentBlock, "ACME-6", session, "ACME/core", lens,
+			findingRow, reservedRisk},
 	}
 	for _, row := range fixture.reservedRows[1:] {
 		fixture.reserved.rows = append(fixture.reserved.rows, row.id)
