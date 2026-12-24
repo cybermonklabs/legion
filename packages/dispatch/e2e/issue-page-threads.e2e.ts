@@ -2154,6 +2154,10 @@ test("the default issue page opens Threads next to Conversation @phone", async (
   const context = await asUser(browser, READER);
   try {
     const page = await context.newPage();
+    page.on("pageerror", (error) => console.error("W15 page error:", error));
+    page.on("console", (message) => {
+      if (message.type() === "error") console.error("W15 browser console:", message.text());
+    });
     for (const width of rowWidths()) {
       const waiting = await waitingPages(seed.key, seed.project);
       await page.setViewportSize(viewportAt(width));
