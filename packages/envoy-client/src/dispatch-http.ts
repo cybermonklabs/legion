@@ -691,6 +691,8 @@ export interface DispatchWriteRetry {
   readonly inFlightWithinMs: number;
   readonly runPauseMs: number;
   readonly runWithinMs: number;
+  /** The moment, on now()'s clock, after which a write starts no attempt; unset, the client's construction plus inFlightWithinMs. */
+  readonly lastAskAt?: number;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
   readonly armSilence?: (ms: number, cut: () => void) => () => void;
@@ -3340,6 +3342,7 @@ export class DispatchClient {
       silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
+      lastAskAt,
       runPauseMs,
       runWithinMs,
     } = this.writeRetry;
@@ -3351,7 +3354,7 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = this.#madeAt + inFlightWithinMs;
+    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;

@@ -88,7 +88,7 @@ export async function jobResultCommand(
     writeRetry: {
       ...DISPATCH_WRITE_RETRY,
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
-      inFlightWithinMs: bound.totalMs - bound.reserveMs,
+      lastAskAt: lastRound,
       runWithinMs: 0,
     },
     userAgent: io.userAgent,

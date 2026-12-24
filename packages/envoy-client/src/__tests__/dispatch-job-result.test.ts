@@ -224,7 +224,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
     env: Record<string, string | undefined>,
     bound: ResultBound | undefined,
     drive: (clock: FakeClock) => Promise<void> = (clock) => clock.ended,
-    proxy?: string
+    proxy?: string,
+    builtInMs = 0
   ): Promise<{ code: number; stdout: string; stderr: string; ms: number | undefined }> {
     const restoreNoProxy = proxy === undefined ? () => {} : captureEnvironment(NO_PROXY_NAMES);
     if (proxy !== undefined) for (const name of NO_PROXY_NAMES) delete process.env[name];
@@ -248,6 +249,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
       asked();
       return response;
     }) as typeof fetch;
+    if (builtInMs > 0) {
+      let construction = builtInMs;
+      Object.defineProperty(heard, "preconnect", {
+        get: () => {
+          jest.advanceTimersByTime(construction);
+          construction = 0;
+          return fetch.preconnect;
+        },
+      });
+    }
     const started = performance.now();
     const elapsed = () => performance.now() - started;
     let ms: number | undefined;
@@ -279,11 +290,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }
 
-  async function eachWait(clock: FakeClock): Promise<void> {
+  async function eachWait(
+    clock: FakeClock,
+    advanceBy: (delay: number) => number = (delay) => delay
+  ): Promise<void> {
     for (let index = 0; ; index++) {
       const delay = await Promise.race([clock.ended.then(() => undefined), clock.timerSet(index)]);
       if (delay === undefined) return;
-      if (delay !== DISPATCH_WRITE_RETRY.silenceMs) clock.advance(delay);
+      if (delay !== DISPATCH_WRITE_RETRY.silenceMs) clock.advance(advanceBy(delay));
     }
   }
 
@@ -974,31 +988,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const lastRound = bound.totalMs - bound.reserveMs;
     const retryAfterMs = 1_000;
     const clientAsks = 2;
-    written.length = 0;
     dispatchAnswer = tokenNotChecked.limited;
     let overshotAt: number | undefined;
-    const { code, stdout, stderr } = await onFakeClock(
-      record,
-      jobEnvironment(),
-      bound,
-      async (clock) => {
-        for (let index = 0; ; index++) {
-          const delay = await Promise.race([
-            clock.ended.then(() => undefined),
-            clock.timerSet(index),
-          ]);
-          if (delay === undefined) return;
-          if (delay === DISPATCH_WRITE_RETRY.silenceMs) continue;
-          const commandsOwnWait =
-            delay === retryAfterMs && posts() === clientAsks && overshotAt === undefined;
-          if (commandsOwnWait) {
-            clock.advance(lastRound - clock.elapsed() + 100);
-            overshotAt = clock.elapsed();
-          } else {
-            clock.advance(delay);
-          }
+    const { code, stdout, stderr } = await onFakeClock(record, jobEnvironment(), bound, (clock) =>
+      eachWait(clock, (delay) => {
+        if (delay !== retryAfterMs || posts() !== clientAsks || overshotAt !== undefined) {
+          return delay;
         }
-      }
+        overshotAt = lastRound + 100;
+        return overshotAt - clock.elapsed();
+      })
     );
 
     expect({
@@ -1076,19 +1075,43 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   }, 90_000);
 
-  async function askedOnFakeClock(bound: ResultBound, answer: (asks: number) => Response) {
+  async function askedOnFakeClock(
+    bound: ResultBound,
+    answer: (asks: number) => Response,
+    builtInMs = 0
+  ) {
     const askedAt: number[] = [];
     let elapsed = (): number => Number.NaN;
     dispatchAnswer = () => {
       askedAt.push(elapsed());
       return answer(askedAt.length);
     };
-    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
-      elapsed = clock.elapsed;
-      return eachWait(clock);
-    });
+    const ran = await onFakeClock(
+      record,
+      jobEnvironment(),
+      bound,
+      (clock) => {
+        elapsed = clock.elapsed;
+        return eachWait(clock);
+      },
+      undefined,
+      builtInMs
+    );
     return { ran, askedAt, lastAsk: bound.totalMs - bound.reserveMs };
   }
+
+  test("a client built slowly asks nothing after the command's last round", async () => {
+    const { askedAt, lastAsk } = await askedOnFakeClock(
+      shortBound(4_000, 1_000),
+      tokenNotChecked.limited,
+      100
+    );
+
+    expect({
+      asked: askedAt.length > 0,
+      askedAfterLastRound: askedAt.filter((at) => at > lastAsk),
+    }).toEqual({ asked: true, askedAfterLastRound: [] });
+  });
 
   test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
     const { ran, askedAt, lastAsk } = await askedOnFakeClock(
