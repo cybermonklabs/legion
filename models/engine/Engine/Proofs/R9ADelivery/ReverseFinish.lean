@@ -1391,7 +1391,7 @@ private theorem waitSixDebt (merge : OpaqueMerge.State) :
       rcases cases with rfl | rfl | rfl <;> exact ⟨rfl, rfl, rfl⟩
   refine ⟨fun n later _ => (fixed n later).1, ?_, ?_⟩
   · intro n later id _ registered answered
-    have store := registered.2.2.2.1
+    obtain ⟨_, _, _, _, store, _⟩ := registered
     change (world ((reverseRun merge).state n)).daemon.personWaits 0 = some id at store
     have eq := Option.some.inj (store.symm.trans (fixed n later).2.1)
     subst id
@@ -1423,11 +1423,12 @@ private theorem deferredAtReverse (merge : OpaqueMerge.State) :
       have cases : k = 29 ∨ k = 30 ∨ k = 31 ∨ k = 32 := by omega
       rcases cases with rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, Or.inl rfl⟩, openDuty, rfl⟩
     · intro k prior lo hi registered
+      obtain ⟨_, _, _, _, stored, _⟩ := registered
       by_cases last : k = 31
       · subst k
-        cases registered.2.2.2.1
-      · have same := Option.some.inj (registered.2.2.2.1.symm.trans
-          (regFive k (by omega) (by omega)).2.2.2.1)
+        cases stored
+      · obtain ⟨_, _, _, _, five, _⟩ := regFive k (by omega) (by omega)
+        have same := Option.some.inj (stored.symm.trans five)
         subst prior
         have answered : (world ((reverseRun merge).state k)).dispatch.personAnswers 5 = some () := by
           have cases : k = 29 ∨ k = 30 := by omega
