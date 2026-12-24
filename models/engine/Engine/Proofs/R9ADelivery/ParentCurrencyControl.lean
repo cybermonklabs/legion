@@ -1424,9 +1424,8 @@ private theorem parentA1OnlyFence (merge : OpaqueMerge.State) {k : Nat} {target 
       rcases parentA1LabelsAfter merge offset with ⟨_, _, event⟩ | ⟨_, _, event⟩ <;>
         rw [event] at label <;> cases label
 
-/-- On the booted control, work cannot use a fictitious parent birth or
-old snapshot to satisfy the earlier clause. Fairness is not asserted for
-the idle clock continuation in this control. -/
+/-- Neither a fictitious parent birth nor an old snapshot can satisfy
+the original observation on this tape. -/
 theorem bootedParentA1ContinuationFailsOldObservation (merge : OpaqueMerge.State) (b : Boundary) :
     let r := parentA1Run merge
     ¬ LegacyDutySource r 28 parentKey (.parent overdue) ∧
@@ -1623,6 +1622,224 @@ theorem parentA1RunHasCausalInputs (merge : OpaqueMerge.State) :
 
 #print axioms parentA1Inputs
 #print axioms parentA1RunHasCausalInputs
+
+private abbrev parentTailState (merge : OpaqueMerge.State) (n : Nat) := (parentClockTail merge).state n
+
+private theorem parentTailCurrentKey (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
+    (current : (timed (parentTailState merge n)).current key) : key = parentKey := by
+  obtain ⟨row, present, exactKey, active⟩ := current
+  by_cases zero : key.issue = 0
+  · have exactRow : some {bootedParentRow with stepless := false, modeEpoch := 1} = some row := by
+      rw [zero] at present
+      exact present
+    have same := Option.some.inj exactRow
+    subst row
+    simpa only [zero] using exactKey
+  by_cases one : key.issue = 1
+  · have exactRow : some {childRow with row := (childRow.row.edit .todo false).edit .todo false} = some row := by
+      rw [one] at present
+      exact present
+    have same := Option.some.inj exactRow
+    subst row
+    rcases active with bad | bad | bad | bad <;> cases bad
+  by_cases two : key.issue = 2
+  · have exactRow : some otherRow = some row := by
+      rw [two] at present
+      exact present
+    have same := Option.some.inj exactRow
+    subst row
+    rcases active with bad | bad | bad | bad <;> cases bad
+  have missing : (world (parentTailState merge n)).dispatch.issues key.issue = none := by
+    repeat' first
+      | rfl
+      | (change put _ 0 _ key.issue = none; simp only [put, zero, ite_false])
+      | (change put _ 1 _ key.issue = none; simp only [put, one, ite_false])
+      | (change put _ 2 _ key.issue = none; simp only [put, two, ite_false])
+  cases missing.symm.trans present
+
+private theorem parentTailNoRootOwner (merge : OpaqueMerge.State) (n : Nat) :
+    ¬ RuleRunner.nativeDeciderOwns (parentTailState merge n).native.drain (timed (parentTailState merge n)) parentKey := by
+  rintro ⟨row, present, _, stepless, _⟩
+  have same : {bootedParentRow with stepless := false, modeEpoch := 1} = row := Option.some.inj present
+  subst row
+  cases stepless
+
+private theorem parentTailExactNotice (merge : OpaqueMerge.State) (n : Nat) :
+    overdue.current (world (parentTailState merge n)) :=
+  ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h with | tail _ bad => cases bad)⟩
+
+private theorem parentTailCurrentOverdue (merge : OpaqueMerge.State) (n : Nat) (key : ParentDutyKey) (now : Nat)
+    (cause : key.cause = .childOverdue) (current : key.current (world (parentTailState merge n)))
+    (first : (fleet (parentTailState merge n)).engine.firstOrRearmed key now) : key = overdue := by
+  obtain ⟨linked, p, c, visibleP, visibleC, keyP, keyC, running, _⟩ := current
+  have parentEq : key.parent = parentKey :=
+    parentTailCurrentKey merge n _ ⟨p, visibleP, keyP.symm, running⟩
+  have childAt : key.child.issue = 1 := by
+    by_cases same : key.child.issue = 1
+    · exact same
+    · have noLink : (world (parentTailState merge n)).dispatch.parents key.child.issue = none := by
+        change put (put (put (put (put (fun _ => none) 0 none) 1 (some 0)) 2 none) 1 (some 2)) 1 (some 0)
+          key.child.issue = none
+        simp [put, same]
+      cases noLink.symm.trans linked
+  rw [childAt] at visibleC
+  have childRowAt : some {childRow with row := (childRow.row.edit .todo false).edit .todo false} = some c := visibleC
+  have same := Option.some.inj childRowAt
+  subst c
+  have childEq : key.child = childKey := by rw [← keyC, childAt]; rfl
+  have episode : key.episode = 0 := by
+    rcases first with zero | ⟨_, _, _, decided, _⟩
+    · exact zero
+    · cases decided
+  cases key
+  simp_all [overdue]
+
+private theorem parentClockIdle (merge : OpaqueMerge.State) (n : Nat) :
+    IdleFleet (timed (parentTailState merge n)) := by
+  constructor <;> try (intros; rfl)
+  case keptIssue => exact ⟨_, rfl, rfl, Or.inl rfl⟩
+  case asked => intro id ask written; exact written
+  case noOverdueQueue =>
+    intro key now cause current first absent
+    rw [parentTailCurrentOverdue merge n key now cause current first] at absent
+    cases absent
+  case pendingAlreadyWritten =>
+    intro key payload stored
+    by_cases same : key = overdue
+    · subst key; intro h; cases h
+    · change put (fun _ => none) overdue (some parentNotice) key = some payload at stored
+      simp [put, same] at stored
+  case owedCurrent =>
+    intro key stored
+    by_cases same : key = overdue
+    · subst key; exact parentTailExactNotice merge n
+    · change (put (fun _ => none) overdue (some parentNotice) key).isSome = true at stored
+      simp [put, same] at stored
+
+private theorem parentClockControl (merge : OpaqueMerge.State) (n issue : Nat) :
+    ∃ mode, ((parentTailState merge n).native.drain.ledger (parentTailState merge n).fleet issue).phase = .active mode ∧
+      ((parentTailState merge n).native.drain.ledger (parentTailState merge n).fleet issue).process = .running := by
+  by_cases root : issue = 0
+  · subst issue; exact ⟨.a1, rfl, rfl⟩
+  have blank : (parentTailState merge n).native.drain.control issue = none := by
+    change put (put (fun _ => none) 0 (some _)) 0 (some _) issue = none
+    simp only [put, root, ite_false]
+  unfold NativeDrain.State.ledger
+  rw [blank]
+  cases present : (NativeDrain.world (parentTailState merge n).fleet).dispatch.issues issue with
+  | none => exact ⟨.a2, rfl, rfl⟩
+  | some row => exact ⟨NativeDrain.issueMode row, rfl, rfl⟩
+
+private theorem parentClockQuiet (merge : OpaqueMerge.State) (n : Nat) :
+    QuietLegacyState (parentTailState merge n) := by
+  let s := parentTailState merge n
+  refine ⟨rfl, rfl, rfl, rfl, parentClockIdle merge n, ?_, ?_, parentA1HasNoRunningWorker merge,
+    (by intro; rfl), ?_, ?_, ?_, (by intro; rfl), (by intro; rfl), (by intro; rfl), (by intro; rfl), ?_, ?_⟩
+  · intro key ⟨res, held, belongs, _⟩
+    have known := List.mem_singleton.mp held
+    subst res
+    have sameKey : parentKey = key := belongs
+    subst key
+    exact parentTailNoRootOwner merge n
+  · intro key current
+    rw [parentTailCurrentKey merge n key current]
+    exact parentTailNoRootOwner merge n
+  · intro id attempt next step
+    obtain ⟨_, _, _, _, _, _, _, _, _, read, _, _⟩ := step.replacedDeliveredDuty
+    cases read
+  · intro issue old target draining
+    obtain ⟨_, active, _⟩ := parentClockControl merge n issue
+    cases active.symm.trans draining
+  · intro id next step
+    obtain ⟨_, attempt, row, found, visible, older, _, _⟩ := step.retireOlderEffect
+    by_cases same : id = 3
+    · subst id
+      have exactAttempt : oldParentAttempt = attempt := Option.some.inj found
+      subst attempt
+      have atRoot : {bootedParentRow with stepless := false, modeEpoch := 1} = row := Option.some.inj visible
+      subst row
+      rcases older with earlier | stale
+      · exact (Nat.lt_irrefl 0) earlier
+      · exact parentTailNoRootOwner merge n stale.2.2.1
+    · change put (put (fun _ => none) 3 (some (⟨parentKey, .architect, .pending⟩ : Attempt)))
+        3 (some oldParentAttempt) id = some attempt at found
+      simp [put, same] at found
+  · intro issue crashed
+    obtain ⟨_, _, running⟩ := parentClockControl merge n issue
+    cases running.symm.trans crashed
+  · intro key owed next step
+    have scope : NativeChoice.idleScope s.fleet key := by cases step <;> first | assumption | contradiction
+    have same := parentTailCurrentKey merge n key scope.1
+    subst key
+    exact scope.2.2.2.2 (.work 4) ⟨_, rfl, rfl, rfl⟩
+
+private theorem parentClockTailTemporal (merge : OpaqueMerge.State) : Temporal (parentClockTail merge) := by
+  apply quietLegacyClockTemporal _ rfl (parentClockQuiet merge)
+  · intro _ req
+    change parentReceived.offered req = none
+    by_cases grant : req = parentGrantReq <;> by_cases parent : req = parentTransportReq <;>
+      simp [parentReceived, parentArrived, parentOffered, grantReceived, grantArrived, grantOffered,
+        recordParentReply, arriveParentReply, offerParentReply, put, grant, parent]
+  · intro _ req
+    change parentReceived.expired req = none
+    by_cases grant : req = parentGrantReq <;> by_cases parent : req = parentTransportReq <;>
+      simp [parentReceived, parentArrived, parentOffered, grantReceived, grantArrived, grantOffered,
+        recordParentReply, arriveParentReply, offerParentReply, put, grant, parent]
+  · intro n req nonWork recorded
+    cases req with
+    | work id => exact (nonWork id rfl).elim
+    | terminal id => exact (recorded rfl).elim
+    | grant id =>
+      by_cases same : id = 3
+      · subst id; intro empty; cases empty
+      · apply (recorded ?_).elim
+        change put (fun _ => none) 3 (some _) id = none
+        simp [put, same]
+    | parent key =>
+      by_cases same : key = overdue
+      · subst key; intro empty; cases empty
+      · apply (recorded ?_).elim
+        change put (fun _ => none) overdue (some parentNotice) key = none
+        simp [put, same]
+  · intro n deadline
+    refine ⟨n + deadline, Nat.le_add_right .., ?_⟩
+    change deadline ≤ (concludeBootedParent merge false).fleet.now + (n + deadline)
+    omega
+
+private theorem parentBootPrefixCarriesRelease (merge : OpaqueMerge.State) : (parentReopeningPrefix merge).ReleaseCarry := by
+  intro n early episode active _
+  change (fleet (parentReopeningState merge n)).release = .active episode at active
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | omega | cases active
+
+theorem parentA1RunIsTemporal (merge : OpaqueMerge.State) : Temporal (parentA1Run merge) :=
+  (parentReopeningPrefix merge).temporalJoin (parentReopeningTail merge) rfl
+    (parentReopeningTailAgrees merge) rfl (parentBootPrefixCarriesRelease merge)
+    ((parentTransportPrefix merge).temporalJoin (parentClockTail merge) rfl (parentClockTailAgrees merge)
+      rfl (parentTransportRelease merge) (parentClockTailTemporal merge))
+
+#print axioms parentA1RunIsTemporal
+
+/-- The old observation fails and the last-opening owner excludes it on
+the same booted, causal, fair run built from the real parent fork. -/
+theorem fairParentReopeningComparison (merge : OpaqueMerge.State) :
+    let r := parentA1Run merge
+    let input := parentA1Inputs merge
+    let b := project r input
+    Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+    (world (r.state 28)).currentArchitect parentKey 3 ∧ FirstExecutable r 28 parentKey (.parent overdue) ∧
+    ¬ LegacyDutySource r 28 parentKey (.parent overdue) ∧
+    ¬ (DeliveryOutcome r b 28 parentKey (.parent overdue) ∨ DepartedDuty r b 28 parentKey (.parent overdue) 3 ∨
+      DutyModeDisposition r 28 parentKey (.parent overdue) ∨ LateDutyCutover r b 28 parentKey (.parent overdue) ∨
+      LegacyCarriedDuty r b 28 parentKey (.parent overdue)) ∧
+    LegacyOwnsDeliveryDuty r b 28 parentKey (.parent overdue) := by
+  let b := project (parentA1Run merge) (parentA1Inputs merge)
+  obtain ⟨boot, reader, first, owner⟩ := bootedParentA1ContinuationMeetsLastOpeningOwner merge b
+  obtain ⟨oldSource, oldOutcome⟩ := bootedParentA1ContinuationFailsOldObservation merge b
+  exact ⟨boot, parentA1RunHasCausalInputs merge, parentA1RunIsTemporal merge,
+    reader, first, oldSource, oldOutcome, owner⟩
+
+#print axioms fairParentReopeningComparison
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery

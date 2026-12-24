@@ -232,12 +232,12 @@ private theorem putOnly {α : Type} {rows : Table Nat α} {key id : Nat} {value 
   · rw [single] at present
     simp [put, same] at present
 
-private structure IdleFleet (f : TimedFleet.State) : Prop where
+structure IdleFleet (f : TimedFleet.State) : Prop where
   full : f.fleet.occupied.length = f.fleet.engine.capacity
   occupied : f.fleet.occupied = [heldSlot]
   grant : f.fleet.grants = put (fun _ => none) 3 (some heldSlot)
   reply : f.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩)
-  issues : (NativeDuties.world f).dispatch.issues = put (fun _ => none) 0 (some finalIssue)
+  keptIssue : ∃ row, (NativeDuties.world f).dispatch.issues 0 = some row ∧ row.key 0 = root ∧ row.active
   release : f.fleet.release = .ready 0
   starts : f.starts = put (fun _ => none) 3 (some ⟨root, .architect, 1⟩)
   running : f.results 3 = some (.running 0)
@@ -248,43 +248,56 @@ private structure IdleFleet (f : TimedFleet.State) : Prop where
   decisions : ∀ id, (NativeDuties.world f).agents.decisions id = none
   asked : ∀ id ask, (NativeDuties.world f).agents.personAskIntents id = some ask →
     (NativeDuties.world f).dispatch.personAsks id = some ask
-  parents : ∀ i, (NativeDuties.world f).dispatch.parents i = none
-  pending : ∀ k, f.fleet.engine.pending k = none
+  noOverdueQueue : ∀ key now, key.cause = .childOverdue → key.current (NativeDuties.world f) →
+    f.fleet.engine.firstOrRearmed key now → f.fleet.engine.pending key ≠ none
+  noRepeatedFailure : ∀ key, f.fleet.engine.retries key = none
+  pendingAlreadyWritten : ∀ key d, f.fleet.engine.pending key = some d → f.fleet.engine.owed key ≠ none
   choices : ∀ k, f.fleet.engine.parentChoices k = none
   parentDecisions : ∀ k, f.fleet.engine.decisions k = none
-  owed : ∀ k, f.fleet.engine.owed k = none
+  owedCurrent : ∀ key, (f.fleet.engine.owed key).isSome → key.current (NativeDuties.world f)
+
+private theorem idleIssues (merge : OpaqueMerge.State) (n : Nat) :
+    (NativeDuties.world (sample (lateReverseAborted merge) n).fleet).dispatch.issues =
+      put (fun _ => none) 0 (some finalIssue) := by
+  funext i
+  by_cases same : i = 0
+  · subst i; rfl
+  · rw [show put (fun _ => none) 0 (some finalIssue) i = none by simp [put, same]]
+    exact lateReverseAbortedHasNoOtherIssue merge i same
 
 private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) :
     IdleFleet (sample (lateReverseAborted merge) n).fleet := by
   constructor <;> try (intros; rfl)
-  case issues =>
-    funext i
-    by_cases same : i = 0
-    · subst i; rfl
-    · rw [show put (fun _ => none) 0 (some finalIssue) i = none by simp [put, same]]
-      exact lateReverseAbortedHasNoOtherIssue merge i same
+  case keptIssue => exact ⟨finalIssue, rfl, rfl, Or.inl rfl⟩
   case asked =>
     intro id ask authored
     have matched :
         (world (lateReverseAborted merge)).agents.personAskIntents id =
           (world (lateReverseAborted merge)).dispatch.personAsks id := by rfl
     exact matched.symm.trans authored
-  case parents =>
-    intro i
-    change put (fun _ => none) 0 none i = none
-    by_cases same : i = 0 <;> simp [put, same]
+  case noOverdueQueue =>
+    intro key _ _ current
+    have link := current.1
+    have parentMissing (i : Nat) : (world (lateReverseAborted merge)).dispatch.parents i = none := by
+      change put (fun _ => none) 0 none i = none
+      by_cases same : i = 0 <;> simp [put, same]
+    rw [parentMissing] at link
+    cases link
+  case pendingAlreadyWritten => intro key d found; cases found
+  case owedCurrent => intro key found; cases found
 
-private theorem idleNoNativeOwner {s : RuleRunner.State} (idle : IdleFleet s.fleet) (key : EscalationKey) :
-    ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key := by
+private theorem idleNoNativeOwner (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey) :
+    ¬ RuleRunner.nativeDeciderOwns (sample (lateReverseAborted merge) n).native.drain
+      (sample (lateReverseAborted merge) n).fleet key := by
   rintro ⟨row, found, _, native, _⟩
-  change (NativeDuties.world s.fleet).dispatch.issues key.issue = some row at found
-  have issue : key.issue = 0 := putOnly idle.issues found
-  rw [issue, idle.issues] at found
+  change (NativeDuties.world (sample (lateReverseAborted merge) n).fleet).dispatch.issues key.issue = some row at found
+  have issue : key.issue = 0 := putOnly (idleIssues merge n) found
+  rw [issue, idleIssues merge n] at found
   have same : finalIssue = row := Option.some.inj found
   subst row
   cases native
 
-private def TimedNeed (e : TimedFleet.Event) : Prop :=
+def TimedNeed (e : TimedFleet.Event) : Prop :=
   DaemonHandler e ∨ DispatchHandler e ∨ (∃ key id, e = .start key id) ∨
   (∃ id, e = .base (.engine (.engine (.commitAsk id)))) ∨
   (∃ id duty, e = .base (.work (.enqueue id duty)))
@@ -338,14 +351,20 @@ private theorem noAdmission {f : TimedFleet.State} {part : Part} {e : Admission.
     subst r
     rcases reason with ⟨why, refused⟩ | ⟨row, atIssue, bad⟩
     · cases idle.reply.symm.trans refused
-    · have stored : (NativeDuties.world f).dispatch.issues 0 = some finalIssue := by rw [idle.issues]; rfl
+    · obtain ⟨known, stored, key, active⟩ := idle.keptIssue
       have same := Option.some.inj (stored.symm.trans atIssue)
-      subst row
-      simp [finalIssue] at bad
-      exact bad rfl
+      subst known
+      rcases bad with different | done | backlog | icebox | triage
+      · exact different key
+      all_goals
+        rcases active with active | active | active | active
+        first | cases done.symm.trans active | cases backlog.symm.trans active |
+          cases icebox.symm.trans active | cases triage.symm.trans active
 
 private theorem noEngine {s : RuleRunner.State} {part : Part} {e : Engine.V7.Action} {t : Engine.V7.State}
     {after : TimedFleet.State} (cfg : s.native.limits = some {})
+    (noAdmittedOwner : ∀ key, s.fleet.fleet.hasAdmittedSlot key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
+    (noCurrentOwner : ∀ key, s.fleet.current key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
     (idle : IdleFleet s.fleet) (service : TimedNeed (.base (.engine e)))
     (move : Engine.V7.Step s.fleet.fleet.engine part e t)
     (permit : Original.permitsNativeFleet s (.base (.engine e)) after) :
@@ -355,25 +374,25 @@ private theorem noEngine {s : RuleRunner.State} {part : Part} {e : Engine.V7.Act
     cases ‹Move _ _ _ _› <;> try solve | simp at service
     case wakePersonWait =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      obtain ⟨_, _, ask, _, _, _, _, _, owner | mutant⟩ := permit
-      · exact idleNoNativeOwner idle ask.key owner
+      obtain ⟨_, _, ask, _, _, _, _, held, owner | mutant⟩ := permit
+      · exact noAdmittedOwner ask.key held owner
       · cases mutant
     case nudgeArchitect =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      obtain ⟨_, ⟨owed, _, _, _, _, _, native, _⟩, _⟩ := permit
-      exact idleNoNativeOwner idle owed.key native
+      obtain ⟨_, ⟨owed, _, _, _, current, _, native, _⟩, _⟩ := permit
+      exact noCurrentOwner owed.key current native.1
     case commitAsk =>
       expose_names
       exact absent fresh (idle.asked id ask authored)
-  case overdueChild => exact absent (idle.parents _) ‹ParentDutyKey.current _ _›.1
-  case reportRepeatedFailure => exact absent (idle.parents _) ‹ParentDutyKey.current _ _›.1
-  case commitDuty => exact absent (idle.pending _) (by assumption)
-  case refuseStaleDuty => exact absent (idle.pending _) (by assumption)
-  case rearmDuty => exact absent (idle.pending _) (by assumption)
+  case overdueChild =>
+    exact idle.noOverdueQueue _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+  case reportRepeatedFailure => exact absent (idle.noRepeatedFailure _) (by assumption)
+  case commitDuty => exact idle.pendingAlreadyWritten _ _ (by assumption) (by assumption)
+  case refuseStaleDuty => exact idle.pendingAlreadyWritten _ _ (by assumption) (by assumption)
+  case rearmDuty => exact idle.pendingAlreadyWritten _ _ (by assumption) (by assumption)
   case commitParentChoice => exact absent (idle.choices _) (by assumption)
   case cancelParentChoice =>
-    have no : ∀ k, (s.fleet.fleet.engine.owed k).isSome = false := by intro k; rw [idle.owed]; rfl
-    cases (no _).symm.trans ‹(s.fleet.fleet.engine.owed _).isSome = true›
+    exact ‹¬ ParentDutyKey.current _ _› (idle.owedCurrent _ (by assumption))
   case commitParentEffect => exact absent (idle.parentDecisions _) (by assumption)
   case stopForChild => exact absent (idle.choices _) (by assumption)
 
@@ -397,8 +416,20 @@ private theorem notPending {s : TimedFleet.State} {id : Nat} {ticket : StartCloc
   subst id
   cases idle.running.symm.trans pending.2.1
 
+private theorem startHasSlot {s t : Fleet.State} {p : Part} {k : EscalationKey} {id : SessionId}
+    (step : Fleet.Step s p (.engine (.retryArchitect k id)) t) : s.hasAdmittedSlot k := by
+  cases step
+  exact (‹s.engineGate (.retryArchitect k id)›).2
+
+private theorem workerHasSlot {s t : Fleet.State} {p : Part} {k : EscalationKey} {id : SessionId}
+    (step : Fleet.Step s p (.engine (.workerIntent k id)) t) : s.hasAdmittedSlot k := by
+  cases step
+  exact (‹s.engineGate (.workerIntent k id)›).2
+
 private theorem noTimed {s : RuleRunner.State} {t : TimedFleet.State} {part : Part} {e : TimedFleet.Event}
     (cfg : s.native.limits = some {}) (idle : IdleFleet s.fleet) (service : TimedNeed e)
+    (noAdmittedOwner : ∀ key, s.fleet.fleet.hasAdmittedSlot key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
+    (noCurrentOwner : ∀ key, s.fleet.current key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
     (step : TimedFleet.Step s.fleet part e t) (permit : Original.permitsNativeFleet s e t) : False := by
   have aux {f g : TimedFleet.State} {p ev} (step : TimedFleet.Step f p ev g)
       (pre : f = s.fleet) (idle : IdleFleet f) (service : TimedNeed ev)
@@ -409,17 +440,17 @@ private theorem noTimed {s : RuleRunner.State} {t : TimedFleet.State} {part : Pa
       case admission => exact noAdmission idle service (by assumption)
       case engine =>
         subst f
-        exact noEngine cfg idle service (by assumption) permit
+        exact noEngine cfg noAdmittedOwner noCurrentOwner idle service (by assumption) permit
       case work => exact noWork idle service (by assumption)
       case terminal =>
         cases ‹TerminalStep _ _ _ _› <;> try solve | simp [TimedNeed, DaemonHandler, DispatchHandler] at service
         all_goals exact absent (idle.terminal _) (by assumption)
     case start =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      exact idleNoNativeOwner (pre ▸ idle) _ permit.2.2.2.1
+      exact noAdmittedOwner _ (pre ▸ startHasSlot (by assumption)) permit.2.2.2.1
     case worker =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      exact idleNoNativeOwner (pre ▸ idle) _ permit.2.2.2.1
+      exact noAdmittedOwner _ (pre ▸ workerHasSlot (by assumption)) permit.2.2.2.1
     case send => exact notPending idle (by assumption)
     case timeout => exact notPending idle (by assumption)
     case retire => exact notPending idle (by assumption)
@@ -430,17 +461,19 @@ private theorem noTimed {s : RuleRunner.State} {t : TimedFleet.State} {part : Pa
 
 private theorem noPlain {s t : RuleRunner.State} {part : Part} {e : TimedFleet.Event}
     (cfg : s.native.limits = some {}) (idle : IdleFleet s.fleet) (service : TimedNeed e)
+    (noAdmittedOwner : ∀ key, s.fleet.fleet.hasAdmittedSlot key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
+    (noCurrentOwner : ∀ key, s.fleet.current key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
     (step : RuleRunner.Step Original s part (.fleet e) t) : False := by
   cases step
-  case fleet => exact noTimed cfg idle service (Audit.originalStep (by assumption)) (by assumption)
+  case fleet => exact noTimed cfg idle service noAdmittedOwner noCurrentOwner (Audit.originalStep (by assumption)) (by assumption)
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-    | exact noTimed cfg idle service (by assumption) (by assumption)
+    | exact noTimed cfg idle service noAdmittedOwner noCurrentOwner (by assumption) (by assumption)
     | contradiction
     | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp [TimedNeed, DaemonHandler, DispatchHandler] at service)
   case parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with raw | ⟨_, observed⟩
-    · exact noTimed cfg idle service raw (by assumption)
+    · exact noTimed cfg idle service noAdmittedOwner noCurrentOwner raw (by assumption)
     · cases observed <;> simp [TimedNeed, DaemonHandler, DispatchHandler] at service
   case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
@@ -448,17 +481,27 @@ private theorem stepGap {s t : RuleRunner.State} {p e} (step : RuleRunner.Step O
     ∃ cursor, s.gap = some cursor := by
   cases step <;> exact ⟨_, by assumption⟩
 
-private theorem noTimedOffer (merge : OpaqueMerge.State) (n : Nat) {p e label t}
+theorem quietFleetHasNoTimedOffer {s t : RuleRunner.State} {p e label}
+    (configured : s.native.limits = some {}) (gap : s.gap = none) (idle : IdleFleet s.fleet)
+    (noAdmittedOwner : ∀ key, s.fleet.fleet.hasAdmittedSlot key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
+    (noCurrentOwner : ∀ key, s.fleet.current key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
     (need : TimedNeed e) (selected : timedEvent label = some e)
-    (step : RuleRunner.Step Original (sample (lateReverseAborted merge) n) p label t) : False := by
-  have configured : (sample (lateReverseAborted merge) n).native.limits = some {} :=
-    (lateReverseAbortedCanIdle merge).1
-  have gap : (sample (lateReverseAborted merge) n).gap = none :=
-    (sampleGap _ n).trans (lateReverseAbortedCanIdle merge).2.2.2.1
+    (step : RuleRunner.Step Original s p label t) : False := by
   rcases labelRoutes selected need with rfl | rfl
-  · exact noPlain configured (idleFleet merge n) need step
+  · exact noPlain configured idle need noAdmittedOwner noCurrentOwner step
   · obtain ⟨_, found⟩ := stepGap step
     cases gap.symm.trans found
+
+private theorem noTimedOffer (merge : OpaqueMerge.State) (n : Nat) {p e label t}
+    (need : TimedNeed e) (selected : timedEvent label = some e)
+    (step : RuleRunner.Step Original (sample (lateReverseAborted merge) n) p label t) : False :=
+  quietFleetHasNoTimedOffer (lateReverseAbortedCanIdle merge).1
+    ((sampleGap _ n).trans (lateReverseAbortedCanIdle merge).2.2.2.1)
+    (idleFleet merge n) (fun k _ => idleNoNativeOwner merge n k) (fun k _ => idleNoNativeOwner merge n k) need selected step
+
+#print axioms IdleFleet
+#print axioms TimedNeed
+#print axioms quietFleetHasNoTimedOffer
 
 private abbrev sealedTail (merge : OpaqueMerge.State) := lateReverseLegacyClockTail merge receivedGrant
 private abbrev sealedSample (merge : OpaqueMerge.State) (n : Nat) := sample (lateReverseAborted merge) n
@@ -557,9 +600,9 @@ private theorem noIdleChoice (merge : OpaqueMerge.State) (n : Nat) {s : RuleRunn
   have idle : NativeChoice.idleScope (sealedSample merge n).fleet key := by
     cases step <;> first | assumption | contradiction
   obtain ⟨row, found, same, _⟩ := idle.1
-  have issue : key.issue = 0 := putOnly (idleFleet merge n).issues found
+  have issue : key.issue = 0 := putOnly (idleIssues merge n) found
   have recorded : (world (sealedSample merge n)).dispatch.issues key.issue = some finalIssue := by
-    rw [issue, (idleFleet merge n).issues]
+    rw [issue, idleIssues merge n]
     rfl
   have exactRow := Option.some.inj (recorded.symm.trans found)
   subst row
@@ -579,13 +622,13 @@ private theorem noOlderRetirement (merge : OpaqueMerge.State) (n id : Nat) {t : 
   have same := (onlyAttempt merge n id found).2
   subst attempt
   have actual : (world (sealedSample merge n)).dispatch.issues 0 = some finalIssue := by
-    rw [(idleFleet merge n).issues]
+    rw [idleIssues merge n]
     rfl
   have exactRow := Option.some.inj (current.symm.trans actual)
   subst row
   rcases older with earlier | stale
   · exact (Nat.lt_irrefl 0) earlier
-  · exact idleNoNativeOwner (idleFleet merge n) root stale.2.2.1
+  · exact idleNoNativeOwner merge n root stale.2.2.1
 
 private theorem drainGuard {s t : NativeDrain.State} {f g : TimedFleet.State} {p e}
     (step : NativeDrain.Step s f p e t g) :
@@ -597,89 +640,133 @@ private theorem drainGuard {s t : NativeDrain.State} {f g : TimedFleet.State} {p
     | _ => True := by
   cases step <;> first | exact True.intro | assumption | exact ⟨_, by assumption⟩ | exact ⟨_, _, by assumption⟩
 
-private theorem noNativeOffer (merge : OpaqueMerge.State) (n : Nat) {part selects}
+structure QuietLegacyState (s : RuleRunner.State) : Prop where
+  configured : s.native.limits = some {}
+  gap : s.gap = none
+  request : s.request = none
+  attachment : s.modeIssue = none
+  idle : IdleFleet s.fleet
+  noAdmittedOwner : ∀ key, s.fleet.fleet.hasAdmittedSlot key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key
+  noCurrentOwner : ∀ key, s.fleet.current key → ¬ RuleRunner.nativeDeciderOwns s.native.drain s.fleet key
+  noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩
+  noFailure : ∀ id, s.native.duties.failures id = none
+  noNudge : ∀ id attempt next, ¬ RuleRunner.Step Original s .daemon (.replaceSilent id attempt) next
+  noDrain : ∀ issue owner target, ¬ IssueDrainPhase s issue owner target
+  noRetirement : ∀ id next, ¬ RuleRunner.Step Original s .daemon (.retireOlder id) next
+  noSaved : ∀ id, s.native.savedReady id = none
+  noCancelled : ∀ id, s.native.drain.workerCancellations id = none
+  noOutcome : ∀ key, s.native.finalization.outcomes key = none
+  noFinalReply : ∀ key, s.native.finalization.recorded key = none
+  up : ∀ issue, (s.native.drain.ledger s.fleet issue).process ≠ .crashed
+  noChoice : ∀ key owed next, ¬ RuleRunner.Step Original s .dispatch (.openChoice key owed) next
+
+#print axioms QuietLegacyState
+
+private theorem legacyNoNativeOffer {s : RuleRunner.State} (quiet : QuietLegacyState s) {part selects}
     (need : NativeNeed part selects) {e next} (selected : selects e)
-    (step : RuleRunner.Step Original (sealedSample merge n) part e next) : False := by
+    (step : RuleRunner.Step Original s part e next) : False := by
+  have noTimed {ev lbl p t} (needed : TimedNeed ev) (label : timedEvent lbl = some ev)
+      (actual : RuleRunner.Step Original s p lbl t) :=
+    quietFleetHasNoTimedOffer quiet.configured quiet.gap quiet.idle quiet.noAdmittedOwner quiet.noCurrentOwner needed label actual
   cases need with
-  | daemonTimed e tagged => exact noTimedOffer merge n (Or.inl tagged) selected step
-  | dispatchTimed e tagged => exact noTimedOffer merge n (Or.inr (Or.inl tagged)) selected step
+  | daemonTimed e tagged => exact noTimed (Or.inl tagged) selected step
+  | dispatchTimed e tagged => exact noTimed (Or.inr (Or.inl tagged)) selected step
   | start key =>
     obtain ⟨id, label⟩ := selected
-    exact noTimedOffer merge n (Or.inr (Or.inr (Or.inl ⟨key, id, rfl⟩))) label step
+    exact noTimed (Or.inr (Or.inr (Or.inl ⟨key, id, rfl⟩))) label step
   | enqueue duty =>
     obtain ⟨id, label⟩ := selected
-    exact noTimedOffer merge n (Or.inr (Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩)))) label step
-  | commitAsk id => exact noTimedOffer merge n (Or.inr (Or.inr (Or.inr (Or.inl ⟨id, rfl⟩)))) selected step
-  | endObsolete id => subst e; obtain ⟨_, found⟩ := stepGap step; cases found
-  | retry id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases found
-  | receive id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases found
-  | publishReply id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases found
-  | reconnect => obtain ⟨mark, rfl⟩ := selected; obtain ⟨_, found⟩ := stepGap step; cases found
+    exact noTimed (Or.inr (Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩)))) label step
+  | commitAsk id => exact noTimed (Or.inr (Or.inr (Or.inr (Or.inl ⟨id, rfl⟩)))) selected step
+  | endObsolete id => subst e; obtain ⟨_, found⟩ := stepGap step; cases quiet.gap.symm.trans found
+  | retry id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases quiet.request.symm.trans found
+  | receive id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases quiet.request.symm.trans found
+  | publishReply id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases quiet.request.symm.trans found
+  | reconnect => obtain ⟨mark, rfl⟩ := selected; obtain ⟨_, found⟩ := stepGap step; cases quiet.gap.symm.trans found
   | expire id =>
     subst e
     obtain ⟨_, _, pending, _, _, _⟩ := step.queueExpiry
-    exact notPending (idleFleet merge n) pending
+    exact notPending quiet.idle pending
   | workerDue id since =>
     subst e
-    obtain ⟨_, running⟩ := workerDueRunning step
-    cases (onlyAttempt merge n id running).2
+    obtain ⟨key, running⟩ := workerDueRunning step
+    exact quiet.noWorker id key running
   | workerExhaust id =>
     subst e
-    obtain ⟨_, running⟩ := workerExhaustRunning step
-    cases (onlyAttempt merge n id running).2
+    obtain ⟨key, running⟩ := workerExhaustRunning step
+    exact quiet.noWorker id key running
   | workerSource id since =>
     obtain ⟨_, rfl⟩ := selected
-    obtain ⟨_, running⟩ := workerSourceRunning step
-    cases (onlyAttempt merge n id running).2
-  | session id seq => obtain ⟨_, rfl⟩ := selected; obtain ⟨_, found⟩ := sessionFailure step; cases found
-  | silent id attempt => subst e; exact noSilentReplace merge n id attempt step
+    obtain ⟨key, running⟩ := workerSourceRunning step
+    exact quiet.noWorker id key running
+  | session id seq => obtain ⟨_, rfl⟩ := selected; obtain ⟨_, found⟩ := sessionFailure step; cases (quiet.noFailure id).symm.trans found
+  | silent id attempt => subst e; exact quiet.noNudge id attempt next step
   | cancel issue id =>
     subst e
-    obtain ⟨_, _, _, phase⟩ := drainGuard step.drainEffect
-    exact notDraining merge n issue phase
+    obtain ⟨_, old, target, phase⟩ := drainGuard step.drainEffect
+    exact quiet.noDrain issue old target phase
   | authorizeCancel issue id =>
     subst e
-    obtain ⟨_, _, _, phase⟩ := drainGuard step.drainEffect
-    exact notDraining merge n issue phase
-  | retire id => subst e; exact noOlderRetirement merge n id step
-  | recoverReady id => subst e; obtain ⟨_, found⟩ := recoverSaved step; cases found
-  | retireReady id => subst e; obtain ⟨_, found⟩ := retireSaved step; cases found
+    obtain ⟨_, old, target, phase⟩ := drainGuard step.drainEffect
+    exact quiet.noDrain issue old target phase
+  | retire id => subst e; exact quiet.noRetirement id next step
+  | recoverReady id => subst e; obtain ⟨_, found⟩ := recoverSaved step; cases (quiet.noSaved id).symm.trans found
+  | retireReady id => subst e; obtain ⟨_, found⟩ := retireSaved step; cases (quiet.noSaved id).symm.trans found
   | carriedWorkerNudge attempt owed =>
     subst e
-    have enabled {s t : RuleRunner.State} {p} (move : RuleRunner.Step Original s p (.applyCarriedWorkerNudge attempt owed) t) :
+    have enabled (move : RuleRunner.Step Original s .daemon (.applyCarriedWorkerNudge attempt owed) next) :
         ∃ stamp, s.carriedWorkerNudgeEnabled attempt owed stamp := by cases move; exact ⟨_, by assumption⟩
     obtain ⟨_, _, found, _⟩ := enabled step
-    cases found
-  | finalized key result => obtain ⟨_, rfl⟩ := selected; cases finalizedOutcome step
-  | publishFinal key result => subst e; cases publishRecorded step
-  | drainBoot issue => subst e; exact notDown merge n issue (drainGuard step.drainEffect)
-  | attachedBoot => subst e; obtain ⟨_, found⟩ := stepMode step; cases found
-  | choice key => obtain ⟨_, rfl⟩ := selected; exact noIdleChoice merge n step
+    cases (quiet.noCancelled attempt).symm.trans found
+  | finalized key result => obtain ⟨_, rfl⟩ := selected; cases (quiet.noOutcome key).symm.trans (finalizedOutcome step)
+  | publishFinal key result => subst e; cases (quiet.noFinalReply key).symm.trans (publishRecorded step)
+  | drainBoot issue => subst e; exact quiet.up issue (drainGuard step.drainEffect)
+  | attachedBoot => subst e; obtain ⟨_, found⟩ := stepMode step; cases quiet.attachment.symm.trans found
+  | choice key => obtain ⟨owed, rfl⟩ := selected; exact quiet.noChoice key owed next step
 
-private theorem noScopedOffer (merge : OpaqueMerge.State) (n : Nat) {selects}
-    (need : ScopedNeed selects) {e next} (selected : selects (sealedSample merge n) e)
-    (step : RuleRunner.Step Original (sealedSample merge n) .dispatch e next) : False := by
+private theorem sealedQuiet (merge : OpaqueMerge.State) (n : Nat) : QuietLegacyState (sealedSample merge n) := by
+  refine ⟨(lateReverseAbortedCanIdle merge).1, (lateReverseAbortedCanIdle merge).2.2.2.1, rfl, rfl,
+    idleFleet merge n, (fun key _ => idleNoNativeOwner merge n key), (fun key _ => idleNoNativeOwner merge n key),
+    ?_, (by intro; rfl), noSilentReplace merge n, (fun i _ _ => notDraining merge n i),
+    (fun id _ => noOlderRetirement merge n id), (by intro; rfl), (by intro; rfl),
+    (by intro; rfl), (by intro; rfl), notDown merge n, (fun _ _ _ => noIdleChoice merge n)⟩
+  intro id key running
+  cases (onlyAttempt merge n id running).2
+
+private theorem noNativeOffer (merge : OpaqueMerge.State) (n : Nat) {part selects}
+    (need : NativeNeed part selects) {e next} (selected : selects e)
+    (step : RuleRunner.Step Original (sealedSample merge n) part e next) : False :=
+  legacyNoNativeOffer (sealedQuiet merge n) need selected step
+
+private theorem legacyNoScopedOffer {s : RuleRunner.State} (quiet : QuietLegacyState s) {selects}
+    (need : ScopedNeed selects) {e next} (selected : selects s e)
+    (step : RuleRunner.Step Original s .dispatch e next) : False := by
   cases need with
   | conclusion issue epoch =>
     change (∃ target, e = .drain (.finishSwitch issue epoch target)) ∨ e = .drain (.abortSwitch issue epoch) ∨ _ at selected
     rcases selected with ⟨_, rfl⟩ | rfl | ⟨attached, _⟩
-    · obtain ⟨_, phase⟩ := drainGuard step.drainEffect
-      exact notDraining merge n issue phase
-    · obtain ⟨_, _, phase⟩ := drainGuard step.drainEffect
-      exact notDraining merge n issue phase
-    · cases attached
+    · obtain ⟨old, phase⟩ := drainGuard step.drainEffect
+      exact quiet.noDrain issue old _ phase
+    · obtain ⟨old, target, phase⟩ := drainGuard step.drainEffect
+      exact quiet.noDrain issue old target phase
+    · cases quiet.attachment.symm.trans attached
   | nativeDisposition issue epoch address source =>
-    obtain ⟨⟨_, _, phase⟩, _⟩ := selected
-    exact notDraining merge n issue phase
-  | attachedDisposition issue epoch source => cases selected.1
+    obtain ⟨⟨old, target, phase⟩, _⟩ := selected
+    exact quiet.noDrain issue old target phase
+  | attachedDisposition issue epoch source => cases quiet.attachment.symm.trans selected.1
   | dutyDisposition issue epoch duty =>
-    obtain ⟨_, _, _, _, _, _, _, phase, _⟩ := selected
-    exact notDraining merge n issue phase
+    obtain ⟨_, _, _, _, _, old, target, phase, _⟩ := selected
+    exact quiet.noDrain issue old target phase
   | preTicketCancellation issue attempt source =>
-    obtain ⟨_, _, ⟨_, _, _, phase⟩, _⟩ := selected
-    exact notDraining merge n issue phase
+    obtain ⟨_, _, ⟨_, old, target, phase⟩, _⟩ := selected
+    exact quiet.noDrain issue old target phase
   | rejectDecision obligation decision =>
-    exact absent ((idleFleet merge n).decisions obligation) selected.1.2.1
+    exact absent (quiet.idle.decisions obligation) selected.1.2.1
+
+private theorem noScopedOffer (merge : OpaqueMerge.State) (n : Nat) {selects}
+    (need : ScopedNeed selects) {e next} (selected : selects (sealedSample merge n) e)
+    (step : RuleRunner.Step Original (sealedSample merge n) .dispatch e next) : False :=
+  legacyNoScopedOffer (sealedQuiet merge n) need selected step
 
 private theorem noRunnableSettledSender {s : RuleRunner.State} {before next : RuleRunner.SenderState}
     {p action} (step : RuleRunner.SenderStep s before p action next)
@@ -725,7 +812,45 @@ private theorem noDeliveryOffer (merge : OpaqueMerge.State) (n : Nat) (duty : Na
   have accountable := active key (by rw [read]; simp [put])
   rcases accountable with unconfigured | ⟨owned, _⟩
   · cases unconfigured
-  · exact idleNoNativeOwner (idleFleet merge n) key owned
+  · exact idleNoNativeOwner merge n key owned
+
+/-- To check a clock-only suffix, rule out each recurring service on its
+actual state and sender lane. The configuration and work rows remain real. -/
+theorem quietLegacyClockTemporal (r : Runner Original) (uniform : r.originalUntil = 0)
+    (quiet : ∀ n, QuietLegacyState (r.state n))
+    (offered : ∀ n req, (r.sender n).offered req = none)
+    (expired : ∀ n req, (r.sender n).expired req = none)
+    (replied : ∀ n req, (∀ id, req ≠ .work id) → RuleRunner.RequestRecorded (r.state n) req →
+      (r.sender n).reply req ≠ none)
+    (clock : ClockRuns r) : Temporal r := by
+  have policy (k : Nat) : r.policy k = Original := by simp [Runner.policy, uniform]
+  apply temporalOfServices
+  · intro part selects need n repeats
+    obtain ⟨m, _, label, next, picked, actual, _⟩ := repeats n (Nat.le_refl _)
+    rw [policy] at actual
+    exact (legacyNoNativeOffer (quiet m) need picked actual).elim
+  · intro selects need n repeats
+    obtain ⟨m, _, label, next, picked, actual, _⟩ := repeats n (Nat.le_refl _)
+    rw [policy] at actual
+    exact (legacyNoScopedOffer (quiet m) need picked actual).elim
+  · intro part action need n repeats
+    obtain ⟨m, _, next, actual, _⟩ := repeats n (Nat.le_refl _)
+    have absent := noRunnableSettledSender actual (offered m) (expired m) (replied m)
+    cases need <;> exact absent.elim
+  · intro duty id n repeats
+    obtain ⟨m, _, ⟨⟨_, _, _, step, _, active⟩, _⟩⟩ := repeats n (Nat.le_refl _)
+    obtain ⟨_, _, key, _, current, _, _, read, rfl, _⟩ := step.deliveryExactly
+    have currentBefore : (timed (r.state m)).current key := by cases duty <;> exact current
+    have accountable := active key (by rw [read]; simp [put])
+    rcases accountable with unconfigured | ⟨owned, _⟩
+    · cases (quiet m).configured.symm.trans unconfigured
+    · exact ((quiet m).noCurrentOwner key currentBefore owned).elim
+  · intro n; exact (quiet n).attachment.trans (quiet 0).attachment.symm
+  · exact clock
+  · intro n episode active _
+    cases (quiet n).idle.release.symm.trans active
+
+#print axioms quietLegacyClockTemporal
 
 /-- Every recurring service is checked against its actual selection
 guard. The clock diverges; legacy ownership is not a fairness exemption. -/
