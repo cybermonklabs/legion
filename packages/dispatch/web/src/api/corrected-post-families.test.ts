@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import { type CommentThreadPage, ID_AMBIGUOUS } from "@legion/contracts";
 import {
   type FetchStatus,
   QueryClient,
@@ -25,7 +25,7 @@ import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { sentRequest } from "../__tests__/stop-late-write";
 import { heldSends } from "../features/conversation/held-sends";
 import { saveCommentEdit } from "../features/conversation/send-request";
-import { useMarginItems } from "../features/margin/useMarginItems";
+import { issueMarginCommentsKey, useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";
 import { markCorrectedPost } from "./corrected-post";
@@ -1066,7 +1066,7 @@ test("a margin action refused after its comment's delete puts back no word of th
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const comments = ["comments", "CORE-1"];
+  const comments = issueMarginCommentsKey("CORE-1", SPEC.id);
   const suggestion = { accepted: null, replace_with: "Hold the deploy until Monday." };
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
@@ -1075,7 +1075,9 @@ test("a margin action refused after its comment's delete puts back no word of th
   client.setQueryData(["user-state"], {});
   const save = Promise.withResolvers<never>();
   const acceptComment = spyOn(api, "acceptComment").mockReturnValue(save.promise);
-  const listComments = spyOn(api, "listComments").mockRejectedValue(new Error("the read failed"));
+  const listCommentThreads = spyOn(api, "listCommentThreads").mockRejectedValue(
+    new Error("the read failed")
+  );
   const places = new Map();
   const hook = renderHook(
     () =>
@@ -1104,7 +1106,7 @@ test("a margin action refused after its comment's delete puts back no word of th
       save.reject(new ApiError(409, { code: "POST_DELETED", error: "this comment is deleted" }));
     });
     await waitFor(() => expect(client.isMutating()).toBe(0));
-    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await waitFor(() => expect(listCommentThreads).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
 
     expect({
@@ -1115,7 +1117,7 @@ test("a margin action refused after its comment's delete puts back no word of th
   } finally {
     hook.unmount();
     acceptComment.mockRestore();
-    listComments.mockRestore();
+    listCommentThreads.mockRestore();
     client.clear();
   }
 });
@@ -1143,11 +1145,11 @@ test("the margin's read after its own save of an edit is neither given up nor as
   });
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(["comments", "CORE-1"], [commentOf()]);
+  client.setQueryData(issueMarginCommentsKey("CORE-1", SPEC.id), [commentOf()]);
   client.setQueryData(["inbox"], []);
   client.setQueryData(["user-state"], {});
-  const read = Promise.withResolvers<CommentWithTrees[]>();
-  const listComments = spyOn(api, "listComments").mockReturnValue(read.promise);
+  const read = Promise.withResolvers<CommentThreadPage>();
+  const listCommentThreads = spyOn(api, "listCommentThreads").mockReturnValue(read.promise);
   const places = new Map();
   const hook = renderHook(
     () =>
@@ -1164,19 +1166,26 @@ test("the margin's read after its own save of an edit is neither given up nor as
         Promise.resolve({ body: NEW_WORDS, id: POST })
       );
     });
-    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listCommentThreads).toHaveBeenCalledTimes(1));
 
     act(() => markCorrectedPost(client, correction("comment", POST, true), "alice"));
-    expect({ edited_at: shown()?.edited_at, reads: listComments.mock.calls.length }).toEqual({
+    expect({ edited_at: shown()?.edited_at, reads: listCommentThreads.mock.calls.length }).toEqual({
       edited_at: EDITED_AT,
       reads: 1,
     });
-    await act(async () => read.resolve([commentOf(POST, { body: NEW_WORDS })]));
+    const edited = commentOf(POST, { body: NEW_WORDS });
+    await act(async () =>
+      read.resolve({
+        before: null,
+        remaining: 0,
+        threads: [{ comment: edited, last_activity_at: edited.created_at, replies: [] }],
+      })
+    );
     await waitFor(() => expect(shown()?.body).toBe(NEW_WORDS));
     expect(shown()?.edited_at).toBe(EDITED_AT);
   } finally {
     hook.unmount();
-    listComments.mockRestore();
+    listCommentThreads.mockRestore();
     client.clear();
   }
 });
