@@ -12,4 +12,4 @@ Three credentials are admitted:
   a role's own claim token, or the project's controller token for the controller.
   A role's `legion` tool presents its own on `read_record` and on the record read before each `handoff_complete`, and the controller's on `read_state`; a secret a later registration replaced is refused.
 
-A caller's address and the contract it states still choose the shape it is served, never whether it is served.
+The contract a caller states still chooses the shape it is served, never whether it is served; a caller that states none is served the daemon's own.

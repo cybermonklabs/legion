@@ -149,12 +149,6 @@ type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
 }
 
-type CallerPod struct {
-	UID        string
-	Issue      string
-	Controller bool
-}
-
 var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
 
 func AwaitsPodUpdate(pod Locator, issue, lacks string) error {

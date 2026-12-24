@@ -428,58 +428,6 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	assertIssuePhase(t, h, phase.Testing)
 }
 
-func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.report("implement", 2)
-
-	completion(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": implementer.grant(t), "summary": "implemented", "verdict": "", "ready": false,
-		"commit": headSHA, "report": written,
-	}, nil))
-	if fact := lastCompletion(t, facts); fact.Commit != headSHA || fact.HandoffRecord != h.writtenRecord(written).ID || fact.Role != claim.RoleImplementer || fact.Summary != "implemented" {
-		t.Fatalf("completion = %+v, want the implementer's naming the record of %s at the commit it reported, %s", fact, written, headSHA)
-	}
-}
-
-func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
-	}, nil), http.StatusBadRequest, "READY_RETIRED")
-	if message != readyRetired {
-		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refused READY = %#v, want none", got)
-	}
-}
-
-func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": "true", "commit": headSHA,
-	}, nil), http.StatusBadRequest, "")
-	for _, want := range []string{"invalid request body", "HandoffCompleteRequest.ready", "of type bool"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal is %q, want it to say %q", message, want)
-		}
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refused ready of a string = %#v, want none", got)
-	}
-}
-
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)

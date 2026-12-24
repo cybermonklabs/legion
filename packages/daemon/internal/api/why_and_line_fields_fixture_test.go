@@ -5,31 +5,21 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func whyAndLineFieldsState() State {
-	state := waitingLineState()
-	reasons := map[string]string{
-		"LEGION-40": "A person answered it, and its work came back at 2026-11-08T08:00:00Z. It is first of one issue whose work came back, and it already holds a slot.",
-		"LEGION-20": "Its tree has not been opened. It is first of two issues that have not started, behind one issue whose work came back.",
-		"LEGION-30": "Its tree has not been opened. It is second of two issues that have not started, behind one issue whose work came back.",
-	}
-	issues := make(map[string]Issue, len(state.Issues)+1)
-	for key, issue := range state.Issues {
-		if issue.WaitingLine != nil {
-			member := *issue.WaitingLine
-			member.Reason = reasons[key]
-			issue.WaitingLine = &member
-			issue.Why = &WhyView{State: WhyWaiting, Reason: member.Reason}
-		}
-		issues[key] = issue
-	}
-	issues["LEGION-60"] = Issue{Key: "LEGION-60", Phase: phase.Implementing, Status: "in_progress",
-		Why: &WhyView{State: WhyBlocked, Reason: "It waits on its open Dispatch children: LEGION-301."}}
-	state.Issues = issues
-	return state
+var waitingOnIssueKind = record.LineWaitingOnIssue.String()
+
+func waitingOnIssueMember() Issue {
+	holds := false
+	since := time.Date(2026, 11, 10, 15, 11, 32, 0, time.UTC)
+	return Issue{Key: "LEGION-213", Phase: phase.Implementing, Status: "in_progress",
+		WaitingLine: &WaitingLineView{Place: 3, Length: 3, Part: "returned", Kind: waitingOnIssueKind,
+			PartPlace: 2, PartLength: 2, HoldsSlot: &holds, Since: &since,
+			Reason: "It gave its admission slot back to wait on LEGION-7 at 2026-11-10T15:11:32Z."}}
 }
 
 func jsonFields(t *testing.T, what string, object []byte) map[string]string {
@@ -43,15 +33,6 @@ func jsonFields(t *testing.T, what string, object []byte) map[string]string {
 		written[name] = string(value)
 	}
 	return written
-}
-
-func lineFieldsOf(t *testing.T, view WaitingLineView) map[string]string {
-	t.Helper()
-	encoded, err := json.Marshal(view)
-	if err != nil {
-		t.Fatalf("marshal the member %+v: %v", view, err)
-	}
-	return jsonFields(t, "the member read back", encoded)
 }
 
 func fieldNames(fields map[string]string) []string {

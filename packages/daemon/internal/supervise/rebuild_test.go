@@ -1293,7 +1293,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
-		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = PodUpdateContract })
+		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = podUpdateContract })
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		return h, s

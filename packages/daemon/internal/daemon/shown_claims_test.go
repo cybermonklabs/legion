@@ -44,33 +44,45 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	if err := r.claims.Pool().QueryRow(ctx, `select count(*) from claims where token like 'shown-%' and over`).Scan(&over); err != nil || over != 4 {
 		t.Fatalf("%d of the four claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
-	for name, read := range map[string]func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error){"state": r.src.State, "observed": r.src.ObservedState} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		read          func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error)
+		answersClaims bool
+	}{
+		{name: "state", read: r.src.State, answersClaims: true},
+		{name: "observed", read: func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+			observed, err := r.src.ObservedState(ctx, tx)
+			return observed, nil, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var claims []supervise.Claim
 			var view api.State
 			err := store.TransactWith(ctx, r.claims.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				view, claims, err = read(ctx, tx)
+				view, claims, err = tc.read(ctx, tx)
 				return err
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := make(map[claim.Token]supervise.Claim, len(claims))
-			for _, c := range claims {
-				got[c.Token] = c
-			}
-			for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
-				if _, ok := got[token]; !ok {
-					t.Errorf("missing %s", token)
+			if tc.answersClaims {
+				got := make(map[claim.Token]supervise.Claim, len(claims))
+				for _, c := range claims {
+					got[c.Token] = c
 				}
-			}
-			if got["shown-open"].Failure != "the recorded failure" {
-				t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
-			}
-			for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
-				if _, ok := got[token]; ok {
-					t.Errorf("included %s after its linger ended", token)
+				for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+					if _, ok := got[token]; !ok {
+						t.Errorf("missing %s", token)
+					}
+				}
+				if got["shown-open"].Failure != "the recorded failure" {
+					t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
+				}
+				for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+					if _, ok := got[token]; ok {
+						t.Errorf("included %s after its linger ended", token)
+					}
 				}
 			}
 			for _, issue := range []string{"LEGION-99005", "LEGION-99002"} {

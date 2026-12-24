@@ -27,30 +27,27 @@ import (
 const Unrecorded = stateevent.Unrecorded
 
 type State struct {
-	Daemon                DaemonInfo              `json:"daemon"`
-	Contract              *ContractView           `json:"contract,omitempty"`
-	Admission             Admission               `json:"admission"`
-	Issues                map[string]Issue        `json:"issues"`
-	PendingStatusWrites   []PendingStatusWrite    `json:"pendingStatusWrites"`
-	HeldOutboxRows        []HeldOutboxRow         `json:"heldOutboxRows"`
-	WakesWaiting          []WakeWaiting           `json:"wakesWaiting"`
-	ClaimsToRefresh       int                     `json:"claimsToRefresh"`
-	Paused                *PausedView             `json:"paused,omitempty"`
-	LastPause             *PauseView              `json:"lastPause,omitempty"`
-	ControllerLocator     *ControllerLocator      `json:"controllerLocator,omitempty"`
-	AgentSecretsLogin     *AgentSecretsLoginView  `json:"agentSecretsLogin,omitempty"`
-	DispatchCredential    *DispatchCredentialView `json:"dispatchCredential,omitempty"`
-	Capabilities          []CapabilityState       `json:"capabilities"`
-	Repositories          RepositoriesView        `json:"repositories"`
-	Settings              Settings                `json:"settings"`
-	Consumers             []ConsumerLagView       `json:"consumers"`
-	LowestPluginContract  *int                    `json:"lowestPluginContract,omitempty"`
-	IntakeGiveUps         IntakeGiveUpsView       `json:"intakeGiveUps"`
-	ProjectRelease        *ProjectReleaseResponse `json:"projectRelease,omitempty"`
-	wakesWaitingHidden    bool
-	claimsToRefreshHidden bool
-	intakeGiveUpsHidden   bool
-	strandedClaimsShown   bool
+	Daemon               DaemonInfo              `json:"daemon"`
+	Contract             *ContractView           `json:"contract,omitempty"`
+	Admission            Admission               `json:"admission"`
+	Issues               map[string]Issue        `json:"issues"`
+	PendingStatusWrites  []PendingStatusWrite    `json:"pendingStatusWrites"`
+	HeldOutboxRows       []HeldOutboxRow         `json:"heldOutboxRows"`
+	WakesWaiting         []WakeWaiting           `json:"wakesWaiting"`
+	ClaimsToRefresh      int                     `json:"claimsToRefresh"`
+	Paused               *PausedView             `json:"paused,omitempty"`
+	LastPause            *PauseView              `json:"lastPause,omitempty"`
+	ControllerLocator    *ControllerLocator      `json:"controllerLocator,omitempty"`
+	AgentSecretsLogin    *AgentSecretsLoginView  `json:"agentSecretsLogin,omitempty"`
+	DispatchCredential   *DispatchCredentialView `json:"dispatchCredential,omitempty"`
+	Capabilities         []CapabilityState       `json:"capabilities"`
+	Repositories         RepositoriesView        `json:"repositories"`
+	Settings             Settings                `json:"settings"`
+	Consumers            []ConsumerLagView       `json:"consumers"`
+	LowestPluginContract *int                    `json:"lowestPluginContract,omitempty"`
+	IntakeGiveUps        IntakeGiveUpsView       `json:"intakeGiveUps"`
+	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	intakeGiveUpsHidden  bool
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
@@ -123,7 +120,6 @@ type RepositoriesView struct {
 	WithoutWebhookApp []WebhookAppGapView  `json:"withoutWebhookApp"`
 	Caches            []CacheView          `json:"caches"`
 	narrowed          bool
-	appsHidden        bool
 }
 
 type LiveRepositoryView struct {
@@ -231,9 +227,6 @@ func (r RepositoriesView) at152() repositoriesAt152 {
 	}
 	for _, repo := range r.Live {
 		apps := repo.Apps
-		if r.appsHidden {
-			apps = nil
-		}
 		if repo.Apps != nil && repo.Apps.Implement && repo.Apps.Review {
 			served := repo.servedName()
 			owner, _, _ := strings.Cut(served, "/")
@@ -317,29 +310,13 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden && !s.strandedClaimsShown {
+	if !s.intakeGiveUpsHidden {
 		return json.Marshal(out)
 	}
-	shadow := struct {
+	return json.Marshal(struct {
 		wire
-		WakesWaiting    *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
-		ClaimsToRefresh *int               `json:"claimsToRefresh,omitempty"`
-		IntakeGiveUps   *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
-		StrandedClaims  *[]struct{}        `json:"strandedClaims,omitempty"`
-	}{wire: out}
-	if !s.wakesWaitingHidden {
-		shadow.WakesWaiting = &shadow.wire.WakesWaiting
-	}
-	if !s.claimsToRefreshHidden {
-		shadow.ClaimsToRefresh = &shadow.wire.ClaimsToRefresh
-	}
-	if !s.intakeGiveUpsHidden {
-		shadow.IntakeGiveUps = &shadow.wire.IntakeGiveUps
-	}
-	if s.strandedClaimsShown {
-		shadow.StrandedClaims = &[]struct{}{}
-	}
-	return json.Marshal(shadow)
+		IntakeGiveUps *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
+	}{wire: out})
 }
 
 type DaemonInfo struct {
@@ -363,19 +340,17 @@ type FlowAdmission struct {
 	Runs         []record.FlowRun     `json:"runs"`
 }
 type Admission struct {
-	Cap         int                `json:"cap"`
-	Flow        *FlowAdmission     `json:"flow,omitempty"`
-	P0Holders   *int               `json:"p0Holders,omitempty"`
-	P0Bound     *P0BoundView       `json:"p0Bound,omitempty"`
-	Active      []string           `json:"active"`
-	Waiting     []string           `json:"waiting"`
-	Trees       []string           `json:"trees,omitzero"`
-	Blocked     []BlockedIssue     `json:"blocked"`
-	Held        []HeldIssue        `json:"held,omitzero"`
-	Rank        *AdmissionRankView `json:"rank,omitempty"`
-	Slots       *SlotsReading      `json:"slots,omitempty"`
-	treesHidden bool
-	heldHidden  bool
+	Cap       int                `json:"cap"`
+	Flow      *FlowAdmission     `json:"flow,omitempty"`
+	P0Holders *int               `json:"p0Holders,omitempty"`
+	P0Bound   *P0BoundView       `json:"p0Bound,omitempty"`
+	Active    []string           `json:"active"`
+	Waiting   []string           `json:"waiting"`
+	Trees     []string           `json:"trees"`
+	Blocked   []BlockedIssue     `json:"blocked"`
+	Held      []HeldIssue        `json:"held"`
+	Rank      *AdmissionRankView `json:"rank,omitempty"`
+	Slots     *SlotsReading      `json:"slots,omitempty"`
 }
 
 type AdmissionRankView = record.AdmissionRank
@@ -398,14 +373,10 @@ func (a Admission) MarshalJSON() ([]byte, error) {
 	if out.Blocked == nil {
 		out.Blocked = []BlockedIssue{}
 	}
-	if a.treesHidden {
-		out.Trees = nil
-	} else if out.Trees == nil {
+	if out.Trees == nil {
 		out.Trees = []string{}
 	}
-	if a.heldHidden {
-		out.Held = nil
-	} else if out.Held == nil {
+	if out.Held == nil {
 		out.Held = []HeldIssue{}
 	}
 	return json.Marshal(out)
@@ -966,29 +937,20 @@ type PhaseView struct {
 	HandoffRecord *HandoffRecordView `json:"handoffRecord,omitempty"`
 	Pass          int                `json:"pass"`
 	BackwardMoves map[string]int     `json:"backwardMoves,omitempty"`
-	passHidden    bool
 	roundsShown   bool
 }
 
 func (p PhaseView) MarshalJSON() ([]byte, error) {
 	type wire PhaseView
-	out := wire(p)
 	var rounds *int
 	if p.roundsShown {
 		standIn := roundsStandIn
 		rounds = &standIn
 	}
-	if p.passHidden {
-		return json.Marshal(struct {
-			wire
-			Pass   int  `json:"pass,omitempty"`
-			Rounds *int `json:"rounds,omitempty"`
-		}{wire: out, Rounds: rounds})
-	}
 	return json.Marshal(struct {
 		wire
 		Rounds *int `json:"rounds,omitempty"`
-	}{wire: out, Rounds: rounds})
+	}{wire: wire(p), Rounds: rounds})
 }
 
 type HandoffRecordView struct {
@@ -997,26 +959,12 @@ type HandoffRecordView struct {
 }
 
 type PullRequestView struct {
-	Repo             string `json:"repo"`
-	Number           int    `json:"number"`
-	Head             string `json:"head"`
-	State            string `json:"state"`
-	MergeState       string `json:"mergeState,omitempty"`
-	ReviewDecision   string `json:"reviewDecision,omitempty"`
-	fixAttemptsShown bool
-}
-
-func (p PullRequestView) MarshalJSON() ([]byte, error) {
-	type wire PullRequestView
-	out := struct {
-		wire
-		FixAttempts *int `json:"fixAttempts,omitempty"`
-	}{wire: wire(p)}
-	if p.fixAttemptsShown {
-		standIn := fixAttemptsStandIn
-		out.FixAttempts = &standIn
-	}
-	return json.Marshal(out)
+	Repo           string `json:"repo"`
+	Number         int    `json:"number"`
+	Head           string `json:"head"`
+	State          string `json:"state"`
+	MergeState     string `json:"mergeState,omitempty"`
+	ReviewDecision string `json:"reviewDecision,omitempty"`
 }
 
 type SetPullRequestView struct {
@@ -1118,8 +1066,6 @@ type SlotView struct {
 
 const WaitingLineField = "waitingLine"
 
-const MergeWaitField = "mergeWait"
-
 type WaitingLineView struct {
 	Place      int           `json:"place"`
 	Length     int           `json:"length"`
@@ -1163,11 +1109,6 @@ const (
 	WhyUnlisted WhyState = "unlisted"
 )
 
-const (
-	TreeMovedAtField = "treeMovedAt"
-	QuietHoursField  = "quietHours"
-)
-
 type CheckView struct {
 	Repo        string         `json:"repo"`
 	PullRequest int            `json:"pullRequest"`
@@ -1179,19 +1120,6 @@ type CheckView struct {
 	LastWake    *CheckWakeView `json:"lastWake,omitempty"`
 	NextWakeAt  time.Time      `json:"nextWakeAt"`
 	Last        bool           `json:"last"`
-	roleHidden  bool
-}
-
-func (c CheckView) MarshalJSON() ([]byte, error) {
-	type wire CheckView
-	out := wire(c)
-	if c.roleHidden {
-		return json.Marshal(struct {
-			wire
-			Role string `json:"role,omitempty"`
-		}{wire: out})
-	}
-	return json.Marshal(out)
 }
 
 type CheckWakeView struct {
@@ -1353,7 +1281,7 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
-	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
-	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
+	ObservedState(ctx context.Context, tx pgx.Tx) (State, error)
+	Record(ctx context.Context, tx pgx.Tx, key string) (State, error)
 	Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error)
 }

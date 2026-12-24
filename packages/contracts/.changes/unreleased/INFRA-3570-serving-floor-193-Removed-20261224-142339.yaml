@@ -1,0 +1,10 @@
+kind: Removed
+body: >-
+  The daemon API fixtures hold the contracts the daemon serves, from 193: `contract-shapes.json`
+  and `released-contracts.json` lose the 38 contracts from 46 to 189, and in `answers.json` and
+  `enumerated-fields.json` each row, typed setting and value that arrived below 193 arrives at 193.
+  The `max_fix_attempts` typed setting, which only contracts below 59 typed, is gone. The narrowed
+  state golden `state-narrowed-repositories.json` no longer carries `strandedClaims`.
+time: 2026-12-24T14:23:39Z
+custom:
+    Issue: INFRA-3570

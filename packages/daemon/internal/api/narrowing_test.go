@@ -19,7 +19,6 @@ import (
 type narrowingLine struct {
 	Message        string `json:"msg"`
 	Caller         string `json:"caller"`
-	Pod            string `json:"pod"`
 	PluginContract int    `json:"pluginContract"`
 	DaemonContract int    `json:"daemonApiVersion"`
 	Follows        string `json:"follows"`
@@ -112,10 +111,7 @@ type maskedBand struct{ masked, below int }
 
 func maskedBands() []maskedBand {
 	return []maskedBand{
-		{masked: assignmentPlanContract, below: assignmentsContract},
-		{masked: entryNumber(experimentOwnerPlanSelectionContract), below: assignmentsContract},
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
-		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
 	}
 }
@@ -161,67 +157,46 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 // If this test fails because it is brittle, delete it.
 func TestANarrowedBodySaysSo(t *testing.T) {
 	t.Parallel()
-	t.Run("a caller below the contract is told nothing, and the log says what was taken", func(t *testing.T) {
+	t.Run("the log says what was taken from a caller below a contract", func(t *testing.T) {
 		const remote = statePodAddr + ":41000"
+		below := repositoriesLiveContract - 1
 		state := narrowingState(t)
-		body, narrowings := stateNarrowed(t, state, remote, podClaims(recordFieldsContract-1))
+		_, narrowings := stateNarrowedStating(t, state, remote, podClaims(below), below)
 
-		if mark, carried := contractServed(t, body); carried {
-			t.Errorf("the body served to a pod below %d carries the mark %v; a key in a narrowed body is what the narrowing exists to prevent",
-				recordFieldsContract, mark)
-		}
-		for _, key := range append([]string{"contract"}, recordFieldKeys...) {
-			if bytes.Contains(body, []byte(`"`+key+`"`)) {
-				t.Errorf("the body served to a pod below %d carries %q, which its plugin's schema does not name: %s",
-					recordFieldsContract, key, body)
-			}
-		}
-
-		wantNarrowings(t, narrowings, recordFieldsContract-1, narrowingsExpected(state, recordFieldsContract-1))
+		wantNarrowings(t, narrowings, below, narrowingsExpected(state, below))
 		line := narrowings[0]
-		if line.Caller != remote || line.Pod != statePodUID {
-			t.Errorf("the line names the caller %q in pod %q, want %q in %q", line.Caller, line.Pod, remote, statePodUID)
+		if line.Caller != remote {
+			t.Errorf("the line names the caller %q, want %q", line.Caller, remote)
 		}
-		if line.PluginContract != recordFieldsContract-1 || line.DaemonContract != DaemonAPIVersion() {
+		if line.PluginContract != below || line.DaemonContract != DaemonAPIVersion() {
 			t.Errorf("the line names the contracts %d and %d, want the caller's %d and the daemon's %d",
-				line.PluginContract, line.DaemonContract, recordFieldsContract-1, DaemonAPIVersion())
-		}
-		for _, key := range append([]string{"contract"}, recordFieldKeys...) {
-			if !strings.Contains(line.Dropped, key) {
-				t.Errorf("the line says it dropped %q, which does not name %s", line.Dropped, key)
-			}
+				line.PluginContract, line.DaemonContract, below, DaemonAPIVersion())
 		}
 	})
 
 	t.Run("a caller at the contract carries the two numbers beside the record", func(t *testing.T) {
 		state := narrowingState(t)
-		body, narrowings := stateNarrowed(t, state, statePodAddr+":41000", podClaims(recordFieldsContract))
+		body, narrowings := stateNarrowedStating(t, state, "192.0.2.1:41000", podClaims(ServingFloor), ServingFloor)
 
 		mark, carried := contractServed(t, body)
 		if !carried {
-			t.Fatalf("the body served to a pod at %d carries no `contract` mark: %s", recordFieldsContract, body)
+			t.Fatalf("the body served to a caller at %d carries no `contract` mark: %s", ServingFloor, body)
 		}
-		want := map[string]any{"daemon": float64(DaemonAPIVersion()), "caller": float64(recordFieldsContract)}
+		want := map[string]any{"daemon": float64(DaemonAPIVersion()), "caller": float64(ServingFloor)}
 		if len(mark) != len(want) || mark["daemon"] != want["daemon"] || mark["caller"] != want["caller"] {
-			t.Errorf("the mark is %v, want %v: the contract the daemon declares and the one the caller's pod records", mark, want)
+			t.Errorf("the mark is %v, want %v: the contract the daemon declares and the one the caller states", mark, want)
 		}
 		for _, key := range recordFieldKeys {
 			if !bytes.Contains(body, []byte(`"`+key+`"`)) {
-				t.Errorf("the body served to a pod at %d carries no %q; the mark is meant to stand beside the record: %s",
-					recordFieldsContract, key, body)
+				t.Errorf("the body served to a caller at %d carries no %q; the mark is meant to stand beside the record: %s",
+					ServingFloor, key, body)
 			}
 		}
-		for _, key := range []string{TreeMovedAtField, QuietHoursField} {
-			if bytes.Contains(body, []byte(`"`+key+`"`)) {
-				t.Errorf("the body served to a pod at %d carries %q, which a band above it holds back: %s",
-					recordFieldsContract, key, body)
-			}
-		}
-		wantNarrowings(t, narrowings, recordFieldsContract, narrowingsExpected(state, recordFieldsContract))
+		wantNarrowings(t, narrowings, ServingFloor, narrowingsExpected(state, ServingFloor))
 	})
 
 	t.Run("the operator's own answer says which contract it was built at", func(t *testing.T) {
-		body, narrowings := stateNarrowed(t, narrowingState(t), "192.0.2.1:41000", podClaims(recordFieldsContract-1))
+		body, narrowings := stateNarrowed(t, narrowingState(t), "192.0.2.1:41000", podClaims(ServingFloor))
 
 		mark, carried := contractServed(t, body)
 		if !carried {
@@ -235,28 +210,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		}
 		if len(narrowings) != 0 {
 			t.Errorf("the daemon narrowed the operator's own answer: %+v", narrowings)
-		}
-	})
-
-	t.Run("a value the caller does not admit is recorded as dropped", func(t *testing.T) {
-		const behind = 64
-		body, narrowings := stateNarrowed(t, stateCarryingTheRestOfTheShape(t), statePodAddr+":41000", podClaims(behind))
-
-		if bytes.Contains(body, []byte(`"answeredBy"`)) {
-			t.Errorf("the body served to a pod at %d carries `answeredBy`, the very value that caller does not admit: %s", behind, body)
-		}
-		var written []narrowingLine
-		for _, line := range narrowings {
-			if line.Dropped == droppedWaitAnswer {
-				written = append(written, line)
-			}
-		}
-		if len(written) != 1 {
-			t.Fatalf("the daemon wrote %d lines for the wait answer it took, want one: %+v", len(written), narrowings)
-		}
-		if written[0].PluginContract != behind || written[0].Follows != followsRestore {
-			t.Errorf("the line names contract %d and follows %q, want the pod's lowest %d and %q",
-				written[0].PluginContract, written[0].Follows, behind, followsRestore)
 		}
 	})
 
@@ -434,41 +387,23 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			repositoriesLiveContract-1, dropped, narrowings)
 	})
 
-	t.Run("the narrowings above a caller write their own lines", func(t *testing.T) {
-		state := narrowingState(t)
-		body, narrowings := stateNarrowed(t, state, statePodAddr+":41000", podClaims(assignmentsContract-1))
-
-		if bytes.Contains(body, []byte(`"assignments"`)) {
-			t.Errorf("the body served to a pod below %d carries `assignments`, the field that contract added: %s",
-				assignmentsContract, body)
-		}
-		wantNarrowings(t, narrowings, assignmentsContract-1, narrowingsExpected(state, assignmentsContract-1))
-	})
-
-	t.Run("the assignments narrowing names its own keys in the log", func(t *testing.T) {
-		const dropped = "the issues' assignments"
-		_, narrowings := stateNarrowed(t, populatedState(t), statePodAddr+":41000", podClaims(assignmentsContract-1))
-
-		for _, line := range narrowings {
-			if line.Dropped == dropped {
-				return
-			}
-		}
-		t.Fatalf("a caller at %d was served no line saying it dropped %q; the daemon wrote %+v",
-			assignmentsContract-1, dropped, narrowings)
-	})
-
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		oldest := supervise.PodUpdateContract - 1
+		oldest := ServingFloor
 		masked := 0
 		for _, band := range maskedBands() {
 			if stripContract(oldest) < band.below {
 				masked++
 			}
 		}
-		if want := narrowingsExpected(narrowingState(t), oldest); len(want) != len(stateNarrowings())-masked+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the hold reason's, the caches source's and the claim word's: %v",
-				len(want), len(stateNarrowings())-masked, masked, want)
+		bandLines := 0
+		for _, line := range narrowingsExpected(narrowingState(t), oldest) {
+			if slices.ContainsFunc(stateNarrowings(), func(narrowing stateNarrowing) bool { return narrowing.dropped == line }) {
+				bandLines++
+			}
+		}
+		if bandLines != len(stateNarrowings())-masked {
+			t.Fatalf("a caller below every row expects %d band lines, want the %d rows but the %d an older band masks",
+				bandLines, len(stateNarrowings())-masked, masked)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {
@@ -479,9 +414,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			namedBy[narrowing.dropped] = narrowing.contract
 		}
 		told := map[string]bool{}
-		for _, contract := range []int{supervise.PodUpdateContract - 1, quietTimeContract, assignmentsContract} {
+		for _, contract := range []int{ServingFloor, assignmentPlanContract, podHoldContract} {
 			state := narrowingState(t)
-			_, narrowings := stateNarrowed(t, state, statePodAddr+":41000", podClaims(contract))
+			_, narrowings := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), contract)
 			wantNarrowings(t, narrowings, contract, narrowingsExpected(state, contract))
 			dropped := map[string]bool{}
 			for i, line := range narrowings {
@@ -495,12 +430,12 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				told[line.Dropped] = true
 			}
 			if band := narrowings[0]; band.Follows != "" {
-				t.Errorf("a band's line says it follows %q, want no such clause: a band follows the pod's highest contract and says so by saying nothing",
+				t.Errorf("a band's line says it follows %q, want no such clause: a band follows the stated contract and says so by saying nothing",
 					band.Follows)
 			}
 			value := narrowings[len(narrowings)-1]
 			if restore := restoreContract(contract); value.PluginContract != restore || value.Follows != followsRestore {
-				t.Errorf("the value strip's line of a caller at %d names contract %d and follows %q, want the pod's lowest %d and %q",
+				t.Errorf("the value strip's line of a caller at %d names contract %d and follows %q, want %d and %q",
 					contract, value.PluginContract, value.Follows, restore, followsRestore)
 			}
 		}
@@ -516,7 +451,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedClaimWord} {
+		for _, value := range []string{droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedClaimWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}
@@ -557,10 +492,8 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 		claims          []supervise.Claim
 		stated, restore int
 	}{
-		{name: "a caller that states the contract below", remote: "192.0.2.1:41000", claims: podClaims(pauseContract),
+		{name: "a caller that states the contract below", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor),
 			stated: cachesSourceContract - 1, restore: recordedContractAtOrBelow(cachesSourceContract - 1)},
-		{name: "a pod whose claims record a contract below", remote: statePodAddr + ":41000", claims: podClaims(pauseContract),
-			restore: pauseContract},
 	} {
 		t.Run(tc.name+" reads the row without its source", func(t *testing.T) {
 			body, narrowings := stateNarrowedStating(t, state, tc.remote, tc.claims, tc.stated)
@@ -600,15 +533,13 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 		remote string
 		claims []supervise.Claim
 		stated int
-		tmux   bool
 	}{
-		{name: "a caller that states the contract", remote: "192.0.2.1:41000", claims: podClaims(pauseContract), stated: cachesSourceContract},
+		{name: "a caller that states the contract", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), stated: cachesSourceContract},
 		{name: "a pod whose claims state their own contract", remote: statePodAddr + ":41000", claims: podClaims(cachesSourceContract)},
-		{name: "the operator's own answer", remote: "192.0.2.1:41000", claims: podClaims(pauseContract)},
-		{name: "a tmux pane", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), tmux: true},
+		{name: "the operator's own answer", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
 	} {
 		t.Run(tc.name+" reads source caches", func(t *testing.T) {
-			body := stateStating(t, shapedServer(t, state, tc.claims, &bytes.Buffer{}, !tc.tmux), tc.remote, tc.stated)
+			body := stateStating(t, shapedServer(t, state, tc.claims, &bytes.Buffer{}), tc.remote, tc.stated)
 			if row, carried := capabilityRowServed(t, body, capabilities.RepositoryCacheRoom); !carried || !reflect.DeepEqual(row, full) {
 				t.Errorf("%s is served the %s row %v (carried %v), want it whole, %v", tc.name, capabilities.RepositoryCacheRoom, row, carried, full)
 			}

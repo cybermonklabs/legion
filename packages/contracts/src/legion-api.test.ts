@@ -247,7 +247,6 @@ const repositoriesAt152 = z.object({
 
 const stateWithRepositoriesAt152 = LegionStateResponse.extend({
   repositories: repositoriesAt152,
-  strandedClaims: z.tuple([]),
 });
 
 const CLAIM_SECRET = fixtureSecret("claim");

@@ -14,7 +14,7 @@ func TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
 	state := stateCarryingEveryDeclaredValue(t)
-	handler := shapedServer(t, state, nil, logs, false)
+	handler := shapedServer(t, state, nil, logs)
 	at := giveUpReasonsServed(t, stateStating(t, handler, "192.0.2.1:41000", entryNumber(goneReviewGiveUpsContract)))
 	if !slices.Contains(slices.Collect(maps.Values(at)), string(record.GiveUpGone)) {
 		t.Fatalf("a caller at the entry is served the open give-ups %v, want the gone record among them; this proves nothing", at)

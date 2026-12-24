@@ -117,11 +117,6 @@ func (l *claimsReadLog) GrantClaim(ctx context.Context, issue, tree, session str
 	return l.Supervisor.GrantClaim(ctx, issue, tree, session)
 }
 
-func (l *claimsReadLog) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	l.note("ReadClaim(%s)", token)
-	return l.Supervisor.ReadClaim(ctx, token)
-}
-
 func operatorOptions(h *harness) Options {
 	return Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
