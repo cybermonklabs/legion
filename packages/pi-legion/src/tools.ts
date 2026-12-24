@@ -1,9 +1,4 @@
-import {
-  DESIGN_GATE_STEPS,
-  isLegionRole,
-  LEGION_ROLES,
-  tokenAgent,
-} from "@legion/contracts";
+import { DESIGN_GATE_STEPS, isLegionRole, LEGION_ROLES, tokenAgent } from "@legion/contracts";
 import {
   LEGION_PHASES,
   type LegionClaimRequest,
