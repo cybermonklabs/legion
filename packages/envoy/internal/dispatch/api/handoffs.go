@@ -151,7 +151,7 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	published := []model.Event{event}
 	if report != nil {
 		handoff.SessionRequestID, handoff.Attempt, handoff.Outcome = requestID, attempt, outcome
-		credit, obligation, credited, err := s.creditReport(ctx, tx, issueKey, handoff.ID, actor.ID, *report)
+		credit, obligation, credited, err := s.creditReport(ctx, tx, issueKey, handoff.ID, actor, *report)
 		if err != nil {
 			return model.HandoffSummary{}, err
 		}

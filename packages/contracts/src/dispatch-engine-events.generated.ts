@@ -55,6 +55,7 @@ export interface IssueCloseBasisPayload {
 export interface EngineCloseCondition {
   readonly condition: "check" | "after_merge" | "delivery_set" | "delivery" | "request";
   readonly ref: string;
+  readonly cause?: "not_merged" | "base_not_protected" | "repository_unreadable" | "no_repository_change";
 }
 
 export type EngineEvent =

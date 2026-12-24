@@ -1,14 +1,17 @@
 {
+  "additionalProperties": false,
   "properties": {
     "base_refs": {
       "items": {
+        "minLength": 1,
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array",
+      "uniqueItems": true
     }
   },
+  "required": [
+    "base_refs"
+  ],
   "type": "object"
 }

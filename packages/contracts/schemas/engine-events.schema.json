@@ -42,7 +42,15 @@
       "required": ["condition", "ref"],
       "properties": {
         "condition": { "$ref": "#/$defs/CloseConditionKind" },
-        "ref": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/#%-]*$" }
+        "ref": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/#%-]*$" },
+        "cause": {
+          "enum": [
+            "not_merged",
+            "base_not_protected",
+            "repository_unreadable",
+            "no_repository_change"
+          ]
+        }
       }
     },
     "work.session_requested": {

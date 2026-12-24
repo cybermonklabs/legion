@@ -28,6 +28,24 @@ const (
 	refusedCloseBasisUnmet    = "close_basis_unmet"
 )
 
+type bodySchema struct {
+	name     string
+	document map[string]any
+	validate func([]byte) error
+}
+
+func engineBodySchema(definition string) *bodySchema {
+	document, err := engineevent.Definition(definition)
+	if err != nil {
+		panic(err)
+	}
+	validate, err := engineevent.Validator(definition)
+	if err != nil {
+		panic(err)
+	}
+	return &bodySchema{name: definition, document: document, validate: validate}
+}
+
 type engineAnswerRecovery struct {
 	Answer engineevent.EngineRequestAnswer `json:"engine_answer"`
 }
@@ -57,13 +75,10 @@ func (s *server) engineWriter(r *http.Request, req engineRequest) (issueWriter, 
 
 type engineCommit struct {
 	result    any
-	refusal   string
 	published []model.Event
 }
 
 type engineApply func(ctx context.Context, tx pgx.Tx, issue workrecord.Issue, actor model.Actor, requestID string, revision int64) (engineCommit, error)
-
-type afterRefusal func(ctx context.Context, tx pgx.Tx, issue workrecord.Issue) ([]model.Event, error)
 
 func engineRequestID(r *http.Request) (string, error) {
 	key := r.Header.Get(contracts.IdempotencyKeyHeader)
@@ -74,7 +89,7 @@ func engineRequestID(r *http.Request) (string, error) {
 	return id.String(), nil
 }
 
-func (s *server) commitEngineRequest(w http.ResponseWriter, r *http.Request, req engineRequest, apply engineApply, refused afterRefusal) {
+func (s *server) commitEngineRequest(w http.ResponseWriter, r *http.Request, req engineRequest, apply engineApply) {
 	ctx := r.Context()
 	requestID, err := engineRequestID(r)
 	if err != nil {
@@ -119,28 +134,7 @@ func (s *server) commitEngineRequest(w http.ResponseWriter, r *http.Request, req
 	}
 	var committed engineCommit
 	if refusal == "" {
-		attempt, err := tx.Begin(ctx)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		committed, err = apply(ctx, attempt, issue, actor, requestID, revision)
-		if err != nil {
-			_ = attempt.Rollback(ctx)
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		refusal = committed.refusal
-		if refusal == "" {
-			err = attempt.Commit(ctx)
-		} else {
-			committed.published = nil
-			err = attempt.Rollback(ctx)
-			if err == nil && refused != nil {
-				committed.published, err = refused(ctx, tx, issue)
-			}
-		}
-		if err != nil {
+		if committed, err = apply(ctx, tx, issue, actor, requestID, revision); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -159,7 +153,9 @@ func (s *server) commitEngineRequest(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	s.publish(ctx, committed.published...)
-	loseEngineAnswer(req.kind)
+	if refusal == "" {
+		loseEngineAnswer(req.kind)
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 

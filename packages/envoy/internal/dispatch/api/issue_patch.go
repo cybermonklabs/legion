@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workrecord"
 )
 
 const IssuePatchApplicationName = "dispatch-issue-patch"
@@ -115,7 +116,8 @@ type issueWriteCall struct {
 	outageEnd      *outageEndWrite
 	writeID        string
 	rankVisibility []byte
-	engineClose    func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) error
+	engineClose    func(ctx context.Context, tx pgx.Tx) error
+	commitRead     func(ctx context.Context, tx pgx.Tx) error
 }
 
 type issueWriteCallStep struct {
@@ -477,6 +479,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	closing := closes && before.ClosedAt == nil
+	if closing && before.Mode == workrecord.ModeA2 && call.engineClose == nil && actor.Kind == "session" {
+		return issueWriteResult{}, errorf(apicode.StatusWriteNotPermitted,
+			"%s is an A2 issue: a session closes it only through its architect's verified close decision (dispatch work close)", key)
+	}
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
 	var reopen patchReopenDecision
 	if before.ClosedAt != nil {
@@ -997,11 +1003,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if call.engineClose != nil {
-		if err := call.engineClose(ctx, tx, ledger); err != nil {
+		if err := call.engineClose(ctx, tx); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, call.commitRead); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

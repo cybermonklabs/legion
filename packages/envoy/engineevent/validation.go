@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 
@@ -74,12 +73,64 @@ func Validator(definition string) (func([]byte) error, error) {
 	}, nil
 }
 
-// RequestValidator returns the Validator of a request type of this package, and nil for any
-// other type.
-func RequestValidator(typ reflect.Type) (func([]byte) error, error) {
-	if typ == nil || typ.PkgPath() != reflect.TypeFor[EngineWorkDecisionRequest]().PkgPath() ||
-		!strings.HasSuffix(typ.Name(), "Request") {
-		return nil, nil
+// Definition is one definition of the engine schemas, named as its $defs key, with every
+// reference it makes written in place, so it stands alone as a schema of OpenAPI 3.1.
+func Definition(definition string) (map[string]any, error) {
+	documents := make(map[string]map[string]any, len(schemaFiles))
+	for _, file := range schemaFiles {
+		var document struct {
+			Defs map[string]any `json:"$defs"`
+		}
+		if err := json.Unmarshal([]byte(file.source), &document); err != nil {
+			return nil, err
+		}
+		documents[file.name] = document.Defs
 	}
-	return Validator(typ.Name())
+	var inline func(file string, node any) (any, error)
+	inline = func(file string, node any) (any, error) {
+		switch value := node.(type) {
+		case map[string]any:
+			if ref, ok := value["$ref"].(string); ok {
+				source, name, _ := strings.Cut(ref, "#/$defs/")
+				if source == "" {
+					source = file
+				}
+				target, ok := documents[source][name]
+				if !ok {
+					return nil, fmt.Errorf("the engine schemas define no %s", ref)
+				}
+				return inline(source, target)
+			}
+			out := make(map[string]any, len(value))
+			for key, member := range value {
+				written, err := inline(file, member)
+				if err != nil {
+					return nil, err
+				}
+				out[key] = written
+			}
+			return out, nil
+		case []any:
+			out := make([]any, len(value))
+			for index, member := range value {
+				written, err := inline(file, member)
+				if err != nil {
+					return nil, err
+				}
+				out[index] = written
+			}
+			return out, nil
+		}
+		return node, nil
+	}
+	for _, file := range schemaFiles {
+		if root, ok := documents[file.name][definition]; ok {
+			written, err := inline(file.name, root)
+			if err != nil {
+				return nil, err
+			}
+			return written.(map[string]any), nil
+		}
+	}
+	return nil, fmt.Errorf("the engine schemas define no %s", definition)
 }

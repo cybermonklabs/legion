@@ -1144,7 +1144,14 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string, writesConten
 		}
 		return body, nil
 	}
-	if shape.Request != nil {
+	switch {
+	case shape.RequestSchema != nil:
+		if !e.declared[shape.RequestSchema.name] {
+			e.declared[shape.RequestSchema.name] = true
+			e.reflector.SpecEns().ComponentsEns().WithSchemasItem(shape.RequestSchema.name, shape.RequestSchema.document)
+		}
+		body.Content["application/json"] = openapi31.MediaType{Schema: map[string]any{"$ref": openAPISchemaPrefix + shape.RequestSchema.name}}
+	case shape.Request != nil:
 		schema, err := e.schema(shape.Request)
 		if err != nil {
 			return nil, err

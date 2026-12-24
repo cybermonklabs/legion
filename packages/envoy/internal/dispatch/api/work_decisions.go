@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workrecord"
@@ -77,7 +75,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	s.commitEngineRequest(w, r, req, func(ctx context.Context, tx pgx.Tx, issue workrecord.Issue, actor model.Actor, requestID string, _ int64) (engineCommit, error) {
 		result, published, err := s.applyWorkDecision(ctx, tx, issue, actor, requestID, body, actions)
 		return engineCommit{result: result, published: published}, err
-	}, nil)
+	})
 }
 
 func (s *server) applyWorkDecision(
@@ -143,17 +141,23 @@ func (s *server) requestSession(
 	ctx context.Context, tx pgx.Tx, issue workrecord.Issue, actor model.Actor, decisionID string, revision int64,
 	action engineevent.EngineSessionRequestAction, handle string,
 ) (model.Event, error) {
-	if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3
-		where issue_key = $1 and invalidated_at_revision is null
-		  and pull_requests @> jsonb_build_array(jsonb_build_object('task_id', $2::text))`,
-		issue.Key, action.TaskID, revision); err != nil {
-		return model.Event{}, err
+	if changesDelivery(action.Role) {
+		if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3
+			where issue_key = $1 and invalidated_at_revision is null
+			  and pull_requests @> jsonb_build_array(jsonb_build_object('task_id', $2::text))`,
+			issue.Key, action.TaskID, revision); err != nil {
+			return model.Event{}, err
+		}
 	}
 	return workrecord.AppendEvent(ctx, tx, s.deps.Events, issue, actor, engineevent.EventWorkSessionRequested, engineevent.WorkSessionRequestedPayload{
 		RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch, RecordRevision: revision,
 		DecisionID: decisionID, RequestID: action.ActionID, RuntimeHandle: handle, Role: action.Role, Model: action.Model,
 		TaskID: action.TaskID, WorkLabel: action.WorkLabel, AgentKey: action.AgentKey,
 	})
+}
+
+func changesDelivery(role string) bool {
+	return role != "retro" && role != "merger"
 }
 
 func refuseUnknownInputs(ctx context.Context, tx pgx.Tx, key string, inputs []engineevent.UUID) error {
@@ -195,14 +199,15 @@ func (s *server) closeWithDecision(w http.ResponseWriter, r *http.Request, req e
 	}
 	actor := writer.actor
 	key := r.PathValue("key")
-	var basis engineCloseBasis
+	var answer engineevent.EngineRequestAnswer
 	var result engineevent.EngineWorkDecisionResult
+	var published []model.Event
 	var checks closeChecks
 	done := "done"
 	call := issueWriteCall{
 		writer: writer, key: key, fields: updateIssueInput{Status: &done},
 		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx),
-		engineClose: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) error {
+		engineClose: func(ctx context.Context, tx pgx.Tx) error {
 			issue, err := workrecord.ReadIssue(ctx, tx, key)
 			if err != nil {
 				return err
@@ -218,29 +223,30 @@ func (s *server) closeWithDecision(w http.ResponseWriter, r *http.Request, req e
 			if refusal != "" {
 				return engineRefusal{reason: refusal}
 			}
-			result, _, err = s.applyWorkDecision(ctx, tx, issue, actor, requestID, body, actions)
+			var requested []model.Event
+			result, requested, err = s.applyWorkDecision(ctx, tx, issue, actor, requestID, body, actions)
 			if err != nil {
 				return err
 			}
-			basis, err = s.engineCloseBasis(ctx, tx, issue, checks)
+			basis, err := s.engineCloseBasis(ctx, tx, issue, checks)
 			if err != nil {
 				return err
 			}
 			if !basis.holds() {
 				return engineRefusal{reason: refusedCloseBasisUnmet}
 			}
-			if _, err := s.persistCloseBasis(ctx, tx, issue, basis); err != nil {
-				return err
-			}
-			encoded, err := json.Marshal(result)
+			stored, err := s.persistCloseBasis(ctx, tx, issue, basis)
 			if err != nil {
 				return err
 			}
-			return ledger.AfterWrites(func(b *store.WriteBatch) error {
-				return queueEngineAnswerRecovery(ctx, b, key, engineevent.EngineRequestAnswer{
-					RequestID: requestID, RequestKind: req.kind, Answer: "committed", Result: encoded,
-				})
-			})
+			published = append(requested, stored...)
+			return nil
+		},
+		commitRead: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if answer, err = engineAnswerOf(ctx, tx, key, requestID, req.kind, "", result); err != nil {
+				return err
+			}
+			return bindRequestKeyRecovery(ctx, tx, engineAnswerRecovery{Answer: answer})
 		},
 	}
 	var written issueWriteResult
@@ -265,16 +271,9 @@ func (s *server) closeWithDecision(w http.ResponseWriter, r *http.Request, req e
 		writeError(w, r, apicode.IssueClosed, "the issue is closed")
 		return
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	s.publish(ctx, published...)
 	loseEngineAnswer(req.kind)
-	WriteJSON(w, http.StatusOK, engineevent.EngineRequestAnswer{
-		RequestID: requestID, RequestKind: req.kind, Answer: "committed", Result: encoded,
-		CurrentRevision: int64(written.issue.LastSeq), RecordRevision: basis.recordRevision,
-	})
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) answerRefusedClose(w http.ResponseWriter, r *http.Request, key, requestID, kind, reason string, checks closeChecks) {
@@ -321,22 +320,4 @@ func (s *server) answerRefusedClose(w http.ResponseWriter, r *http.Request, key,
 	}
 	s.publish(ctx, published...)
 	WriteJSON(w, http.StatusOK, answer)
-}
-
-func queueEngineAnswerRecovery(ctx context.Context, b *store.WriteBatch, key string, answer engineevent.EngineRequestAnswer) error {
-	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
-	if !keyed {
-		return nil
-	}
-	encoded, err := json.Marshal(answer)
-	if err != nil {
-		return fmt.Errorf("encode an engine answer: %w", err)
-	}
-	b.Queue("store the engine answer", `
-		update request_keys set recovery = jsonb_build_object('engine_answer', $4::jsonb || (
-			select jsonb_build_object('current_revision', i.last_seq, 'record_revision', coalesce(w.record_revision, 0))
-			from issues i left join work_records w on w.issue_key = i.key where i.key = $5))
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and recovery is null
-	`, claim.login, claim.key, claim.attempt, encoded, key)
-	return nil
 }

@@ -164,5 +164,9 @@ export async function workCloseCommand(context: CommandContext): Promise<Dispatc
     );
   }
   const { body } = close;
-  return sent(context, requestId, () => context.client.decideWork(issue, body, requestId));
+  return sent(context, requestId, async () => {
+    const answer = await context.client.decideWork(issue, body, requestId);
+    rmSync(file, { force: true });
+    return answer;
+  });
 }

@@ -1,35 +1,99 @@
 {
+  "additionalProperties": false,
+  "else": {
+    "properties": {
+      "pull_requests": {
+        "minItems": 1
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "delivers": {
+        "const": "no_repository_change"
+      }
+    }
+  },
   "properties": {
     "actor": {
-      "$ref": "#/components/schemas/EngineActor"
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_:.-]*$",
+          "type": "string"
+        },
+        "kind": {
+          "const": "session"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
     },
     "delivers": {
-      "type": "string"
+      "enum": [
+        "repository",
+        "no_repository_change"
+      ]
     },
     "expected_record_revision": {
-      "format": "int64",
+      "minimum": 0,
       "type": "integer"
     },
     "mode_epoch": {
-      "format": "int64",
+      "minimum": 1,
       "type": "integer"
     },
     "pull_requests": {
       "items": {
-        "$ref": "#/components/schemas/EngineDeliveryPullRequest"
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "repo": {
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+            "type": "string"
+          },
+          "task_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "task_id"
+        ],
+        "type": "object"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "run_epoch": {
-      "format": "int64",
+      "minimum": 1,
       "type": "integer"
     },
     "verification_version": {
-      "format": "int64",
+      "minimum": 1,
       "type": "integer"
+    }
+  },
+  "required": [
+    "run_epoch",
+    "mode_epoch",
+    "expected_record_revision",
+    "verification_version",
+    "delivers",
+    "pull_requests"
+  ],
+  "then": {
+    "properties": {
+      "pull_requests": {
+        "maxItems": 0
+      }
     }
   },
   "type": "object"

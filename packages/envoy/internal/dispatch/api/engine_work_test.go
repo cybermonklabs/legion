@@ -9,15 +9,20 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
+	sharedAgentToken     = "agent-token"
 	engineArchitectToken = "engine-architect-token"
 	engineWorkerToken    = "engine-worker-token"
 	engineDaemonToken    = "engine-daemon-token"
@@ -32,7 +37,31 @@ type engineRig struct {
 
 func newEngineRig(t *testing.T, mode string) *engineRig {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	return newEngineRigOn(t, mode, testServerOptions{})
+}
+
+func newEngineRigReadingGitHub(t *testing.T, mode string) *engineRig {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+	})
+	return newEngineRigOn(t, mode, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
+	})
+}
+
+func newEngineRigOn(t *testing.T, mode string, options testServerOptions) *engineRig {
+	t.Helper()
+	rig := newBrokerTokenRigOn(t, options)
 	caller := newBrokerCaller(t)
 	requireTaken(t, "create the project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": brokerTestProject, "name": brokerTestProject}), http.StatusCreated)
@@ -298,42 +327,231 @@ func TestAReportIsCreditedOnlyToTheRunningAttemptOfAnOpenRequest(t *testing.T) {
 	}
 }
 
-func TestAVerifiedCloseCommitsOnlyWhileTheBasisHolds(t *testing.T) {
-	t.Parallel()
-	rig := newEngineRig(t, "a2")
-	closing := func(revision int64) engineevent.EngineWorkDecisionRequest {
-		action, _ := json.Marshal(engineevent.EngineCloseAction{ActionID: uuid.NewString(), Kind: "close", Result: "verified"})
-		return requestDecision(revision, action)
-	}
-	refused := rig.decide(t, uuid.NewString(), closing(0))
-	if refused.Reason == nil || *refused.Reason != refusedCloseBasisUnmet {
-		t.Fatalf("a close with no delivery set answered %s, want close_basis_unmet", engineAnswerText(refused))
-	}
-	if count := rig.countEvents(t, engineevent.EventIssueCloseBasis); count != 1 {
-		t.Fatalf("%d issue.close_basis events after the refused close, want 1", count)
-	}
-	uploaded := uploadVerification(t, rig.handler, rig.issue, "# Verification\n\nNo checks.\n")
+func verifiedCloseDecision(revision int64) engineevent.EngineWorkDecisionRequest {
+	action, _ := json.Marshal(engineevent.EngineCloseAction{ActionID: uuid.NewString(), Kind: "close", Result: "verified"})
+	return requestDecision(revision, action)
+}
+
+func (r *engineRig) approveVerification(t *testing.T) {
+	t.Helper()
+	uploaded := uploadVerification(t, r.handler, r.issue, "# Verification\n\nNo checks.\n")
 	requireTaken(t, "upload the verification document", uploaded, http.StatusCreated)
 	artifact := decodeBody[struct {
 		Artifact struct {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	approveVersion(t, rig.handler, artifact, "alice", 1)
-	set := rig.send(t, http.MethodPut, "/api/v2/issues/"+rig.issue+"/work-record/delivery-set", engineArchitectToken, uuid.NewString(),
-		engineevent.EngineDeliverySetRequest{RunEpoch: 1, ModeEpoch: 1, ExpectedRecordRevision: 0, VerificationVersion: 1,
-			Delivers: "no_repository_change", PullRequests: []engineevent.EngineDeliveryPullRequest{}})
+	approveVersion(t, r.handler, artifact, "alice", 1)
+}
+
+func (r *engineRig) bindDeliverySet(t *testing.T, revision int64, delivers string, prs ...engineevent.EngineDeliveryPullRequest) {
+	t.Helper()
+	set := r.send(t, http.MethodPut, "/api/v2/issues/"+r.issue+"/work-record/delivery-set", engineArchitectToken, uuid.NewString(),
+		engineevent.EngineDeliverySetRequest{RunEpoch: 1, ModeEpoch: 1, ExpectedRecordRevision: revision, VerificationVersion: 1,
+			Delivers: delivers, PullRequests: nonNilList(prs)})
 	requireTaken(t, "record the delivery set", set, http.StatusOK)
 	if answer := decodeBody[engineevent.EngineRequestAnswer](t, set); answer.Answer != "committed" {
 		t.Fatalf("the delivery set answered %s, want committed", engineAnswerText(answer))
 	}
-	closed := rig.decide(t, uuid.NewString(), closing(1))
-	if closed.Answer != "committed" {
+}
+
+func (r *engineRig) mergePullRequest(t *testing.T, number int, base string) {
+	t.Helper()
+	ctx := context.Background()
+	head := delivery.PullRequestHead{Repo: "acme/widgets", Number: number, HeadSHA: fmt.Sprintf("%040d", number),
+		HeadRef: fmt.Sprintf("feature-%d", number), BaseRef: base, State: "merged", MergeCommitSHA: fmt.Sprintf("%039d9", number),
+		IssueKey: &r.issue, AttributionSource: "link", AttributionReason: "a test link", AttributionComplete: true,
+		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number)}
+	if err := delivery.UpsertPullRequestHead(ctx, r.database.Pool, r.deps.Events, head); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *engineRig) unmet(t *testing.T) []engineevent.EngineCloseCondition {
+	t.Helper()
+	var unmet []engineevent.EngineCloseCondition
+	if err := r.database.Pool.QueryRow(context.Background(), `select unmet from issue_close_basis where issue_key = $1`, r.issue).Scan(&unmet); err != nil {
+		t.Fatal(err)
+	}
+	return unmet
+}
+
+func wantDeliveryCause(t *testing.T, unmet []engineevent.EngineCloseCondition, ref, cause string) {
+	t.Helper()
+	for _, condition := range unmet {
+		if condition.Condition == "delivery" && condition.Ref == ref && condition.Cause != nil && *condition.Cause == cause {
+			return
+		}
+	}
+	t.Fatalf("the close basis is unmet on %+v, want delivery of %s unmet for %s", unmet, ref, cause)
+}
+
+func (r *engineRig) status(t *testing.T) string {
+	t.Helper()
+	var status string
+	if err := r.database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, r.issue).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+func TestAVerifiedCloseCommitsOnlyWhileTheBasisHolds(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	refused := rig.decide(t, uuid.NewString(), verifiedCloseDecision(0))
+	if refused.Reason == nil || *refused.Reason != refusedCloseBasisUnmet {
+		t.Fatalf("a close with no delivery set answered %s, want close_basis_unmet", engineAnswerText(refused))
+	}
+	if count := rig.countEvents(t, engineevent.EventIssueCloseBasis); count != 1 {
+		t.Fatalf("%d issue.close_basis events after the refused close, want 1", count)
+	}
+	rig.approveVerification(t)
+	rig.bindDeliverySet(t, 0, "no_repository_change")
+	if answer := rig.decide(t, uuid.NewString(), verifiedCloseDecision(1)); answer.Reason == nil || *answer.Reason != refusedCloseBasisUnmet {
+		t.Fatalf("a close of a delivery set with no repository change answered %s, want close_basis_unmet", engineAnswerText(answer))
+	}
+	wantDeliveryCause(t, rig.unmet(t), rig.issue, causeNoRepositoryChange)
+	if _, err := rig.database.Pool.Exec(context.Background(), `update issues set repo = 'acme/widgets' where key = $1`, rig.issue); err != nil {
+		t.Fatal(err)
+	}
+	rig.bindDeliverySet(t, 1, "repository", engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 7, TaskID: "t1"})
+	if answer := rig.decide(t, uuid.NewString(), verifiedCloseDecision(2)); answer.Reason == nil || *answer.Reason != refusedCloseBasisUnmet {
+		t.Fatalf("a close before the pull request merged answered %s, want close_basis_unmet", engineAnswerText(answer))
+	}
+	wantDeliveryCause(t, rig.unmet(t), "acme/widgets#7", causeNotMerged)
+	rig.mergePullRequest(t, 7, "main")
+	if answer := rig.decide(t, uuid.NewString(), verifiedCloseDecision(2)); answer.Reason == nil || *answer.Reason != refusedCloseBasisUnmet {
+		t.Fatalf("a close of a merge into a base of a repository Dispatch cannot read answered %s, want close_basis_unmet", engineAnswerText(answer))
+	}
+	wantDeliveryCause(t, rig.unmet(t), "acme/widgets#7", causeRepositoryUnreadable)
+	requireTaken(t, "set the protected bases", rig.asPerson(t, http.MethodPut, "/api/v2/repositories/acme/widgets/protected-bases",
+		map[string]any{"base_refs": []string{"main"}}), http.StatusOK)
+	if closed := rig.decide(t, uuid.NewString(), verifiedCloseDecision(2)); closed.Answer != "committed" {
 		t.Fatalf("a close whose basis holds answered %s, want committed", engineAnswerText(closed))
 	}
-	var status string
-	if err := rig.database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, rig.issue).Scan(&status); err != nil || status != "done" {
-		t.Fatalf("the issue is %q (%v) after the committed close, want done", status, err)
+	if status := rig.status(t); status != "done" {
+		t.Fatalf("the issue is %q after the committed close, want done", status)
+	}
+}
+
+func TestTheDefaultBranchOfARepositoryDispatchReadsIsItsProtectedBase(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRigReadingGitHub(t, "a2")
+	rig.approveVerification(t)
+	if _, err := rig.database.Pool.Exec(context.Background(), `update issues set repo = 'acme/widgets' where key = $1`, rig.issue); err != nil {
+		t.Fatal(err)
+	}
+	rig.bindDeliverySet(t, 0, "repository",
+		engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 7, TaskID: "t1"},
+		engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 8, TaskID: "t2"})
+	rig.mergePullRequest(t, 7, "main")
+	rig.mergePullRequest(t, 8, "release")
+	if answer := rig.decide(t, uuid.NewString(), verifiedCloseDecision(1)); answer.Reason == nil || *answer.Reason != refusedCloseBasisUnmet {
+		t.Fatalf("a close with a merge into a branch that is not protected answered %s, want close_basis_unmet", engineAnswerText(answer))
+	}
+	unmet := rig.unmet(t)
+	wantDeliveryCause(t, unmet, "acme/widgets#8", causeBaseNotProtected)
+	for _, condition := range unmet {
+		if condition.Ref == "acme/widgets#7" {
+			t.Fatalf("the merge into the default branch the repository read names is unmet: %+v", condition)
+		}
+	}
+}
+
+func TestAnA2IssueClosesOnlyThroughItsArchitectsVerifiedClose(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	closing := rig.send(t, http.MethodPatch, "/api/v2/issues/"+rig.issue, engineArchitectToken, uuid.NewString(), map[string]any{"status": "done"})
+	if code, _ := refusalOf(t, closing); closing.Code != http.StatusForbidden || code != apicode.StatusWriteNotPermitted.Name() {
+		t.Fatalf("a session's plain close of an A2 issue: status=%d body=%s, want 403 %s", closing.Code, closing.Body.String(), apicode.StatusWriteNotPermitted.Name())
+	}
+	if status := rig.status(t); status == "done" {
+		t.Fatal("the session's plain close closed the A2 issue")
+	}
+	a1 := newEngineRig(t, "")
+	closed := a1.send(t, http.MethodPatch, "/api/v2/issues/"+a1.issue, engineArchitectToken, uuid.NewString(), map[string]any{"status": "done"})
+	if closed.Code != http.StatusOK {
+		t.Fatalf("the same session's plain close of an A1 issue: status=%d body=%s, want 200", closed.Code, closed.Body.String())
+	}
+}
+
+func TestOnlyARequestThatCanChangeTheDeliveryObsoletesTheSet(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	rig.approveVerification(t)
+	rig.bindDeliverySet(t, 0, "repository", engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 7, TaskID: "t1"})
+	rig.decide(t, uuid.NewString(), requestDecision(1, sessionRequestAction(uuid.NewString(), "t1", "retro"),
+		sessionRequestAction(uuid.NewString(), "t1", "merger")))
+	if set := rig.record(t).DeliverySet; set == nil || set.Obsolete {
+		t.Fatalf("the delivery set reads %+v after a retro and a merger request, want it current", set)
+	}
+	rig.decide(t, uuid.NewString(), requestDecision(2, sessionRequestAction(uuid.NewString(), "t1", "implementer")))
+	if set := rig.record(t).DeliverySet; set == nil || !set.Obsolete {
+		t.Fatalf("the delivery set reads %+v after an implementer request for its task, want it obsolete", set)
+	}
+}
+
+func TestAReportIsCreditedOnlyToTheSessionItsCredentialProves(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	action := uuid.NewString()
+	rig.decide(t, uuid.NewString(), requestDecision(0, sessionRequestAction(action, "t1", "implementer")))
+	attempt, running := "claim-implementer:1", "running"
+	rig.publish(t, issueRoleHolderSetEntry{Role: "architect", Session: brokerTestSession},
+		issueRoleHolderSetEntry{Role: "implementer", Session: engineWorkerSession, RequestID: &action, Attempt: &attempt, State: &running})
+	report := func(token string, actor any) map[string]any {
+		t.Helper()
+		body := map[string]any{"phase": "implement", "body": `{"summary":"done"}`, "session_request_id": action, "attempt": attempt,
+			"outcome": "done", "evidence": map[string]any{"start_commit": nil, "end_commit": nil, "link": nil, "pull_requests": []any{}}}
+		if actor != nil {
+			body["actor"] = actor
+		}
+		request := rig.caller.presenting(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/handoffs", token, body)
+		if token == sharedAgentToken {
+			request = brokerRequest(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/handoffs", body, "Bearer "+sharedAgentToken, "")
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		response := rig.serve(request)
+		requireTaken(t, "record the report", response, http.StatusCreated)
+		return decodeBody[map[string]any](t, response)
+	}
+	if named := report(sharedAgentToken, map[string]any{"kind": "session", "id": engineWorkerSession}); named["credit"] != reportLate {
+		t.Fatalf("a report naming the worker's session from a credential that proves none answered %v, want credit late", named)
+	}
+	if own := report(engineWorkerToken, nil); own["credit"] != reportCredited {
+		t.Fatalf("the worker's own report answered %v, want credit credited", own)
+	}
+}
+
+func TestACloseWhoseKeyARetryTookOverCommitsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	ctx := context.Background()
+	rig.approveVerification(t)
+	if _, err := rig.database.Pool.Exec(ctx, `update issues set repo = 'acme/widgets' where key = $1`, rig.issue); err != nil {
+		t.Fatal(err)
+	}
+	rig.bindDeliverySet(t, 0, "repository", engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 7, TaskID: "t1"})
+	rig.mergePullRequest(t, 7, "main")
+	requireTaken(t, "set the protected bases", rig.asPerson(t, http.MethodPut, "/api/v2/repositories/acme/widgets/protected-bases",
+		map[string]any{"base_refs": []string{"main"}}), http.StatusOK)
+	key := uuid.NewString()
+	if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf(`
+		create function take_over_the_close() returns trigger language plpgsql as $$
+		begin
+			update request_keys set attempt = attempt + 1 where idempotency_key = %q;
+			return new;
+		end $$;
+		create trigger take_over_the_close after insert or update on issue_close_basis
+			for each row execute function take_over_the_close();`, key)); err != nil {
+		t.Fatal(err)
+	}
+	response := rig.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/work-record/decisions", engineArchitectToken, key, verifiedCloseDecision(1))
+	if response.Code == http.StatusOK {
+		t.Fatalf("a close whose key a retry took over answered %s, want no committed answer", response.Body.String())
+	}
+	if status := rig.status(t); status == "done" {
+		t.Fatal("a close whose key a retry took over closed the issue")
 	}
 }
 
@@ -372,5 +590,42 @@ func TestAFinalizedPullRequestOfAnA2IssueOpensOneObligation(t *testing.T) {
 	}
 	if len(record.Obligations) != 1 || record.Obligations[0].Kind != "pull_request_finalized" {
 		t.Fatalf("the work record holds obligations %+v, want one pull_request_finalized obligation", record.Obligations)
+	}
+}
+
+func TestEachEngineRoutePublishesTheSchemaItsBodyIsHeldTo(t *testing.T) {
+	t.Parallel()
+	files, err := RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	for _, file := range files {
+		if file.Version == int(apiV2) {
+			if err := json.Unmarshal(file.Bytes, &document); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range []string{"EngineWorkDecisionRequest", "EngineDeliverySetRequest", "EngineProtectedBasesRequest"} {
+		definition, err := engineevent.Definition(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		published, ok := document.Components.Schemas[name]
+		if !ok {
+			t.Fatalf("the v2 document publishes no %s", name)
+		}
+		want, err := json.Marshal(definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(comparableResult(t, published), comparableResult(t, want)) {
+			t.Errorf("the v2 document publishes %s as %s, not the definition its body is held to, %s", name, published, want)
+		}
 	}
 }

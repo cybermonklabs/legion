@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Answers 200 with answer committed, or refused with reason not_custodian, run_epoch_stale, " +
 			"mode_epoch_stale, mode_not_a2 or record_revision_stale.",
 		Handler: s.putWorkDeliverySet, Resource: "work-delivery-set", Kind: kindComputation,
-		Body:     requestBody{Kind: bodyJSON, Type: engineevent.EngineDeliverySetRequest{}},
+		Body:     requestBody{Kind: bodyJSON, Type: engineevent.EngineDeliverySetRequest{}, Schema: engineBodySchema("EngineDeliverySetRequest")},
 		Shape:    routeShape{Status: http.StatusOK, Response: engineevent.EngineRequestAnswer{}},
 		Replay:   replayRecovered(s, s.replayEngineAnswer),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},

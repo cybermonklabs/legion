@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"answer committed, or refused with reason not_custodian, run_epoch_stale, mode_epoch_stale, mode_not_a2, " +
 			"record_revision_stale or close_basis_unmet; a refused close publishes the close basis it read.",
 		Handler: s.postWorkDecision, Resource: "work-record-decisions", Kind: kindComputation,
-		Body:     requestBody{Kind: bodyJSON, Type: engineevent.EngineWorkDecisionRequest{}},
+		Body:     requestBody{Kind: bodyJSON, Type: engineevent.EngineWorkDecisionRequest{}, Schema: engineBodySchema("EngineWorkDecisionRequest")},
 		Shape:    routeShape{Status: http.StatusOK, Response: engineevent.EngineRequestAnswer{}},
 		Replay:   replayRecovered(s, s.replayEngineAnswer),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal},
