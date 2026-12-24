@@ -431,8 +431,12 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 		t.Fatalf("%s's stored wait at its entry is %+v, want check %s and the production check", first, wait, doneByChecksCheck)
 	}
 	r.awaitCloseWaitDocument(first, "the entry into verifying", closeWaitTime(*row.CloseWaitSince), doneByChecksMergeCommit)
-	messages := r.daemonMessages(first)
-	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
+	entered, err := r.daemonNotices(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := len(entered)
+	t.Logf("%s holds %d notices of the daemon in Dispatch at its entry into verifying", first, notices)
 
 	tester := r.worker(claim.RoleTester)
 	opened, _, _ := r.lookOf(tester, 1, stepRecordsWait)
@@ -447,12 +451,12 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	if check := readProductionCheck(t, r.st.Pool(), r.records, first); check.Looks != 1 || !check.LookOpen {
 		t.Fatalf("%s's production check after its look's turn is %+v, want look 1 open", first, check)
 	}
-	return firstLook{opened: opened, messages: messages, completion: status, completionBody: body}
+	return firstLook{opened: opened, notices: notices, completion: status, completionBody: body}
 }
 
 type firstLook struct {
 	opened         time.Time
-	messages       int
+	notices        int
 	completion     int
 	completionBody string
 }
@@ -632,10 +636,14 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if len(versions) < 3 {
 		t.Errorf("close-wait.md of %s has %d versions, want one at the entry, one at the change's start and one at the close at least", first, len(versions))
 	}
-	if got := r.daemonMessages(first); got != look.messages {
-		t.Errorf("%s holds %d messages in Dispatch at its close, want %d, as at its entry into verifying: a change of the wait posts none", first, got, look.messages)
+	closing, err := r.daemonNotices(first)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("close-wait.md of %s has %d versions from its entry to its close, and its messages stood at %d", first, len(versions), look.messages)
+	if got := len(closing); got != look.notices {
+		t.Errorf("%s holds %d notices of the daemon in Dispatch at its close, want %d, as at its entry into verifying: a change of the wait posts none", first, got, look.notices)
+	}
+	t.Logf("close-wait.md of %s has %d versions from its entry to its close, and its notices stood at %d", first, len(versions), look.notices)
 
 	lateFail := r.record("fail", r.standIn.commitOnMain(doneByChecksLateFailCommit))
 	r.awaitResultFact(lateFail)
@@ -1162,29 +1170,23 @@ func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 			return false
 		}
 		if queued != 0 {
-			why = fmt.Errorf("the outbox still holds %d message rows of %s", queued, issue)
+			why = fmt.Errorf("the outbox still holds %d notice rows of %s", queued, issue)
 			return false
 		}
-		var threads []struct {
-			Message struct {
-				Body string `json:"body"`
-			} `json:"message"`
-		}
-		if err := r.personRead("/api/v1/issues/"+issue+"/messages", &threads); err != nil {
+		notices, err := r.daemonNotices(issue)
+		if err != nil {
 			why = err
 			return false
 		}
-		for _, thread := range threads {
-			if strings.HasPrefix(thread.Message.Body, opening) {
-				return true
-			}
+		if slices.ContainsFunc(notices, func(body string) bool { return strings.HasPrefix(body, opening) }) {
+			return true
 		}
-		why = fmt.Errorf("Dispatch holds %d messages of %s, none of them the close's", len(threads), issue)
+		why = fmt.Errorf("Dispatch holds %d notices of the daemon on %s, none of them the close's", len(notices), issue)
 		return false
 	}) {
-		t.Fatalf("the message of the person's close of %s: %v", issue, why)
+		t.Fatalf("the notice of the person's close of %s: %v", issue, why)
 	}
-	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
+	t.Logf("Dispatch holds the notice of the person's close of %s, and the outbox holds no notice row of it", issue)
 }
 
 func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {

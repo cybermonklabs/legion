@@ -4503,10 +4503,18 @@ type Event struct {
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the
-// document or blocks the caller read.
+// document or blocks the caller read, and only at the count of deletes it read them at.
 type EditPrecondition struct {
-	Document string                  `json:"document,omitempty"`
-	Blocks   []EditBlockPrecondition `json:"blocks,omitempty"`
+	Document    string                  `json:"document,omitempty"`
+	Blocks      []EditBlockPrecondition `json:"blocks,omitempty"`
+	DeleteCount *int64                  `json:"-"`
+}
+
+// ChecksContent reports whether p holds a write to the content its caller read: a document token
+// or block tokens. A precondition that names only DeleteCount does not, nor does nil. One that
+// names nothing at all does, so the write refuses it for naming neither token.
+func (p *EditPrecondition) ChecksContent() bool {
+	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil)
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.

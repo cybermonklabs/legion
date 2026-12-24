@@ -319,9 +319,9 @@ func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issu
 
 type fencingDispatch struct{ *outboxDispatch }
 
-func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+func (d fencingDispatch) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
 	d.issue.LastSeq++
-	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
+	return d.outboxDispatch.PostComment(ctx, key, body, idempotencyKey)
 }
 
 func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
