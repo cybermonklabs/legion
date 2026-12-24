@@ -973,6 +973,56 @@ func TestAStoredGitHubReadTakesTheSetThatTheAppliedPassRecordsIndexNames(t *test
 	refusedWith(t, "a read under the pass record that names I2", ic.read(c), listenerwire.CatchupRefusalSubjectNotVisible)
 }
 
+// A stored read's decision of a GitHub subject's repositories takes the key's set, each project's
+// visibility and each project's last read from one copy. Copy A's index lists acme/site_io for
+// private project P alone; while the read's read of A's index is held, copy B, which names P public
+// and whose index lists no repository for the key, is applied. A public-scope context whose token
+// does not list P sees no repository: A's set with B's visibility, which neither copy permits,
+// grants nothing.
+func TestARepositorysSetAndItsProjectsVisibilityRestOnOneCopy(t *testing.T) {
+	ic := newIndexCase(t)
+	i1 := ic.index(listing(t, "acme", "site_io", ic.set(closingP)))
+	ic.pass(i1, passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	i2 := ic.index(listing(t, "acme", "site_io", ic.set()))
+	var applied atomic.Bool
+	t.Cleanup(catchup.AnswerStoreReadsForTest(ic.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == bus.Stream && read.Subject == "" && read.Seq == i1 && applied.CompareAndSwap(false, true) {
+			ic.pass(i2, passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+		}
+		return leader()
+	}))
+	got, err := catchup.VisibleRepositoriesForTest(testwait.Context(t), ic.a.service, native.ProjectScopePublic, []string{closingListed}, ic.subject)
+	if !applied.Load() {
+		t.Fatal("the read never read A's index, so copy B was not applied during it")
+	}
+	if err != nil || len(got) != 0 {
+		t.Fatalf("with copy B applied while the read read A's index, a public-scope context whose token does not list %s sees %v (%v), want no repository", closingP, got, err)
+	}
+}
+
+// A copy decides only while the replica's newest read of the copies finds ENVOY_CONTROL under the
+// identity that the copy was applied under, with a copy: ENVOY_CONTROL restored empty under a new
+// identity, while the applied copy's grant of acme/site_io is still fresh, leaves no copy that
+// decides, so a stored read of the subject is refused subject_not_visible, though the reader's
+// token lists the project the set names.
+func TestAControlStreamRestoredEmptyLeavesTheOldCopyDecidingNothing(t *testing.T) {
+	ic := newIndexCase(t)
+	empty := controlArchive(t, ic.r)
+	ic.pass(ic.index(listing(t, "acme", "site_io", ic.set(catchuptest.CopyProject))), publicCopy)
+	c := ic.reader(catchuptest.CopyProject)
+	ic.served("a read under the applied copy", ic.read(c))
+	previous := ic.r.writer.ControlIdentity()
+	restoreStreamFrom(t, ic.r, native.ControlStream, empty)
+	ic.r.writer.RestoreControl(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-empty-control-restore", PreviousStreamID: previous,
+		StreamID: "control-restored-empty", RestoredThrough: ic.r.streamInfo(native.ControlStream).State.LastSeq,
+	})
+	if last := ic.r.writer.LastCopy(); last != 0 {
+		t.Fatalf("the restored %s holds the copy %d, want none", native.ControlStream, last)
+	}
+	refusedWith(t, "a read once ENVOY_CONTROL is restored empty", ic.read(c), listenerwire.CatchupRefusalSubjectNotVisible)
+}
+
 // caseN is the stored-read half of case (n) of the closing check: the authority record at older
 // lists acme/site_io for public project A, and the newer one at current, which the index at index
 // lists and the applied pass record names, lists it for private project P alone. N is a

@@ -45,6 +45,9 @@ type SlotHooks struct {
 	PingAnswers func(ids []string) []string
 	// Target takes the place of the share of the replica of rank among n where it answers true.
 	Target func(n, rank int) (int, bool)
+	// Subscribing is asked before each stored-read subscription the replica adds, with the subject
+	// and how many it holds to it; an error refuses that addition.
+	Subscribing func(subject string, held int) error
 }
 
 // SetSlotHooks gives cfg the slot hooks h, after SetHooks, which sets every other hook.
@@ -69,6 +72,7 @@ func SetSlotHooks(cfg *Config, h SlotHooks) {
 	}
 	cfg.hooks.pingAnswers = h.PingAnswers
 	cfg.hooks.slotTarget = h.Target
+	cfg.hooks.storedReadSubscribing = h.Subscribing
 }
 
 // SlotTargetForTest is the share of the slots s's last ping gave it, 0 before its first.

@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -45,10 +46,14 @@ func (c servingCause) String() string {
 }
 
 // servingGate is the replica's serving gate: which causes do not hold, whether the endpoints are
-// registered, and what runs when the replica stops serving. Service.servingMu guards it.
+// registered, the error of the registration that failed last while every cause held, whether a
+// registration waits to be tried again (retryRegistration), and what runs when the replica stops
+// serving. Service.servingMu guards it.
 type servingGate struct {
 	notHolding [servingCauses]bool
 	registered bool
+	failed     string
+	retrying   bool
 	stops      []func(ctx context.Context)
 }
 
@@ -66,10 +71,7 @@ func (g *servingGate) allHold() bool {
 // served and cause turns false, it at once stops the NATS Services service on the answering
 // connection (stopEndpoints), so it holds no endpoint subscription and answers no $SRV.PING, runs
 // each function registered with onStopServing, and logs reason. When every cause holds again, it
-// adds the service and its endpoints again (serveEndpoints) and starts again the consumptions it
-// stopped (takeWork). A registration that fails stops what it added and reports the replica
-// unhealthy, and the replica serves nothing (serving) until a later registration succeeds, once a
-// cause has turned false and every cause holds again.
+// registers the endpoints again (registerLocked).
 func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
@@ -91,29 +93,87 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 		}
 		cancel()
 	case !gate.registered && gate.allHold():
+		s.registerLocked()
+	}
+}
+
+// registerLocked adds the service and its endpoints (serveEndpoints) and starts again the
+// consumptions a stop of serving stopped (takeWork). A registration that fails stops what it added,
+// reports the replica unhealthy and is tried again (retryRegistration), so the replica serves
+// nothing (serving) until one succeeds, with no restart and no cause turning false. One that
+// succeeds reports the replica healthy again where its health is still the failed one's report.
+// The caller holds s.servingMu.
+func (s *Service) registerLocked() {
+	gate := &s.gate
+	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	defer cancel()
+	s.mu.Lock()
+	answer := s.answer
+	s.mu.Unlock()
+	if err := s.serveEndpoints(ctx, answer); err != nil {
+		s.stopEndpoints()
+		if ctx.Err() == nil {
+			gate.failed = err.Error()
+			s.report(listenerwire.HealthUnhealthy, gate.failed)
+			s.logger.Error("catch-up could not serve its endpoints", "error", err)
+			s.retryRegistration()
+		}
+		return
+	}
+	gate.registered = true
+	if failed := gate.failed; failed != "" {
+		gate.failed = ""
+		s.mu.Lock()
+		if !s.stopping && s.health.Status == listenerwire.HealthUnhealthy && s.health.Error == failed {
+			s.health = listenerwire.Health{Status: listenerwire.HealthHealthy}
+		}
+		s.mu.Unlock()
+	}
+	s.goTracked(func() {
 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
 		defer cancel()
-		s.mu.Lock()
-		answer := s.answer
-		s.mu.Unlock()
-		if err := s.serveEndpoints(ctx, answer); err != nil {
-			s.stopEndpoints()
-			if ctx.Err() == nil {
-				s.report(listenerwire.HealthUnhealthy, err.Error())
-				s.logger.Error("catch-up could not serve its endpoints", "error", err)
-			}
-			return
+		if err := s.takeWork(ctx); err != nil && ctx.Err() == nil {
+			s.report(listenerwire.HealthUnhealthy, err.Error())
+			s.logger.Error("catch-up could not take requests again", "error", err)
 		}
-		gate.registered = true
-		s.goTracked(func() {
-			ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
-			defer cancel()
-			if err := s.takeWork(ctx); err != nil && ctx.Err() == nil {
-				s.report(listenerwire.HealthUnhealthy, err.Error())
-				s.logger.Error("catch-up could not take requests again", "error", err)
-			}
-		})
+	})
+}
+
+// retryRegistration registers the endpoints again (registerLocked) storeRetryWait after a
+// registration failed, on a goroutine of its own (goTracked), where every cause still holds and
+// they are still not registered; at most one such wait stands at a time, and none once Stop has
+// begun. The caller holds s.servingMu.
+func (s *Service) retryRegistration() {
+	if s.gate.retrying {
+		return
 	}
+	s.gate.retrying = s.goTracked(func() {
+		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+		defer cancel()
+		due, stop := s.hooks.registrationTick(ctx, storeRetryWait)
+		defer stop()
+		select {
+		case <-ctx.Done():
+		case <-due:
+		}
+		s.servingMu.Lock()
+		defer s.servingMu.Unlock()
+		s.gate.retrying = false
+		if ctx.Err() == nil && !s.gate.registered && s.gate.allHold() {
+			s.registerLocked()
+		}
+	})
+}
+
+// registrationTick is a timer of d before a registration is tried again (retryRegistration), from
+// registrationTimer when it is set, and the function that stops it.
+func (h hooks) registrationTick(ctx context.Context, d time.Duration) (<-chan time.Time, func()) {
+	if h.registrationTimer != nil {
+		ctx, cancel := context.WithCancel(ctx)
+		return h.registrationTimer(ctx, d), cancel
+	}
+	t := time.NewTimer(d)
+	return t.C, func() { t.Stop() }
 }
 
 // serving reports whether the replica serves: its endpoints are registered, which setServing keeps

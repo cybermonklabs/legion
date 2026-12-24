@@ -350,8 +350,8 @@ func HubGate(t testing.TB) bus.HubGateMaker {
 
 // HubGateWith is HubGate under rule.
 func HubGateWith(t testing.TB, rule natsversion.HubRule) bus.HubGateMaker {
-	return func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
-		return bus.NewHubGateForTest(t, service, rule, connections...)
+	return func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		return bus.NewHubGateForTest(t, service, rule, clients...)
 	}
 }
 

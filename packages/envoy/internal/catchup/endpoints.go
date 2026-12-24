@@ -25,15 +25,24 @@ type endpoint struct {
 }
 
 // answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
-// the request's member that holds it where that is not request_id (idField), and the answer to a
-// request id that carries refusal in place of a result.
+// the request's member that holds it where that is not request_id (idField), the answer to a
+// request id that carries refusal in place of a result, and, for an endpoint that admits its
+// requests, admit, which decides before the endpoint's serve whether a decoded request is served:
+// a refusal it answers is the request's answer, and an admitted request holds what admit took until
+// release, which the handler calls once the request's answer is published or its publish failed.
+// publishing, where set, is called before an admitted request's answer is encoded and published.
 type answering[Req, Ans listenerwire.CatchupWireType] struct {
-	requestID func(Req) string
-	idField   string
-	refused   func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
-	send      func(context.Context, bus.SubjectWrite) error
+	requestID  func(Req) string
+	idField    string
+	refused    func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
+	send       func(context.Context, bus.SubjectWrite) error
+	admit      func(request Req) (release func(), refusal *listenerwire.CatchupRefusal)
+	publishing func(ctx context.Context)
 }
 
+// endpoints is every endpoint the replica adds once it serves (serveEndpoints): a session
+// context's verbs on envoy.catchup.v1.<verb>.session.<sid>.<ctx>, the operator's replay, and
+// Dispatch's removal and followers read, each with the handler of its requests.
 func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
@@ -95,6 +104,8 @@ func (s *Service) endpoints() []endpoint {
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDispatchFollowsAnswer {
 			return listenerwire.CatchupDispatchFollowsAnswer{RequestID: id, Refusal: refusal}
 		},
+		admit:      s.admitFollows,
+		publishing: s.hooks.followsPublishing,
 	}
 	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, *bus.ServiceRequest) error) endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
@@ -151,24 +162,41 @@ func (s *Service) storedReads() func(context.Context, *bus.ServiceRequest) error
 
 // handler is the handler of an endpoint that answers as a says: it reads a request's body as Req,
 // refuses a body that does not decode as one (refuseBody), so a body of another type, a JetStream
-// acknowledgement forwarded into the store account among them, does nothing, and answers one that
-// does with serve's answer, or answers nothing where serve reports none is owed.
+// acknowledgement forwarded into the store account among them, does nothing, answers a request
+// a.admit refuses with that refusal, and answers one it admits with serve's answer, or answers
+// nothing where serve reports none is owed; what a.admit took is released once that answer's
+// publish ends.
 func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
 		request, err := listenerwire.DecodeCatchup[Req](req.Data())
 		if err != nil {
 			return refuseBody(ctx, req, a)
 		}
+		if a.admit != nil {
+			release, refusal := a.admit(request)
+			if refusal != nil {
+				return a.publish(ctx, req, a.refused(a.requestID(request), refusal))
+			}
+			defer release()
+		}
 		answer, owed := serve(ctx, req, request)
 		if !owed {
 			return nil
 		}
-		encoded, err := listenerwire.EncodeCatchup(answer)
-		if err != nil {
-			return err
+		if a.publishing != nil {
+			a.publishing(ctx)
 		}
-		return a.respond(ctx, req, encoded, nil)
+		return a.publish(ctx, req, answer)
 	}
+}
+
+// publish answers req with answer's encoding (respond).
+func (a answering[Req, Ans]) publish(ctx context.Context, req *bus.ServiceRequest, answer Ans) error {
+	encoded, err := listenerwire.EncodeCatchup(answer)
+	if err != nil {
+		return err
+	}
+	return a.respond(ctx, req, encoded, nil)
 }
 
 // refuseBody answers a request whose body does not decode as the endpoint's request type with the

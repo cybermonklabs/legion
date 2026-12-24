@@ -416,12 +416,12 @@ func TestAFailedFlushEndsTheSendingConnection(t *testing.T) {
 func TestARefusedSendingDialNeverJoinsTheCheck(t *testing.T) {
 	var refuse atomic.Bool
 	refuse.Store(true)
-	gate := func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
 		rule := natsversion.HubRule{}
-		if len(connections) == 1 && refuse.Load() {
+		if len(clients) == 1 && refuse.Load() {
 			rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "not-this-build"}}}
 		}
-		return bus.NewHubGateForTest(t, service, rule, connections...)
+		return bus.NewHubGateForTest(t, service, rule, clients...)
 	}
 	r := newSendingRigLife(t, testnats.AnswerCapped, catchup.Hooks{}, gate, 20*time.Second)
 	testwait.Until(t, "two refused sending hub gates", func() (int, bool) {

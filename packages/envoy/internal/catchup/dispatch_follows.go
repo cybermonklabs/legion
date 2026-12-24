@@ -13,26 +13,30 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// FollowsRefusalsSeries counts the followers reads' page requests a replica refused unavailable,
+// by reason: rate, in_flight or bad_value.
 const FollowsRefusalsSeries = "envoy_catchup_follows_refusals_total"
 
+// followsAdmission is what admits a followers read's page requests on a replica (admitFollows):
+// the topics with a read in flight, keyed by each topic's new form, and the token bucket of
+// ENVOY_CATCHUP_FOLLOWS_RATE, whose takes now stamps; now is time.Now but in a test that holds it.
 type followsAdmission struct {
 	mu       sync.Mutex
-	clock    func() time.Duration
-	at       time.Duration
-	tokens   float64
+	now      func() time.Time
+	limiter  *ratelimit.Keyed
 	active   map[string]bool
 	refusals *metrics.Counter
 }
 
 func (s *Service) initFollows() {
-	start := time.Now()
-	s.follows.clock = func() time.Duration { return time.Since(start) }
-	s.follows.tokens = float64(s.settings.FollowsRate)
+	s.follows.now = time.Now
+	s.follows.limiter = ratelimit.NewKeyed(ratelimit.PerSecond(s.settings.FollowsRate, s.settings.FollowsRate))
 	s.follows.active = map[string]bool{}
 	s.follows.refusals = s.registry.NewCounter(FollowsRefusalsSeries, "Followers page requests refused unavailable, by reason: rate, in_flight or bad_value.")
 	for _, reason := range []string{"rate", "in_flight", "bad_value"} {
@@ -40,42 +44,43 @@ func (s *Service) initFollows() {
 	}
 }
 
-func (s *Service) admitFollows(forms []string) (string, string) {
-	// The old and project spellings share one in-flight allowance.
-	keyForms := contracts.TopicForms(forms[0])
-	slices.Sort(keyForms)
-	key := strings.Join(keyForms, "\n")
+// admitFollows decides, before any read, whether the replica serves request, a followers read's
+// page request. A request whose forms are not the forms of one topic (contracts.TopicOfForms) is
+// refused bad_request; one of a topic whose read is in flight on this replica, which its old and
+// new forms share, or past the token bucket's rate is refused unavailable and counted under
+// in_flight or rate. An admitted request holds its topic until release, which its handler calls
+// once the request's answer is published or its publish has failed.
+func (s *Service) admitFollows(request listenerwire.CatchupDispatchFollowsRequest) (release func(), refusal *listenerwire.CatchupRefusal) {
+	topic, ok := contracts.TopicOfForms(request.Forms)
+	if !ok {
+		s.logger.Warn("catch-up refuses Dispatch's followers read of forms of more than one topic", "request_id", request.RequestID, "forms", request.Forms)
+		return nil, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
+	}
 	f := &s.follows
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.active[key] {
-		return key, "in_flight"
+	reason := ""
+	if f.active[topic] {
+		reason = "in_flight"
+	} else if _, taken := f.limiter.TakeAt("", f.now()); !taken {
+		reason = "rate"
 	}
-	now := f.clock()
-	rate := float64(s.settings.FollowsRate)
-	f.tokens = min(rate, f.tokens+float64(now-f.at)/float64(time.Second)*rate)
-	f.at = now
-	if f.tokens < 1 {
-		return key, "rate"
+	if reason != "" {
+		f.refusals.Inc([2]string{"reason", reason})
+		return nil, unavailableRefusal()
 	}
-	f.tokens--
-	f.active[key] = true
-	return key, ""
+	f.active[topic] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.active, topic)
+	}, nil
 }
 
+// serveDispatchFollows answers a followers read's page request that admitFollows admitted: one
+// page of the topic's followers (dispatchFollowers), or unavailable where a read it needs fails.
 func (s *Service) serveDispatchFollows(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchFollowsRequest) (listenerwire.CatchupDispatchFollowsAnswer, bool) {
 	answer := listenerwire.CatchupDispatchFollowsAnswer{RequestID: request.RequestID}
-	key, reason := s.admitFollows(request.Forms)
-	if reason != "" {
-		s.follows.refusals.Inc([2]string{"reason", reason})
-		answer.Refusal = unavailableRefusal()
-		return answer, true
-	}
-	defer func() {
-		s.follows.mu.Lock()
-		delete(s.follows.active, key)
-		s.follows.mu.Unlock()
-	}()
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
 	conn, err := s.pinned()
@@ -227,6 +232,11 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	return followsPage(request.RequestID, entries)
 }
 
+// followingHead is the newest head of context cid of session sid, read at the leader, and whether
+// its registration counts: a head that no landing proof covers counts while a current-epoch record
+// proves it in flight, and else the read answers unavailable once its tail-check sync is sent; a
+// landed head counts when R7's rows classify it registered, after the witness or confirmation its
+// class asks lands (settleHead), and a head moved under that write is read and classified again.
 func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, bool, error) {
 	for {
 		h, err := s.readHead(ctx, conn, sid, cid)
@@ -278,12 +288,7 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		if !c.class.Confirms() {
 			return h, true, nil
 		}
-		var witnessed head
-		if h.confirmed() {
-			witnessed, err = s.writeWitness(ctx, conn, h, c.class.Pair)
-		} else {
-			witnessed, err = s.confirmAt(ctx, conn, h, c.class.Pair)
-		}
+		witnessed, err := s.settleHead(ctx, conn, c)
 		if errors.Is(err, errHeadMoved) {
 			continue
 		}

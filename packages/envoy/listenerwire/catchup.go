@@ -78,11 +78,11 @@ const (
 	catchupPair
 )
 
-// catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
-// record carries protocol and refuses an unknown field; a context value, a budget record and a slot
-// record carry v and refuse one; a confirmation record carries form, read before any other check,
-// and refuses one; a record part refuses one, as the value that holds it; a native shape keeps its
-// native piece's own.
+// catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know, unless
+// it is strict (catchupShape.strict); a record carries protocol and refuses an unknown field; a
+// context value, a budget record and a slot record carry v and refuse one; a confirmation record
+// carries form, read before any other check, and refuses one; a record part refuses one, as the
+// value that holds it; a native shape keeps its native piece's own.
 type catchupShapeKind int
 
 const (
@@ -129,6 +129,9 @@ type catchupShape struct {
 	// native is a native shape's piece (catchupNativePieces).
 	native string
 	base   string
+	// strict is a body that refuses a field it does not know, as a record does, and every object
+	// it holds refuses one too, whatever its own shape's rule.
+	strict bool
 	// protocol is a record's protocol where it is not CatchupRecordProtocol.
 	protocol uint64
 	// answer is a shape of request_id and exactly one of result and refusal.
@@ -201,24 +204,23 @@ var ErrCatchupListPastBound = errors.New("listenerwire: a catch-up list holds mo
 
 // ErrCatchupUnknownForm is wrapped by DecodeCatchup's error, beside the codec's refusal, when a
 // confirmation record's form is not CatchupConfirmationRecordForm: the decoder reads the form before
-// any other check, its byte bound included, so a reader tells a record of a form it does not know,
-// which may be longer, from one of its own form that does not decode.
+// any other check, its text rule (native.CheckJSONText) and its byte bound included, so a reader
+// tells a record of a form it does not know, which may be longer, from one of its own form that
+// does not decode.
 var ErrCatchupUnknownForm = errors.New("listenerwire: a catch-up confirmation record of a form this build does not know")
 
 // DecodeCatchup is the catch-up value of type T that raw holds. It refuses text the TypeScript
 // twin refuses: not one JSON object, a missing or malformed field, a value past its bound, an
-// answer with neither or both of result and refusal, a form T does not allow, and for a record a
-// field it does not know, another protocol or an encoding past its shape's bound, or past its
-// shape's refusal bound for an answer that carries a refusal. A confirmation record's form is read
-// first, its byte bound after it, and any other form is ErrCatchupUnknownForm.
+// answer with neither or both of result and refusal, a form T does not allow, and for a record or
+// a strict body a field it does not know, another protocol or an encoding past its shape's bound,
+// or past its shape's refusal bound for an answer that carries a refusal. A confirmation record's
+// form is read first, from the object raw holds, its text rule and byte bound after it, and any
+// other form is ErrCatchupUnknownForm.
 func DecodeCatchup[T CatchupWireType](raw []byte) (T, error) {
 	var v T
 	name := reflect.TypeOf(v).Name()
 	shape := catchupShapes[name]
 	if shape.kind == catchupConfirmationRecord {
-		if err := native.CheckJSONText(raw); err != nil {
-			return v, catchupFail(name, "%v", err)
-		}
 		fields, err := readCatchupObject(name, raw)
 		if err != nil {
 			return v, err
@@ -233,7 +235,7 @@ func DecodeCatchup[T CatchupWireType](raw []byte) (T, error) {
 	if err := native.CheckJSONText(raw); err != nil {
 		return v, catchupFail(name, "%v", err)
 	}
-	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem()); err != nil {
+	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem(), false); err != nil {
 		var zero T
 		return zero, err
 	}
@@ -699,7 +701,9 @@ func refuseOtherVersion(what string, shape catchupShape, fields map[string]json.
 
 // decodeCatchupShape reads raw, an object of shape name, into v, a struct of that type, then
 // holds it to its shape's rule. A native shape's piece reads raw whole into v (decodeCatchupNative).
-func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value) error {
+// strict, which a strict body passes to every object it holds, refuses a field the shape does not
+// know whatever the shape's own rule.
+func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value, strict bool) error {
 	shape, ok := catchupShapes[name]
 	if !ok {
 		return fmt.Errorf("listenerwire: no catch-up shape %s", name)
@@ -737,7 +741,8 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 			}
 		}
 	}
-	if shape.kind != catchupBody && shape.kind != catchupRecoveryRecord {
+	strict = strict || shape.strict
+	if strict || shape.kind != catchupBody && shape.kind != catchupRecoveryRecord {
 		for key := range fields {
 			known := versioned && key == versionName ||
 				slices.ContainsFunc(shape.fields, func(f catchupField) bool { return f.json == key })
@@ -762,7 +767,7 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 		if field.nullable && native.IsJSONNull(value) {
 			continue
 		}
-		if err := decodeCatchupValue(what+" "+field.json, field, value, catchupFieldOut(v, field)); err != nil {
+		if err := decodeCatchupValue(what+" "+field.json, field, value, catchupFieldOut(v, field), strict); err != nil {
 			return err
 		}
 	}
@@ -861,8 +866,9 @@ func setOptional(out reflect.Value, value reflect.Value) {
 	out.Set(value)
 }
 
-// decodeCatchupValue reads raw, the value of one field or list item, into out.
-func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, out reflect.Value) error {
+// decodeCatchupValue reads raw, the value of one field or list item, into out; strict, a strict
+// body's, holds each object it reads to the strict rule too (decodeCatchupShape).
+func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, out reflect.Value, strict bool) error {
 	switch field.kind {
 	case catchupCount:
 		number, ok := catchupNumber(raw, field.min, field.max)
@@ -894,12 +900,12 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		if out.Kind() == reflect.Pointer {
 			value = reflect.New(out.Type().Elem())
 		}
-		if err := decodeCatchupShape(what, field.shape, raw, value.Elem()); err != nil {
+		if err := decodeCatchupShape(what, field.shape, raw, value.Elem(), strict); err != nil {
 			return err
 		}
 		setOptional(out, value.Elem())
 	case catchupList:
-		return decodeCatchupList(what, field, raw, out)
+		return decodeCatchupList(what, field, raw, out, strict)
 	case catchupGap:
 		gap, err := native.DecodeCatchupGap(raw)
 		if err != nil {
@@ -1005,7 +1011,7 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	return fmt.Sprintf("a value of kind %d", field.kind), false
 }
 
-func decodeCatchupList(what string, field catchupField, raw json.RawMessage, out reflect.Value) error {
+func decodeCatchupList(what string, field catchupField, raw json.RawMessage, out reflect.Value, strict bool) error {
 	var items []json.RawMessage
 	if native.IsJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
 		return catchupFail(what, "not a list")
@@ -1021,7 +1027,7 @@ func decodeCatchupList(what string, field catchupField, raw json.RawMessage, out
 	keys := make([]string, len(items))
 	for i, item := range items {
 		element := list.Index(i)
-		if err := decodeCatchupValue(fmt.Sprintf("%s[%d]", what, i), *field.item, item, element); err != nil {
+		if err := decodeCatchupValue(fmt.Sprintf("%s[%d]", what, i), *field.item, item, element, strict); err != nil {
 			return err
 		}
 		keys[i] = element.String()
@@ -1133,7 +1139,7 @@ func catchupRule(what string, v any) error {
 	case *CatchupReserveResult:
 		return onlyWhen(what, "instance", v.Instance != "", v.Counted, v.Counted)
 	case *CatchupBudgetEntry:
-		return exactlyOne(what, "o, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
+		return exactlyOne(what, "o, r, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ReusedMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
 	case *CatchupCatchupRequest:
 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
@@ -1651,7 +1657,7 @@ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string,
 	fields := catchupShapes["CatchupRegisterRequest"].fields
 	for i, name := range []string{"scope", "read_only", "projects"} {
 		field := fields[slices.IndexFunc(fields, func(f catchupField) bool { return f.json == name })]
-		if err := decodeCatchupValue(what+" "+name, field, members[2+i], into.FieldByName(field.goName)); err != nil {
+		if err := decodeCatchupValue(what+" "+name, field, members[2+i], into.FieldByName(field.goName), false); err != nil {
 			return "", false, nil, err
 		}
 	}

@@ -393,10 +393,13 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window tim
 	if err != nil {
 		return false, err
 	}
-	return s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+	waited := s.hooks.collectorWaits(ctx, 3, s.settings.LandingWait)
+	landed, err = s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
 		anchor, err := s.syncLanded(wait, conn, epoch, revision)
 		return anchor.seq != 0, err
 	})
+	waited(!landed && err == nil)
+	return landed, err
 }
 
 // syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream

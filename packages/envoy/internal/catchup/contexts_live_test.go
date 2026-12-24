@@ -85,6 +85,18 @@ func contextIDOf(t *testing.T, sid string, index int) string {
 	return ctx
 }
 
+// boundContext is the context of session sid whose token answer gave scope and projects and is not
+// read-only (contextClient), listed so that the rig gives it a session user of its own with
+// production's grant (rigConfig.bound).
+func boundContext(t *testing.T, sid, scope string, projects ...string) testnats.SessionContext {
+	t.Helper()
+	ctx, err := native.ContextID(sid, scope, false, projects)
+	if err != nil {
+		t.Fatalf("the context id of session %s: %v", sid, err)
+	}
+	return testnats.SessionContext{SessionID: sid, ContextID: ctx}
+}
+
 // subject is the subject of the context's verb.
 func (c *contextClient) subject(verb listenerwire.CatchupVerb) string {
 	c.t.Helper()
@@ -890,7 +902,10 @@ func (b *barrier) bothReplicas() bool {
 // either subject, and a registration whose body names another context in fields of no request
 // registers its own subject's context alone, leaving the other registered as it was.
 func TestARegistrationCannotNameAnotherContext(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{
+		boundContext(t, rigSession, "person", catchuptest.CopyProject, "OTHER"),
+		boundContext(t, rigSession, "person", catchuptest.CopyProject),
+	}})
 	r.start("a", 0, replicaConfig{})
 	wider := r.contextClient(1, rigSession, "person", catchuptest.CopyProject, "OTHER")
 	wider.registered(alphaTopic)
@@ -964,7 +979,7 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 // supplies, and refuses each that does not hash to the request subject's context authority_mismatch,
 // with no write; the supplied scope that does hash to it registers.
 func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", catchuptest.CopyProject)}})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextClient(1, rigSession, "person", catchuptest.CopyProject)
 	for _, row := range []struct {
@@ -995,7 +1010,11 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 // fails unavailable, each with its retry.
 func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {
 	const legacySession, failingSession = "ses_refusal_legacy", "ses_refusal_failing"
-	r := newRig(t, rigConfig{sessions: []string{legacySession, failingSession}})
+	var bound []testnats.SessionContext
+	for i := range catchuptest.ContextCap + 1 {
+		bound = append(bound, boundContext(t, rigSession, "person", contextProjects(i)...))
+	}
+	r := newRig(t, rigConfig{sessions: []string{legacySession, failingSession}, bound: bound})
 	histories := catchuptest.NewHistories()
 	histories.Set(legacySession, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}})
 	histories.Fail(failingSession, errors.New("the chain's store did not answer"))
@@ -2820,7 +2839,7 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 // bucket, an authority part, a staged part or the head among them; the bucket's stream stores
 // nothing after each request but a landing wait's sync.
 func TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)

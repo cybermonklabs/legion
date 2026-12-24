@@ -1,10 +1,14 @@
 {
-  "description": "One sender's budget: its balance b, the time t it is refilled to in microseconds since 1970 UTC, and one entry for each reservation that holds a charge, each key digest once: k, the digest CatchupBudgetKeyDigest builds of the sending session and the publication id, i, the instance, and the time it was made under o while it is open or c once it is charged; at most CatchupBudgetRecordMaxBytes encoded.",
+  "description": "One sender's budget: its balance b, the time t it is refilled to in microseconds since 1970 UTC, and one entry for each reservation that holds a charge, each key digest once: k, the digest CatchupBudgetKeyDigest builds of the sending session and the publication id, i, the instance, and the time it was made under o while it is open, under r in place of o once a duplicate logical send has reused it while open, or under c once it is charged; at most CatchupBudgetRecordMaxBytes encoded.",
   "type": "CatchupBudgetRecord",
   "valid": [
     {
       "name": "an open entry and a charged one",
       "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000},{\"k\":\"0225afe87b25ea7a09e7928caacdda0a999fd88edd92bae50ac0e97dc4d8012b\",\"i\":\"fedcba9876543210fedcba9876543210\",\"c\":1765529820123456}]}"
+    },
+    {
+      "name": "an open entry a duplicate reused, an open one and a charged one",
+      "value": "{\"v\":1,\"b\":3,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"r\":1765529990250000},{\"k\":\"7a6b5c4d3e2f10017a6b5c4d3e2f10017a6b5c4d3e2f10017a6b5c4d3e2f1001\",\"i\":\"0123456789abcdef0123456789abcdef\",\"o\":1765530000500000},{\"k\":\"0225afe87b25ea7a09e7928caacdda0a999fd88edd92bae50ac0e97dc4d8012b\",\"i\":\"fedcba9876543210fedcba9876543210\",\"c\":1765529820123456}]}"
     },
     {
       "name": "an empty budget holding nothing",
@@ -57,7 +61,19 @@
       "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000,\"c\":1765530000500000}]}"
     },
     {
-      "name": "an entry neither open nor charged",
+      "name": "an entry both open and reused",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000,\"r\":1765530000500000}]}"
+    },
+    {
+      "name": "an entry both reused and charged",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"r\":1765530000500000,\"c\":1765530000500000}]}"
+    },
+    {
+      "name": "a reused entry whose time is in RFC 3339",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"r\":\"2026-12-12T09:30:00.5Z\"}]}"
+    },
+    {
+      "name": "an entry neither open, reused nor charged",
       "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\"}]}"
     },
     {

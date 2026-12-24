@@ -347,14 +347,15 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 // key lists with a project the scope permits, with that project's visibility (permitted), and
 // fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
 // notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force the
-// one that the replica's applied copy of the pass record names (authoritySet), once the request's
-// own read of ENVOY_CONTROL's newest copy has applied it (newestPass), as the replica's follower
-// applies it. R3's condition holds while that copy decides at the time of the read on the service's
-// clock, within passFreshness (passView.decides), and a project is fresh when the copy names, for
-// it, a successful read whose covered stored time is at most passFreshness before the read
-// (lastRead): the copy itself when its read there succeeded, or the earlier pass record its failed
-// read names as its last success. A key with no set, or whose set lists no repository, sees none,
-// and its subjects are refused alike whether or not a message is stored on them.
+// one that the request's applied copy of the pass record names (authoritySet): the one copy, pinned
+// once the request's own read of ENVOY_CONTROL's newest copy has applied it (newestPass), that the
+// set, each project's visibility and each project's last read all take, so a copy applied meanwhile
+// never lends one of them. R3's condition holds while that copy decides at the time of the read on
+// the service's clock, within passFreshness (passView.decides), and a project is fresh when the copy
+// names, for it, a successful read whose covered stored time is at most passFreshness before the
+// read (lastRead): the copy itself when its read there succeeded, or the earlier pass record its
+// failed read names as its last success. A key with no set, or whose set lists no repository, sees
+// none, and its subjects are refused alike whether or not a message is stored on them.
 func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
 	key, err := githubKey(subject)
 	if err != nil || key == "" {
@@ -367,10 +368,7 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 	if err != nil {
 		return nil, err
 	}
-	pass, now := s.applied(), s.now()
-	if v.view != nil {
-		pass = *v.view
-	}
+	pass, now := *v.view, s.now()
 	if decides, _ := pass.decides(notifications.stream.identity, now, passFreshness); !decides {
 		return nil, nil
 	}
@@ -436,7 +434,7 @@ func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passV
 	if seq <= notifications.stream.floor {
 		return none, true, nil
 	}
-	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, key, msg)
+	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, notifications.stream.identity, key, msg)
 	if err != nil {
 		return none, false, err
 	}
@@ -711,10 +709,11 @@ func (s *Service) streamState(ctx context.Context, name string) (streamState, er
 // read again through the first pass's last item (readAgain), unless a test turned the double read
 // off (singlePageRead), and its candidate set is the union of its passes. A page of
 // ENVOY_MAILBOXES, a daemon read's, makes its one pass under the predecessor check
-// (mailboxChain), which discards the start's cursor after stream_replaced and tells a retention
-// gap only at the page's first item. The page takes the largest prefix of that set that its bounds
-// take (takePage). A gap's first_seq is the page's first item, or the stream's last sequence and
-// one when the page holds none.
+// (mailboxChain), which discards the start's cursor after stream_replaced, so the first record's
+// predecessor is checked like every later one, and tells a retention gap only at the page's first
+// item, which the page counts mailbox told as it tells it. The page takes the largest prefix of
+// that set that its bounds take (takePage). A gap's first_seq is the page's first item, or the
+// stream's last sequence and one when the page holds none.
 func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (native.StoredReadPage, uint64, error) {
 	state, err := s.streamState(ctx, r.stream)
 	if err != nil {
@@ -726,13 +725,18 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 	}
 	var chain *mailboxChain
 	if r.stream == native.MailboxStream {
-		chain = newMailboxChain(state.identity, cursor, gapKind != "")
+		start := cursor
+		if gapKind == native.GapKindStreamReplaced {
+			start = 0
+		}
+		chain = newMailboxChain(state.identity, start, gapKind != "")
 	}
 	items, _, err := s.readPass(ctx, r, cursor, state.last, budget, nil, chain)
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
 	}
-	if gapKind == "" && len(items) > 0 && items[0].gap {
+	told := gapKind == "" && len(items) > 0 && items[0].gap
+	if told {
 		gapKind = native.GapKindRetention
 	}
 	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
@@ -746,6 +750,9 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 		return native.StoredReadPage{}, 0, err
 	}
 	page.StreamID = state.identity
+	if told {
+		s.countReadMiss(ReadMissMailbox, ReadMissTold)
+	}
 	if gapKind != "" {
 		first := state.last + 1
 		if len(page.Messages) > 0 {
@@ -776,8 +783,9 @@ type passItem struct {
 // sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
 // (repositoryVisible), decides each item of the page once. Under chain, each record it reads, one
 // past through included, has the predecessor it names checked (chainStep): the records a re-read
-// heals come first, a term marker is held back, and the pass stops before a record whose retention
-// gap the check told, unless it is the pass's first, so the next page tells that gap.
+// heals come first, a session mailbox's term marker, which names no project, is held back as r.keep
+// holds back each record of none, and the pass stops before a record whose retention gap the check
+// told, unless it is the pass's first, so the next page tells that gap.
 func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint64, budget int64, known []passItem, chain *mailboxChain) ([]passItem, bool, error) {
 	var items []passItem
 	var sizes []int64
@@ -791,7 +799,7 @@ pass:
 		if err != nil {
 			return nil, false, err
 		}
-		records := []chainRecord{{msg: msg, frame: true}}
+		records := []chainRecord{{msg: msg}}
 		if chain != nil {
 			step, err := s.chainStep(ctx, s.store, chain, msg)
 			if err != nil {
@@ -801,7 +809,8 @@ pass:
 		}
 		for _, record := range records {
 			msg := record.msg
-			if msg.Sequence > through || record.gap && len(items) > 0 {
+			gap := chain != nil && chain.tells(record)
+			if msg.Sequence > through || gap && len(items) > 0 {
 				break pass
 			}
 			next, read = msg.Sequence+1, msg.Sequence
@@ -810,8 +819,8 @@ pass:
 			}
 			item := passItem{
 				item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
-				kept: record.frame && (r.keep == nil || r.keep(msg)),
-				gap:  record.gap,
+				kept: r.keep == nil || r.keep(msg),
+				gap:  gap,
 			}
 			if known == nil && item.kept {
 				if item.size, err = native.StoredReadItemBytes(item.item); err != nil {

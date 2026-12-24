@@ -31,16 +31,17 @@ type chainLink[T listenerwire.CatchupChainedRecord] struct {
 }
 
 // readChained resolves msg, a message read at the leader of stream on subject, an authority subject
-// or ENVOY_CONTROL's pass subject, to the record it is or names, once the claim of each message it
-// meets is settled (settleClaim). A record whose claim holds answers itself, and a validation
-// record whose claim holds passes over to the message at the sequence it names, none, Absent, where
-// it names 0 or where the stream no longer holds that message, as after it aged out, which is
-// logged. A record or a validation record that is a race write passes over to the message the
-// complete scan read last before it. That message is read at the leader on conn and resolved the
-// same way, so a validation record that names a validation record goes on. A message that does not
-// decode names no record, and is logged. An unsettled claim, a message that cannot be read, and one
-// on another subject than subject are errors.
-func readChained[T listenerwire.CatchupChainedRecord](ctx context.Context, s *Service, conn *bus.Client, stream, subject string, msg bus.SubjectMessage) (chainLink[T], error) {
+// or ENVOY_CONTROL's pass subject, under the stream's identity identity, read before msg, to the
+// record it is or names, once the claim of each message it meets is settled (settleClaim). A record
+// whose claim holds answers itself, and a validation record whose claim holds passes over to the
+// message at the sequence it names, none, Absent, where it names 0 or where the stream no longer
+// holds that message, as after it aged out, which is logged. A record or a validation record that
+// is a race write passes over to the message the complete scan read last before it. That message is
+// read at the leader on conn and resolved the same way, so a validation record that names a
+// validation record goes on. A message that does not decode names no record, and is logged. An
+// unsettled claim, a message that cannot be read, and one on another subject than subject are
+// errors.
+func readChained[T listenerwire.CatchupChainedRecord](ctx context.Context, s *Service, conn *bus.Client, stream, identity, subject string, msg bus.SubjectMessage) (chainLink[T], error) {
 	link := chainLink[T]{Newest: msg.Sequence}
 	for {
 		decoded, err := listenerwire.DecodeCatchupChained[T](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
@@ -48,7 +49,7 @@ func readChained[T listenerwire.CatchupChainedRecord](ctx context.Context, s *Se
 			s.logger.Warn("catch-up read a message of a chained subject that does not decode, and takes it as naming no record", "subject", subject, "seq", msg.Sequence, "error", err)
 			return link, nil
 		}
-		claim, err := s.settleClaim(ctx, conn, stream, subject, msg.Sequence, decoded.Names)
+		claim, err := s.settleClaim(ctx, conn, stream, identity, subject, msg.Sequence, decoded.Names)
 		if err != nil {
 			return chainLink[T]{}, fmt.Errorf("settle the claim of the record %d on %s: %w", msg.Sequence, subject, err)
 		}

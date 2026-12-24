@@ -176,7 +176,7 @@ func requireLargestStored(t *testing.T, r *rig, c *contextClient, change string,
 // first request taking the challenge and the one that acknowledges it committing.
 func TestTheLargestChangeAnswersEachRequestWithinHalfItsRequestTime(t *testing.T) {
 	t.Run("parts", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
+		r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, native.ProjectScopePerson, wideProjects()...)}})
 		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 		c, parts := wideContext(t, r)
 		topics := largestTopics(native.SubjectMaxBytes, `"`)
@@ -199,7 +199,7 @@ func TestTheLargestChangeAnswersEachRequestWithinHalfItsRequestTime(t *testing.T
 	})
 
 	t.Run("one_request", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
+		r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
 		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 		c := r.contextOf(1, rigSession, 0)
 		delayBucket(a)

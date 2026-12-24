@@ -124,14 +124,16 @@ func carriesASessionsRequestThroughItsImport(t *testing.T, image string) {
 	}
 }
 
-// A session user publishes its own requests and subscribes to its own live subject and reply
-// prefix, which the server takes without a refusal, and a store-side publish on its live subject
-// crosses the stream import to it. Its publish on its own direct subject crosses the send import,
-// and ENVOY_NOTIFICATIONS stores it with the Nats-Msg-Id the session chose. The server refuses each
-// of its publishes on another session's request subject, on JetStream's API and on another subject
-// of each stream ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS
-// stores, its own context's among them, and its subscription to another session's live subject.
-// It runs on both of the cluster's sources (catchupClusterSources).
+// A session user listed with its context publishes that context's requests and subscribes to its
+// live subject and reply prefix, which the server takes without a refusal, and a store-side publish
+// on its live subject crosses the stream import to it. Its publish on its own direct subject
+// crosses the send import, and ENVOY_NOTIFICATIONS stores it with the Nats-Msg-Id the session
+// chose. The server refuses each of its publishes on another context's request subject of its own
+// session, on another session's request subject, on JetStream's API and on another subject of each
+// stream ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS
+// stores, its own context's among them, and its subscriptions to another context's live subject of
+// its own session and to another session's live subject. It runs on both of the cluster's sources
+// (catchupClusterSources).
 func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 	catchupClusterSources(t, holdsEachSessionToItsOwnSubjects)
 }
@@ -139,7 +141,16 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_own")
 	other, otherCtx := catchupSession(t, "ses_catchup_other")
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, SessionIDs: []string{sid, other}, Image: image})
+	sibling, err := native.ContextID(sid, "project", false, []string{"OTHER"})
+	if err != nil {
+		t.Fatalf("the context id of another context of %s: %v", sid, err)
+	}
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+		ResponseThreshold: catchupTestThreshold,
+		SessionIDs:        []string{other},
+		SessionContexts:   []SessionContext{{SessionID: sid, ContextID: ctx}},
+		Image:             image,
+	})
 	session := cluster.Connect(t, 1, cluster.Session(t, sid, ctx))
 
 	own, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCatchup), sid, ctx)
@@ -223,6 +234,10 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	if err != nil {
 		t.Fatalf("the other session's tail subject: %v", err)
 	}
+	siblingRequest, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRegister), sid, sibling)
+	if err != nil {
+		t.Fatalf("the register subject of the session's other context: %v", err)
+	}
 	mailbox, err := native.SessionMailboxSubject(sid, ctx)
 	if err != nil {
 		t.Fatalf("the session's mailbox subject: %v", err)
@@ -232,6 +247,7 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 		t.Fatalf("the session's context record subject: %v", err)
 	}
 	for _, subject := range []string{
+		siblingRequest,
 		othersRequest,
 		"$JS.API.INFO",
 		"$JS.API.STREAM.CREATE." + topology.CatchupRequestsStream,
@@ -243,6 +259,11 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 		requireCatchupPublishRefused(t, session, subject)
 	}
 
+	siblingLive, err := native.SessionLiveSubject(sid, sibling)
+	if err != nil {
+		t.Fatalf("the live subject of the session's other context: %v", err)
+	}
+	requireCatchupSubscriptionRefused(t, session, siblingLive)
 	othersLive, err := native.SessionLiveSubject(other, otherCtx)
 	if err != nil {
 		t.Fatalf("the other session's live subject: %v", err)

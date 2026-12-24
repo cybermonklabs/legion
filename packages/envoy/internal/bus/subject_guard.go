@@ -209,9 +209,12 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 
 func refusedAtZero(err error) bool {
 	var refusal *jetstream.APIError
-	if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
-		return false
-	}
+	return errors.As(err, &refusal) && lastSequenceZero(refusal)
+}
+
+// lastSequenceZero reports whether refusal is the stream's refusal of a condition whose last
+// sequence it read as 0 (ErrLastSequenceZero).
+func lastSequenceZero(refusal *jetstream.APIError) bool {
 	seq, ok := strings.CutPrefix(refusal.Description, "wrong last sequence: ")
-	return ok && seq == "0"
+	return refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && ok && seq == "0"
 }

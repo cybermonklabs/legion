@@ -94,8 +94,8 @@ type Config struct {
 	// reads; nil is the program's reader of Dispatch's /healthz at Settings.DispatchHealthURL
 	// (dispatchHealthStep).
 	Step DispatchStep
-	// Ownership reads whether fan-out owns its partitions, which the start check reads; nil is
-	// fanoutready.Read on the replica's storage connection (fanoutOwnership).
+	// Ownership reads whether fan-out owns its partitions, which the start check reads; nil is one
+	// fanoutready.Reader on the replica's storage connection (fanoutOwnership).
 	Ownership PartitionOwnership
 	// HubGate makes the gate of the hub's shared check (bus.HubGate) over the replica's
 	// connections; nil is bus.NewHubGate, under the hub's own rule. Only a test sets it, to a gate
@@ -361,7 +361,7 @@ func New(cfg Config) (*Service, error) {
 		s.step = newDispatchHealthStep(cfg.Settings.DispatchHealthURL)
 	}
 	if s.ownership == nil {
-		s.ownership = fanoutOwnership{s}
+		s.ownership = &fanoutOwnership{s: s}
 	}
 	s.hubGate = cfg.HubGate
 	if s.hubGate == nil {
@@ -627,7 +627,7 @@ const (
 
 // connect dials urls as identity, presenting the token Settings.NATSTokenFile names, read afresh
 // at each CONNECT. Its keeper moves a reconnecting client to a later token before the presented
-// one lapses; a client made with bus.WithoutReconnect runs none (bus.WithCredential).
+// one lapses; a client made with bus.WithoutReconnect runs none (bus.WithServiceToken).
 func (s *Service) connect(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, error) {
 	client, _, err := s.connectPresenting(urls, name, identity, options...)
 	return client, err
@@ -640,10 +640,9 @@ func (s *Service) connect(urls []string, name string, identity Identity, options
 // (checkHeaderBlock).
 func (s *Service) connectPresenting(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, func() string, error) {
 	reader := &presentedToken{reader: natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting)}
-	credential, keeper := natscred.ServiceAs(reader, string(identity))
 	noEnvironment := func(string) (string, bool) { return "", false }
 	options = append([]bus.ConnectOption{
-		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithCredential(credential, keeper),
+		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithServiceToken(string(identity), reader),
 		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
 		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock),
 	}, options...)

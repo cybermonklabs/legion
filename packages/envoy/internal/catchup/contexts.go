@@ -279,21 +279,29 @@ func (s *Service) withheld(ctx context.Context, conn *bus.Client, c classificati
 	return &challengedError{challenge: challenge}
 }
 
-// settle writes the record c's registered class asks before its reader acts on it: an unconfirmed
-// registration's confirmation at the resolved pair, which is its witness too; else the witness
-// record of the resolved pair. A write another came before, or whose answer did not come, is
-// errHeadMoved: the reader classifies again, and finds the write where it landed.
+// settle writes the record c's registered class asks before its reader acts on it (settleHead).
 func (s *Service) settle(ctx context.Context, conn *bus.Client, c classification) error {
+	_, err := s.settleHead(ctx, conn, c)
+	return err
+}
+
+// settleHead writes the record c's registered class asks before its reader acts on it, and
+// answers the head that record wrote: an unconfirmed registration's confirmation at the resolved
+// pair, which is its witness too; else the witness record of the resolved pair. A write another
+// came before, or whose answer did not come, is errHeadMoved: the reader classifies again, and
+// finds the write where it landed.
+func (s *Service) settleHead(ctx context.Context, conn *bus.Client, c classification) (head, error) {
+	var written head
 	var err error
 	if c.head.confirmed() {
-		_, err = s.writeWitness(ctx, conn, c.head, c.class.Pair)
+		written, err = s.writeWitness(ctx, conn, c.head, c.class.Pair)
 	} else {
-		_, err = s.confirmAt(ctx, conn, c.head, c.class.Pair)
+		written, err = s.confirmAt(ctx, conn, c.head, c.class.Pair)
 	}
 	if errors.Is(err, bus.ErrUnacknowledged) {
-		return errHeadMoved
+		return head{}, errHeadMoved
 	}
-	return err
+	return written, err
 }
 
 // ensureKey is step 1's store of value under key, a topic text, authority part or staged part of
@@ -914,24 +922,30 @@ func (s *Service) validateSlot(ctx context.Context, conn *bus.Client, sid string
 }
 
 // slotsAtCap is slots, session sid's slot record as read at revision, as a registration of context
-// cid commits it, and whether it leaves cid no slot. A context the record lists keeps its slot. For
-// any other the count is the entries: only where they reach Settings.ContextCap does it read each
-// entry's head at the leader, and it takes out each entry whose head key's value, once it has
-// landed, is a retirement of the entry's own registration or of a later one. A registration commits
-// its entry in the same batch as its head, so one later than the entry this copy lists committed
-// after revision, and a registration's identity names its commit's revision; a head that names
-// another registration committed at or below revision is older than the entry, read from a deposed
-// leader, and keeps it, as does a head read that answers no message or a delete marker. A retirement
-// writes no slot record, so its entry leaves here, at the session's next registration that reaches
-// the cap. A retirement that moved while its landing was awaited is errHeadMoved, and the caller
-// decides again.
+// cid commits it, and whether it leaves cid no slot. The count is the entries: only where they reach
+// Settings.ContextCap does it read each other entry's head at the leader, and it takes out each
+// entry whose head key's value, once it has landed, is a retirement of the entry's own
+// registration or of a later one. A context the record lists keeps its own entry and never lacks a
+// slot, but its registration at the cap takes out the others' entries all the same. A registration
+// commits its entry in the same batch as its head, so one later than the entry this copy lists
+// committed after revision, and a registration's identity names its commit's revision; a head that
+// names another registration committed at or below revision is older than the entry, read from a
+// deposed leader, and keeps it, as does a head read that answers no message or a delete marker. A
+// retirement writes no slot record, so its entry leaves here, at the session's next registration
+// that reaches the cap. A retirement that moved while its landing was awaited is errHeadMoved, and
+// the caller decides again.
 func (s *Service) slotsAtCap(ctx context.Context, conn *bus.Client, sid, cid string, slots listenerwire.CatchupSlotRecord, revision uint64) (listenerwire.CatchupSlotRecord, bool, error) {
-	listed := slices.ContainsFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid })
-	if listed || len(slots.Slots) < s.settings.ContextCap {
+	if len(slots.Slots) < s.settings.ContextCap {
 		return slots, false, nil
 	}
+	listed := false
 	held := make([]listenerwire.CatchupSlot, 0, len(slots.Slots))
 	for _, slot := range slots.Slots {
+		if slot.Context == cid {
+			listed = true
+			held = append(held, slot)
+			continue
+		}
 		h, err := s.readHead(ctx, conn, sid, slot.Context)
 		if err != nil {
 			return listenerwire.CatchupSlotRecord{}, false, err
@@ -950,7 +964,7 @@ func (s *Service) slotsAtCap(ctx context.Context, conn *bus.Client, sid, cid str
 		}
 	}
 	slots.Slots = held
-	return slots, len(held) >= s.settings.ContextCap, nil
+	return slots, !listed && len(held) >= s.settings.ContextCap, nil
 }
 
 // registrationRevision is the revision of the commit of the registration h holds: its identity's,

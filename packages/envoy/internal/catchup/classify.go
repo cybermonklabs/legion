@@ -487,9 +487,9 @@ func (r *headRecords) Next(from uint64) (contextstate.Record, bool, error) {
 // next is the first record at or after from that a source of the bucket stored, current when an
 // epoch the landing counts stored it. A delete or purge marker is passed over: it holds no
 // registration, and the evidence holds none. A record read after the one the scan read last, or a
-// marker after it, is checked against it (checkBackPointer), and where its back-pointer names
-// another revision the subject is read again (readPassedOver) and the first record that read
-// passed over is the answer.
+// marker after it, is checked against it, and one read with none before it for a back-pointer of
+// its own (followsRecord); where its back-pointer names another revision, or none, the subject is
+// read again (readPassedOver) and the first record that read passed over is the answer.
 func (r *headRecords) next(from uint64) recordRead {
 	if r.epochErr != nil {
 		return recordRead{err: r.epochErr}
@@ -530,7 +530,10 @@ func (r *headRecords) next(from uint64) recordRead {
 			continue
 		}
 		read := []headRecord{h}
-		if known && !checkBackPointer(prev, h) {
+		if !followsRecord(prev, known, h) {
+			if !known {
+				prev = headRecord{seq: max(from, 1) - 1}
+			}
 			passed, err := r.s.readPassedOver(r.ctx, r.conn, r.subject, r.epoch.apiPrefix, prev, h)
 			if err != nil {
 				return recordRead{err: err}

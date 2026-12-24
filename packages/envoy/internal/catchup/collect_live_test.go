@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -353,24 +354,28 @@ func TestCollectionCASLossRunsTheStepAgainAndDeletesOnlyAfterItsRecordLands(t *t
 // collector stored again for the registration's accepted set, when the follow follows that topic
 // again while the text is young: the follow leaves the young text and stores the key again, and a
 // delete of the key conditional on the revision read before the change, sent once the follow has
-// committed as the collector sends its deletes, is refused, and the key still names the context.
-// The server stamps each stored time with the wall clock, so the replica's clock is held through
-// the follow at an instant at which the text is younger than 24 hours and the key older.
+// committed as the collector sends its deletes, is refused, the key still names the context, and
+// Dispatch's next read of that topic's followers lists it (case 9h). The topic is a `.>` form the
+// read serves. The server stamps each stored time with the wall clock, so the replica's clock is
+// held through the follow at an instant at which the text is younger than 24 hours and the key
+// older, and through the read at the wall clock, at which the follow's records are as young as the
+// server stored them.
 func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	clock := &collectionClock{}
 	var held atomic.Pointer[time.Time]
-	a := r.start("a", 0, replicaConfig{now: func() time.Time {
+	d := startDispatchCase(t, r, replicaConfig{now: func() time.Time {
 		if at := held.Load(); at != nil {
 			return *at
 		}
 		return clock.now()
 	}})
+	a := d.a
 	c := r.contextOf(1, rigSession, 0)
 	const topic = "notifications.test.collect.reclaimed"
 	key := collectionTopic(t, c.ctx, topic)
 	r.writer.WriteKey(key, []byte(topic), 0)
-	const left = "notifications.test.collect.left"
+	left := followsForms[0] + ".>"
 	c.registered(left)
 	c.unfollowed(left)
 	follower, _ := indexKeysOf(t, c, left, false)
@@ -414,6 +419,12 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	}
 	if sid, ctx, err := listenerwire.DecodeCatchupFollowerIndex(follower, collectionPresent(t, r, follower).Data); err != nil || sid != c.sid || ctx != c.ctx {
 		t.Errorf("the follower index key of the topic followed again names %s.%s (%v), want the context %s.%s", sid, ctx, err, c.sid, c.ctx)
+	}
+	now := time.Now()
+	held.Store(&now)
+	want := []listenerwire.CatchupDispatchFollower{{SessionID: c.sid, Removable: true, Topics: []string{left}}}
+	if page := followsPage(t, followers(t, d, followsRequest(followsForms...))); !reflect.DeepEqual(page.Followers, want) {
+		t.Errorf("the next read of %s's followers lists %+v, want %+v", left, page.Followers, want)
 	}
 }
 
@@ -3030,7 +3041,8 @@ func keptLossMark(t *testing.T, r *rig, c *contextClient, revision uint64, what 
 // replica's next pinned connection, and its collection record keeps lost. writerHold stores the old
 // text again with the server's time of the restore, so the next pass comes 73 hours after it. In the
 // second run the hold falls between the second step's proof and the fourth step, which reads the
-// bucket's new identity and leaves the context.
+// bucket's new identity and leaves the context. The held record may reach the request timeout, the
+// fault the case plants; any other request that does fails the case.
 func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection(t *testing.T) {
 	runScaledCase(t, case26k)
 }
@@ -3044,9 +3056,10 @@ func case26k(t *testing.T, scale time.Duration) {
 		p := s.attempt(a, c.ctx)
 		headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
 		hold.arm(headKey)
+		held := s.holds(a, headKey)
 		relayed, storeStart := a.pinned.Relayed(), len(a.subjects(t))
 		done := make(chan error, 1)
-		go func() { done <- p.Collect(testnats.Context(t)) }()
+		go func() { done <- p.Collect(held.step(testnats.Context(t))) }()
 		testwait.Receive(t, "the collection record's append", hold.reached)
 		lost := r.writer.Head(c.sid, c.ctx)
 		logged := len(logs.Records())
@@ -3156,7 +3169,9 @@ func reuseRevisionsWith(t *testing.T, r *rig, archive testnats.StreamSnapshot, f
 // each message's stored time. The pass's clock stands at its scan, 73 hours after the old text, and
 // the young value is stored after it. After a restore, whose new identity the fourth step reads, the
 // step leaves the context; when the stream keeps its identity, the step reads the key's revision and
-// stored time again and keeps the young text. Either way the text stays.
+// stored time again and keeps the young text. Either way the text stays. That read, held at the
+// proxy, may reach the request timeout, the fault the case plants; any other request that does fails
+// the case.
 func TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted(t *testing.T) {
 	runScaledCase(t, case26m)
 }
@@ -3188,9 +3203,12 @@ func case26m(t *testing.T, scale time.Duration) {
 			awaitServing(t, r, a)
 			storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
 			keyRead := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
+			held := s.holds(a, "$KV."+native.ContextRecordsBucket+"."+key)
 			defer keyRead.Release()
 			done := make(chan error, 1)
-			go func() { done <- s.measured(p.Collect) }()
+			go func() {
+				done <- s.measured(func(ctx context.Context) error { return p.Collect(held.step(ctx)) })
+			}()
 			if !restored {
 				select {
 				case <-keyRead.Held():
@@ -3654,16 +3672,14 @@ func case26e(t *testing.T, scale time.Duration) {
 // and requestTimeout, the replicas' landing_wait and Hooks.RequestTimeout, keep real time. requests
 // is the most requests one of the case's passes sends, and shortest the shortest interval between
 // two events the case names, in the run's time: one pass at its worst must take less than it
-// (requirePassFitsTheShortestInterval). faults marks a case that plants faults on the replica's
-// requests, whose requests may reach the timeout; in any other case one that does fails the test.
-// span is the case's length in its own hours, as builds Jobs measured it, which tells how long a
-// slower run takes (slowerRun).
+// (requirePassFitsTheShortestInterval). A request that reaches the request timeout fails the case,
+// but for the one request a case holds (heldRequest). span is the case's length in its own hours, as
+// builds Jobs measured it, which tells how long a slower run takes (slowerRun).
 type scaledCase struct {
 	hour                        time.Duration
 	landingWait, requestTimeout time.Duration
 	requests                    int
 	shortest                    time.Duration
-	faults                      bool
 	span                        float64
 }
 
@@ -3709,11 +3725,11 @@ var scaledCases = map[string]scaledCase{
 	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours": {hour: 10250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 67, shortest: time.Hour, span: 145},
 	// (26k): m = 55, n = ceil(5 * 55 / 4) = 69; worst = 9,953 ms.
 	// One hour at 10,500 ms exceeds 1.05 * worst = 10,450.65 ms.
-	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection": {hour: 10500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 69, shortest: time.Hour, faults: true, span: 221},
+	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection": {hour: 10500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 69, shortest: time.Hour, span: 221},
 	// (26l): 53 requests.
 	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": {hour: 10250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 67, shortest: time.Hour, span: 145},
 	// (26m): 32 requests.
-	"TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted": {hour: 6375 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 40, shortest: time.Hour, faults: true, span: 148},
+	"TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted": {hour: 6375 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 40, shortest: time.Hour, span: 148},
 	// (26n): m = 62, n = ceil(5 * 62 / 4) = 78; worst = 11,186 ms.
 	// m is the measured pass of 49 requests that deletes the head, plus 13 more in the pass of the
 	// replica whose collection record loses to the other replica's: the hold, the step run again
@@ -3785,11 +3801,12 @@ func TestTheScaleRefusesAPassThatOutlastsTheShortestInterval(t *testing.T) {
 }
 
 // The schedule judge and nextRun: a wait 0.99 s after its deadline is on time and one 1 s after is
-// off schedule, and so is a run in which a pass set a context aside; a failure in an off-schedule
-// run or in a rerun fails the case with no rerun; each rerun runs at 1.5 times the real time per
-// case hour of the run before it; three off-schedule runs fail the case with `timing`; and where the
-// deadline leaves less than 1.5 times the last run's time plus 60 s, no rerun starts and the case
-// fails with `timing`, naming both numbers.
+// off schedule, and so is a run in which a pass set a context aside; a collector's landing wait
+// that timed out is late 1 s past its start plus landing_wait, and one that ended on its record 1 s
+// past its start; a failure in an off-schedule run or in a rerun fails the case with no rerun; each
+// rerun runs at 1.5 times the real time per case hour of the run before it; three off-schedule runs
+// fail the case with `timing`; and where the deadline leaves less than 1.5 times the last run's time
+// plus 60 s, no rerun starts and the case fails with `timing`, naming both numbers.
 func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenOutcomes(t *testing.T) {
 	deadline := time.Now()
 	onTime := &scheduleJudge{}
@@ -3806,6 +3823,24 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 	aside.setAside(rigSession, "ctx")
 	if aside.offSchedule() == "" {
 		t.Error("a run whose pass set a context aside stayed on schedule")
+	}
+	const landingWait = 250 * time.Millisecond
+	for _, wait := range []struct {
+		what     string
+		took     time.Duration
+		timedOut bool
+		late     bool
+	}{
+		{"a wait that timed out 0.99 s past landing_wait", landingWait + 990*time.Millisecond, true, false},
+		{"a wait that timed out 2 s past landing_wait", landingWait + 2*time.Second, true, true},
+		{"a wait that ended on its record 0.99 s after its start", 990 * time.Millisecond, false, false},
+		{"a wait that ended on its record 1 s after its start", time.Second, false, true},
+	} {
+		judge := &scheduleJudge{}
+		judge.collectorWait(5, landingWait, deadline, deadline.Add(wait.took), landingWait, wait.timedOut)
+		if late := judge.offSchedule() != ""; late != wait.late {
+			t.Errorf("%s put the run off schedule %t, want %t", wait.what, late, wait.late)
+		}
 	}
 
 	const hour, took = 10 * time.Second, 100 * time.Second
@@ -3861,8 +3896,8 @@ func requireSeventyTwoHourMaxAge(t *testing.T, r *rig, hour time.Duration) {
 
 // scaledCollection is the collection of a case of (26): the case, its replicas and their
 // collections at R7's ages in the case's hours, on one passClock that holds every replica's time at
-// each pass's start, each, where set, run before each pass, what the case's requests and passes
-// took, and the judge of the run's schedule.
+// each pass's start, each, where set, run before each pass, what the case's requests, passes and
+// collector's landing waits took, and the judge of the run's schedule.
 type scaledCollection struct {
 	t          *testing.T
 	r          *rig
@@ -3877,6 +3912,8 @@ type scaledCollection struct {
 	mu       sync.Mutex
 	slowest  time.Duration
 	timedOut []string
+	planted  []string
+	waits    []string
 	longest  time.Duration
 	most     int64
 }
@@ -3918,14 +3955,16 @@ func newScaledCollectionRig(t *testing.T, scale time.Duration) (*rig, *scaledCol
 }
 
 // start starts the replica name at member on the case's clock, S, landing_wait and request timeout,
-// with config's own hooks, logger and environment beside them, and its collection at the case's
-// ages.
+// with config's own hooks, logger and environment beside them, its collector's landing waits and
+// set-asides told to the run's judge, and its collection at the case's ages.
 func (s *scaledCollection) start(name string, member int, config replicaConfig) *replica {
 	s.t.Helper()
 	skew := s.c.of(contracts.ClockSkewBound)
 	config.now = s.clock.now
 	config.hooks.ClockSkew = &skew
 	config.hooks.RequestTimeout, config.hooks.RequestEnded = s.c.requestTimeout, s.requestEnded
+	config.hooks.CollectorWait = s.collectorWait
+	config.hooks.ContextSetAside = func(_ context.Context, sid, cid string) { s.judge.setAside(sid, cid) }
 	config.env = append([]string{catchup.LandingWaitSetting + "=" + s.c.landingWait.String()}, config.env...)
 	a := s.r.start(name, member%len(s.r.cluster.Servers), config)
 	s.replicas = append(s.replicas, a)
@@ -3963,32 +4002,100 @@ func (s *scaledCollection) collector(a *replica) *catchup.CollectorForTest {
 }
 
 // requestEnded is each replica's Hooks.RequestEnded: it counts the request under its pass's
-// context, keeps the slowest, and keeps each that reached the case's request timeout.
+// context, keeps the slowest, and keeps each that reached the case's request timeout, the request
+// the case holds apart from every other (heldRequest).
 func (s *scaledCollection) requestEnded(ctx context.Context, took time.Duration, timedOut bool) {
 	if requests, ok := ctx.Value(scaledPassRequests{}).(*atomic.Int64); ok {
 		requests.Add(1)
 	}
+	held, holding := ctx.Value(heldStep{}).(*heldRequest)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.slowest = max(s.slowest, took)
-	if timedOut {
+	switch {
+	case timedOut && holding && held.inFlight.Load() > 0:
+		s.planted = append(s.planted, held.subject+" after "+took.String())
+	case timedOut:
 		s.timedOut = append(s.timedOut, took.String())
 	}
 }
 
-// noTimeout fails t when a request of a case that plants no fault reached the case's request
-// timeout: the runner was then slower than the timeout allows, and the case's order of events is
+// heldStep marks the context of the step of a case of (26) that sends the request the case holds.
+type heldStep struct{}
+
+// heldRequest is the one request a case of (26) holds, at a hook or at the proxy: a store or a
+// stream read of subject on a replica's pinned client, by the step whose context step marks. The
+// client's answers count each such call in flight, and requestEnded, which the call's end reaches
+// before the call returns, takes a timeout of the step's request while one is in flight as the
+// fault the case plants. The step sends one request at a time, so no other of its requests is in
+// flight then; a timeout of any other request still fails the case.
+type heldRequest struct {
+	subject  string
+	inFlight atomic.Int64
+}
+
+// holds makes the store or read of subject on replica a's pinned client the request the case holds,
+// for the step that runs under its step's context.
+func (s *scaledCollection) holds(a *replica, subject string) *heldRequest {
+	s.t.Helper()
+	pinned, err := catchup.PinnedForTest(a.service)
+	if err != nil {
+		s.t.Fatalf("replica %s holds no pinned connection: %v", a.name, err)
+	}
+	held := &heldRequest{subject: subject}
+	restoreStores := pinned.AnswerStoresForTest(func(write bus.StoredWrite, stream func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		defer held.call(write.Subject)()
+		return stream()
+	})
+	restoreReads := pinned.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		defer held.call(read.Subject)()
+		return leader()
+	})
+	s.t.Cleanup(func() {
+		restoreReads()
+		restoreStores()
+	})
+	return held
+}
+
+// call counts a call on subject in flight, where it is the held request's, until the function it
+// answers is called.
+func (h *heldRequest) call(subject string) (ended func()) {
+	if subject != h.subject {
+		return func() {}
+	}
+	h.inFlight.Add(1)
+	return func() { h.inFlight.Add(-1) }
+}
+
+// step is ctx marked as the context of the step that sends h.
+func (h *heldRequest) step(ctx context.Context) context.Context {
+	return context.WithValue(ctx, heldStep{}, h)
+}
+
+// collectorWait is each replica's Hooks.CollectorWait: it tells the judge of each landing wait of
+// the replica's collection as the wait returns, and keeps it for the case's log.
+func (s *scaledCollection) collectorWait(_ context.Context, step int, armed time.Duration) func(timedOut bool) {
+	began := time.Now()
+	return func(timedOut bool) {
+		returned := time.Now()
+		s.judge.collectorWait(step, armed, began, returned, s.c.landingWait, timedOut)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.waits = append(s.waits, fmt.Sprintf("step %d armed %s took %s timed out %t", step, armed, returned.Sub(began).Round(time.Millisecond), timedOut))
+	}
+}
+
+// noTimeout fails t when a request reached the case's request timeout, other than the request the
+// case holds: the runner was then slower than the timeout allows, and the case's order of events is
 // no longer the one its scale was chosen for.
 func (s *scaledCollection) noTimeout() {
 	s.t.Helper()
-	if s.c.faults {
-		return
-	}
 	s.mu.Lock()
 	timedOut := slices.Clone(s.timedOut)
 	s.mu.Unlock()
 	if len(timedOut) > 0 {
-		s.t.Fatalf("%d requests reached the case's request timeout %s, after %v: the runner was slower than the timeout allows", len(timedOut), s.c.requestTimeout, timedOut)
+		s.t.Fatalf("%d requests the case does not hold reached the case's request timeout %s, after %v: the runner was slower than the timeout allows", len(timedOut), s.c.requestTimeout, timedOut)
 	}
 }
 
@@ -4014,14 +4121,15 @@ func (s *scaledCollection) record(took time.Duration, requests int64) {
 	s.longest, s.most = max(s.longest, took), max(s.most, requests)
 }
 
-// report logs what the case measured, and fails it when a request reached its timeout.
+// report logs what the case measured, and fails it when a request other than the one it holds
+// reached its timeout.
 func (s *scaledCollection) report() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.t.Logf("scaled case at %s an hour, request timeout %s, landing_wait %s: ran %s; longest pass %s; most requests in one pass %d; slowest request %s; %d requests reached the timeout; %s",
-		s.c.hour, s.c.requestTimeout, s.c.landingWait, time.Since(s.began).Round(time.Millisecond), s.longest.Round(time.Millisecond), s.most, s.slowest.Round(time.Microsecond), len(s.timedOut), s.judge.verdict())
-	if len(s.timedOut) > 0 && !s.c.faults {
-		s.t.Errorf("%d requests reached the case's request timeout %s, after %v", len(s.timedOut), s.c.requestTimeout, s.timedOut)
+	s.t.Logf("scaled case at %s an hour, request timeout %s, landing_wait %s: ran %s; longest pass %s; most requests in one pass %d; slowest request %s; %d requests reached the timeout, and the held one %v; collector waits %v; %s",
+		s.c.hour, s.c.requestTimeout, s.c.landingWait, time.Since(s.began).Round(time.Millisecond), s.longest.Round(time.Millisecond), s.most, s.slowest.Round(time.Microsecond), len(s.timedOut), s.planted, s.waits, s.judge.verdict())
+	if len(s.timedOut) > 0 {
+		s.t.Errorf("%d requests the case does not hold reached the case's request timeout %s, after %v", len(s.timedOut), s.c.requestTimeout, s.timedOut)
 	}
 }
 
@@ -4117,6 +4225,20 @@ func (j *scheduleJudge) wait(what string, deadline, returned time.Time) {
 	if late := returned.Sub(deadline); late >= scheduleSlip {
 		j.slip(fmt.Sprintf("%s returned %s after its deadline", what, late.Round(time.Millisecond)))
 	}
+}
+
+// collectorWait judges a landing wait of the collector at R7's step, armed for armed, that began at
+// began and returned at returned. Its right deadline is its start plus landingWait, the case's
+// landing_wait, where it timed out. Where it ended on its record, the right deadline is that
+// record's arrival, or the wait's start where the record came first. That is never before the start,
+// so the judge takes the start: a late wait is never judged on time, and a wait that ended on its
+// record within landing_wait of its start, far below scheduleSlip, is never judged late.
+func (j *scheduleJudge) collectorWait(step int, armed time.Duration, began, returned time.Time, landingWait time.Duration, timedOut bool) {
+	deadline := began
+	if timedOut {
+		deadline = began.Add(landingWait)
+	}
+	j.wait(fmt.Sprintf("the collector's landing wait at step %d armed for %s (timed out %t)", step, armed, timedOut), deadline, returned)
 }
 
 // setAside judges a pass that set the context cid of session sid aside.
@@ -4238,30 +4360,36 @@ func (s *scaledCollection) headMarked(cid string) bus.SubjectMessage {
 }
 
 // headGoesWithin runs a pass at each of the case's hours from + first, from + first + 1 and on, and
-// fails t unless c's head key holds a value after each pass that started stays hours after from or
-// earlier, and holds a deletion marker after the passes that started by from + by: a head still held
-// after a pass that started later fails, and so does one deleted in such a pass once a pass after
-// stays kept it. A by of stays asks the head to go in the first pass after stays.
+// fails t unless c's head key holds a value after each pass that started by stays hours after from,
+// and holds a deletion marker once a pass that started after from + by has run. A deletion is judged
+// by the marker's stored time, when the delete landed, not by its pass's start: it fails landing at
+// stays or earlier, and landing past by, except that a by of stays asks the head to go in the first
+// pass after stays, whenever that pass's delete lands.
 func (s *scaledCollection) headGoesWithin(c *contextClient, from time.Time, first, stays, by float64) {
 	s.t.Helper()
 	keptPastStays := false
 	for hours := first; ; hours++ {
 		s.at(from, hours)
-		at := s.since(from, s.pass())
+		started := s.since(from, s.pass())
 		h := s.r.writer.Head(c.sid, c.ctx)
-		switch {
-		case h.Marker && at <= stays:
-			s.t.Fatalf("the pass %.2f hours on deleted the head, which stays until %v", at, stays)
-		case h.Marker && at > by && keptPastStays:
-			s.t.Fatalf("the pass %.2f hours on deleted the head of %s, past %v, after a pass past %v kept it", at, c.ctx, by, stays)
-		case h.Marker:
-			return
-		case h.Value == nil:
-			s.t.Fatalf("the pass %.2f hours on left the head neither held nor marked: %+v", at, h)
-		case at > by:
-			s.t.Fatalf("the head of %s was still held %.2f hours on, past %v: %+v", c.ctx, at, by, h)
+		if !h.Marker {
+			switch {
+			case h.Value == nil:
+				s.t.Fatalf("the pass %.2f hours on left the head neither held nor marked: %+v", started, h)
+			case started > by:
+				s.t.Fatalf("the head of %s was still held after the pass %.2f hours on, past %v: %+v", c.ctx, started, by, h)
+			}
+			keptPastStays = started > stays
+			continue
 		}
-		keptPastStays = at > stays
+		deleted := s.since(from, s.headMarked(c.ctx).Time)
+		switch {
+		case deleted <= stays:
+			s.t.Fatalf("the pass %.2f hours on deleted the head %.2f hours on, which stays until %v", started, deleted, stays)
+		case deleted > by && (by > stays || keptPastStays):
+			s.t.Fatalf("the pass %.2f hours on deleted the head of %s %.2f hours on, past %v", started, c.ctx, deleted, by)
+		}
+		return
 	}
 }
 
@@ -4826,8 +4954,9 @@ func (h *writeHold) wrote() []string {
 // at the first of their record writes: with its hour mark fired the series reads 1, served as a
 // counter, and through three more hours, at each of which every timer run has not stopped is fired
 // again, it still reads 1. Released, the pass writes the other record and deletes both heads, and
-// run asks at once for the next hour mark. The fourth pass enters without that mark firing, and
-// held at its entry with its mark fired is counted, 2; released, the fifth enters the same way.
+// run asks at once for the next hour mark. The fourth pass enters without that mark firing, the
+// series still reading 1 while it is held at its entry, and with its mark fired it is counted, 2;
+// released, the fifth enters the same way.
 func TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds(t *testing.T) {
 	runScaledCase(t, case26i)
 }
@@ -4969,6 +5098,9 @@ func case26i(t *testing.T, scale time.Duration) {
 	defer release()
 	close(next.resume)
 	edges.entry(t, "the fourth pass's entry, with no timer fired", 5*time.Second)
+	if testwait.Holds(time.Second, 20*time.Millisecond, func() bool { return unfinished() != 1 }) {
+		t.Fatalf("the series reads %d at the fourth pass's entry, before its hour mark fired, want the third pass counted once, 1", unfinished())
+	}
 	next.fired(t, "the fourth pass's hour mark")
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return unfinished() == 2 }) {
 		t.Fatalf("the series reads %d after the fourth pass's hour mark fired, want the second late pass in a row counted, 2", unfinished())

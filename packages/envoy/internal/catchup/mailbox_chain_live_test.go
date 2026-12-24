@@ -1034,37 +1034,46 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 	})
 	// js is J plus S, the most after a copy's stored time that fan-out's clock may name it.
 	js := contracts.PublishAckWindow + contracts.ClockSkewBound
-	// Run 1: the link ended 10 minutes ago, so no copy is for N. The missing copies of C1 and C2,
-	// in a context whose floor is 0, are N's: each is above that floor, though at or below the floor
-	// of G's context, H, and is named a minute after the end, within J and S. C1 is judged before G
-	// and C2 after it, so judging every context by the lowest or the highest floor read so far tells
-	// G's gap or loses C2's. E names no predecessor; G's missing copy is at or below its own
-	// context's floor; F's missing copy is named at exactly the end plus J and S. C1 and C2 alone
-	// get items, in each of two reads, and envoy_catchup_read_misses_total{reader="mailbox",
-	// outcome="told"} counts their two gaps once for each read that sends them; no outcome counts the
-	// tail check, or the gaps of G and F, which are not N's.
-	t.Run("gaps_that_are_not_the_successors", func(t *testing.T) {
-		lr := base.on(t)
-		end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
-		lc, p := register(lr, "not_ours", catchup.PredecessorGone, end)
+	// firstRun stores run 1's mailboxes of P, whose link to lc's session ended at end, and N's
+	// progress through P: in a context low whose floor and N's progress are E, the missing copies of
+	// C1, C2 and F, each above both; in a context high, G's missing copy, at or below that context's
+	// floor. C1 and C2 name their missing copies a minute after the end, within J and S, F at exactly
+	// the end plus J and S. It answers low, C1 and C2.
+	firstRun := func(lr *linkRig, lc *linkContext, p string, end time.Time) (low string, c1, c2 uint64) {
 		low, high := newContext(), newContext()
 		within := end.Add(time.Minute).UnixMilli()
 		e := lr.linkCopy(p, low, nil)
 		c1Missing := lr.linkCopy(p, low, nil)
 		gMissing := lr.linkCopy(p, high, nil)
-		c1 := naming(lr, p, low, other, c1Missing, within)
+		c1 = naming(lr, p, low, other, c1Missing, within)
 		naming(lr, p, high, other, gMissing, within)
 		c2Missing := lr.linkCopy(p, low, nil)
 		floor := lr.linkCopy(p, high, nil)
-		c2 := naming(lr, p, low, other, c2Missing, within)
+		c2 = naming(lr, p, low, other, c2Missing, within)
 		fMissing := lr.linkCopy(p, low, nil)
 		naming(lr, p, low, other, fMissing, end.Add(js).UnixMilli())
 		lr.remove(c1Missing, gMissing, c2Missing, fMissing)
 		lr.r.writer.Position(p, high, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: floor})
-		// N's progress through P and the floor of C's and F's context are E, below every missing
-		// copy: only G's context's floor and F's named time keep their gaps from N.
 		lr.r.writer.Position(p, low, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: e})
 		lr.r.putPredecessorProgress(lc.sid, lc.n, p, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: e, SentThrough: e})
+		return low, c1, c2
+	}
+	// Run 1: the link ended 10 minutes ago, so no copy is for N. The missing copies of C1 and C2,
+	// in a context whose floor is 0, are N's: each is above that floor, though at or below the floor
+	// of G's context, H, and is named a minute after the end, within J and S. C1 is judged before G
+	// and C2 after it, so judging every context by the lowest or the highest floor read so far tells
+	// G's gap or loses C2's. E names no predecessor; G's missing copy is at or below its own
+	// context's floor; F's missing copy is named at exactly the end plus J and S. N's progress
+	// through P and the floor of C's and F's context are E, below every missing copy: only G's
+	// context's floor and F's named time keep their gaps from N. C1 and C2 alone get items, in each of
+	// two reads, and envoy_catchup_read_misses_total{reader="mailbox", outcome="told"} counts their
+	// two gaps once for each read that sends them; no outcome counts the tail check, or the gaps of G
+	// and F, which are not N's.
+	t.Run("gaps_that_are_not_the_successors", func(t *testing.T) {
+		lr := base.on(t)
+		end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
+		lc, p := register(lr, "not_ours", catchup.PredecessorGone, end)
+		low, c1, c2 := firstRun(lr, lc, p, end)
 		before := mailboxMisses(t, lr.a.service)
 		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), true)
 		for range 2 {
@@ -1315,15 +1324,15 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 			requireItem(t, frames[0], p, mailbox, told)
 		})
 	}
-	// Run 4: a live P's gap is not N's.
+	// Run 4: run 1's mailboxes, with P live: a live P's gaps are not N's, so the tail check answers
+	// that no predecessor holds a copy and the inherited read sends no item.
 	t.Run("a_live_predecessor", func(t *testing.T) {
 		lr := base.on(t)
 		lc, p := register(lr, "live", catchup.PredecessorLive, time.Now().Add(time.Hour))
-		mailbox := newContext()
-		removed := lr.linkCopy(p, mailbox, nil)
-		naming(lr, p, mailbox, other, removed, lr.r.named(removed).UnixMs)
-		lr.remove(removed)
+		firstRun(lr, lc, p, time.Now().Add(-10*time.Minute).Truncate(time.Millisecond))
 		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), false)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames)
 	})
 	// Run 5: N's progress through P is at C's missing copy, below C: the gap is not N's.
 	t.Run("a_missing_copy_at_the_successors_progress", func(t *testing.T) {

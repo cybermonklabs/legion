@@ -312,6 +312,10 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: that of the native piece it is, whose own codec reads and writes it whole.",
 };
 
+/** The compatibility of a strict body, in place of COMPATIBILITY's body. */
+const STRICT_COMPATIBILITY =
+  "Compatibility: a decoder refuses a field it does not know, in it and in every object it holds, as a record's does, so a decoder already deployed refuses a field a later build adds.";
+
 /** The Go type of each piece of native's catch-up codec a native shape is. */
 const NATIVE_GO_TYPES: Record<CatchupNativePiece, string> = {
   progress_report: "native.ProgressReport",
@@ -413,7 +417,8 @@ function jsonTag(field: CatchupField): string {
 }
 
 function renderStruct(name: string, shape: CatchupShape): string {
-  const doc = comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`);
+  const compatibility = shape.strict ? STRICT_COMPATIBILITY : COMPATIBILITY[shape.kind];
+  const doc = comment(`${name} is ${lowerFirst(shape.doc)} ${compatibility}`);
   if (shape.kind === "native") {
     return `${doc}\ntype ${name} ${NATIVE_GO_TYPES[nativePiece(name, shape)]}`;
   }
@@ -492,6 +497,7 @@ function renderShapeTable(name: string, shape: CatchupShape): string {
   }
   if (shape.protocol !== undefined) head.push(`protocol: ${shape.protocol}`);
   if (shape.base !== undefined) head.push(`base: ${JSON.stringify(shape.base)}`);
+  if (shape.strict) head.push("strict: true");
   if (shape.answer) head.push("answer: true");
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
   if (shape.refusalMaxBytes !== undefined) {
@@ -546,11 +552,15 @@ export function renderEnvoyCatchupGo(): string {
       shape.base !== undefined &&
       (shape.base !== "context_challenge" ||
         shape.kind !== "body" ||
+        shape.strict === true ||
         shape.fields.some((field) =>
           ["v", "change", "challenge", "generation_seen"].includes(field.name)
         ))
     ) {
       throw new Error(`${name} has an invalid context challenge base`);
+    }
+    if (shape.strict && shape.kind !== "body") {
+      throw new Error(`${name} is strict, which only a body may be`);
     }
     for (const field of shape.fields) {
       const type = field.type.of === "list" ? field.type.item : field.type;
