@@ -210,15 +210,22 @@ func (r *parkOrderRig) lookBoundComes() {
 }
 
 func (r *parkOrderRig) launches() int {
-	launched := 0
+	r.t.Helper()
+	ofIssue, ofChecker := 0, 0
 	for _, method := range []string{"Spawn", "Resume"} {
 		for _, call := range r.rt.CallsOf(method) {
+			if call.Spec.Issue == parkOrderChild {
+				ofIssue++
+			}
 			if call.Spec.Claim == r.token {
-				launched++
+				ofChecker++
 			}
 		}
 	}
-	return launched
+	if ofIssue != ofChecker {
+		r.t.Fatalf("launches for %s = %d, of its checker's claim %s = %d: a launch under another claim is a second live checker", parkOrderChild, ofIssue, r.token, ofChecker)
+	}
+	return ofIssue
 }
 
 func (r *parkOrderRig) runsNothing() bool {
