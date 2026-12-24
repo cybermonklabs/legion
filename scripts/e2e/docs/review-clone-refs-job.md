@@ -49,6 +49,15 @@ Run this driver from a Legion pod with these inputs and permissions:
 It validates the manifest with server admission when this pod can create Jobs.
 Otherwise, it uses client validation, or no validation when kubectl cannot reach a cluster.
 
+## Owner and project
+
+Pass `--label owner=<login>` for the person responsible for the run; it has no default.
+Pass `--label project=<key>` for the project, or set `LEGION_PROJECT`.
+An explicit project label takes precedence over `LEGION_PROJECT`.
+Both values must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: 1–63 characters, starting with a lower-case letter, ending with a lower-case letter or digit, and containing only lower-case letters, digits, `_` and `-`.
+The script refuses a missing or invalid value before cluster access, naming the input and its rule without rewriting it.
+Both labels appear on the Job and its pod template alongside the other `--label` inputs.
+
 ## What it runs
 
 The harness replays with plain git the history after which a shared clone keeps the tracking ref of a branch origin deleted, `refs/remotes/origin/legion/ACME-4.behavior`, at b3, whose parent b2 and grandparent b1 are both shallow roots of the shared clone.
@@ -83,7 +92,8 @@ bash scripts/e2e/review-clone-refs-job.sh \
   --build <clone-era unfixed commit> --build <clone-era fixed commit> \
   --fixed <clone-era fixed commit> \
   --namespace <namespace> --kubeconfig <kubeconfig of the cluster that takes the Job> \
-  --node-selector <key=value> --label <key=value> … --annotation <key=value> … \
+  --node-selector <key=value> --label owner=<login> --label project=<key> \
+  --label <key=value> … --annotation <key=value> … \
   --out gs://<bucket>/<prefix>
 ```
 

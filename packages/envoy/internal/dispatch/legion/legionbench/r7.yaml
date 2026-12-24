@@ -4,7 +4,9 @@ metadata:
   generateName: infra5577-r7-
   namespace: builds
   labels:
-    owner: infra-5577-bench
+    lane: &lane infra-5577-bench
+    owner: &owner "${OWNER}"
+    project: &project "${PROJECT}"
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
@@ -23,6 +25,9 @@ spec:
       labels:
         ${LABEL_DOMAIN}/kind: legion-r7-bench
         ${LABEL_DOMAIN}/omp-session: *omp-session
+        lane: *lane
+        owner: *owner
+        project: *project
         ${LABEL_DOMAIN}/cpu-qos: "guaranteed"
       annotations:
         ${LABEL_DOMAIN}/omp-session-title: *omp-session-title

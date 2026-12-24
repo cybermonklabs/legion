@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+readonly label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
-  echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]... [--broker <namespace>/<deployment>]" >&2
+  echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> --owner <login> [--project <key>] [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]... [--broker <namespace>/<deployment>]" >&2
   echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub bridge" >&2
   echo "  <file> is where this reading is written; it must not exist" >&2
+  echo "  <login> is the login of the person who answers for the run, the owner label of each Job the gate creates" >&2
+  echo "  <key> is the key of the project the run is for, the project label of each Job the gate creates; without --project, LEGION_PROJECT gives it" >&2
+  echo "  <login> and <key> each follow the rule of a label value: $label_rule" >&2
   echo "  <earlier record> is the first reading's --record, taken at least 180 s before" >&2
   echo "  <machine>=<url> names a listener outside the cluster: its ENVOY_MACHINE_ID and its https://host[:port]" >&2
   echo "  --insecure takes an http:// listener URL, whose answer anyone on the way could read or change" >&2
@@ -23,6 +29,9 @@ usage() {
 
 context=""
 record=""
+owner=""
+project=${LEGION_PROJECT:-}
+project_input=LEGION_PROJECT=
 since=""
 insecure=0
 token_file=""
@@ -40,6 +49,8 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --context) [ "$#" -ge 2 ] || usage "--context takes a value"; context=$2; shift 2 ;;
     --record) [ "$#" -ge 2 ] || usage "--record takes a value"; record=$2; shift 2 ;;
+    --owner) [ "$#" -ge 2 ] || usage "--owner takes a value"; owner=$2; shift 2 ;;
+    --project) [ "$#" -ge 2 ] || usage "--project takes a value"; project=$2; project_input="--project "; shift 2 ;;
     --since) [ "$#" -ge 2 ] || usage "--since takes a value"; since=$2; shift 2 ;;
     --listener) [ "$#" -ge 2 ] || usage "--listener takes a value"; outside+=("$2"); shift 2 ;;
     --bus-alias) [ "$#" -ge 2 ] || usage "--bus-alias takes a value"; aliases+=("$2"); shift 2 ;;
@@ -61,6 +72,10 @@ done
 [ ! -e "$record" ] || usage "--record $record exists; the gate writes a new file and overwrites none"
 [ -d "$(dirname -- "$record")" ] && [ -w "$(dirname -- "$record")" ] ||
   usage "--record $record: its directory $(dirname -- "$record") is no directory the gate can write"
+[ -n "$owner" ] || usage "--owner <login> is required: the login of the person who answers for the run, which labels each Job the gate creates"
+[[ $owner =~ $label_shape ]] || usage "--owner $owner breaks the rule of a label value: $label_rule"
+[ -n "$project" ] || usage "--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which labels each Job the gate creates"
+[[ $project =~ $label_shape ]] || usage "$project_input$project breaks the rule of a label value: $label_rule"
 for entry in ${outside[@]+"${outside[@]}"}; do
   [[ $entry =~ ^[A-Za-z0-9._-]+=https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] || usage "--listener $entry is not <machine>=https://host[:port]"
   [[ $entry =~ =https:// ]] || [ "$insecure" = 1 ] ||
@@ -92,8 +107,8 @@ for tool in kubectl jq curl base64 date; do
 done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-readonly here context record since insecure token_file inbox_prefix deployment new_form_commit dotfiles
-readonly hub_statefulset broker
+readonly here context record owner project since insecure token_file inbox_prefix deployment
+readonly new_form_commit dotfiles hub_statefulset broker
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
 readonly job_script="$here/lib/legacy-subjects-gate-nats.sh"
 readonly census_script="$here/lib/legacy-subjects-gate-census.sh"
@@ -196,12 +211,6 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-
-owner=$(id -un 2>/dev/null || echo unknown)
-owner=$(printf '%s' "$owner" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-63)
-owner=${owner%-}
-owner=${owner:-unknown}
-readonly owner
 
 started_at=$(date -u +%s)
 
@@ -447,12 +456,12 @@ else
     job_error="the listener Deployment $job_namespace/$listener_deployment lacks $missing"
   else
     name="legacy-subjects-gate-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" \
+    jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" --arg project "$project" \
       --arg image "$nats_box" --rawfile script "$job_script" --argjson deadline "$job_deadline" \
       --rawfile forms "$here/lib/legacy-subjects-gate-forms.jq" \
       --arg inbox "$inbox_prefix" --slurpfile identity "$work/identity.json" '
       $identity[0] as $id
-      | {"app.kubernetes.io/name": "legacy-subjects-gate", "created-by": "legacy-subjects-gate", owner: $owner} as $labels
+      | {"app.kubernetes.io/name": "legacy-subjects-gate", "created-by": "legacy-subjects-gate", owner: $owner, project: $project} as $labels
       | "legacy-subjects-gate-work" as $scratch
       | {apiVersion: "batch/v1", kind: "Job",
          metadata: {name: $name, namespace: $namespace, labels: $labels},
@@ -487,11 +496,11 @@ if [ -n "$census_name" ]; then
     census_error="the listener Deployment $job_namespace/$listener_deployment names no NATS_URLS for the census to dial${deployment_error:+: $deployment_error}"
   else
     name="legacy-subjects-census-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" \
+    jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" --arg project "$project" \
       --arg image "$nats_box" --rawfile script "$census_script" --argjson deadline "$job_deadline" \
       --arg url "$census_urls" --arg census_name "$census_name" --arg account "$cutover_account" \
       --arg class "$cutover_seed_class" --arg file "$cutover_seed_file" --arg inbox "$cutover_inbox" '
-      {"app.kubernetes.io/name": "legacy-subjects-gate", "created-by": "legacy-subjects-gate-census", owner: $owner} as $labels
+      {"app.kubernetes.io/name": "legacy-subjects-gate", "created-by": "legacy-subjects-gate-census", owner: $owner, project: $project} as $labels
       | {apiVersion: "batch/v1", kind: "Job",
          metadata: {name: $name, namespace: $namespace, labels: $labels},
          spec: {backoffLimit: 0, activeDeadlineSeconds: $deadline, ttlSecondsAfterFinished: 600,

@@ -1,24 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+readonly label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-purge.sh: $1" >&2
-  echo "usage: legacy-subjects-purge.sh --context <kube-context> --reading <record>" >&2
+  echo "usage: legacy-subjects-purge.sh --context <kube-context> --reading <record> --owner <login> [--project <key>]" >&2
   echo "  <record> is a second reading's --record of legacy-subjects-gate.sh, which read (a1), (a2), (a3) and (b) true" >&2
+  echo "  <login> is the login of the person who answers for the run, the owner label of the Job the driver creates" >&2
+  echo "  <key> is the key of the project the run is for, the project label of the Job the driver creates; without --project, LEGION_PROJECT gives it" >&2
+  echo "  <login> and <key> each follow the rule of a label value: $label_rule" >&2
   exit 2
 }
 
 context=""
 reading=""
+owner=""
+project=${LEGION_PROJECT:-}
+project_input=LEGION_PROJECT=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --context) [ "$#" -ge 2 ] || usage "--context takes a value"; context=$2; shift 2 ;;
     --reading) [ "$#" -ge 2 ] || usage "--reading takes a value"; reading=$2; shift 2 ;;
+    --owner) [ "$#" -ge 2 ] || usage "--owner takes a value"; owner=$2; shift 2 ;;
+    --project) [ "$#" -ge 2 ] || usage "--project takes a value"; project=$2; project_input="--project "; shift 2 ;;
     *) usage "unknown argument $1" ;;
   esac
 done
 [ -n "$context" ] || usage "--context <kube-context> is required"
 [ -n "$reading" ] || usage "--reading <record> is required: the driver purges only on a reading that read (a1), (a2), (a3) and (b) true"
+[ -n "$owner" ] || usage "--owner <login> is required: the login of the person who answers for the run, which labels the Job the driver creates"
+[[ $owner =~ $label_shape ]] || usage "--owner $owner breaks the rule of a label value: $label_rule"
+[ -n "$project" ] || usage "--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which labels the Job the driver creates"
+[[ $project =~ $label_shape ]] || usage "$project_input$project breaks the rule of a label value: $label_rule"
 for tool in kubectl jq base64 od; do
   command -v "$tool" >/dev/null 2>&1 || usage "$tool is required and is not on PATH"
 done
@@ -26,7 +41,7 @@ done
 record=$(jq -c . "$reading" 2>/dev/null) || usage "--reading $reading is no JSON"
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-readonly here context reading record
+readonly here context reading record owner project
 readonly job_script="$here/lib/legacy-subjects-purge-nats.sh"
 readonly cutover_account=legacy-cutover
 readonly cutover_seed_class=legacy-cutover-nats-seed
@@ -108,16 +123,12 @@ if [ -z "$nats_url" ]; then
   verdict UNKNOWN
 fi
 name="legacy-subjects-purge-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-owner=$(id -un 2>/dev/null || echo unknown)
-owner=$(printf '%s' "$owner" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-63)
-owner=${owner%-}
-owner=${owner:-unknown}
-jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" --arg image "$nats_box" \
-  --rawfile script "$job_script" --rawfile forms "$here/lib/legacy-subjects-gate-forms.jq" \
+jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" --arg project "$project" \
+  --arg image "$nats_box" --rawfile script "$job_script" --rawfile forms "$here/lib/legacy-subjects-gate-forms.jq" \
   --argjson deadline "$job_deadline" --arg url "$nats_url" --arg sa "$cutover_account" \
   --arg class "$cutover_seed_class" --arg file "$cutover_seed_file" --arg inbox "$cutover_inbox" \
   --arg stream_id "$stream_id" --arg last "$last_old_seq" '
-  {"app.kubernetes.io/name": "legacy-subjects-purge", "created-by": "legacy-subjects-purge", owner: $owner} as $labels
+  {"app.kubernetes.io/name": "legacy-subjects-purge", "created-by": "legacy-subjects-purge", owner: $owner, project: $project} as $labels
   | {apiVersion: "batch/v1", kind: "Job",
      metadata: {name: $name, namespace: $namespace, labels: $labels},
      spec: {backoffLimit: 0, activeDeadlineSeconds: $deadline, ttlSecondsAfterFinished: 600,

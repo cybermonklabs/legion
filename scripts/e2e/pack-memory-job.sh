@@ -35,6 +35,7 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
                                       --node-selector <key=value>[,<key=value>…]
                                       --storage-class <name>
                                       [--namespace <namespace>]
+                                      --label owner=<login> [--label project=<key>]
                                       [--label <key=value>]… [--annotation <key=value>]…
                                       [--cpu <quantity>] [--memory <quantity>] [--disk <quantity>]
                                       [--deadline <seconds>] [--prefix <name->]
@@ -44,7 +45,11 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
   --storage-class  the storage class of the disk volume the clone goes on.
   --namespace      the namespace to run in; the default is the one the pod's credential names.
-  --label          a label on the Job and on its pod template; repeatable.
+  --label          a label on the Job and on its pod template; repeatable. owner=<login>, the login
+                   of the person who answers for the run, is required, and so is project=<key>
+                   where LEGION_PROJECT is unset; each of the two values a lower-case letter first,
+                   a lower-case letter or a digit last, and only lower-case letters, digits,
+                   _ and - between, at most 63 characters.
   --annotation     an annotation on the Job and on its pod template; repeatable.
   --cpu            CPU, request and limit (default 8).
   --memory         memory, request and limit (default 32Gi).
@@ -56,8 +61,8 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
   --dry-run        render the manifest, validate it with kubectl (the namespace's admission where
                    this pod may create a Job, else kubectl's own schema), create nothing, and exit.
 
-The values of the first three, of --namespace and of the labels and annotations are the
-deployment's own; this public repository carries none of them.
+The values of the first three, of --namespace and of the labels and annotations but owner and
+project are the deployment's own; this public repository carries none of them.
 
 exit statuses: 0 every verdict held; 1 the Job ran and a verdict did not hold; 2 the harness could
 not run and nothing is proved; 3 the Job reached no verdict inside its deadline.
@@ -156,18 +161,31 @@ map_yaml() {
     printf '%s  %s: %s\n' "$indent" "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
   done
 }
+owner_project_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+owner_project_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
   [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
   [ "$key" != "$run_label_key" ] || refuse "the label $run_label_key is this harness's own"
+  case "$key" in
+    owner | project)
+      [[ ${pair#*=} =~ $owner_project_shape ]] || refuse "--label $pair breaks the rule of a label value: $owner_project_rule"
+      ;;
+  esac
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
     refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
   [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
   seen["label:$key"]=1
 done
+[ -n "${seen["label:owner"]:-}" ] || refuse "--label owner=<login> is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
+if [ -z "${seen["label:project"]:-}" ]; then
+  [ -n "${LEGION_PROJECT:-}" ] || refuse "--label project=<key> is required where LEGION_PROJECT is unset or empty: the key of the project the run is for, written as the label project on the Job and on its pod template"
+  [[ $LEGION_PROJECT =~ $owner_project_shape ]] || refuse "LEGION_PROJECT=$LEGION_PROJECT breaks the rule of a label value: $owner_project_rule"
+  labels+=("project=$LEGION_PROJECT")
+fi
 for pair in "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}

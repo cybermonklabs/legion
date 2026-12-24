@@ -1015,7 +1015,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_SAMPLED
-unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
+unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID LEGION_PROJECT
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
 echo fake-token >"$fake/token"
@@ -1144,13 +1144,17 @@ logged_steps() {
   printf '%s\n' "${names[*]}"
 }
 
-up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
+up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
+up_args=("${up_base[@]}" --owner alice --project acme)
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 
-pod_sessions() {
-  awk '
+workload_label() {
+  local level=$1 label=$2
+  shift 2
+  awk -v level="$level" -v label="$label" '
     function flush() {
-      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
+      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod" || kind == "Job") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
       n = 0
       block = -1
@@ -1181,16 +1185,31 @@ pod_sessions() {
       for (i = 2; i <= n; i++) path = path "/" key[i]
       if (path == "kind") kind = v
       else if (path == "metadata/name") name = v
-      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
+      else if (path == (level == "object" || kind == "Pod" ? "" : "spec/template/") "metadata/labels/" label) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
-    END { flush() }'
+    END { flush() }' "$@"
 }
+pod_label() { workload_label pod "$@"; }
+object_label() { workload_label object "$@"; }
+pod_sessions() { pod_label theorem.dev/omp-session "$@"; }
 
 pods_with() {
   local pod
   for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Deployment/oidc-issuer Pod/runner StatefulSet/nats StatefulSet/postgres; do
     printf '%s %s\n' "$pod" "$1"
+  done
+}
+
+runner_only() { pods_with - | sed "s|^Pod/runner -\$|Pod/runner $1|"; }
+
+drive_labels_are() {
+  local owner=$1 project=$2 document=$3 what=$4 kv label value
+  for kv in "owner=$owner" "project=$project"; do
+    label=${kv%%=*} value=${kv#*=}
+    [ "$(object_label "$label" <<<"$document")" = "Job/drive \"$value\"" ] &&
+      [ "$(pod_label "$label" <<<"$document")" = "Job/drive \"$value\"" ] ||
+      fail "$what: the drive Job and its template do not both carry $label=\"$value\": $document"
   done
 }
 
@@ -1340,6 +1359,118 @@ grep -qE 'last heartbeat [^ ]+, 120 s ago' "$tmp/out" || fail "up's lock refusal
 no_create || fail "up created something while the lock existed"
 [ -z "$(find "$LOADTEST_CLUSTER_ROOT" -maxdepth 1 -name '.checker.*' 2>/dev/null)" ] || fail "up left the checker's scratch directory after the lock refused it"
 pass "up refuses with exit 2 while the lock exists, naming the holder and the heartbeat's age, and removes the checker it built"
+
+label_input_refused() {
+  local want=$1
+  shift
+  reset_fake
+  run_cluster up "${up_base[@]}" --dispatch-commit "$commit_ok" "$@"
+  ((RC == 2)) || fail "up $* (LEGION_PROJECT ${LEGION_PROJECT-unset}) exited $RC, not 2: $(cat "$tmp/out")"
+  grep -qxF -- "cluster.sh: up: $want" "$tmp/out" ||
+    fail "up $* (LEGION_PROJECT ${LEGION_PROJECT-unset}) does not say '$want' on a line of its own: $(cat "$tmp/out")"
+  [ ! -s "$fake/kubectl.log" ] || fail "up $* called kubectl before refusing its owner or project: $(cat "$fake/kubectl.log")"
+  checker_refused "$* (its owner or project)"
+}
+owner_required="--owner <login> is required: the login of the person who answers for the run, which the runner pod carries as its owner label; there is no default"
+project_required="--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which the runner pod carries as its project label"
+label_input_refused "$owner_required" --project acme
+label_input_refused "$owner_required" --owner "" --project acme
+label_input_refused "$project_required" --owner alice
+LEGION_PROJECT="" label_input_refused "$project_required" --owner alice
+LEGION_PROJECT=acme label_input_refused "$project_required" --owner alice --project ""
+for bad in Alice alice@example.com 1alice -alice al.ice "$(printf 'a%.0s' {1..64})"; do
+  label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
+done
+label_input_refused "--project Acme breaks the rule of a label value: $label_rule" --owner alice --project Acme
+LEGION_PROJECT=acme.corp label_input_refused "LEGION_PROJECT=acme.corp breaks the rule of a label value: $label_rule" --owner alice
+for bad in alice- alice_; do
+  label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
+done
+label_input_refused "--project acme- breaks the rule of a label value: $label_rule" --owner alice --project acme-
+LEGION_PROJECT=acme_ label_input_refused "LEGION_PROJECT=acme_ breaks the rule of a label value: $label_rule" --owner alice
+pass "up refuses, with exit 2 before any kubectl call, build or lock, a missing or empty --owner, a missing project (no --project with LEGION_PROJECT unset or empty, or an empty --project), and an owner or project that breaks the rule of a label value, naming the input and the rule"
+
+runner_labels_are() {
+  local kv label value
+  for kv in "owner=$1" "project=$2"; do
+    label=${kv%%=*} value=${kv#*=}
+    [ "$(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml" | LC_ALL=C sort)" = "$(runner_only "\"$value\"")" ] ||
+      fail "after $3, the runner pod alone does not carry $label=\"$value\": $(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml")"
+    ! grep -qE "^[[:space:]]+$label: " "$fake/applied.yaml" ||
+      fail "after $3, an object up applied carries the $label label: $(grep -nE "^[[:space:]]+$label: " "$fake/applied.yaml")"
+  done
+}
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-labels
+LEGION_PROJECT=zeta run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up --owner alice --project acme exited $RC: $(tail -5 "$tmp/out")"
+runner_labels_are alice acme "up --owner alice --project acme with LEGION_PROJECT zeta"
+grep -qxF "cluster.sh: the runner pod carries owner=alice (--owner) and project=acme (--project)" "$tmp/out" ||
+  fail "up did not name the runner pod's owner and project, and their inputs, in one note: $(grep 'runner pod carries' "$tmp/out")"
+jq -e '.owner == "alice" and .project == "acme"' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json" >/dev/null ||
+  fail "state.json does not record the owner and project up was given: $(jq -c '{owner, project}' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run with an owner and a project exited $RC"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-legion-project
+LEGION_PROJECT=acme run_cluster up "${up_base[@]}" --owner alice --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up --owner alice with LEGION_PROJECT acme exited $RC: $(tail -5 "$tmp/out")"
+runner_labels_are alice acme "up --owner alice with LEGION_PROJECT acme"
+grep -qxF "cluster.sh: the runner pod carries owner=alice (--owner) and project=acme (LEGION_PROJECT)" "$tmp/out" ||
+  fail "up did not name LEGION_PROJECT as the input of the runner pod's project: $(grep 'runner pod carries' "$tmp/out")"
+labels_run=$(jq -r .data.run "$fake/lock.json")
+labels_state=$LOADTEST_CLUSTER_ROOT/$labels_run/state.json
+jq -e '.owner == "alice" and .project == "acme"' "$labels_state" >/dev/null ||
+  fail "state.json does not record the project LEGION_PROJECT gave: $(jq -c '{owner, project}' "$labels_state")"
+
+labels_kept=$(cat -- "$labels_state")
+for missing in owner project; do
+  jq "del(.$missing)" <<<"$labels_kept" >"$labels_state"
+  labels_before=$(cat -- "$labels_state")
+  for sub in seed step db-size open-docs; do
+    case $sub in
+    seed) labels_args=(seed --namespace "$ns") ;;
+    step) labels_args=(step --namespace "$ns" nolabels 1 --duration 1m) ;;
+    db-size) labels_args=(db-size --namespace "$ns" 4 15Gi) ;;
+    open-docs) labels_args=(open-docs --namespace "$ns" nolabels --multiple 1) ;;
+    esac
+    mark=$(wc -l <"$fake/kubectl.log")
+    run_cluster "${labels_args[@]}"
+    ((RC == 1)) || fail "$sub of a run whose state.json records no $missing exited $RC, not 1: $(tail -5 "$tmp/out")"
+    grep -qF "$sub: run $labels_run's state.json records no owner or no project" "$tmp/out" &&
+      grep -qF "Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $ns, then cluster.sh up --owner <login> --project <key>" "$tmp/out" ||
+      fail "$sub's refusal of a run whose state.json records no $missing does not name down, then up --owner: $(cat "$tmp/out")"
+    writes=$(awk -v m="$mark" 'NR > m' "$fake/kubectl.log" | grep -E -- "^-n $ns (scale|apply|create|delete|cp) " || true)
+    [ -z "$writes" ] || fail "$sub changed the copy before it refused a run whose state.json records no $missing: $writes"
+    [ "$(cat -- "$labels_state")" = "$labels_before" ] || fail "$sub rewrote state.json before it refused a run whose state.json records no $missing"
+  done
+done
+for key in owner project; do
+  for bad in Alice.B bob-; do
+    jq --arg key "$key" --arg bad "$bad" '.[$key] = $bad' <<<"$labels_kept" >"$labels_state"
+    labels_before=$(cat -- "$labels_state")
+    for sub in step open-docs; do
+      case $sub in
+      step) labels_args=(step --namespace "$ns" badlabels 1 --duration 1m --open-docs 1) ;;
+      open-docs) labels_args=(open-docs --namespace "$ns" badlabels --multiple 1) ;;
+      esac
+      mark=$(wc -l <"$fake/kubectl.log")
+      run_cluster "${labels_args[@]}"
+      ((RC == 1)) || fail "$sub accepted state.json $key '$bad'"
+      grep -qF "$sub: run $labels_run's state.json $key '$bad' breaks the rule of a label value: $label_rule. Nothing was changed." "$tmp/out" ||
+        fail "$sub's refusal does not name state.json's invalid $key and its rule: $(cat "$tmp/out")"
+      writes=$(awk -v m="$mark" 'NR > m' "$fake/kubectl.log" | grep -E -- "^-n $ns (scale|apply|create|delete|cp) " || true)
+      [ -z "$writes" ] || fail "$sub changed the copy before refusing state.json $key '$bad': $writes"
+      [ "$(cat -- "$labels_state")" = "$labels_before" ] || fail "$sub rewrote state.json before refusing its invalid $key"
+    done
+  done
+done
+printf '%s\n' "$labels_kept" >"$labels_state"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run whose state.json recorded no owner or no project exited $RC"
+pass "up labels the runner pod with owner (--owner) and project (--project before LEGION_PROJECT), named with their inputs and kept in state.json; seed, step, db-size and open-docs refuse missing state labels, and step and open-docs refuse invalid state labels before changing the copy"
 
 }
 
@@ -1668,7 +1799,7 @@ no_drive_secrets() { ! compgen -G "$fake/drive/work/secrets/drive.*" >/dev/null;
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-open-docs
-OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
+LEGION_PROJECT=zeta OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
 ((RC == 0)) || fail "up --dispatch-memory 21Gi exited $RC"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
@@ -1690,6 +1821,7 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
     "theorem.dev/omp-session: \"$session_id\""; do
     [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "drive.yaml does not label both the Job and its pod with '$want': $job"
   done
+  drive_labels_are alice acme "$job" "drive.yaml rendered from state.json"
   { [ "$(grep -cxF '              cpu: "4"' <<<"$job")" = 2 ] && [ "$(grep -cxF '              memory: 8Gi' <<<"$job")" = 2 ] &&
     [ "$(grep -cxF '              ephemeral-storage: 5Gi' <<<"$job")" = 2 ]; } ||
     fail "drive.yaml's container does not request and limit 4 CPU, 8Gi and 5Gi of ephemeral storage: $job"
@@ -1708,10 +1840,11 @@ dispatch_token=$(jq -r .secrets.dispatch_token "$run_dir/state.json")
 
 mark=$(wc -l <"$fake/kubectl.log")
 odir=$run_dir/steps/od-pass
-FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
+LEGION_PROJECT=zeta FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
 ((RC == 0)) || fail "open-docs od-pass exited $RC"
 [ ! -e "$odir/step-failed.json" ] || fail "a drive that ended on its own left a step failure: $(cat "$odir/step-failed.json")"
 job=$(job_doc)
+drive_labels_are alice acme "$job" "open-docs under LEGION_PROJECT=zeta"
 for want in 'kind: Job' '  activeDeadlineSeconds: 1980' '          command: [sleep, "1980"]'; do
   grep -qxF -- "$want" <<<"$job" || fail "open-docs created no Job of the drive's deadline (1m + 2m + 30 min) with '$want': $job"
 done
@@ -1784,7 +1917,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
   manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml)
-  values+=("OMP_SESSION=$session_id")
+  values+=("OMP_SESSION=$session_id" OWNER=alice PROJECT=acme DRIVE_DEADLINE=5400)
   for m in "${manifests[@]}"; do
     out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
     ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "$m keeps a placeholder once rendered"
@@ -1822,6 +1955,44 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     [[ $refusal == *"OMP_SESSION value '$bad' is not a valid label_value"* ]] ||
       fail "render's refusal of the session '$bad' does not name it: $refusal"
   done
+  rendered=$(render_all "${values[@]}") || fail "the manifests did not render with an owner and a project"
+  for kv in OWNER=alice PROJECT=acme; do
+    label=${kv%%=*} label=${label,,}
+    [ "$(pod_label "$label" <<<"$rendered" | LC_ALL=C sort)" = "$(runner_only "\"${kv#*=}\"")" ] ||
+      fail "the runner pod alone does not carry $label=\"${kv#*=}\": $(pod_label "$label" <<<"$rendered")"
+    [ "$(grep -cE "^[[:space:]]+$label: " <<<"$rendered")" = 1 ] ||
+      fail "the $label label is on an object that is no runner pod: $(grep -nE "^[[:space:]]+$label: " <<<"$rendered")"
+  done
+  out=$(render_manifest "$MANIFESTS/drive.yaml" "${values[@]}") || fail "drive.yaml did not render with an owner and a project"
+  drive_labels_are alice acme "$out" "drive.yaml"
+  nolabels=()
+  for kv in "${values[@]}"; do
+    [[ $kv == OWNER=* || $kv == PROJECT=* ]] || nolabels+=("$kv")
+  done
+  long=$(printf 'a%.0s' {1..63})
+  for m in runner.yaml drive.yaml; do
+    out=$(render_manifest "$MANIFESTS/$m" "${nolabels[@]}" "OWNER=$long" PROJECT=a_1-b) ||
+      fail "render refused $m with an owner of 63 characters or a project of digits, _ and - after its letter"
+    if [ "$m" = drive.yaml ]; then
+      drive_labels_are "$long" a_1-b "$out" "$m at the label rule's edges"
+    else
+      [ "$(pod_label owner <<<"$out")" = "Pod/runner \"$long\"" ] &&
+        [ "$(pod_label project <<<"$out")" = 'Pod/runner "a_1-b"' ] ||
+        fail "$m does not write the owner and the project as given, in double quotes"
+    fi
+    refusal=$( (render_manifest "$MANIFESTS/$m" "${nolabels[@]}") 2>&1) &&
+      fail "render accepted $m with no owner and no project"
+    [[ $refusal == *"still holds __OWNER__ __PROJECT__ once filled"* ]] ||
+      fail "render's refusal of $m with no owner and no project does not name both placeholders: $refusal"
+    for key in OWNER PROJECT; do
+      for bad in "" Alice alice@example.com 1alice al.ice alice- alice_ "$(printf 'a%.0s' {1..64})"; do
+        refusal=$( (render_manifest "$MANIFESTS/$m" "${values[@]}" "$key=$bad") 2>&1) &&
+          fail "render accepted $m with $key '$bad', which breaks the rule of a label value"
+        [[ $refusal == *"$key value '$bad' is not a valid label_rule"* ]] ||
+          fail "render's refusal of $m with $key '$bad' does not name it: $refusal"
+      done
+    done
+  done
   if (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
     fail "render accepted an image given by tag"
   fi
@@ -1844,7 +2015,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
     fail "render's refusal of an account token does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
+pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does; the runner pod and both levels of the drive Job carry owner and project in double quotes, written as given, and a missing, empty or invalid owner or project is refused"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-badsession

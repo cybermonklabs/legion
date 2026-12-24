@@ -86,9 +86,24 @@ Set `worker.bucket` to the bare bucket name that the worker gives its build pods
 If `worker.account` names a service account, the client uses it with `--impersonate-service-account` and `--verbosity=error` to write and read the run's own objects.
 The account is for a `worker.bucket` that the client's own account cannot write, so the client refuses it when `worker.bucket` is `bucket`, whose shared objects the client writes as itself.
 Without `worker`, MultiKueue picks the worker, and the run's inputs and outputs are in `bucket`.
+Both `owner` and `project` must be strings in that file; environment variables, including `LEGION_PROJECT`, do not supply either value.
+Each must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: a lower-case letter first, a lower-case letter or digit last, only lower-case letters, digits, `_` and `-` between, and at most 63 characters.
+The client refuses missing or invalid values before uploading inputs or calling the cluster.
+It writes both labels on the Job and its pod template, alongside the existing session and workload labels.
+
+```json
+{
+  "bucket": "<bucket>",
+  "labelDomain": "example.org",
+  "managerKubeconfig": "/path/to/manager.kubeconfig",
+  "nodeSelector": { "<node label>": "<value>" },
+  "owner": "alice",
+  "project": "acme"
+}
+```
 
 ```sh
-scripts/e2e/daemon-go-job.sh --ref HEAD \
+LEGION_BUILD_JOB_SETTINGS=/path/to/settings.json scripts/e2e/daemon-go-job.sh --ref HEAD \
   --step 'packages/daemon:./internal/intake:TestAFreshConsumerStartsAtTheNextMessage' \
   --out /path/to/evidence
 ```

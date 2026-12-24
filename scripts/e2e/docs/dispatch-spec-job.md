@@ -13,6 +13,15 @@
   `--dry-run` renders the manifest, validates it with `kubectl` (a server dry run where this pod may create a Job, which prints the Job's `spec.managedBy`, `kueue.x-k8s.io/multikueue` on a MultiKueue manager; else `kubectl`'s own schema, and not at all where `kubectl` reaches no cluster), prints it, creates nothing, and exits.
   Legion pod only
 
+## Owner and project
+
+Pass `--label owner=<login>` for the person responsible for the run; it has no default.
+Pass `--label project=<key>` for the project, or set `LEGION_PROJECT`.
+An explicit project label takes precedence over `LEGION_PROJECT`.
+Both values must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: 1–63 characters, starting with a lower-case letter, ending with a lower-case letter or digit, and containing only lower-case letters, digits, `_` and `-`.
+The script refuses a missing or invalid value before cluster access, naming the input and its rule without rewriting it.
+Both labels appear on the Job and its pod template alongside the other `--label` inputs.
+
 ## The tree
 
 The Job clones nothing whole: it fetches what the way it builds needs, from `https://github.com/cybermonklabs/legion`, into a repository of its own on its disk.
@@ -174,6 +183,7 @@ bash scripts/e2e/dispatch-spec-job.sh \
   --commit <head> --merge-main --spec packages/dispatch/e2e/<file>.e2e.ts \
   --namespace <namespace> --kubeconfig <kubeconfig of the cluster that takes the Job> \
   --node-selector <key=value> --storage-class <class> \
+  --label owner=<login> --label project=<key> \
   --label <key=value> … --annotation <key=value> … \
   --out gs://<bucket>/<prefix>
 ```

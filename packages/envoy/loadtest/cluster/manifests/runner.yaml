@@ -8,6 +8,8 @@ metadata:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
     theorem.dev/omp-session: __OMP_SESSION__
+    owner: __OWNER__
+    project: __PROJECT__
   annotations:
     cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
 spec:

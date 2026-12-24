@@ -395,6 +395,7 @@ RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
 SESSION_LABEL=theorem.dev/omp-session
+LABEL_RULE="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
@@ -525,6 +526,7 @@ valid() {
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
+    label_rule) re='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$' ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -589,6 +591,7 @@ positional() {
   [ ${#POS[@]} -eq "$1" ] || die "$CMD takes $2 (got ${#POS[@]} arguments: ${POS[*]:-none})"
 }
 
+usage_error() { note "$*"; exit 2; }
 
 registry_digest() {
   local registry=$1 repo=$2 ref=$3 url headers first realm="" service="" token
@@ -664,10 +667,12 @@ declare -A PLACEHOLDER_KIND=(
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
+  [OWNER]=label_rule [PROJECT]=label_rule
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
-LABEL_PLACEHOLDERS=" OMP_SESSION "
+LABEL_PLACEHOLDERS=" OMP_SESSION OWNER PROJECT "
+OPTIONAL_LABEL_PLACEHOLDERS=" OMP_SESSION "
 
 render_manifest() {
   local file=$1 kv key value kind script="" out left
@@ -676,7 +681,7 @@ render_manifest() {
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
     [ -n "$kind" ] || die "render: no placeholder $key"
-    if [[ $LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
+    if [[ $OPTIONAL_LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
       script+="/__${key}__/d"$'\n'
       continue
     fi
@@ -708,6 +713,7 @@ manifest_values() {
     "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
+    "OWNER=\(.owner // "")", "PROJECT=\(.project // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
 }
@@ -715,6 +721,17 @@ manifest_values() {
 require_own_issuer() {
   [ -n "$(state '.oidc_key.kid // empty')" ] ||
     die "$CMD: run $RUN's state.json holds no oidc_key: a cluster.sh from before the copy served its own token issuer made it, so its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up"
+}
+
+require_owner_project() {
+  [ "$(state '((.owner // "") != "") and ((.project // "") != "")')" = true ] ||
+    die "$CMD: run $RUN's state.json records no owner or no project: a cluster.sh from before up took --owner and --project started it, so its runner pod carries neither label and its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up --owner <login> --project <key> (or LEGION_PROJECT set) with up's other flags"
+  local key value
+  for key in owner project; do
+    value=$(state ".$key")
+    valid label_rule "$value" ||
+      die "$CMD: run $RUN's state.json $key '$value' breaks the rule of a label value: $LABEL_RULE. Nothing was changed."
+  done
 }
 
 apply_manifest() {
@@ -773,6 +790,7 @@ use_run() {
   [ -f "$STATE" ] || die "no $STATE: run $run was not started from this pod (LOADTEST_CLUSTER_ROOT $CLUSTER_ROOT)"
   [ "$(jq -r .namespace "$STATE")" = "$NS" ] || die "run $run is in namespace $(jq -r .namespace "$STATE"), not $NS"
   pid_ns_check
+  [ "${1:-}" = any-run ] || require_owner_project
   register_command
 }
 
@@ -3511,7 +3529,7 @@ down_run() {
 
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo owner project pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -3540,6 +3558,23 @@ up_session() {
   note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
 }
 
+up_owner_project() {
+  local input
+  RUN_OWNER=${OPT[owner]:-}
+  [ -n "$RUN_OWNER" ] ||
+    usage_error "up: --owner <login> is required: the login of the person who answers for the run, which the runner pod carries as its owner label; there is no default"
+  valid label_rule "$RUN_OWNER" || usage_error "up: --owner $RUN_OWNER breaks the rule of a label value: $LABEL_RULE"
+  if [ -n "${OPT[project]+set}" ]; then
+    RUN_PROJECT=${OPT[project]} input="--project "
+  else
+    RUN_PROJECT=${LEGION_PROJECT:-} input=LEGION_PROJECT=
+  fi
+  [ -n "$RUN_PROJECT" ] ||
+    usage_error "up: --project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which the runner pod carries as its project label"
+  valid label_rule "$RUN_PROJECT" || usage_error "up: $input$RUN_PROJECT breaks the rule of a label value: $LABEL_RULE"
+  note "the runner pod carries owner=$RUN_OWNER (--owner) and project=$RUN_PROJECT (${input%[= ]})"
+}
+
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
   local so_source=${OPT[stored-order-source]:-} so_checker=${OPT[stored-order-checker-commit]:-} bt_commit=${OPT[browsertype-commit]:-}
@@ -3566,6 +3601,7 @@ up_run() {
   esac
   [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
   valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
+  up_owner_project
   HOLDER_POD=$(hostname)
   valid pod "$HOLDER_POD" || die "up: this pod's name '$HOLDER_POD' is not a pod name"
   valid uid "${POD_UID:-}" || die "up: POD_UID ('${POD_UID:-}') is not a pod uid; the lock names its holder's uid (a Legion pod sets POD_UID)"
@@ -3637,13 +3673,13 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
+    --arg session "$RUN_SESSION" --arg owner "$RUN_OWNER" --arg project "$RUN_PROJECT" --arg dispatch_memory "$dispatch_memory" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
-      session: (if $session == "" then null else $session end),
+      session: (if $session == "" then null else $session end), owner: $owner, project: $project,
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -3950,7 +3986,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo owner project pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in
