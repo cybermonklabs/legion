@@ -1482,7 +1482,7 @@ func TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback(t *testing.T)
 		t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
 	}
 	// An answer's comment names the post it answers in answers and its thread's head, the root, in
-	// reply_to (20261223091103_messages_mirror's rules).
+	// reply_to (20261224170023_messages_mirror's rules).
 	if replies := releaseOneCount(t, roll.database, "count H's answers",
 		`select count(*) from comments where answers = $1::uuid and author->>'id' = $2`, reply, holder); replies != 1 {
 		t.Errorf("the thread holds %d answers of H, want one", replies)

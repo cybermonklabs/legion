@@ -119,7 +119,7 @@ type releaseOneWindow struct {
 
 // releaseOneWindows is every window row of post on side ("comment" or "message"), in id order.
 // Only a comment_block row carries the moved mark, a column release 1's migrations add
-// (20261223091022_embeddings_moved), so a message-side read, which rows run on the base's schema
+// (20261224170017_embeddings_moved), so a message-side read, which rows run on the base's schema
 // too, reads none.
 func releaseOneWindows(t *testing.T, database *store.Store, side, post string) []releaseOneWindow {
 	t.Helper()

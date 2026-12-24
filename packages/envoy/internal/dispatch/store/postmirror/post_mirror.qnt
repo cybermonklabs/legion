@@ -2,8 +2,8 @@
 /// The mirror of a moved post's two sides while the base and release 1 serve one database.
 ///
 /// A moved post is a message of the base and the comment of the same id. The mirror triggers
-/// (migrations 20261223091103 to 20261223091135, functions in 20261223091100, armed by
-/// 20261223091136) carry each write of one side to the other in the writer's transaction, under
+/// (migrations 20261224170023 to 20261224170055, functions in 20261224170020, armed by
+/// 20261224170056) carry each write of one side to the other in the writer's transaction, under
 /// the transaction's mirroring guard; the copy (store.CopyMovedPosts, after the migrations) and
 /// release 1's vector copy (docs.CopyMovedEmbeddings) carry what the base wrote before. The model
 /// holds, for two moved posts and one post with no message side, each side's row, attempts,
@@ -133,7 +133,7 @@ module post_mirror {
 
   /// A write that changes a moved direct post's comment row owes its mark, the mirror's and the
   /// copy's writes too: the mark is owed on the comment side alone, and its message's write owed
-  /// none (the owed-record triggers' exception to the guard, 20261223091101).
+  /// none (the owed-record triggers' exception to the guard, 20261224170021).
   pure def owesUnpaired(p: str, before: Row, after: Row): bool = not(marksPair(p)) and after != before
 
   pure def allowed(side: Side, p: str, kind: str, n: int, body: int): bool = and {

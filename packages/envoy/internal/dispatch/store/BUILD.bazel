@@ -223,7 +223,7 @@ filegroup(
         "migrations/202612230911*.up.sql",
         "migrations/202612230912*.up.sql",
     ]) + [
-        "migrations/20261224054919_moved_posts_copy.up.sql",
+        "migrations/20261224170102_moved_posts_copy.up.sql",
         "moved_posts_copy.go",
         "moved_posts_copy_rootless.go",
     ],

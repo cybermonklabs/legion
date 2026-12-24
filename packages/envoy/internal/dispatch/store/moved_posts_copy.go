@@ -22,7 +22,7 @@ import (
 // batch reads its source rows `for share` (or `for update`, where it writes them), so a base write
 // of a row in the batch either committed before the batch locked it, which the batch then reads as
 // it stands, or waits for the batch to commit and then reaches the comment side through the mirror.
-// The mirror triggers and their arm (20261223091136) are migrations before it, so a base write
+// The mirror triggers and their arm (20261224170056) are migrations before it, so a base write
 // between two batches, or to a row no batch has reached yet, is carried by the mirror, a message
 // whole with its thread first. Each batch writes only rows whose two sides differ (`is distinct
 // from`), so a row a trigger carried first is made equal, an equal one is not written, and a batch
@@ -127,7 +127,7 @@ var movedPostsCopySteps = []copyStep{
 	// root, or for a message more than 64 replies deep the message 64 steps up, where the mirror's
 	// walk (mirror_thread_head) and the base's thread record stop, so the carried reply's thread
 	// record names the thread the base's does. Its owner comes from the head through the functions
-	// the mirror uses (20261223091100). comments.moved is set on every carried row, also on a comment
+	// the mirror uses (20261224170020). comments.moved is set on every carried row, also on a comment
 	// the mirror inserted first, and a comment with no issue whose owner the mirror already moved
 	// keeps it.
 	{name: "comments", keys: 3, batch: 500, sql: `
@@ -202,7 +202,7 @@ var movedPostsCopySteps = []copyStep{
 	// Parks the pending message-side windows that stand and gives each pending message_block row of
 	// a moved post a comment_block twin with no vector, its dead state copied; its comment stands, so
 	// its project_key is labelled from it (embeddings_owner_project_key). The parking trigger
-	// (20261223091134) parks each pending row written since it stands, and the windows' mirror twins
+	// (20261224170054) parks each pending row written since it stands, and the windows' mirror twins
 	// a window written on either side of a moved post; a twin that stands is kept. The batch holds
 	// the pending rows `for update`, which the base's embed scan skips (`for update skip locked`), so
 	// no embed of a parked row's text commits while its twin is made. The embedded rows are copied by
@@ -320,7 +320,7 @@ var movedPostsCopySteps = []copyStep{
 	// blocks differ from the message's, takes the next revision; next_block is one past the highest
 	// block number either side holds, removed blocks included, so a later comment index takes no
 	// carried id. A revision the copy makes of a post that is indexed and not deleted queues its row
-	// of comment_block_texts_owed (20261223091100): the sum of the body at the copy, and the blocks
+	// of comment_block_texts_owed (20261224170020): the sum of the body at the copy, and the blocks
 	// that revision writes or removes, each block_id with its text_sha256, null for a removed one.
 	// Release 1's texts arm, and the pass's drain after the copy (docs.DrainCopiedBlockTexts), record
 	// each listed block's text from that body, since SQL cannot split a body as itemblocks.Split

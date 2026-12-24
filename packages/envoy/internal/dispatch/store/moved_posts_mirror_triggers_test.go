@@ -29,7 +29,7 @@ const (
 	// main queues a message's references only on an issue, so such a post's message owes none and
 	// its queues have no twin (mirror_owed). They are owed on the comment side alone, so the
 	// mirror's and the copy's writes of such a comment, made under the guard, owe as its own write
-	// does (20261223091101).
+	// does (20261224170021).
 	sortedOwed
 	// sortedReturns returns under the guard and owes nothing.
 	sortedReturns
@@ -154,8 +154,8 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"embeddings.embeddings_moved_copy_truncate":                    {sort: sortedKept, reason: mirrorKeepsACopy},
 	"comments.comments_moved_delete_key":                           {sort: sortedKept, reason: "its key-taking returns under the guard, and its hard-delete branch removes a mirrored delete's copies from moved_comment_vectors"},
 	"embeddings.embeddings_park_message":                           {sort: sortedKept, reason: "a pending message_block window is parked whichever write leaves it pending, the mirror's among them, so only its comment twin is claimed"},
-	"comments.user_threads_comment":                                {sort: sortedKept, reason: "the Inbox needs a moved thread's record, which it keeps under the guard with p_reply false (20261223091102)"},
-	"messages.user_threads_message":                                {sort: sortedKept, reason: "the Inbox needs a moved thread's record, which it keeps under the guard with p_reply false (20261223091102)"},
+	"comments.user_threads_comment":                                {sort: sortedKept, reason: "the Inbox needs a moved thread's record, which it keeps under the guard with p_reply false (20261224170022)"},
+	"messages.user_threads_message":                                {sort: sortedKept, reason: "the Inbox needs a moved thread's record, which it keeps under the guard with p_reply false (20261224170022)"},
 	"comments.comments_search_items_queue":                         {sort: sortedKept, reason: mirrorKeepsSearch},
 	"messages.messages_search_items_queue":                         {sort: sortedKept, reason: mirrorKeepsSearch},
 	"comments.comments_search_term_queue":                          {sort: sortedKept, reason: mirrorKeepsSearch},
