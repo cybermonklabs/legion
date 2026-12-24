@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (h *harness) observePodEnd(kind runtime.ObservationKind, reading runtime.PodEndReading) {

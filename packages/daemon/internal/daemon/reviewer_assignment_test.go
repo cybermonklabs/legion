@@ -122,7 +122,7 @@ func newAssignedReviewerRigWithClaims(t *testing.T, github string, persistClaims
 	sup.deps = supervise.Deps{
 		Runtime: rig.rt, Conns: conns, Store: claims, Specs: builder, Clock: rig.clock, Log: quietLogger(),
 		Tasks:          supervisorTasks(sup),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: assignedReviewerProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),

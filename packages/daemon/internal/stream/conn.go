@@ -140,7 +140,7 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if data.IsStreaming == nil {
 		return runtime.ConnState{}, fmt.Errorf("worker-stream: %s get_state answer carries no data.isStreaming", c.claim)
 	}
-	return runtime.ConnState{IsStreaming: *data.IsStreaming, StartupHold: data.StartupHold}, nil
+	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
 }
 
 func (c *Conn) Compact(ctx context.Context, customInstructions string, bound time.Duration) error {

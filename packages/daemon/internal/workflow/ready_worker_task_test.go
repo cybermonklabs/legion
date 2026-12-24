@@ -401,7 +401,7 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 		Issue: "LEGION-208", Role: claim.RoleTester, Reason: "deaths with work outstanding ran out",
 		Cause:        supervise.CauseDied,
 		Budgets:      supervise.Budgets{Deaths: 3},
-		Limits:       supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2},
+		Limits:       supervise.Limits{LaunchFailures: 3},
 		Death:        "gone: pod legion-legion-208 (uid 8a1f) ended: OOMKilled",
 		StartFailure: "launch legion-LEGION-208-tester: its init container cloned no workspace",
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {

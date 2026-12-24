@@ -161,7 +161,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		late:           key(1), own: key(2), worker: key(3), root: key(4), task: key(5),
 	}
 	r.panes = []*busyPane{
-		{issue: r.late, title: "the issue whose implementer's turns run past the daemon's bound for a take", at: phase.Implementing,
+		{issue: r.late, title: "the issue whose implementer's turn runs past the worker RPC timeout", at: phase.Implementing,
 			role: claim.RoleImplementer, provider: busyLateProvider},
 		{issue: r.own, title: "the issue whose tester's background job starts a turn of its own", at: phase.Testing,
 			role: claim.RoleTester, provider: busyOwnProvider},
@@ -180,7 +180,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		pane.token = token
 	}
 	if busyLateHold <= r.cfg.WorkerRPCTimeout+localObserveInterval {
-		t.Fatalf("the late turn's hold (%s) must outlast the daemon's bound for a take (%s) and one observation (%s)",
+		t.Fatalf("the late turn's hold (%s) must outlast the worker RPC timeout (%s) and one observation (%s)",
 			busyLateHold, r.cfg.WorkerRPCTimeout, localObserveInterval)
 	}
 	r.cfg.AdmissionCap = len(r.panes)
@@ -316,7 +316,6 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	task := "Say the word " + marker + " and nothing else."
 	late := pane.stand.hold(promptCarrying(marker))
 	defer late.let()
-	from := r.daemon.count()
 	sent := time.Now()
 	r.deliver(pane.token, task)
 	arrived := late.await(r, "the late turn's model request", 2*time.Minute)
@@ -324,27 +323,24 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	r.note("the task went at +0s; its turn's model request came at +%s, and while it was held `legion claims list --json` read the task %s",
 		arrived.Sub(sent).Round(100*time.Millisecond), describePending(view.Pending, marker))
 	if testwait.Holds(time.Until(arrived.Add(busyLateHold)), 50*time.Millisecond, func() bool {
-		return r.daemon.firstAfter(from, promptCharged(pane.token)) != nil
+		published, _ := r.publishesOf(pane.token, marker, sent)
+		return len(published) > 1
 	}) {
-		r.fails("no-charge", "the late turn's task was charged while its model request was held")
+		r.fails("published-once", "the late turn's task was published again while its model request was held")
 	}
 	ended := r.daemon.count()
 	late.let()
 	turnEnd := r.awaitLogFrom("the late turn's end", ended, 2*time.Minute, streamTurnEnded(pane.token))
 	quiet := r.quietWithin(pane.token, 3*time.Minute)
 
-	charged := r.daemon.firstAfter(from, promptCharged(pane.token))
 	published, stored := r.publishesOf(pane.token, marker, sent)
 	turns := pane.stand.promptsCarrying(marker)
-	r.note("the turn's model request was held %s, past the daemon's %s bound for a take; the task was published %d times (%d stored); %d turns carried it, at %v; the late turn ended at +%s",
+	r.note("the turn's model request was held %s, past the %s worker RPC timeout; the task was published %d times (%d stored); %d turns carried it, at %v; the late turn ended at +%s",
 		busyLateHold, r.cfg.WorkerRPCTimeout, len(published), len(stored), len(turns), requestTimes(turns, sent),
 		turnEnd.at.Sub(sent).Round(100*time.Millisecond))
 	if view.Pending == nil || view.Pending.ConfirmedAt == nil || !strings.Contains(view.Pending.Task, marker) {
 		r.fails("confirmed-in-turn", "while the late turn ran the claim listing read the task %s, and that turn is the task's own",
 			describePending(view.Pending, marker))
-	}
-	if charged != nil {
-		r.fails("no-charge", "the late turn's task was charged as a missed turn while its turn ran: %v", charged.Attrs)
 	}
 	if len(published) != 1 || len(stored) != 1 {
 		r.fails("published-once", "the task was published %d times, %d of them stored for the session, want one publish: %+v",
@@ -459,7 +455,6 @@ func (r *busyRelaunchLive) idleControl() {
 	pane := r.pane(r.worker)
 	r.awaitQuiet(pane.token, 3*time.Minute)
 	marker := "IDLE-" + randomSuffix(r.t)
-	from := r.daemon.count()
 	sent := time.Now()
 	r.deliver(pane.token, "Say the word "+marker+" and nothing else.")
 	var turns []seenRequest
@@ -469,11 +464,8 @@ func (r *busyRelaunchLive) idleControl() {
 	})
 	r.awaitQuiet(pane.token, 2*time.Minute)
 	if waited := turns[0].at.Sub(sent); waited >= r.cfg.WorkerRPCTimeout {
-		r.fails("at-once", "the idle worker's turn of the task began %s after the deliver, past the daemon's %s bound for its take",
+		r.fails("at-once", "the idle worker's turn of the task began %s after the deliver, past the %s worker RPC timeout",
 			waited.Round(100*time.Millisecond), r.cfg.WorkerRPCTimeout)
-	}
-	if charged := r.daemon.firstAfter(from, promptCharged(pane.token)); charged != nil {
-		r.fails("no-charge", "a worker in no turn was charged a missed turn: %v", charged.Attrs)
 	}
 	if published, stored := r.publishesOf(pane.token, marker, sent); len(published) != 1 || len(stored) != 1 {
 		r.fails("published-once", "the task was published %d times, %d of them stored for the session, want one publish: %+v",
@@ -482,7 +474,7 @@ func (r *busyRelaunchLive) idleControl() {
 	if turns = pane.stand.promptsCarrying(marker); len(turns) != 1 {
 		r.fails("one-turn", "%d turns carried the task, want one: %v", len(turns), requestTimes(turns, sent))
 	}
-	r.note("the idle worker's turn of the task began %s after the deliver, inside the daemon's %s bound for its take, with one publish and nothing charged",
+	r.note("the idle worker's turn of the task began %s after the deliver, inside the %s worker RPC timeout, with one publish",
 		turns[0].at.Sub(sent).Round(10*time.Millisecond), r.cfg.WorkerRPCTimeout)
 }
 
@@ -758,12 +750,6 @@ func streamTurnEnded(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		_, reported := record.Attrs["sequence"]
 		return record.Message == "supervise: a turn ended" && record.Attrs["claim"] == string(token) && !reported
-	}
-}
-
-func promptCharged(token claim.Token) func(loggedRecord) bool {
-	return func(record loggedRecord) bool {
-		return record.Message == "supervise: prompt failure" && record.Attrs["claim"] == string(token)
 	}
 }
 

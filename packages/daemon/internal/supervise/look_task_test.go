@@ -421,10 +421,9 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "15 pending testing task of new run stays and Reported clears budgets",
+			name: "15 pending testing task of new run stays",
 			run: func(t *testing.T) {
 				idle := fixture(StateIdle)
-				idle.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				idle.Pending = &Delivery{
 					ID: "outbox:20", Task: "Continue Workflow. Issue: LEGION-209. Phase: testing.",
 					Generation: 2, Phase: phase.Testing, Entry: 1, QueuedAt: opened,
@@ -440,24 +439,19 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending = %+v, want the new run's testing task kept", p)
 				}
 				c := h.claim()
-				if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
-					t.Fatalf("budgets = %+v, want PromptFailures=0 and PromptRetires=0", c.Budgets)
-				}
 				if c.ServingCheckLook != look1 {
 					t.Fatalf("ServingCheckLook = %+v, want %+v", c.ServingCheckLook, look1)
 				}
 				stored := h.store.load(testToken)
-				if stored.Budgets.PromptFailures != 0 || stored.Budgets.PromptRetires != 0 || stored.ServingCheckLook != look1 {
-					t.Fatalf("stored claim = budgets %+v servingLook %+v, want zero prompt budgets and %+v",
-						stored.Budgets, stored.ServingCheckLook, look1)
+				if stored.ServingCheckLook != look1 {
+					t.Fatalf("stored claim = servingLook %+v, want %+v", stored.ServingCheckLook, look1)
 				}
 			},
 		},
 		{
-			name: "16 L1 confirmed stays until turn ends and Reported clears budgets",
+			name: "16 L1 confirmed stays until turn ends",
 			run: func(t *testing.T) {
 				working := fixture(StateWorking)
-				working.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				working.Pending = &Delivery{
 					ID: reqL1.ID, Task: reqL1.Task, Generation: 1,
 					CheckLook: look1, LookID: look1ID,
@@ -473,9 +467,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				if p := h.pending(); p.ID != reqL1.ID || p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending = %+v, want confirmed L1 kept until turn ends", p)
 				}
-				if b := h.claim().Budgets; b.PromptFailures != 0 || b.PromptRetires != 0 {
-					t.Fatalf("budgets = %+v, want PromptFailures=0 and PromptRetires=0", b)
-				}
 
 				h.must(StreamTurnEnd{Claim: testToken})
 				if p := h.claim().Pending; p != nil {
@@ -484,8 +475,8 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				if got := h.claim().ServingCheckLook; got != look1 {
 					t.Fatalf("ServingCheckLook after turn end = %+v, want %+v", got, look1)
 				}
-				if stored := h.store.load(testToken); stored.ServingCheckLook != look1 || stored.Budgets.PromptFailures != 0 || stored.Budgets.PromptRetires != 0 {
-					t.Fatalf("stored after turn end = look %+v budgets %+v", stored.ServingCheckLook, stored.Budgets)
+				if stored := h.store.load(testToken); stored.ServingCheckLook != look1 {
+					t.Fatalf("stored after turn end = look %+v", stored.ServingCheckLook)
 				}
 			},
 		},
@@ -536,7 +527,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 // the decision there retires it once the look fence answers that its look ended (settle,
 // lookHolds). A look that still holds, a send in flight, a claim still working, idle or ready, and
 // a fence that answers an error each keep the task.
-// the take, under the machine's lock: PromptFailures 2, PromptRetires 1 and Deaths 2, each nonzero
+// the take, under the machine's lock: Deaths 2, nonzero
 // and below its limit (testLimits), so the seed alone relaunches and fails nothing. Each count is
 // read one field at a time right before the event, and the claim's failure text and launch
 // failures are read apart from them.
@@ -560,7 +551,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 		Task:       "Production check of LEGION-209 (look 2).",
 		Generation: 1, CheckLook: look2, LookID: look2ID,
 	}
-	const seedPromptFailures, seedPromptRetires, seedDeaths = 2, 1, 2
+	const seedDeaths = 2
 	const suspendReason = "LEGION-209 left the production check"
 
 	type claimRead struct {
@@ -575,15 +566,9 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 		h.t.Helper()
 		return []claimRead{{"the claim", h.claim()}}
 	}
-	wantCounts := func(h *harness, when string, reads []claimRead, promptFailures, promptRetires, deaths int) {
+	wantCounts := func(h *harness, when string, reads []claimRead, deaths int) {
 		h.t.Helper()
 		for _, r := range reads {
-			if got := r.c.Budgets.PromptFailures; got != promptFailures {
-				h.t.Fatalf("%s, %s counts PromptFailures %d, want %d", when, r.where, got, promptFailures)
-			}
-			if got := r.c.Budgets.PromptRetires; got != promptRetires {
-				h.t.Fatalf("%s, %s counts PromptRetires %d, want %d", when, r.where, got, promptRetires)
-			}
 			if got := r.c.Budgets.Deaths; got != deaths {
 				h.t.Fatalf("%s, %s counts Deaths %d, want %d", when, r.where, got, deaths)
 			}
@@ -592,10 +577,9 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 	seed := func(h *harness) {
 		h.t.Helper()
 		h.m.mu.Lock()
-		b := &h.m.claim.Budgets
-		b.PromptFailures, b.PromptRetires, b.Deaths = seedPromptFailures, seedPromptRetires, seedDeaths
+		h.m.claim.Budgets.Deaths = seedDeaths
 		h.m.mu.Unlock()
-		wantCounts(h, "after the seed", memory(h), seedPromptFailures, seedPromptRetires, seedDeaths)
+		wantCounts(h, "after the seed", memory(h), seedDeaths)
 	}
 	wantKept := func(h *harness, when, failure string, launchFailures int) {
 		h.t.Helper()
@@ -686,7 +670,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			h.t.Fatalf("pending after RetireLookTask = %+v, want %s kept confirmed until its turn ends", p, reqL1.ID)
 		}
 		wantServing(h, "after RetireLookTask", look1)
-		wantCounts(h, "after RetireLookTask", both(h), 0, 0, deaths)
+		wantCounts(h, "after RetireLookTask", both(h), deaths)
 	}
 	suspensionBy := func(h *harness, by SuspendSource) RequestSuspend {
 		return RequestSuspend{Claim: h.token, By: by, Reason: suspendReason}
@@ -767,7 +751,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
 				wantServing(h, "after the retirement", look1)
 				wantKept(h, "after the retirement", before.Failure, before.Budgets.LaunchFailures)
-				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
+				wantCounts(h, "after the retirement", both(h), 0)
 				resumesWithNothingOfLook1(h)
 			},
 		},
@@ -791,7 +775,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
 				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
 				wantServing(h, "after the retirement", look1)
-				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
+				wantCounts(h, "after the retirement", both(h), 0)
 				resumesWithNothingOfLook1(h)
 			},
 		},
@@ -871,7 +855,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 						stored.State, stored.FailureCause, StateFailed, CauseDied)
 				}
 				wantServing(h, "after the retirement", look1)
-				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
+				wantCounts(h, "after the retirement", both(h), 0)
 			},
 		},
 		{
@@ -1013,7 +997,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				if after.Budgets.LaunchFailures != before.Budgets.LaunchFailures {
 					t.Fatalf("after the refused RetireLookTask the claim counts LaunchFailures %d, want %d unchanged", after.Budgets.LaunchFailures, before.Budgets.LaunchFailures)
 				}
-				wantCounts(h, "after the refused RetireLookTask", memory(h), seedPromptFailures, seedPromptRetires, seedDeaths)
+				wantCounts(h, "after the refused RetireLookTask", memory(h), seedDeaths)
 
 				gate.release <- struct{}{}
 				h.settle(h.m)
@@ -1031,7 +1015,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				}
 				wantRetired(h, reqL1.ID, "the retry of RetireLookTask")
 				wantServing(h, "after the retry", look1)
-				wantCounts(h, "after the retry", both(h), 0, 0, 0)
+				wantCounts(h, "after the retry", both(h), 0)
 				wantKept(h, "after the retry", before.Failure, before.Budgets.LaunchFailures)
 			},
 		},

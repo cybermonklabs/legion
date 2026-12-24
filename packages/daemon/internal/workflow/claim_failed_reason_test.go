@@ -526,7 +526,7 @@ func TestAProductionCheckLooksWorkerDiedReasonIsOneBoundedLine(t *testing.T) {
 	sentence := "the provider refused 3 turns in a row: request rejected\n" + forged + " " + strings.Repeat("y", 2000)
 	rig := childCheckRig(t)
 	rig.apply("tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester, Reason: sentence, Cause: supervise.CauseProviderError,
-		Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
+		Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: supervise.Limits{LaunchFailures: 3}})
 
 	notices := noticesOfKind(t, rig.pool, "LEGION-209", "worker-died")
 	if len(notices) != 1 {

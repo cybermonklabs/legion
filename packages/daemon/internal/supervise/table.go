@@ -1110,9 +1110,6 @@ func (m *Machine) askTurnOver(ctx context.Context) error {
 		return nil
 	}
 	m.unansweredAsks = 0
-	if state.StartupHold {
-		return nil
-	}
 	if state.IsStreaming {
 		m.restoredTurn = false
 		return nil
@@ -1175,7 +1172,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	switch {
 	case unknown || (!knownRefusal && !holderRefused && !errors.Is(r.Err, errNoTaskPublisher)):
 		m.unknownPublishKey, m.lapsed = taskKey(*p), ""
-		m.resetPublishRetry()
+		m.armPublishRetry(p.ID)
 	case workerEventUnavailable:
 		m.armPublishRetry(p.ID)
 	default:

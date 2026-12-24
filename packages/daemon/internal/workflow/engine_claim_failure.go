@@ -259,8 +259,6 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 		Detail:         fact.Reason,
 		LaunchFailures: record.FailureBudget{Count: fact.Budgets.LaunchFailures, Limit: fact.Limits.LaunchFailures},
 		Deaths:         record.FailureBudget{Count: fact.Budgets.Deaths, Limit: fact.Limits.LaunchFailures},
-		PromptFailures: record.FailureBudget{Count: fact.Budgets.PromptFailures, Limit: fact.Limits.PromptFailures},
-		PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
 		Death:          fact.Death,
 		StartFailure:   fact.StartFailure,
 	}

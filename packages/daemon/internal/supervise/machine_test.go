@@ -24,16 +24,12 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 		h := newBareHarness(t)
 		return h.deps
 	}
-	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract"} {
+	for _, field := range []string{"Limits.LaunchFailures", "Timeouts.RegistrationIntervals", "PluginContract"} {
 		t.Run(field, func(t *testing.T) {
 			deps := base()
 			switch field {
 			case "Limits.LaunchFailures":
 				deps.Limits.LaunchFailures = 0
-			case "Limits.PromptFailures":
-				deps.Limits.PromptFailures = 0
-			case "Limits.PromptRetires":
-				deps.Limits.PromptRetires = 0
 			case "Timeouts.RegistrationIntervals":
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":

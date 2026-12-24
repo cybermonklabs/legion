@@ -451,7 +451,7 @@ func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supe
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
 		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
 		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
 			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
 		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
@@ -2147,7 +2147,7 @@ func loggedSandboxMachine(
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
 		Runtime: g.r, Conns: g.conns, Store: store, Specs: specs, Clock: sandboxMachineClock{},
 		Log:    slog.New(slog.NewTextHandler(w, nil)),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{
 			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
 		},

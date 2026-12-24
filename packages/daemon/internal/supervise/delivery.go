@@ -883,11 +883,6 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 			m.claim.ServingCheckLook = look
 			claimChanged = true
 		}
-		before := m.claim.Budgets
-		m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
-		if m.claim.Budgets != before {
-			claimChanged = true
-		}
 	}
 
 	if !retire {
@@ -1227,7 +1222,6 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	m.unknownPublishKey = ""
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
-	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p.SendFailures, p.LastSendFailureAt, p.LastSendError = 0, time.Time{}, ""
 	if a := &m.claim.Abandoned; m.carried.abandoned && a.Tells() {
 		a.Told, a.ToldBy = true, p.ID

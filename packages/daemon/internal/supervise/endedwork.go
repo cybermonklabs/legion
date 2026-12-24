@@ -80,7 +80,6 @@ type ActivityReport struct {
 
 const (
 	noEnd          = ""
-	endRetired     = "the daemon retired it after its prompts came to nothing"
 	endStalePlugin = "it ran an older plugin and was started again on the current one"
 	endDisplaced   = "its pod was replaced"
 	endFromOutside = "its pod was ended from outside it"

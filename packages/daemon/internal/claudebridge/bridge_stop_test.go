@@ -916,19 +916,6 @@ func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 	r.expectInterrupts(1)
 }
 
-func TestGetStateSeparatesInitializeHoldFromStreaming(t *testing.T) {
-	r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
-	r.sawInput(`"subtype":"initialize"`)
-	if state := r.stateData("during-init"); state["isStreaming"] != false || state["startupHold"] != true {
-		t.Errorf("get_state during initialize = %v, want isStreaming=false and startupHold=true", state)
-	}
-	r.release("initialize")
-	r.logged("initialize control response: success")
-	if state := r.stateData("after-init"); state["isStreaming"] != false || (state["startupHold"] != nil && state["startupHold"] != false) {
-		t.Errorf("get_state after initialize = %v, want neither streaming nor startup hold", state)
-	}
-}
-
 func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"hold", "error", "timeout", "fresh"} {
@@ -965,15 +952,12 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			}
 			switch mode {
 			case "fresh":
-				if state := r.stateData("during-seed"); state["isStreaming"] != false || (state["startupHold"] != nil && state["startupHold"] != false) {
-					t.Errorf("get_state during seeding = %v, want neither streaming nor an initialize hold", state)
-				}
 				r.release("seed")
 			case "timeout":
 				clock.raise(30*time.Second - time.Nanosecond)
 				r.idleWatch()
-				if state := r.stateData("before-timeout"); state["isStreaming"] != false || state["startupHold"] != true {
-					t.Errorf("get_state just before initialize timeout = %v, want isStreaming=false and startupHold=true", state)
+				if state := r.stateData("before-timeout"); state["isStreaming"] != false {
+					t.Errorf("get_state just before initialize timeout = %v, want isStreaming=false", state)
 				}
 				clock.raise(30 * time.Second)
 				r.logged("no response to initialize within 30s")

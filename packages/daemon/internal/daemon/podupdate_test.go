@@ -204,7 +204,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Tasks:              supervisorTasks(sup),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
-		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:             supervise.Limits{LaunchFailures: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
 		TaskPluginFloor:    opts.taskPluginFloor,

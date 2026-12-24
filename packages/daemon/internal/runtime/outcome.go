@@ -8,7 +8,6 @@ const (
 	OutcomeUnrecognised               Outcome = ""
 	OutcomeWorkerEventUnavailable     Outcome = "worker_event_unavailable"
 	OutcomeTransportLost              Outcome = "transport_lost"
-	OutcomeNoTurnStarted              Outcome = "no_turn_started"
 	OutcomeProviderError              Outcome = "provider_error"
 	OutcomeProcessDied                Outcome = "process_died"
 	OutcomeLaunchFailed               Outcome = "launch_failed"
@@ -19,7 +18,7 @@ const (
 )
 
 func Outcomes() []Outcome {
-	return []Outcome{OutcomeUnrecognised, OutcomeWorkerEventUnavailable, OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeProviderError,
+	return []Outcome{OutcomeUnrecognised, OutcomeWorkerEventUnavailable, OutcomeTransportLost, OutcomeProviderError,
 		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }

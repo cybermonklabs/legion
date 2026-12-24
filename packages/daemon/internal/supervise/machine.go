@@ -542,8 +542,6 @@ func (d Deps) check() error {
 		value int
 	}{
 		{"Limits.LaunchFailures", d.Limits.LaunchFailures},
-		{"Limits.PromptFailures", d.Limits.PromptFailures},
-		{"Limits.PromptRetires", d.Limits.PromptRetires},
 		{"Timeouts.RegistrationIntervals", d.Timeouts.RegistrationIntervals},
 		{"PluginContract", d.PluginContract},
 	} {
@@ -2941,8 +2939,7 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	m.claim.endSignOffMark()
 	m.log.Error("supervise: claim failed", "cause", string(cause), "why", why,
 		"launchFailures", m.claim.Budgets.LaunchFailures,
-		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
-		"promptRetires", m.claim.Budgets.PromptRetires)
+		"deaths", m.claim.Budgets.Deaths)
 	m.awaitRecord(after)
 	return m.durableWrite(ctx, StateFailed, m.persist)
 }

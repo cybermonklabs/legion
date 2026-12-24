@@ -226,8 +226,6 @@ type NoticeFailure struct {
 	Detail         string        `json:"detail,omitempty"`
 	LaunchFailures FailureBudget `json:"launchFailures"`
 	Deaths         FailureBudget `json:"deaths"`
-	PromptFailures FailureBudget `json:"promptFailures"`
-	PromptRetires  FailureBudget `json:"promptRetires"`
 	Death          string        `json:"death,omitempty"`
 	StartFailure   string        `json:"startFailure,omitempty"`
 }

@@ -54,10 +54,8 @@ type Conns interface {
 	Conn(claim claim.Token) (Conn, bool)
 }
 
-// ConnState is the part of the get_state answer the supervisor acts on.
 type ConnState struct {
 	IsStreaming bool
-	StartupHold bool
 }
 
 type UnpushedRead struct {

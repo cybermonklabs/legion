@@ -394,7 +394,7 @@ func (b *bridge) fromDaemon(line []byte) {
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 	case shimwire.GetState:
 		streaming := b.turn != ""
-		data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming, StartupHold: b.initializeBound != nil})
+		data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 	default:
 		var request struct {

@@ -34,7 +34,7 @@ import (
 func failedClaim(issue string, role claim.Role) intake.ClaimFailed {
 	return intake.ClaimFailed{Issue: issue, Role: role, Cause: supervise.CauseNeverRegistered,
 		Budgets: supervise.Budgets{LaunchFailures: 3},
-		Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}}
+		Limits:  supervise.Limits{LaunchFailures: 3}}
 }
 
 var checkOpened = time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)

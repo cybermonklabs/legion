@@ -397,14 +397,10 @@ type Response struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// StartupHold is reported by the Claude Code bridge during its bounded initialize wait.
-// An answer that omits it, such as Oh My Pi's, is not holding for startup.
 type StateData struct {
 	IsStreaming *bool `json:"isStreaming"`
-	StartupHold bool  `json:"startupHold,omitempty"`
 }
 
-// GetState asks the worker whether a turn is running or initialization holds deliveries.
 type GetState struct {
 	ID string `json:"id"`
 }

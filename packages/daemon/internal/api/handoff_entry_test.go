@@ -263,7 +263,7 @@ func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 
 	applyEntryFact(t, h, engine, "claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester,
 		Reason: "the launch budget ran out", Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3},
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
+		Limits: supervise.Limits{LaunchFailures: 3}})
 	assertIssuePhase(t, h, phase.Testing)
 	_, restart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
 	if restart.Entry != testing {

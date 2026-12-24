@@ -76,7 +76,7 @@ func newMachineRig(t *testing.T, faults string, place int, task string) *machine
 	deps := supervise.Deps{
 		Runtime: r.rt, Conns: conns, Tasks: seam.Tasks(r.tasks, published), Store: st, Specs: seam.Specs(fixedSpecs{}), Clock: stillClock{},
 		Log:    (&logged{}).logger(),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 1,
@@ -166,9 +166,6 @@ func TestALostTaskIsRecoverableWithoutAMissedTurn(t *testing.T) {
 	}
 	if cards := r.tasks.all(); len(cards) != 0 {
 		t.Errorf("the agent received %+v, want no card published before or during recovery", cards)
-	}
-	if got := r.m.Claim().Budgets; got.PromptFailures != 0 || got.PromptRetires != 0 {
-		t.Errorf("prompt failures = %d, retires = %d; want neither charged for a card never published", got.PromptFailures, got.PromptRetires)
 	}
 }
 

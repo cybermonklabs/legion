@@ -146,6 +146,9 @@ func (m *Machine) resetPublishRetry() {
 }
 
 func publishRetryDue(m *Machine, ctx context.Context, _ Event) error {
+	if p := m.claim.Pending; p != nil && m.publishOutcomeUnknown(*p) {
+		m.lapsed = p.ID
+	}
 	return m.sendPending(ctx)
 }
 

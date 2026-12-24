@@ -994,7 +994,7 @@ Look for `supervise: this claim's launches failed launch_failure_limit times wit
 That hold tells no one more.
 The daemon logs JSON lines.
 Look for the error whose `msg` is `supervise: claim failed`.
-Its `why` names the reason, such as `launch failures ran out`, `deaths with work outstanding ran out` or `prompt retirements ran out`:
+Its `why` names the reason, such as `launch failures ran out` or `deaths with work outstanding ran out`:
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
@@ -1855,11 +1855,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   (`probe_interval_seconds`, 30 seconds at the default). Each try logs **`supervise: timer`** at
   Error with `timer=registration` and `error="retire <claim>, whose agent registered and never said
   it was ready: launch claim <claim>: bind work of tree <tree>: tree cleanup is reserved"` (`whose
-  agent never registered` for an agent that never registered). A prompt retirement waits the same
-  way, its error `retire <claim> after <n> prompt failures: launch claim <claim>: bind work of tree
-  <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit:
-  `supervise: send outcome` for an adoption the shim refused. Nothing to do: the lines
-  stop once the tree has closed.
+  agent never registered` for an agent that never registered). Nothing to do: the lines stop once
+  the tree has closed.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
@@ -1995,8 +1992,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   It makes no other claim write of it and does nothing the decision was to do once its write
   landed: it revokes no capability, stops no registration and stops no process it had not stopped
   already. It reads the claim again from the store (the next line), so its memory holds what the
-  store holds. A suspension of a running process, a stop, a close, and a prompt retirement or
-  registration deadline that relaunches its process ask the runtime to stop or release the process
+  store holds. A suspension of a running process, a stop, a close, and a registration deadline
+  that relaunches its process ask the runtime to stop or release the process
   before their write, so after their refusal that process is gone. The daemon's next look at the
   claim finds it gone and recovers the claim as a daemon start over the same row would. A refused
   repair also carries `droppedReports=` and `droppedStops=`, the reports

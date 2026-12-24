@@ -160,8 +160,6 @@ func testConfig(t *testing.T) config.Config {
 		SlowCommandTimeout:                      300 * time.Second,
 		ProbeInterval:                           30 * time.Second,
 		LaunchFailureLimit:                      3,
-		PromptFailureLimit:                      3,
-		PromptRetireLimit:                       2,
 		OperatorTokenFile:                       tokenFile,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,

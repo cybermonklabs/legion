@@ -74,8 +74,6 @@ func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 			failed: supervise.Budgets{LaunchFailures: 2, PromptFailures: 1}, want: supervise.Budgets{LaunchFailures: 1, PromptFailures: 1}},
 		{name: "deaths at the launch failure limit", cause: supervise.CauseDied,
 			failed: supervise.Budgets{LaunchFailures: 1, Deaths: 2}, want: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
-		{name: "prompt retirements at their limit", cause: supervise.CausePromptRetiresExhausted,
-			failed: supervise.Budgets{PromptFailures: 2, PromptRetires: 2}, want: supervise.Budgets{PromptFailures: 1, PromptRetires: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

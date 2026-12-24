@@ -340,9 +340,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		if c.ServingCheckLook.Look != 2 || !c.ServingCheckLook.OpenedAt.Equal(checkOpenedAt) {
 			t.Fatalf("the tester serves look %+v, want look 2 of the check opened %s: the task was retired as served", c.ServingCheckLook, checkOpenedAt)
 		}
-		if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
-			t.Fatalf("the tester's budgets = %+v, want no prompt failures and no retirements", c.Budgets)
-		}
 	}
 }
 

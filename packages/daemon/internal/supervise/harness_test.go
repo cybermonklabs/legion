@@ -939,7 +939,7 @@ type harness struct {
 	cardSinceAnswer, silentTurns bool
 }
 
-func testLimits() Limits { return Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2} }
+func testLimits() Limits { return Limits{LaunchFailures: 3} }
 
 func testTimeouts() Timeouts {
 	return Timeouts{

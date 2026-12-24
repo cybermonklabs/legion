@@ -341,8 +341,6 @@
     "controller_wake_interval_seconds": 1800,
     "worker_boot_registration_deadline_intervals": 2,
     "launch_failure_limit": 4,
-    "prompt_failure_limit": 5,
-    "prompt_retire_limit": 3,
     "worker_wakes_per_minute": 12,
     "worker_wake_burst": 2,
     "envoy_url": "http://[a URL with credentials]",

@@ -335,12 +335,10 @@ func TestAProcessThatDiesWhileItsSuspensionWaitsIsSuspendedNotRelaunched(t *test
 	h.wantCalls("Suspend", 1)
 }
 
-// A failed publish cannot spend the last take budget while a suspension waits. The turn's
-// terminal end still runs the held stop.
+// The turn's terminal end still runs the held stop.
 func TestAFailedPublishLeavesAWorkingClaimsHeldSuspensionInPlace(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	h.deps.Limits = Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1}
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}

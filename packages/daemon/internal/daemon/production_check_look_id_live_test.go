@@ -987,10 +987,8 @@ func (r *lookIDLive) secondLook(where string, tune func(*overrides)) (*lookIDFix
 	tester.finish()
 	r.note("the testing turn ended, the tester took look 1's card, and that turn reported pending with wake %s: 200", wake.Format(time.RFC3339Nano))
 	f.awaitWaiting(claim.RoleTester, "the pending report to leave the tester waiting between looks")
-	f.restartWith(func() {
-		f.exec("count one prompt retirement on the tester's claim", "update claims set prompt_retires = 1 where token = $1", string(f.token(claim.RoleTester)))
-	})
-	r.note("with the daemon stopped, the waiting tester's claim was given one prompt retirement, and the daemon booted again")
+	f.restartWith(nil)
+	r.note("the daemon stopped while the tester waited between looks, and booted again")
 	f.wakeComesDue(2)
 	return f, tester
 }
@@ -1078,13 +1076,7 @@ func (r *lookIDLive) lateTurnReport(f *lookIDFixture, tester *lookIDAgent, read 
 	}) {
 		r.fails("task-retired", "the tester's claim still holds %s, want no task of look 2", describeHeld(held.Pending))
 	}
-	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
-		held = f.claimView(claim.RoleTester)
-		return held.Budgets.PromptFailures == 0 && held.Budgets.PromptRetires == 0
-	}) {
-		r.fails("counts", "the tester's claim reads %d prompt failures and %d prompt retirements, want 0 and 0", held.Budgets.PromptFailures, held.Budgets.PromptRetires)
-	}
-	r.note("the tester's claim is %s holding %s, with 0 prompt failures and 0 prompt retirements", held.State, describeHeld(held.Pending))
+	r.note("the tester's claim is %s holding %s", held.State, describeHeld(held.Pending))
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
 	time.Sleep(quiet)
 	for _, sent := range f.sentSince(claim.RoleTester, reported) {

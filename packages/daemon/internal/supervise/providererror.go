@@ -76,9 +76,6 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 			return class.cause, false, err
 		}
 	}
-	if err := m.chargePrompt(ctx, runtime.OutcomeProviderError); err != nil {
-		return class.cause, false, err
-	}
 	if class.fails == "" {
 		return class.cause, false, nil
 	}

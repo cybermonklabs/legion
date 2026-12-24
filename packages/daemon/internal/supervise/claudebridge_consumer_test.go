@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -30,8 +29,6 @@ import (
 )
 
 const bridgeConsumerChild = "LEGION_BRIDGE_CONSUMER_CHILD"
-
-const bridgeConsumerHoldInit = "hold-initialize"
 
 type bridgeConsumerRig struct {
 	h         *harness
@@ -158,9 +155,7 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 		t.Fatalf("the child named no inbox: %+v, %v", first, err)
 	}
 	r.inbox = first.Inbox
-	if !slices.Contains(extraEnv, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit) {
-		r.waitLogged(t, "initialize control response: success")
-	}
+	r.waitLogged(t, "initialize control response: success")
 	return r
 }
 
@@ -455,66 +450,6 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
 			t.Log("consumer: queued Send answered ok without retiring task; the task completed cleanly on its own run, serving=7, providerErrorRun=0, budgets uncharged")
 		})
 	}
-}
-
-func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
-	t.Parallel()
-	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
-	h := r.h
-	h.silentTurns = true
-	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
-		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
-	event, taskReader := r.deliverTask(t)
-	r.waitLogged(t, "Envoy delivery "+event+" waits")
-
-	h.advance(testRPC + time.Nanosecond)
-	if c := h.claim(); c.State != StateReady || c.Budgets != (Budgets{}) {
-		t.Fatalf("after the take bound while initialize holds: state=%s budgets=%+v, want ready with nothing charged", c.State, c.Budgets)
-	}
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the startup hold took the held task: %+v", p)
-	}
-	h.wantPrompts(1)
-
-	r.release(t)
-	seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
-	if !slices.Equal(seen.cards, []string{event}) || !slices.Equal(seen.stops, []string{""}) {
-		t.Fatalf("after initialize: cards=%q stop reasons=%q, want the task's card %q and one clean answer", seen.cards, seen.stops, event)
-	}
-	if answer := readInboxAnswer(t, taskReader); answer.ID != event || !answer.OK {
-		t.Fatalf("task answer: %+v, want the task taken", answer)
-	}
-	testwait.ReceiveWithin(t, helperWait(t), "the released turn's report", "no report for the released turn", r.reports)
-	h.wantState(StateIdle)
-	c := h.store.load(h.token)
-	if c.Pending != nil || !c.CompletedPhase.Matches(c.Session, 7, "testing", "", 4, c.WorkRevision) {
-		t.Fatalf("after the terminal end: pending=%+v completion=%+v, want the task settled with its completion", c.Pending, c.CompletedPhase)
-	}
-	h.wantBudgets(Budgets{})
-	h.wantPrompts(1)
-}
-
-func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
-	t.Parallel()
-	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
-	h := r.h
-	h.must(StreamTurnStart{Claim: h.token})
-	h.restart()
-
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	h.wantState(StateWorking)
-	h.wantBudgets(Budgets{})
-	h.observe(runtime.Alive)
-	h.wantState(StateWorking)
-	h.wantBudgets(Budgets{})
-
-	r.release(t)
-	r.waitLogged(t, "initialize control response: success")
-	h.observe(runtime.Alive)
-	if live, stored := h.state(), h.store.load(h.token).State; live != StateIdle || stored != StateIdle {
-		t.Fatalf("first sweep after initialize released: state live=%s stored=%s, want idle after answering the restored turn check", live, stored)
-	}
-	h.wantBudgets(Budgets{})
 }
 
 func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
@@ -1070,9 +1005,6 @@ func runBridgeConsumerNative() error {
 			return err
 		}
 		if input.Type == "control_request" {
-			if mode == bridgeConsumerHoldInit && input.Request.Subtype == "initialize" && !waitGate() {
-				return nil
-			}
 			if err := out.Encode(map[string]any{"type": "control_response", "response": map[string]any{"request_id": input.RequestID, "subtype": "success"}}); err != nil {
 				return err
 			}
@@ -1107,11 +1039,6 @@ func runBridgeConsumerNative() error {
 			if err := out.Encode(map[string]any{"type": "user", "isReplay": true, "uuid": input.UUID, "message": input.Message}); err != nil {
 				return err
 			}
-			if mode == bridgeConsumerHoldInit {
-				if err := out.Encode(map[string]any{"type": "assistant", "message": map[string]string{"model": "claude-haiku-4-5", "id": "own-answer"}}); err != nil {
-					return err
-				}
-			}
 			if err := out.Encode(map[string]any{"type": "result", "subtype": "success", "num_turns": 1, "user_message_uuids": []string{input.UUID}}); err != nil {
 				return err
 			}
@@ -1121,10 +1048,6 @@ func runBridgeConsumerNative() error {
 			return boundary(bname)
 		}
 		switch {
-		case mode == bridgeConsumerHoldInit:
-			if err := runClean("consumer-boundary-1"); err != nil {
-				return err
-			}
 		case mode == "own-end-at-init":
 			for _, line := range []map[string]any{
 				{"type": "command_lifecycle", "command_uuid": input.UUID, "state": "started"},

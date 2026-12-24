@@ -89,8 +89,6 @@ type Config struct {
 	ProbeInterval                           time.Duration
 
 	LaunchFailureLimit int
-	PromptFailureLimit int
-	PromptRetireLimit  int
 
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
@@ -183,6 +181,8 @@ var warnedKeys = map[string]string{
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"prompt_failure_limit":       "the daemon no longer charges a worker for a task it left untaken, nor retires and relaunches a worker for such tasks; remove prompt_failure_limit from legion.yaml",
+	"prompt_retire_limit":        "the daemon no longer retires and relaunches a worker for tasks it left untaken, so no claim fails for such retirements; remove prompt_retire_limit from legion.yaml",
 }
 
 var migrationKeys = map[string]string{

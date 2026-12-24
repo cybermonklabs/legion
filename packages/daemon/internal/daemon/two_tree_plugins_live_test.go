@@ -230,22 +230,17 @@ func (r *lateCompletionLive) oldTaskWaited(token claim.Token, previous twoTreePa
 				task.DeliveryID, token, previous.Claim.Generation, previous.Session, task)
 		}
 	}
-	for _, line := range daemonMessages(r.t, h.logs.String(), "supervise: prompt failure") {
-		if line["claim"] == string(token) {
-			r.t.Fatalf("old-plugins-task-gate: the server charged %s while its OLD plugin held the claim: %v", token, line)
-		}
-	}
 	gated := slices.ContainsFunc(daemonMessages(r.t, h.logs.String(), envoyGateMessage), func(line map[string]any) bool {
 		return line["claim"] == string(token) && line["pluginContract"] == float64(previous.Claim.PluginContract)
 	})
 	held := r.claim(token).Pending
 	if refreshed == nil {
-		r.note("%s on plugin contract %d below the Envoy task contract %d was published nothing and charged nothing (the server's line that the task waits for the plugin's refresh: %t)",
+		r.note("%s on plugin contract %d below the Envoy task contract %d was published nothing (the server's line that the task waits for the plugin's refresh: %t)",
 			token, previous.Claim.PluginContract, envoyContract, gated)
 		return
 	}
 	if held == nil || held.ConfirmedAt != nil {
-		r.note("%s's OLD launch %d was published nothing and charged nothing; after the refresh it holds no task to publish", token, previous.Claim.Generation)
+		r.note("%s's OLD launch %d was published nothing; after the refresh it holds no task to publish", token, previous.Claim.Generation)
 		return
 	}
 	var published paneTask

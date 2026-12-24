@@ -65,7 +65,7 @@ func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *s
 	deps := supervise.Deps{
 		Clock:          on.Clock,
 		Runtime:        on.Runtime,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),

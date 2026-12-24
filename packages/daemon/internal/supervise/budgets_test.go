@@ -567,8 +567,6 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 	t.Parallel()
 	for name, mutate := range map[string]func(*Deps){
 		"LaunchFailures":        func(d *Deps) { d.Limits.LaunchFailures = 0 },
-		"PromptFailures":        func(d *Deps) { d.Limits.PromptFailures = 0 },
-		"PromptRetires":         func(d *Deps) { d.Limits.PromptRetires = 0 },
 		"Boot":                  func(d *Deps) { d.Timeouts.Boot = 0 },
 		"RegistrationIntervals": func(d *Deps) { d.Timeouts.RegistrationIntervals = 0 },
 		"RPC":                   func(d *Deps) { d.Timeouts.RPC = 0 },

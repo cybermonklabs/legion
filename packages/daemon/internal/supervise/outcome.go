@@ -14,8 +14,6 @@ func Charges(o runtime.Outcome) bool {
 	switch o {
 	case runtime.OutcomeTransportLost, runtime.OutcomeWorkerEventUnavailable:
 		return false
-	case runtime.OutcomeNoTurnStarted:
-		return true
 	case runtime.OutcomeProviderError:
 		return false
 	case runtime.OutcomeProcessDied:

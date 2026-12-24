@@ -252,13 +252,13 @@ func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	}
 }
 
-func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.T) {
+func TestAStatusThatClearsChargesNoBudgetHoweverOftenItHappens(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{401, 403, 408, 429} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
 			sent := 1
-			for turn := range h.deps.Limits.PromptFailures + 2 {
+			for turn := range h.deps.Limits.LaunchFailures + 2 {
 				h.errorTurn(RequestTurnOutcome{Message: "the provider answered an error", HTTPStatus: status})
 				h.climbs(sent, promptRetryDelay(turn+1))
 				sent++

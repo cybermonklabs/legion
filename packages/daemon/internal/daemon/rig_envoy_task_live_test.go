@@ -33,8 +33,6 @@ var envoyRelaunchEventID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 const (
 	envoyRelaunchPublishedLine = "supervise: the task was published to the claim's role"
-	envoyRelaunchChargedLine   = "supervise: prompt failure"
-	envoyRelaunchRetiredLine   = "supervise: retired after prompt failures"
 	envoyRelaunchLaunchedLine  = "supervise: launched"
 	envoyRelaunchTookLine      = "supervise: the agent took the task from its Envoy card"
 	envoyRelaunchKeptLine      = "supervise: the turn that took the task ended in a provider error or with no answer of a model; the task is kept and published again after the ladder's wait"
@@ -145,14 +143,13 @@ func (p *envoyRelaunchProof) firstPublish(delivery string) envoyRelaunchFirst {
 	key, topic := envoyRelaunchForward+delivery, notify.RoleTopicPrefix+string(p.token)
 	var lines []map[string]any
 	published := -1
-	idleRigEventually(p.t, "the first publish of task "+delivery+" to role topic "+topic+", or a charge of the claim", func() bool {
+	idleRigEventually(p.t, "the first publish of task "+delivery+" to role topic "+topic, func() bool {
 		lines = p.lines()
 		published = envoyRelaunchLineAfter(lines, -1, envoyRelaunchPublishedLine, envoyRelaunchOfTask(delivery))
-		return published >= 0 || envoyRelaunchLineAfter(lines, -1, envoyRelaunchChargedLine, nil) >= 0 ||
-			envoyRelaunchLineAfter(lines, -1, envoyRelaunchRetiredLine, nil) >= 0
+		return published >= 0
 	})
 	if published < 0 {
-		p.t.Fatalf("the claim %s was charged for the take of task %s, which the daemon never published to role topic %s; the listener's stream holds %s of it on all sessions' agent subjects, want one under key %s",
+		p.t.Fatalf("the claim %s never had task %s published to role topic %s; the listener's stream holds %s of it on all sessions' agent subjects, want one under key %s",
 			p.token, delivery, topic, envoyRelaunchEvents(p.storedOn(idleRigAgentSubjectPrefix+">", delivery)), key)
 	}
 	line := lines[published]

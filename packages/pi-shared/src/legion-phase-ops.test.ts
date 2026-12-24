@@ -2302,11 +2302,7 @@ test("a failed claim carries its cause", async () => {
   const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);
   expect(state.issues["LEGION-210"]?.workers?.implementer?.claim?.failure).toEqual(failure);
-  expect(state.settings).toMatchObject({
-    launch_failure_limit: 4,
-    prompt_failure_limit: 5,
-    prompt_retire_limit: 3,
-  });
+  expect(state.settings).toMatchObject({ launch_failure_limit: 4 });
 });
 
 const RELEASE_RECORDS = {

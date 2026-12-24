@@ -68,8 +68,7 @@ func failureRecordSettings(t *testing.T, limits supervise.Limits) Settings {
 	path := filepath.Join(t.TempDir(), "legion.yaml")
 	file := fmt.Sprintf("project: LEGION\nstate_dir: /var/lib/legion\nadmission_cap: 2\n"+
 		"postgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"+
-		"launch_failure_limit: %d\nprompt_failure_limit: %d\nprompt_retire_limit: %d\n",
-		limits.LaunchFailures, limits.PromptFailures, limits.PromptRetires)
+		"launch_failure_limit: %d\n", limits.LaunchFailures)
 	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
 		t.Fatalf("write legion.yaml: %v", err)
 	}
@@ -138,8 +137,6 @@ type servedFailureState struct {
 	} `json:"issues"`
 	Settings struct {
 		LaunchFailureLimit int `json:"launch_failure_limit"`
-		PromptFailureLimit int `json:"prompt_failure_limit"`
-		PromptRetireLimit  int `json:"prompt_retire_limit"`
 	} `json:"settings"`
 }
 
@@ -208,9 +205,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 			t.Errorf("the claim failed on %d launch failures, want the limit %d: the counts are read against the limits in `settings`",
 				failure.Attempts.LaunchFailures, limits.LaunchFailures)
 		}
-		if served.Settings.LaunchFailureLimit != limits.LaunchFailures ||
-			served.Settings.PromptFailureLimit != limits.PromptFailures ||
-			served.Settings.PromptRetireLimit != limits.PromptRetires {
+		if served.Settings.LaunchFailureLimit != limits.LaunchFailures {
 			t.Errorf("the limits served are %+v, want the ones the supervision failed the claim against, %+v",
 				served.Settings, limits)
 		}

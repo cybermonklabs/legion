@@ -147,15 +147,12 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err := json.Unmarshal([]byte(onArchitect[0].Payload), &payload); err != nil {
 		t.Fatalf("decode the architect's payload %q: %v", onArchitect[0].Payload, err)
 	}
-	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
-		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
+	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit}
 	want := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},
 		Deaths:         record.FailureBudget{Limit: limit.LaunchFailures},
-		PromptFailures: record.FailureBudget{Limit: limit.PromptFailures},
-		PromptRetires:  record.FailureBudget{Limit: limit.PromptRetires},
 		StartFailure:   "pane launch failed",
 	}}
 	if !reflect.DeepEqual(payload, want) {

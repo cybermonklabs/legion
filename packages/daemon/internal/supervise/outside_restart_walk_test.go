@@ -42,11 +42,10 @@ const (
 // held for the turn where the claim is in one over a process the daemon does not hold gone
 // (holdSuspension), and landing where it arrives otherwise. An event the machine answers with an
 // error is allowed.
-//  6. No prompt failure is charged for a process reported gone.
-//     prompt to that process tells that end in its own words, until the agent takes one that
+// prompt to that process tells that end in its own words, until the agent takes one that
 //
 // invariant 1 where the claim stood holding nothing or holding its task published and not taken;
-// on a gone verdict fails invariant 6; recordEnd recording every end as one that cut off the
+// recordEnd recording every end as one that cut off the
 // task's turn, or recording the turn a claim idle after a normal turn end ran as cut off
 // (EndedWork.Turn of an idle state, seed 2 among others), fails invariant 7; and markFromOutside
 // letting a later report read as outside give every standing record of the launch its own cause
@@ -132,7 +131,7 @@ type outsideWalk struct {
 	judgedCause                                        string
 	readEnded, judgedAfterRead                         bool
 	cutSince                                           bool
-	quietPrompts, quietFailures                        int
+	quietPrompts                                       int
 	closing                                            bool
 	dying                                              int
 	path                                               int
