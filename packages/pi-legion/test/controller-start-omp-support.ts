@@ -166,6 +166,7 @@ interface StandinHooks {
   readonly fault?: () => Error | undefined;
   readonly onListener?: (sid: string) => void;
   readonly keybindings?: string;
+  readonly config?: readonly string[];
   readonly startupHold?: Hold;
   readonly ready?: Hold;
   readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
@@ -325,7 +326,7 @@ async function serveController(
     hooks.ready?.release();
     for (const turn of turns) turn.reply("Case over.");
   });
-  await writeStandinProfile(home, base);
+  await writeStandinProfile(home, base, hooks.config);
   if (hooks.keybindings !== undefined) {
     await writeFile(path.join(home, ".omp", "agent", "keybindings.yml"), hooks.keybindings);
   }
@@ -455,7 +456,8 @@ interface DaemonController {
   deliver(message: string): void;
   state(): Promise<z.infer<typeof RpcStateSchema>>;
   abort(): Promise<void>;
-  restart(): Promise<void>;
+  compact(): Promise<unknown>;
+  restart(args?: readonly string[]): Promise<void>;
   transcriptLines(): Promise<string[]>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
@@ -467,6 +469,7 @@ async function startDaemonController(
     readonly slackChannels?: readonly string[];
     readonly heartbeatMs?: number;
     readonly stuckToolDeadlineMs?: number;
+    readonly extensions?: readonly string[];
     readonly environment?: (base: string) => Promise<Readonly<Record<string, string>>>;
   } = {}
 ): Promise<DaemonController> {
@@ -475,7 +478,7 @@ async function startDaemonController(
     await serveController(fixture, "state-controller-claim.json", hooks);
   const bootFile = path.join(root, "LEGION_BOOT_TOKEN");
   await writeFile(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
-  const extensions = [...CONTROLLER_EXTENSIONS];
+  const extensions = [...CONTROLLER_EXTENSIONS, ...(launch.extensions ?? [])];
   if (launch.stuckToolDeadlineMs !== undefined) {
     const tool = path.join(root, "stuck-controller-tool.ts");
     await writeFile(
@@ -493,7 +496,9 @@ async function startDaemonController(
 
   const environment = (await launch.environment?.(base)) ?? {};
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
-  const spawn = (): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
+  const spawn = (
+    args: readonly string[]
+  ): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
     const closed: { error?: unknown } = {};
     const rpc = spawnRpc(
       binary,
@@ -521,6 +526,7 @@ async function startDaemonController(
           ENVOY_NATS_URL: nats,
           ...environment,
         },
+        args,
         onFrame: (frame) => {
           if ("type" in frame && frame.type === "response" && "id" in frame) {
             responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
@@ -534,7 +540,7 @@ async function startDaemonController(
     });
     return { rpc, closed };
   };
-  let life = spawn();
+  let life = spawn([]);
 
   const waitFor = async <T>(
     what: string,
@@ -579,11 +585,14 @@ async function startDaemonController(
     async abort() {
       await command({ type: "abort" });
     },
-    async restart() {
+    async compact() {
+      return (await command({ type: "compact" })).data;
+    },
+    async restart(args = []) {
       const { rpc } = life;
       process.kill(rpc.pid, "SIGKILL");
       await rpc.exited;
-      life = spawn();
+      life = spawn(args);
     },
     transcriptLines: () =>
       transcriptLines(sessions, life.closed.error === undefined ? "alive" : "gone"),

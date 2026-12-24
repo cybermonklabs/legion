@@ -3,8 +3,11 @@ import os
 import sys
 import xml.etree.ElementTree as ElementTree
 
+DISPATCH = "extensions/controller-start-omp-dispatch.test.ts"
 HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
 ROWS = (
+    (DISPATCH,
+     "a daemon-launched controller takes a Dispatch request as its first turn and receives peer cards"),
     (HANDOVER,
      "a person's message that the listener hands from the controller's dead session to the session "
      "replacing it reaches the new session's model"),

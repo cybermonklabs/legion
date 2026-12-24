@@ -395,6 +395,7 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
+    const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
     stallWatch = createStallWatchdog({
       now: Date.now,
       limits,
@@ -427,13 +428,13 @@ export default function legionExtension(pi: PiApi): void {
         context: () => paneContext,
         sendMessage: (message, options) => pi.sendMessage(message, options),
       }),
-      exits: createStallExits({
-        stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
-        now: Date.now,
-        log: logger,
-      }),
-      exitProcess: (code) => exitProcess(code),
+      exits:
+        session.kind === "controller"
+          ? undefined
+          : {
+              counter: createStallExits({ stateDir, session, now: Date.now, log: logger }),
+              exitProcess: (code) => exitProcess(code),
+            },
       log: logger,
     });
   };
@@ -683,10 +684,8 @@ export default function legionExtension(pi: PiApi): void {
     stallWatch?.sessionChanged();
   });
   pi.on("context", async (event) => {
-    const messages =
-      resentNoticeId === undefined
-        ? undefined
-        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
+    if (resentNoticeId === undefined) return;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
     return messages === undefined ? undefined : { messages };
   });
 

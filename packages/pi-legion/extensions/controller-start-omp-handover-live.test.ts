@@ -12,7 +12,7 @@ import {
   DISPATCH_PROJECT,
   forwardToStack,
   useControllerDispatchServer,
-} from "../test/controller-dispatch-omp-support";
+} from "../test/controller-start-omp-dispatch-support";
 import {
   COLD_PANE_GUARD_MS,
   conversation,
