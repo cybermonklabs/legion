@@ -543,19 +543,16 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 		c.notices = slices.DeleteFunc(c.notices, func(n notice) bool { return n.kind == noticeReplaced })
 	}
 	c.setActivation(next)
-	if stored.MailboxStreamID != inForce.MailboxStreamID {
-		if c.registered {
-			c.pos.RegistrationSeq, c.pos.RegistrationStream = inForce.RegistrationSeq, inForce.RegistrationStream
-		}
+	same := stored.MailboxStreamID == inForce.MailboxStreamID
+	if c.registered && (stored.RegistrationSeq != inForce.RegistrationSeq || stored.RegistrationStream != inForce.RegistrationStream) {
+		m.takePair(c, native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
+	} else if same && c.startActivated {
+		c.setActivation(activation{known: true, through: c.act.through, stream: c.act.stream})
+	}
+	if !same {
 		c.held = ""
 		if c.tail == nil {
 			m.sendTail(c, in.Now, tailIdentity)
 		}
-		return
-	}
-	if c.registered && (stored.RegistrationSeq != inForce.RegistrationSeq || stored.RegistrationStream != inForce.RegistrationStream) {
-		m.takePair(c, native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
-	} else if c.startActivated {
-		c.setActivation(activation{known: true, through: c.act.through, stream: c.act.stream})
 	}
 }

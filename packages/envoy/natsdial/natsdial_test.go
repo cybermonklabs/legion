@@ -264,16 +264,40 @@ func (c *readingConn) SetWriteDeadline(at time.Time) error {
 }
 
 type recordingDialer struct {
-	calls chan *closeRecorder
+	calls     chan *closeRecorder
+	priorOpen chan bool
+	last      *lastDial
+}
+
+type lastDial struct {
+	mu   sync.Mutex
+	conn *closeRecorder
+}
+
+func newRecordingDialer(dials int) recordingDialer {
+	return recordingDialer{calls: make(chan *closeRecorder, dials), priorOpen: make(chan bool, dials), last: &lastDial{}}
 }
 
 func (d recordingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	d.last.mu.Lock()
+	if previous := d.last.conn; previous != nil {
+		select {
+		case <-previous.closed:
+			d.priorOpen <- false
+		default:
+			d.priorOpen <- true
+		}
+	}
+	d.last.mu.Unlock()
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
 	recorded := &closeRecorder{Conn: conn, closed: make(chan struct{})}
+	d.last.mu.Lock()
+	d.last.conn = recorded
+	d.last.mu.Unlock()
 	d.calls <- recorded
 	return recorded, nil
 }
@@ -461,7 +485,7 @@ func TestCell15ASupersededWebsocketClosesWithoutClosingTheSelectedConnection(t *
 	}
 	selected := fmt.Sprintf("ws://%s:%d", host, ports[0])
 	testnats.StartConfig(t, fmt.Sprintf("websocket { listen: %q, no_tls: true }\n", net.JoinHostPort(host, fmt.Sprint(ports[0]))), nil, true)
-	dialer := recordingDialer{calls: make(chan *closeRecorder, 2)}
+	dialer := newRecordingDialer(2)
 	answers := connect(t.Context(), []string{"ws://" + listener.Addr().String(), selected}, hourly,
 		natsdial.Options{Clock: clocktest.New(start), Dialer: dialer, NATS: []nats.Option{nats.DontRandomize()}})
 	first := testwait.Receive(t, "the rejected websocket's socket", rejected)
@@ -474,10 +498,8 @@ func TestCell15ASupersededWebsocketClosesWithoutClosingTheSelectedConnection(t *
 	selectedDial := testwait.Receive(t, "the selected websocket dial", dialer.calls)
 	t.Cleanup(func() { _ = firstDial.Close() })
 	t.Cleanup(func() { _ = selectedDial.Close() })
-	select {
-	case <-firstDial.closed:
-	default:
-		t.Fatal("the superseded websocket socket was not closed before Connect returned")
+	if open := testwait.Receive(t, "whether the superseded socket was open when the selected server's dial began", dialer.priorOpen); open {
+		t.Fatal("the superseded websocket socket was still open when the selected server's dial began")
 	}
 	select {
 	case <-selectedDial.closed:

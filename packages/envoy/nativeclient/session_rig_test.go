@@ -840,42 +840,30 @@ func acknowledgedBinding(msg *nats.Msg) (native.ContextBinding, bool) {
 
 func (r *sessionRig) stepChecked(activated bool) func(*nativeclient.Machine, nativeclient.Input) []nativeclient.Effect {
 	return func(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
-		r.tookChallenge(in)
+		at := len(r.published.all())
 		r.checkMu.Lock()
-		defer r.checkMu.Unlock()
 		if r.inv == nil {
 			r.inv = newInvariants(r.t, m, map[string]bool{r.ctx: activated})
 		}
 		before := r.inv.snapshot()
 		effects := m.Step(in)
 		r.inv.observe(in, effects, before)
+		took := r.inv.took
+		r.checkMu.Unlock()
+		r.tookChallenges(took, at)
 		return effects
 	}
 }
 
-func (r *sessionRig) tookChallenge(in nativeclient.Input) {
-	var cid string
-	switch in := in.(type) {
-	case nativeclient.TailAnswer:
-		if in.Answer.Challenge == nil {
-			return
-		}
-		cid = in.Context
-	case nativeclient.RegistrationAnswer:
-		if in.Challenge == nil {
-			return
-		}
-		cid = in.Context
-	default:
-		return
-	}
-	at := len(r.published.all())
+func (r *sessionRig) tookChallenges(contexts []string, at int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.challengedAt == nil {
-		r.challengedAt = map[string]int{}
+	for _, cid := range contexts {
+		if r.challengedAt == nil {
+			r.challengedAt = map[string]int{}
+		}
+		r.challengedAt[cid] = at
 	}
-	r.challengedAt[cid] = at
 }
 
 func (r *sessionRig) challengeKeys(cid string) []string {
@@ -884,8 +872,8 @@ func (r *sessionRig) challengeKeys(cid string) []string {
 	if r.inv == nil {
 		return nil
 	}
-	if rc, ok := r.inv.recoveries[cid]; ok {
-		return []string{rc.key}
+	if key, ok := r.inv.recoveries[cid]; ok {
+		return []string{key}
 	}
 	return nil
 }

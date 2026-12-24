@@ -133,15 +133,6 @@ func ActivationPoint(m *Machine, cid string) (uint64, bool) {
 	return c.act.point, c.act.known
 }
 
-// ActivationFloor is the mailbox_seq at or below which no marker activates context cid while its
-// activation point is unknown.
-func ActivationFloor(m *Machine, cid string) uint64 {
-	if c := m.contexts[cid]; c != nil {
-		return c.act.floor
-	}
-	return 0
-}
-
 // HostLane is one lane of host calls a machine holds: a context's own (Mailbox "") or one of its
 // role mailboxes, a released one included.
 type HostLane struct {
@@ -158,8 +149,9 @@ type HostLane struct {
 	// Question and Overlap are the tickets of the context's question over a missing head and of
 	// the recovery report that overlaps a Handle, 0 for none, on the context's own lane alone.
 	Question, Overlap uint64
-	// Receipt says a role receipt is pending: sent, waiting for its retry, or of unknown result.
-	// Ended says the role's pair ended, so the mailbox takes nothing.
+	// Receipt says the mailbox owes a role receipt: one sent, waiting for its retry or of unknown
+	// result, or one queued behind it or for its turn. Ended says the role's pair ended, so the
+	// mailbox takes nothing.
 	Receipt bool
 	Ended   bool
 }
@@ -187,7 +179,7 @@ func HostLanes(m *Machine) []HostLane {
 			mailboxes = append(mailboxes, r.mailboxes...)
 		}
 		for _, mb := range mailboxes {
-			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil, Ended: mb.role.ended}
+			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended}
 			if it := mb.item; it != nil {
 				lane.Refused = it.refused()
 				if !lane.Refused {

@@ -25,8 +25,9 @@
 // Registration markers activate only when their source sequence and native.RegistrationStream of
 // their source identity match the registration pair returned by the service.
 // Session preserves a tail result's restored_through, including zero, at a stream replacement and
-// an unactivated restart under that same identity. Markers at or below the boundary cannot
-// activate. Without a recorded boundary, the registration marker in force activates the context.
+// at a restart under that same identity, whether or not the context has activated, and across a
+// change of registration pair. Markers at or below the boundary cannot activate. Without a
+// recorded boundary, the registration marker in force activates the context.
 // An unavailable tail establishes no identity.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.

@@ -564,10 +564,16 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		m.sendTail(c, now, tailPair)
 	}
 	ch := c.challenge
-	if ch == nil || ch.acked || ch.asking != 0 || ch.askHold || ch.report != nil || c.hostBusy(c.item) {
+	if ch == nil || ch.asking != 0 || ch.askHold || ch.report != nil || c.hostBusy(c.item) {
 		return
 	}
 	if c.leaving() && (c.retiring == nil || !c.retiring.recovering) {
+		return
+	}
+	if ch.acked {
+		if c.leaving() && !c.recheckOwed && !m.isArmed(c, TimerRegistration) {
+			m.register(c, now)
+		}
 		return
 	}
 	if ch.own {

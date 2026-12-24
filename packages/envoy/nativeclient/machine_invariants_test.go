@@ -1,11 +1,13 @@
 package nativeclient_test
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -33,19 +35,25 @@ type invariants struct {
 	m    *nativeclient.Machine
 	fail func(format string, args ...any)
 	// started says each context's ContextConfig.Activated.
-	started  map[string]bool
-	replaced map[string]bool
+	started map[string]bool
 	// calls are the host calls outstanding, writes the position writes in flight by context.
 	calls         []invariantCall
-	writes        map[string]map[uint64]bool
+	writes        map[string]map[uint64]native.NativePosition
+	held          map[string]map[uint64]native.NativePosition
 	armed         map[nativeclient.Timer]time.Time
 	unfollows     map[string]map[uint64]uint64
 	changes       map[string]map[uint64]bool
-	recoveries    map[string]recovery
-	registrations map[string]bool
+	tails         map[string]tailCheck
+	registrations map[string]registrationAttempt
+	results       map[string]int
+	challenges    map[string]native.ContextBinding
+	recoveries    map[string]string
+	took          []string
+	found         map[string]native.NativePosition
 	subscribed    map[string]bool
 	bounds        map[string]restoreBound
 	floors        map[string]uint64
+	exempt        map[string]bool
 	ending        bool
 	suspended     bool
 	closed        bool
@@ -58,31 +66,44 @@ type invariantCall struct {
 	key           string
 }
 
-type recovery struct {
-	binding native.ContextBinding
-	key     string
+type tailCheck struct {
+	id      string
+	results int
+}
+
+type registrationAttempt struct {
+	id           string
+	acknowledges bool
 }
 
 type restoreBound struct {
 	stream  string
 	through uint64
+	kept    bool
 }
 
 // contextSnapshot is what the checker reads of a context before a step.
 type contextSnapshot struct {
-	known     bool
-	activated bool
-	stream    string
-	floor     uint64
-	request   string
-	withheld  uint64
+	known      bool
+	registered bool
+	stream     string
+	pair       native.ContextRetirementPair
+	request    string
+	withheld   uint64
 }
 
 func newInvariants(t *testing.T, m *nativeclient.Machine, started map[string]bool) *invariants {
-	return &invariants{t: t, m: m, fail: t.Errorf, started: started, replaced: map[string]bool{}, writes: map[string]map[uint64]bool{},
-		armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{}, changes: map[string]map[uint64]bool{},
-		recoveries: map[string]recovery{}, registrations: map[string]bool{}, subscribed: map[string]bool{},
-		bounds: map[string]restoreBound{}, floors: map[string]uint64{}}
+	v := &invariants{t: t, m: m, fail: t.Errorf, started: started, writes: map[string]map[uint64]native.NativePosition{},
+		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
+		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{},
+		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
+		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}}
+	for id, activated := range started {
+		if view, ok := m.View(id); ok {
+			v.floors[id], v.exempt[id] = view.MailboxSeq, activated
+		}
+	}
+	return v
 }
 
 // contexts is every context the checker has seen named.
@@ -104,8 +125,8 @@ func (v *invariants) snapshot() map[string]contextSnapshot {
 		}
 		_, known := nativeclient.ActivationPoint(v.m, id)
 		request, count, _ := nativeclient.PendingWithheld(v.m, id)
-		s[id] = contextSnapshot{known: known, activated: view.Activated, stream: view.MailboxStreamID,
-			floor: nativeclient.ActivationFloor(v.m, id), request: request, withheld: count}
+		s[id] = contextSnapshot{known: known, registered: view.Registered, stream: view.MailboxStreamID,
+			pair: native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}, request: request, withheld: count}
 	}
 	return s
 }
@@ -126,6 +147,7 @@ func (v *invariants) observe(in nativeclient.Input, effects []nativeclient.Effec
 }
 
 func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapshot) {
+	v.took, v.found = nil, nil
 	switch in := in.(type) {
 	case nativeclient.EndSession:
 		v.ending = true
@@ -134,8 +156,8 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 			v.ending, v.suspended = true, true
 		}
 	case nativeclient.ChangeScope:
-		if _, ok := v.started[in.To.ID]; !ok {
-			v.started[in.To.ID] = false
+		if _, held := before[in.To.ID]; !held {
+			v.started[in.To.ID] = in.To.Activated
 		}
 	case nativeclient.ChangeTopics:
 		if v.changes[in.Context] == nil {
@@ -150,8 +172,19 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 		}
 	case nativeclient.Subscribed:
 		v.subscribed[in.Context] = true
+		delete(v.tails, in.Context)
+		delete(v.registrations, in.Context)
 	case nativeclient.Disconnected:
 		v.subscribed[in.Context] = false
+		delete(v.tails, in.Context)
+		delete(v.registrations, in.Context)
+	case nativeclient.RequestFailed:
+		switch {
+		case in.Verb == listenerwire.CatchupVerbTail && v.tails[in.Context].id == in.RequestID:
+			delete(v.tails, in.Context)
+		case in.Verb == listenerwire.CatchupVerbRegister && v.registrations[in.Context].id == in.RequestID:
+			delete(v.registrations, in.Context)
+		}
 	case nativeclient.TimerFired:
 		if at, ok := v.armed[in.Timer]; ok && !in.Now.Before(at) {
 			delete(v.armed, in.Timer)
@@ -161,30 +194,85 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 	case nativeclient.ContextIsNewAnswer:
 		v.end(in.Context, in.Ticket, true, in.Err == nil && in.New)
 	case nativeclient.PositionWritten:
-		delete(v.writes[in.Context], in.Write)
+		v.settle(in.Context, in.Write)
+	case nativeclient.PositionWriteFailed:
+		v.hold(in.Context, in.Write)
 	case nativeclient.PositionFound:
-		delete(v.writes[in.Context], in.Write)
+		v.foundRecord(in)
 	case nativeclient.TailAnswer:
-		if ch := in.Answer.Challenge; ch != nil {
+		v.tailAnswer(in, before[in.Context])
+	case nativeclient.RegistrationAnswer:
+		v.registrationAnswer(in)
+	}
+}
+
+func (v *invariants) settle(cid string, write uint64) {
+	delete(v.writes[cid], write)
+	delete(v.held[cid], write)
+}
+
+func (v *invariants) hold(cid string, write uint64) {
+	rec, ok := v.writes[cid][write]
+	if !ok {
+		return
+	}
+	delete(v.writes[cid], write)
+	if v.held[cid] == nil {
+		v.held[cid] = map[uint64]native.NativePosition{}
+	}
+	v.held[cid][write] = rec
+}
+
+func (v *invariants) foundRecord(in nativeclient.PositionFound) {
+	rec, ok := v.writes[in.Context][in.Write]
+	if !ok {
+		rec, ok = v.held[in.Context][in.Write]
+	}
+	if !ok {
+		return
+	}
+	if in.Position.MailboxSubject != rec.MailboxSubject || !native.ValidStreamID(in.Position.MailboxStreamID) {
+		v.hold(in.Context, in.Write)
+		return
+	}
+	v.settle(in.Context, in.Write)
+	v.found = map[string]native.NativePosition{in.Context: in.Position}
+}
+
+func (v *invariants) tailAnswer(in nativeclient.TailAnswer, b contextSnapshot) {
+	sent, ok := v.tails[in.Context]
+	if !ok || sent.id != in.Answer.RequestID {
+		return
+	}
+	delete(v.tails, in.Context)
+	if ch := in.Answer.Challenge; ch != nil {
+		if sent.results == v.results[in.Context] || v.ending {
 			v.challenge(in.Context, ch.Challenge, false)
 		}
-		if r := in.Answer.Result; r != nil && in.RestoredThrough != nil {
-			if b := before[in.Context]; !b.activated || b.stream != r.MailboxStreamID {
-				v.bounds[in.Context] = restoreBound{stream: r.MailboxStreamID, through: *in.RestoredThrough}
-			}
-		}
-	case nativeclient.RegistrationAnswer:
-		acknowledges, sent := v.registrations[in.RequestID]
-		if !sent {
-			break
-		}
-		delete(v.registrations, in.RequestID)
-		switch {
-		case in.Challenge != nil:
-			v.challenge(in.Context, in.Challenge.Challenge, acknowledges)
-		case in.Result != nil && in.Refusal == nil && in.Err == nil:
-			delete(v.recoveries, in.Context)
-		}
+		return
+	}
+	if r := in.Answer.Result; r != nil && in.Answer.Refusal == nil && in.RestoredThrough != nil {
+		kept := b.known && (b.stream == "" || b.stream == r.MailboxStreamID)
+		v.bounds[in.Context] = restoreBound{stream: r.MailboxStreamID, through: *in.RestoredThrough, kept: kept}
+	}
+}
+
+func (v *invariants) registrationAnswer(in nativeclient.RegistrationAnswer) {
+	sent, ok := v.registrations[in.Context]
+	if !ok || sent.id != in.RequestID {
+		return
+	}
+	delete(v.registrations, in.Context)
+	if in.Err != nil {
+		return
+	}
+	switch {
+	case in.Challenge != nil:
+		v.challenge(in.Context, in.Challenge.Challenge, sent.acknowledges)
+	case in.Refusal == nil && in.Result != nil:
+		v.results[in.Context]++
+		delete(v.challenges, in.Context)
+		delete(v.recoveries, in.Context)
 	}
 }
 
@@ -193,10 +281,11 @@ func (v *invariants) challenge(cid string, b native.ContextBinding, acknowledged
 	if err != nil {
 		return
 	}
-	if old, ok := v.recoveries[cid]; ok && !acknowledged && sameBindingState(old.binding, b) {
+	if old, ok := v.challenges[cid]; ok && !acknowledged && sameBindingState(old, b) {
 		return
 	}
-	v.recoveries[cid] = recovery{binding: b, key: key}
+	v.challenges[cid], v.recoveries[cid] = b, key
+	v.took = append(v.took, cid)
 }
 
 func sameBindingState(a, b native.ContextBinding) bool {
@@ -211,7 +300,7 @@ func (v *invariants) end(cid string, ticket uint64, question, succeeded bool) {
 		if c.context != cid || c.ticket != ticket || question != (c.kind == "question") {
 			return false
 		}
-		if r, ok := v.recoveries[cid]; ok && succeeded && c.key != "" && c.key == r.key {
+		if key, ok := v.recoveries[cid]; ok && succeeded && c.key != "" && c.key == key {
 			delete(v.recoveries, cid)
 		}
 		return true
@@ -229,9 +318,15 @@ func (v *invariants) effect(e nativeclient.Effect) {
 	case nativeclient.ReportGap:
 		v.call(invariantCall{lane: laneOf(e.Context, e.Gap.MailboxSubject), context: e.Context, ticket: e.Ticket, kind: "report", key: e.Gap.RecordKey}, &e.Gap)
 	case nativeclient.AskContextIsNew:
-		v.calls = append(v.calls, invariantCall{lane: laneOf(e.Context, ""), context: e.Context, ticket: e.Ticket, kind: "question", key: v.recoveries[e.Context].key})
+		v.calls = append(v.calls, invariantCall{lane: laneOf(e.Context, ""), context: e.Context, ticket: e.Ticket, kind: "question", key: v.recoveries[e.Context]})
+	case nativeclient.SendTail:
+		v.tails[e.Context] = tailCheck{id: e.Request.RequestID, results: v.results[e.Context]}
 	case nativeclient.SendRegistration:
-		v.registrations[e.Request.RequestID] = e.Request.Acknowledges != nil
+		v.registrations[e.Context] = registrationAttempt{id: e.Request.RequestID, acknowledges: e.Request.Acknowledges != nil}
+	case nativeclient.DropChange:
+		if e.Verb == listenerwire.CatchupVerbRegister && v.registrations[e.Context].id == e.RequestID {
+			delete(v.registrations, e.Context)
+		}
 	case nativeclient.TopicsChanged:
 		delete(v.unfollows[e.Context], e.Ticket)
 		delete(v.changes[e.Context], e.Ticket)
@@ -240,10 +335,11 @@ func (v *invariants) effect(e nativeclient.Effect) {
 	case nativeclient.Disarm:
 		delete(v.armed, e.Timer)
 	case nativeclient.WritePosition:
+		delete(v.held[e.Context], e.Write)
 		if v.writes[e.Context] == nil {
-			v.writes[e.Context] = map[uint64]bool{}
+			v.writes[e.Context] = map[uint64]native.NativePosition{}
 		}
-		v.writes[e.Context][e.Write] = true
+		v.writes[e.Context][e.Write] = e.Position
 	case nativeclient.Close:
 		v.closes(e.Context)
 	}
@@ -274,15 +370,17 @@ func (v *invariants) recoveryReport(cid string, handle uint64, gap *nativeclient
 	for _, h := range v.unfollows[cid] {
 		waits = waits || h == handle
 	}
-	r, ok := v.recoveries[cid]
-	return waits && ok && r.key == gap.RecordKey
+	key, ok := v.recoveries[cid]
+	return waits && ok && key == gap.RecordKey
 }
 
 func (v *invariants) closes(cid string) {
 	v.t.Helper()
-	for ctx, writes := range v.writes {
-		if len(writes) > 0 && (cid == "" && v.ending || ctx == cid) {
-			v.fail("invariant: Close of %q while context %s has position writes %v in flight", cid, ctx, writes)
+	for _, pending := range []map[string]map[uint64]native.NativePosition{v.writes, v.held} {
+		for ctx, writes := range pending {
+			if len(writes) > 0 && (cid == "" && v.ending || ctx == cid) {
+				v.fail("invariant: Close of %q while context %s has position writes %v in flight or held for their retry", cid, ctx, slices.Sorted(maps.Keys(writes)))
+			}
 		}
 	}
 	for _, c := range v.calls {
@@ -298,7 +396,7 @@ func (v *invariants) closes(cid string) {
 func (v *invariants) after(before map[string]contextSnapshot, told map[string]uint64) {
 	v.t.Helper()
 	for _, id := range v.contexts() {
-		b := before[id]
+		b, existed := before[id]
 		request, count, live := nativeclient.PendingWithheld(v.m, id)
 		if b.withheld > 0 && (request != b.request || count < b.withheld) && told[id] < b.withheld {
 			v.fail("invariant: context %s ended its untold count of %d withheld items of request %s, and told the host %d", id, b.withheld, b.request, told[id])
@@ -310,27 +408,32 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 		if !ok {
 			continue
 		}
-		if b.stream != "" && view.MailboxStreamID != b.stream {
-			v.replaced[id] = true
+		found, took := v.found[id]
+		reset := true
+		switch pair := (native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}); {
+		case !existed:
+			v.floors[id], v.exempt[id] = view.MailboxSeq, v.started[id]
+		case took:
+			v.floors[id] = found.MailboxSeq
+			v.exempt[id] = v.started[id] && found.MailboxStreamID == b.stream &&
+				(!b.registered || found.RegistrationSeq == b.pair.Seq && found.RegistrationStream == b.pair.Stream)
+		case view.MailboxStreamID != b.stream || pair != b.pair:
+			v.floors[id], v.exempt[id] = view.MailboxSeq, false
+		default:
+			reset = false
 		}
 		point, known := nativeclient.ActivationPoint(v.m, id)
-		if !known {
-			delete(v.floors, id)
+		if r, bounded := v.bounds[id]; bounded && r.kept && (reset || !known) {
+			r.kept = false
+			v.bounds[id] = r
+		}
+		if !known || point == 0 && v.exempt[id] {
 			continue
 		}
-		if !b.known {
-			v.floors[id] = 0
-			if b.stream == view.MailboxStreamID {
-				v.floors[id] = b.floor
-			}
+		if point <= v.floors[id] {
+			v.fail("invariant: context %s activated at %d, at or below the floor %d, the mailbox_seq its start, its found record or its last change of identity or pair kept", id, point, v.floors[id])
 		}
-		if point == 0 && v.started[id] && !v.replaced[id] {
-			continue
-		}
-		if floor, set := v.floors[id]; set && point <= floor {
-			v.fail("invariant: context %s activated at %d, at or below the floor %d in force when its point became known", id, point, floor)
-		}
-		if r, bounded := v.bounds[id]; bounded && r.stream == view.MailboxStreamID && point <= r.through {
+		if r, bounded := v.bounds[id]; bounded && !r.kept && r.stream == view.MailboxStreamID && point <= r.through {
 			v.fail("invariant: context %s activated at %d, at or below restored_through %d of %s", id, point, r.through, r.stream)
 		}
 	}
@@ -369,7 +472,12 @@ func (v *invariants) live() {
 		case l.Refused && l.Mailbox == "" && l.Sendable && !timer(nativeclient.TimerDeadLetter):
 			v.fail("invariant: %s holds a refused copy whose dead letter can go, with no dead letter timer armed", lane)
 		case l.Receipt && !l.Ended && v.subscribed[l.Context] && !timer(nativeclient.TimerReceipt) && !timer(nativeclient.TimerLease):
-			v.fail("invariant: %s holds a pending receipt with no receipt or lease timer armed", lane)
+			v.fail("invariant: %s owes a role receipt with no receipt or lease timer armed", lane)
+		}
+	}
+	for cid, writes := range v.held {
+		if _, armed := v.armed[nativeclient.Timer{Kind: nativeclient.TimerWrite, Context: cid}]; len(writes) > 0 && !armed {
+			v.fail("invariant: context %s holds position writes %v for their retry with no write timer armed", cid, slices.Sorted(maps.Keys(writes)))
 		}
 	}
 	if !v.ending {

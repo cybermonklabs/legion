@@ -1741,7 +1741,7 @@ func (g *liveRules) checkHeld(run int, cid, key string) {
 func (g *liveRules) check() {
 	challenges, acks := g.protocol()
 	events := g.enrichedEvents()
-	for _, violation := range g.checkOverlap(events, challenges) {
+	for _, violation := range g.checkOverlap(events, takenChallenges(wireOrder(g.tap.carried.all()), challenges)) {
 		g.r.t.Error(violation)
 	}
 	for _, ch := range challenges {
@@ -2322,6 +2322,97 @@ func (r *liveRuleRun) resolveCopy(c nativeclient.Copy, candidates []liveFrameIde
 	return liveHostEvent{}, strings.Join(writes, "; "), false
 }
 
+func takenChallenges(wire []wireEvent, challenges []liveChallenge) []liveChallenge {
+	type contextKey struct {
+		run     int
+		context string
+	}
+	type sentTail struct {
+		reply, id string
+		results   int
+	}
+	type contextWire struct {
+		tail      *sentTail
+		register  string
+		results   int
+		challenge *native.ContextBinding
+	}
+	type answerKey struct {
+		run     int
+		subject string
+		order   uint64
+	}
+	contexts := map[contextKey]*contextWire{}
+	taken := map[answerKey]bool{}
+	for _, e := range wire {
+		parts := strings.Split(e.subject, ".")
+		if len(parts) < 2 {
+			continue
+		}
+		if e.sent {
+			key := contextKey{e.run, parts[len(parts)-1]}
+			c := contexts[key]
+			if c == nil {
+				c = &contextWire{}
+				contexts[key] = c
+			}
+			switch {
+			case strings.Contains(e.subject, ".tail."):
+				req, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailRequest](e.body)
+				if err == nil {
+					c.tail = &sentTail{reply: e.reply, id: req.RequestID, results: c.results}
+				}
+			case strings.Contains(e.subject, ".register."):
+				c.register = e.reply
+			}
+			continue
+		}
+		c := contexts[contextKey{e.run, parts[len(parts)-2]}]
+		var binding native.ContextBinding
+		switch {
+		case c == nil:
+			continue
+		case c.tail != nil && e.subject == c.tail.reply:
+			sent := c.tail
+			c.tail = nil
+			answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](e.body)
+			if err != nil || answer.RequestID != sent.id || answer.Challenge == nil || sent.results != c.results {
+				continue
+			}
+			binding = answer.Challenge.Challenge
+		case c.register != "" && e.subject == c.register:
+			c.register = ""
+			if _, err := native.DecodeContextRefusal(e.body); err == nil {
+				continue
+			}
+			challenge, err := native.DecodeContextChallenge(e.body)
+			if err != nil {
+				if _, err := native.DecodeContextPartAnswer(e.body); err != nil {
+					if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](e.body); err == nil {
+						c.results++
+						c.challenge = nil
+					}
+				}
+				continue
+			}
+			binding = challenge.Challenge
+		default:
+			continue
+		}
+		if _, err := native.GapChallengeRecordKey(binding); err != nil {
+			continue
+		}
+		taken[answerKey{e.run, e.subject, e.order}] = true
+		if c.challenge == nil || !sameBindingState(*c.challenge, binding) {
+			c.register = ""
+		}
+		c.challenge = &binding
+	}
+	return slices.DeleteFunc(slices.Clone(challenges), func(ch liveChallenge) bool {
+		return !taken[answerKey{ch.run, ch.subject, ch.order}]
+	})
+}
+
 // checkOverlap names each break of the Host contract of one Handle or ReportGap at a time for each
 // receiving context and each role mailbox, except a ReportGap inside the UnfollowInEachContext a
 // Handle makes, which the library serves while that Handle waits: the report of that Handle's
@@ -2489,6 +2580,71 @@ func TestTheLiveOverlapCheckTakesOnlyTheOutstandingRecoverysReport(t *testing.T)
 				{Kind: "handled", Run: 1, Order: 12, Call: 1},
 			}
 			if got := (&liveRules{}).checkOverlap(events, tc.challenges); (len(got) > 0) != tc.violation {
+				t.Fatalf("the check named %q, want a violation %t", got, tc.violation)
+			}
+		})
+	}
+}
+
+// The live overlap check takes, inside a Handle's UnfollowInEachContext, a report under the key of
+// a challenge the session took only: not one that answers a tail check sent before a registration
+// result the session took, nor one that answers a registration attempt a later attempt superseded.
+// Catches: a check that takes every challenge the wire carried, so a report under the key of a
+// challenge the session refused passes beside the Handle.
+func TestTheLiveOverlapCheckTakesOnlyTheChallengesTheSessionTook(t *testing.T) {
+	t.Parallel()
+	ctx := contextID(t, "scope-o")
+	mailbox := mailboxOf(t, ctx)
+	prefix, err := native.SessionReplyPrefix(liveSession, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := bindingOf(t, ctx, native.ContextChallengeUnknown, lostState, t0)
+	key, request, change := recordKeyOf(t, binding), fmt.Sprintf("%032x", 1), drawnChange(1)
+	encode := func(raw []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	sent := func(order uint64, verb listenerwire.CatchupVerb, token string, body []byte) wireEvent {
+		return wireEvent{sent: true, wireMessage: wireMessage{subject: serviceSubject(t, verb, ctx), reply: prefix + "." + token, body: body}, run: 1, order: order}
+	}
+	received := func(order uint64, token string, body []byte) wireEvent {
+		return wireEvent{wireMessage: wireMessage{subject: prefix + "." + token, body: body}, run: 1, order: order}
+	}
+	tail := encode(listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: request}))
+	tailChallenge := encode(listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: request, Challenge: &native.ContextChallenge{Change: request, Challenge: binding}}))
+	registerChallenge := encode(native.EncodeContextChallenge(native.ContextChallenge{Change: change, Challenge: binding}))
+	result := encode(listenerwire.EncodeCatchup(listenerwire.CatchupRegisterResult{Commit: native.ContextCommitAnswer{Change: change, Seq: 9, RegistrationSeq: 9, RegistrationStream: registrationStream, Watermark: native.ContextWatermark{Seq: 3, At: t0}}, MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}))
+	for _, tc := range []struct {
+		name      string
+		wire      []wireEvent
+		violation bool
+	}{
+		{name: "a tail check's challenge", wire: []wireEvent{sent(1, listenerwire.CatchupVerbTail, "t1", tail), received(2, "t1", tailChallenge)}},
+		{name: "a tail check sent before a registration result", wire: []wireEvent{
+			sent(1, listenerwire.CatchupVerbTail, "t1", tail), sent(2, listenerwire.CatchupVerbRegister, "r1", nil), received(3, "r1", result), received(4, "t1", tailChallenge),
+		}, violation: true},
+		{name: "a registration attempt's challenge", wire: []wireEvent{sent(1, listenerwire.CatchupVerbRegister, "r1", nil), received(2, "r1", registerChallenge)}},
+		{name: "a superseded registration attempt", wire: []wireEvent{
+			sent(1, listenerwire.CatchupVerbRegister, "r1", nil), sent(2, listenerwire.CatchupVerbRegister, "r2", nil), received(3, "r1", registerChallenge),
+		}, violation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			answer := tc.wire[len(tc.wire)-1]
+			challenges := []liveChallenge{{wireEvent: answer, context: ctx, key: key, answer: native.ContextChallenge{Challenge: binding}}}
+			events := []liveHostEvent{
+				{Kind: "handle", Run: 1, Order: 10, Receiver: ctx, Copy: &nativeclient.Copy{MailboxSubject: mailbox}},
+				{Kind: "unfollowing", Run: 1, Order: 11, Call: 10},
+				{Kind: "report", Run: 1, Order: 12, Receiver: ctx, Gap: &nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: ctx, RecordKey: key}},
+				{Kind: "reported", Run: 1, Order: 13, Call: 12},
+				{Kind: "unfollowed", Run: 1, Order: 14, Call: 10},
+				{Kind: "handled", Run: 1, Order: 15, Call: 10},
+			}
+			if got := (&liveRules{}).checkOverlap(events, takenChallenges(tc.wire, challenges)); (len(got) > 0) != tc.violation {
 				t.Fatalf("the check named %q, want a violation %t", got, tc.violation)
 			}
 		})

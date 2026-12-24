@@ -345,13 +345,6 @@ func (m *Machine) chain(c *contextState, e *entry) bool {
 	return true
 }
 
-// decide takes a tail answer naming identity id, sent when frame sentAt was the last to arrive. It
-// drops and counts each buffered frame of another identity that arrived before the request was
-// sent, with no use of its sequence; one that arrived later waits for a tail answer of its own. A
-// new identity takes the stream_replaced path before any frame's sequence is used, with restored,
-// the restored_through the answer names, as the bound of what the restore kept. Under the identity
-// the position holds, or takes now for want of one, that bound is the activation's while the
-// context is not activated.
 func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *uint64) {
 	for i := 0; i < len(c.buf); {
 		e := c.buf[i]
@@ -375,9 +368,11 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 		// is bound to stands: no replacement is owed.
 		c.pos.MailboxStreamID = id
 		c.replacing, c.restoredThrough = "", nil
-		if !c.activated() && restored != nil {
+		if restored != nil {
 			through := *restored
-			c.setActivation(activation{floor: c.act.floor, through: &through, stream: id})
+			next := c.act
+			next.through, next.stream = &through, id
+			c.setActivation(next)
 		}
 	default:
 		c.pairMarker = nil

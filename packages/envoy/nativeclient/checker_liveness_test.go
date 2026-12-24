@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -36,12 +37,12 @@ func TestTheInvariantCheckerTakesOnlyTheOutstandingRecoverysReport(t *testing.T)
 	r := newRig(t, activatedAt(3))
 	deliver, report := handleUnfollowRefused(t, r)
 	first := report.Gap.RecordKey
-	if got := r.inv.recoveries[r.ctx].key; got != first || !r.inv.recoveryReport(r.ctx, deliver.Ticket, &report.Gap) {
+	if got := r.inv.recoveries[r.ctx]; got != first || !r.inv.recoveryReport(r.ctx, deliver.Ticket, &report.Gap) {
 		t.Fatalf("during the first recovery the checker's key is %q, want %q, which its report carries", got, first)
 	}
 	reg := one[nativeclient.SendRegistration](t, r.host(report.Ticket, nativeclient.HostApplied))
-	if rc, ok := r.inv.recoveries[r.ctx]; ok {
-		t.Fatalf("the first report's success left the recovery of %q outstanding", rc.key)
+	if key, ok := r.inv.recoveries[r.ctx]; ok {
+		t.Fatalf("the first report's success left the recovery of %q outstanding", key)
 	}
 	again := one[nativeclient.SendUnfollow](t, r.registered(r.ctx, reg, 9))
 	tail := one[nativeclient.SendTail](t, r.unfollowAnswer(again, refusalOf(listenerwire.CatchupRefusalUnknown)))
@@ -132,6 +133,79 @@ func probeReport(ctx context.Context, r *sessionRig, keys []string) []string {
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
 	return slices.Clone(probe.violations)
+}
+
+// A challenge the machine refuses gives the Machine checker no recovery: one that answers a tail
+// check sent before a registration result the context took, which the machine sends again, and one
+// that answers a registration attempt its timeout's retry superseded, which the machine counts as
+// stale. A report under either one's key beside the Handle is no recovery's report. Catches: a
+// checker that takes every challenge an answer carries, so a report under a stale key passes beside
+// the Handle.
+func TestTheInvariantCheckerTakesOnlyTheChallengesTheMachineTakes(t *testing.T) {
+	t.Parallel()
+	for _, answered := range []string{"tail check", "registration"} {
+		t.Run(answered, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			deliver, report := handleUnfollowRefused(t, r)
+			effects := r.host(report.Ticket, nativeclient.HostApplied)
+			reg := one[nativeclient.SendRegistration](t, effects)
+			if answered == "tail check" {
+				stale := one[nativeclient.SendTail](t, r.live(r.liveCopyOf(streamB, 5, 0))).Request.RequestID
+				r.registered(r.ctx, reg, 9)
+				one[nativeclient.SendTail](t, r.challengeTail(r.ctx, stale, r.laterChallenge()))
+			} else {
+				one[nativeclient.SendRegistration](t, r.fire(nativeclient.TimerRegistration, r.armedAt(effects, nativeclient.TimerRegistration)))
+				if refused := r.challengeRegistration(r.ctx, reg.Request, r.laterChallenge(), time.Time{}); !hasCount(refused, nativeclient.CountStaleAnswer) {
+					t.Fatalf("precondition: the superseded attempt's challenge was taken: %s", show(refused))
+				}
+			}
+			gap := nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: r.ctx, RecordKey: recordKeyOf(t, r.laterChallenge())}
+			if key, ok := r.inv.recoveries[r.ctx]; ok || r.inv.recoveryReport(r.ctx, deliver.Ticket, &gap) {
+				t.Fatalf("the checker holds the recovery of %q and takes a report under the refused challenge's key %s beside the Handle", key, gap.RecordKey)
+			}
+		})
+	}
+}
+
+// In the session rig, a challenge the session's machine refuses, one that answers a tail check sent
+// before the registration result the machine took, gives the fake host no recovery key and does not
+// date the context's challenge: a report under its key beside the Handle is an overlap. Catches: a
+// rig that takes every challenge an answer carries, so a report under a refused challenge's key
+// passes beside the Handle.
+func TestTheFakeHostTakesNoReportUnderAChallengeTheMachineRefused(t *testing.T) {
+	t.Parallel()
+	r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil, func(r *sessionRig) {
+		r.host.handle = func(ctx context.Context, _ nativeclient.Copy) (nativeclient.HostOutcome, error) {
+			return nativeclient.HostApplied, r.host.withUnfollowRecovery(r.mailbox, func() error { return r.s.UnfollowInEachContext(ctx, originTopic) })
+		}
+	})
+	r.connect(3)
+	r.readDone()
+	r.frame(r.liveCopyFor(4, 3))
+	r.answerTopic(r.requestOf(listenerwire.CatchupVerbUnfollow, 1), listenerwire.CatchupVerbUnfollow, refusalOf(listenerwire.CatchupRefusalUnknown))
+	challenge := func(tail published, b native.ContextBinding) {
+		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Challenge: &native.ContextChallenge{Change: r.tailRequest(tail), Challenge: b}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	}
+	first := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
+	challenge(r.requestOf(listenerwire.CatchupVerbTail, 2), first)
+	reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+	r.frame(republished(t, copyHeader(t, r.mailbox, streamB, 5), r.mailbox, 5, 0, envelopeBody(t, 5)))
+	stale := r.requestOf(listenerwire.CatchupVerbTail, 3)
+	answerOn(r, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 3, t0), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+	later := first
+	later.Revision = 9
+	challenge(stale, later)
+	r.requestOf(listenerwire.CatchupVerbTail, 4)
+	if probes := probeReport(testwait.Context(t), r, []string{recordKeyOf(t, later)}); len(probes) == 0 {
+		t.Fatalf("a report under the refused challenge's key %s passed the fake host beside the Handle", recordKeyOf(t, later))
+	}
+	r.mu.Lock()
+	at := r.challengedAt[r.ctx]
+	r.mu.Unlock()
+	if sent := slices.IndexFunc(r.published.all(), func(p published) bool { return p.msg == stale.msg }); at > sent {
+		t.Fatalf("the rig dates the context's challenge at publish %d, after the refused challenge's tail check at %d", at, sent)
+	}
 }
 
 // The liveness rule finds each lane that cannot move: an item held with the host whose call never
@@ -249,5 +323,94 @@ func wantNoFailure(t *testing.T, failures []string) {
 	t.Helper()
 	if len(failures) > 0 {
 		t.Fatalf("the checker recorded %q before the case broke a rule", failures)
+	}
+}
+
+// A role mailbox whose context is connected and whose pair holds sends the receipt it owes or holds
+// a timer for it, a queued one with none sent included: the refusal receipt of 12, left queued
+// behind receipt 11 by a lost connection once 11 succeeded, breaks the rule while the context is
+// connected and nothing sends it. Catches: a checker that sees only a receipt already sent, so a
+// queued receipt that never goes passes.
+func TestTheInvariantCheckerFindsAQueuedRoleReceiptThatNeverGoes(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	failures := recordFailures(r.rig)
+	r.connect()
+	s11 := r.wantReceipt(r.push(roleCopy(11, 10)), 11)
+	r.run(r.live(r.roleFamilyFrame(12, 11)))
+	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	none[nativeclient.SendReceipt](t, r.answer(s11, success(11, 11)))
+	if v := r.roleView(); v.Pending != 0 || !slices.Equal(v.Queued, []uint64{12}) {
+		t.Fatalf("precondition: role view %+v, want the refusal receipt of 12 queued with none sent", v)
+	}
+	wantNoFailure(t, failures())
+	r.inv.subscribed[r.ctx] = true
+	r.inv.live()
+	wantFailure(t, failures(), "owes a role receipt with no receipt or lease timer armed")
+}
+
+// A position write that failed waits for its retry with the write timer armed, at the session's
+// end as before it: an end that waits for that write with no timer armed cannot move, though no
+// write is in flight. Catches: a checker that counts a failed write as one in flight, so an end
+// that never retries it, and never closes, passes.
+func TestTheInvariantCheckerFindsAFailedWriteWithNoRetry(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	failures := recordFailures(r)
+	r.settle()
+	w := one[nativeclient.WritePosition](t, r.host(one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3))).Ticket, nativeclient.HostApplied))
+	r.armedAt(r.step(nativeclient.PositionWriteFailed{Now: r.now, Context: r.ctx, Write: w.Write}), nativeclient.TimerWrite)
+	retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
+	none[nativeclient.Close](t, r.retirementAnswer(retire, nil))
+	wantNoFailure(t, failures())
+	delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerWrite, Context: r.ctx})
+	r.inv.live()
+	wantFailure(t, failures(), fmt.Sprintf("holds position writes [%d] for their retry with no write timer armed", w.Write))
+}
+
+// The activation rule takes its floor, its exemption and its restore boundary from the position
+// and the tail answers, not from the machine's activation: a step that changes the position's pair
+// while the point stays known sets the floor at the mailbox_seq the change kept, so a known point at
+// or below it breaks the rule, and the start's own activation at 0 is exempt no more; and a
+// restored_through a tail names for the context's own stream after it activated holds from that
+// pair change on, though the activation it found stands until then. Catches: a checker that reads
+// the floor from the machine it checks, exempts point 0 of a context that started activated after
+// a pair change, or drops a boundary that comes after the activation, so a pair change that keeps
+// the old activation passes.
+func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.T) {
+	t.Parallel()
+	for _, start := range []string{"restored", "activated", "restored after activation"} {
+		t.Run(start, func(t *testing.T) {
+			t.Parallel()
+			var r *rig
+			var failures func() []string
+			want := "activated at 0, at or below the floor 3"
+			if start == "activated" {
+				r = newRig(t, activatedAt(3))
+				failures = recordFailures(r)
+				r.settle()
+			} else {
+				through := uint64(1)
+				var id string
+				r, id = restoredRig(t, &through)
+				failures = recordFailures(r)
+				r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+				r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, true)
+				want = "activated at 2, at or below the floor 2"
+			}
+			if start == "restored after activation" {
+				r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+				later := uint64(5)
+				r.tailRestored(r.subscribe(), streamB, 9, &later)
+				want = "activated at 2, at or below restored_through 5"
+			}
+			wantNoFailure(t, failures())
+			before := r.inv.snapshot()
+			b := before[r.ctx]
+			b.pair.Seq++
+			before[r.ctx] = b
+			r.inv.after(before, nil)
+			wantFailure(t, failures(), want)
+		})
 	}
 }
