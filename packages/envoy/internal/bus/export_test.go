@@ -68,6 +68,10 @@ func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }
 
+func AnsweredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answeredFailingDials(t, options...)
+}
+
 func StartDeadline(t testing.TB) DialOption {
 	return startDeadline(t)
 }

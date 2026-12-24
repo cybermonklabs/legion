@@ -558,6 +558,20 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp), WithStartDeadline(giveUp)}, options...)
 }
 
+// answeredFailingDials is answered without its start deadline, for a start whose every dial the
+// row expects to fail: such a start keeps its connectTries tries and ends after the last with that
+// dial's error (connectTrying), where under the start deadline it would try until the give-up and
+// end with context.DeadlineExceeded. A start whose dial the row needs connected, one that fails at
+// a later step among them, takes answered.
+func answeredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return options
+	}
+	giveUp := clock.DeadlineAt(end, bounded)
+	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp)}, options...)
+}
+
 // startDeadline is WithStartDeadline at the test's give-up (testwait.GiveUpAt), the start deadline
 // answered puts first, for a start the row needs connected whose other options it leaves alone: a
 // Dial, which takes no ConnectOption, and a client whose requests keep the bus's own waits. Under
