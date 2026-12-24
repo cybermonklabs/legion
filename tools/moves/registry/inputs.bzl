@@ -210,7 +210,7 @@ def _registry_head_bazel_impl(rctx):
         rctx.file("_tree/" + name, head[name], executable = False)
 
     markers = [package + "/BUILD.bazel" for package in sorted(packages) if package and package + "/BUILD.bazel" not in tree]
-    placeholders = [name for name in _glob_placeholders(head["BUILD.bazel"]) if name not in tree]
+    placeholders = sorted({name: True for name in _glob_placeholders(head["BUILD.bazel"]) if name not in tree})
     for name in markers + placeholders:
         rctx.file("_tree/" + name, "", executable = False)
     result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree"] + sorted(tree + markers + placeholders))
