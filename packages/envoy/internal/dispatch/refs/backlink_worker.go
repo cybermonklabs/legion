@@ -214,8 +214,8 @@ type BacklinkPass struct {
 	// pass cut. A pass whose other issues fill the batch looks at no issue an earlier pass cut.
 	Cut int
 	Due time.Time
-	// CutDue says the pass left an issue whose retry is due: a pass counts or cuts at most one such
-	// issue, so that it reads the owed issues again before the next.
+	// CutDue says the pass counted or cut one issue whose retry was due and left another that is
+	// due, so that it reads the owed issues again before the next.
 	CutDue bool
 }
 
