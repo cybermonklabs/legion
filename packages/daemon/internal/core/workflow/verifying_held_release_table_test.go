@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// A task the owner stopped while the guard holds it for a verifying (it ran and waited for its
-// attestation, so its wait is WaitVerifying, and a hold an earlier release wrote kept a step's
-// wait) gets its attestation wait back from the settle that finds no task verifying, as a running
-// task does, and stays stopped; the release of its stop makes it running at that wait, and the
-// next settle rejoins it, as the verifying held back. The fault it catches is a release that
-// writes no wait on a stopped task: its stop's release then leaves it running with no wait at a
-// failed row, and no settle rejoins it. The control is the same task running: the release and the
-// rejoin come in one settle.
 func TestAStoppedTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 	t.Parallel()
 	joins := func(effects []Effect) bool {

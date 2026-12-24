@@ -152,8 +152,6 @@ func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	return tasks
 }
 
-// The fault it catches is a retry that delivers the old task text or that reads a different
-// task's text instead of the task identifier in the queued start.
 func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsOpenEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

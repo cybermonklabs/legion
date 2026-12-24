@@ -308,8 +308,6 @@ func testerHeldOn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
-// Sending an owed entry while another role merges forward still holds the worker: the tester
-// gets work in the same workspace that the implementer's merge writes.
 func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent

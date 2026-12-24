@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The global engine key must serialize engine work across database connections.
 func TestTheGlobalKeyTakesTheEngineLock(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
@@ -56,8 +55,6 @@ func TestTheGlobalKeyTakesTheEngineLock(t *testing.T) {
 	}
 }
 
-// A Submit inside a task's body joins the body's transaction: it runs at once, with no queue,
-// commits in the same transaction, and rolls back with it.
 func TestASubmitInATaskBodyJoinsIt(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null, xid text not null)`)
@@ -108,8 +105,6 @@ func TestASubmitInATaskBodyJoinsIt(t *testing.T) {
 	}
 }
 
-// A hook a task registers to run before the next task runs before the next task on the task's key
-// starts.
 func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -149,8 +144,6 @@ func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	}
 }
 
-// A commit hook registered after the task's release runs once the task's key is free: a Submit on
-// that key from the hook runs, neither refused as a wait on itself nor stuck behind its task.
 func TestALaterCommitHookCanSubmitOnTheKeyItsTaskHeld(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
@@ -176,7 +169,6 @@ func TestALaterCommitHookCanSubmitOnTheKeyItsTaskHeld(t *testing.T) {
 	}
 }
 
-// layerPool is a layer pool over its own pgx pool of dsn.
 func layerPool(t *testing.T, dsn string) *pg.Pool {
 	t.Helper()
 	raw, err := pgxpool.New(context.Background(), dsn)
@@ -187,8 +179,6 @@ func layerPool(t *testing.T, dsn string) *pg.Pool {
 	return pg.Wrap(raw)
 }
 
-// faultRig is a clone with a table fault_marker (v text), the layer pool direct over it, and the
-// layer pool faulted over a proxy whose fault breaks a COMMIT of a transaction that wrote to it.
 func faultRig(t *testing.T) (direct, faulted *pg.Pool, fault *testdb.CommitFault) {
 	t.Helper()
 	dsn := testpg.Clone(t, "legion_engine_test")
@@ -203,8 +193,6 @@ func faultRig(t *testing.T) (direct, faulted *pg.Pool, fault *testdb.CommitFault
 	return direct, faulted, fault
 }
 
-// A task whose commit outcome the store cannot say hands its key on as its Open returns: the next
-// task on the key runs while the first task's commit hooks still wait for the store's answer.
 func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
 	t.Parallel()
 	direct, faulted, fault := faultRig(t)
@@ -241,10 +229,6 @@ func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
 	}
 }
 
-// A fact task whose commit reply is lost is settled by its transaction's id, which the opening
-// batch read: one the store says committed returns its turn with its mark kept, so its next
-// delivery is a repeat; one the store says never committed returns the commit's error with no mark,
-// so its next delivery applies.
 func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
 	t.Parallel()
 	direct, faulted, fault := faultRig(t)
@@ -290,8 +274,6 @@ func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
 	}
 }
 
-// A task whose route names a key it does not hold runs again on that key; a route that keeps
-// moving gives up after MaxReroutes runs again.
 func TestATaskWhoseRouteMovedRunsOnItsNewKeys(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
@@ -326,9 +308,6 @@ func TestATaskWhoseRouteMovedRunsOnItsNewKeys(t *testing.T) {
 	}
 }
 
-// Under Alone the task's Body runs its opening statements itself, in the transaction the layer
-// opened: its key's lock is held there and its fact is marked. A transaction the layer did not
-// open is refused before the Body sends anything.
 func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -375,9 +354,6 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	}
 }
 
-// The engine exports the peak of tree commits in flight: two tasks of distinct roots that wait for
-// each other after their handlers read 2; two tasks of one root read 1; two tasks of distinct roots
-// whose handlers take one shared lock read 1, because the lock holds until the first commits.
 func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

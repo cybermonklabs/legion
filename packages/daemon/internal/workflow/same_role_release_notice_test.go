@@ -132,13 +132,6 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 	}
 }
 
-// TestMergeQueueReadDoneJudgesTheIssuesMergingPhase pins the merge-queue rule of MergingAt, which
-// the producer (mergeQueueReadDone) and the outbox consumer both read: the issue works its merge
-// while it stands in merging, at the pull request the merge run names, ended or not
-// (record.Store.MergeRunPullRequestRow), or at a pull request the issue links. No task's run is
-// read: a merge beside another task's implementation is not worked, because the issue stands in
-// implementing; a merge whose run ended still is, because the issue still stands in merging; and
-// a linked pull request counts on any task's branch.
 func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -285,12 +278,6 @@ func otherPullPremises(t *testing.T, tx pgx.Tx, m mergingIssue, child record.Iss
 	}
 }
 
-// TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim pins main's rule of MergeForwardAt for
-// a message to the merger: the message goes while the issue is in the workflow, its tree does not
-// linger and the pull request holds the merge forward it is about (leftMergeForwardAt). The claim
-// the message names is not compared with the claim of the task's open merge run, so a message
-// for the merger's own claim (record.ClaimOrOwn: a message that names no claim) goes as one for
-// the claim of that run does.
 func TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim(t *testing.T) {
 	t.Parallel()
 	m := mergingTasks(t)

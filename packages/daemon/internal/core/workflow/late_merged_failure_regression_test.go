@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// A failure recorded before its input reached main must still rejoin the attester; only a current
-// failure actually taken as a defect may release the attestation wait without that rejoin.
 func TestLateMergedFailureStillRejoins(t *testing.T) {
 	t.Parallel()
 	t.Run("late report after the returned input merged", func(t *testing.T) {

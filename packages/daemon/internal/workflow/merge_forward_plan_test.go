@@ -305,14 +305,6 @@ func withChecks(message record.MergeForwardMessage, checks ...string) record.Mer
 	return message
 }
 
-// last step is the implementer's and that has nothing beneath it moves into its retro at the
-// implementer's completion: the move asks nobody, since the merge comes next, so the implementer is
-// told there that the merge is no longer its work, while the ask of implementing stays on the
-// record, and the architect is told no checks-red notice. The move into merging then asks the merger
-// to merge the base forward (record.ConflictMergeNext) and holds no merger, and the architect's one
-// checks-red notice names merging. Had the retro asked the implementer again, the merge would have
-// stayed the implementer's, and the move into merging would hold the merger (holdStartedWorker)
-// rather than ask it.
 func TestAParentMovedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	unread := &record.BaseRules{Unread: "HTTP 502"}
