@@ -81,6 +81,7 @@ func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 	}
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, cfg, sweep)
+	sweepAgain(t, cfg, sweep)
 	walked := counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
 
 	blocks := streamBlocks(t, server)
