@@ -5,8 +5,8 @@ import { defineRoute, HttpError, type Route } from "../../http";
 import { cursorParameter, identifier, param, readPage } from "../../pages";
 import { type Bindings, iso, type SelectionRead } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
-import { type Fleet, type FleetRow, type FleetTree, type FleetTreeRow, fleetSchema, treeSchema } from "./contract";
-import { quietMinutes } from "./storage";
+import { type Fleet, type FleetRow, type FleetTreeRow, fleetSchema, treeSchema } from "./contract";
+import { quietMinutes, readTreeSpend } from "./storage";
 
 export { migrations, refresh } from "./storage";
 
@@ -90,24 +90,6 @@ function nodeFor(db: Database, host: string, id: string) {
   `).get(host, id);
 }
 
-function readSpend(db: Database, root: NodeRow, read: SelectionRead): FleetTree["spend"] {
-  const { from, to } = read;
-  const bindings = { rootHost: root.host, rootId: root.id, from, to };
-  const counts = db.query<{ members: number; pricedMembers: number }, Bindings>(`
-    SELECT count(*) AS members, coalesce(sum(EXISTS (SELECT 1 FROM fleet_priced_at p
-      WHERE (p.host, p.id) = (n.host, n.id) AND p.at >= $from AND p.at < $to)), 0) AS pricedMembers
-    FROM fleet_nodes n WHERE (root_host, root_id) = ($rootHost, $rootId)
-  `).get(bindings)!;
-  const prefix = db.query<{ usd: number }, [string, string, number]>(`
-    SELECT usd FROM fleet_spend_prefix WHERE (root_host, root_id) = (?, ?) AND at < ?
-    ORDER BY at DESC LIMIT 1
-  `);
-  const usd = counts.pricedMembers > 0
-    ? (prefix.get(root.host, root.id, to)?.usd ?? 0) - (prefix.get(root.host, root.id, from)?.usd ?? 0)
-    : null;
-  return { ...counts, usd };
-}
-
 export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
   const { db } = model;
   return [
@@ -185,7 +167,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
           return {
             receipt: receiptFor(read, snapshot.coverage, participating),
             root: JSON.parse(root.display) as FleetTreeRow,
-            spend: readSpend(db, root, read),
+            spend: readTreeSpend(db, root, read.from, read.to, snapshot.callTo),
             children: page(children, ({ host, id }) => [host, id], ({ display }) => JSON.parse(display) as FleetTreeRow),
           };
         }, generation);

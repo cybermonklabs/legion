@@ -113,7 +113,16 @@ export function ToolEvidence({ call }: Pick<FleetRow, "call">) {
   );
 }
 
-export function LaunchEvidence({ parent, starter }: Pick<FleetRow, "parent" | "starter">) {
+const eventLabels: Record<string, string> = {
+  user: "User input",
+  assistant: "Assistant output",
+  thinking: "Assistant reasoning",
+  tool_call: "Tool call",
+};
+
+export function LaunchEvidence({ parent, starter, firstEvent }: Pick<FleetRow, "parent" | "starter"> & {
+  firstEvent?: FleetRow["firstEvent"];
+}) {
   return (
     <>
       <div className="fleet-evidence">
@@ -122,6 +131,11 @@ export function LaunchEvidence({ parent, starter }: Pick<FleetRow, "parent" | "s
       <div className="fleet-evidence">
         Started by: {starter ? <><strong>{starter.by}</strong> · <Utc at={starter.at} /></> : "Unknown"}
       </div>
+      {firstEvent && (
+        <div className="fleet-evidence">
+          First recorded event: {eventLabels[firstEvent.kind] ?? firstEvent.kind.replaceAll("_", " ")} · <Utc at={firstEvent.at} />
+        </div>
+      )}
     </>
   );
 }

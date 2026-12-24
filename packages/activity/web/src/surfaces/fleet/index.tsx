@@ -101,7 +101,7 @@ function Roster({ first, data, selection, reload }: {
                     {cell.column.id === "launch" ? (
                       <>
                         <div aria-hidden="true" className="fleet-mobile-column">Launch evidence</div>
-                        <LaunchEvidence parent={row.original.parent} starter={row.original.starter} />
+                        <LaunchEvidence parent={row.original.parent} starter={row.original.starter} firstEvent={row.original.firstEvent} />
                         {row.original.tree && (
                           <Button
                             variant="secondary-compact"
