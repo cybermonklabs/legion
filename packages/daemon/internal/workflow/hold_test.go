@@ -102,9 +102,6 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	}
 }
 
-// A held root moved out of the workflow ends its hold: its tree lingers with the root's phase done
-// and no hold reason, so the state never shows a closed root held. The hold is its owner's stop of
-// its task, which the state shows, while the tree runs, as the hold's reason.
 func TestAClosedRootEndsItsHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,10 +124,6 @@ func TestAClosedRootEndsItsHold(t *testing.T) {
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
 
-// A held child keeps its hold when its tree closes, its reason included, since the tree's
-// re-admission leaves it held: here its owner's stop of its task. While the tree lingers or is
-// closed, the hold's reason waits on nobody, so the state the controller reads at every start shows
-// the child held with no hold reason, and the record keeps the reason.
 func TestAStoppedChildOfAClosedTreeKeepsItsHoldButShowsNoReason(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -189,10 +182,6 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	}
 }
 
-// A member of a lingering tree stays where it stood when the operator retries its phase's worker:
-// the restart would start that worker inside a tree that has left the workflow, so the workflow
-// core refuses it TREE_LINGERING and changes nothing, and re-admission finds the member where it
-// stood.
 func TestARestartInALingeringTreeChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

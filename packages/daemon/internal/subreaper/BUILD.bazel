@@ -42,4 +42,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/subreaper/subreaper_test.tsv",
 )
