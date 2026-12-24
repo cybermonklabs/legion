@@ -44,11 +44,6 @@ const EDITS = {
   comment: "Linked comment 2 now keeps edited words.",
   message: "Linked message 2 now keeps edited words.",
 } as const;
-const NEEDLES = {
-  ask: "Which way does block q2 go",
-  comment: "Linked comment 2 now keeps",
-  message: "Linked message 2 now keeps",
-} as const;
 
 interface Box {
   readonly height: number;
@@ -57,16 +52,10 @@ interface Box {
   readonly y: number;
 }
 
-interface Drawn {
-  readonly at: number;
-  frame: number | null;
-  readonly where: string;
-}
-
 interface PdeRecord {
   readonly arrivals: Arrival[];
   readonly cardFrames: CardFrame[];
-  readonly drawn: Record<string, Drawn[]>;
+  readonly firstDraws: Record<string, number | null>;
   readonly events: TimingEntry[];
   readonly inputs: InputEntry[];
   readonly longtasks: LongTask[];
@@ -123,11 +112,11 @@ function busyInit(ms: number): void {
 function installRecorders({
   editorSelector,
   margin,
-  needles,
+  watched,
 }: {
   editorSelector: string;
   margin: string;
-  needles: readonly string[];
+  watched: Readonly<Record<string, string>>;
 }): { editorFocused: boolean; original: string } {
   const editor = document.querySelector(editorSelector);
   if (editor === null) throw new Error("no document editor");
@@ -143,11 +132,22 @@ function installRecorders({
   };
   const firstParagraph = () => editor.querySelector("p");
   const original = (firstParagraph()?.textContent ?? "").replace(/\u00a0/g, " ");
-  const drawn: Record<string, Drawn[]> = Object.fromEntries(needles.map((needle) => [needle, []]));
+  const textOf = (id: string) =>
+    Array.from(
+      editor.querySelectorAll(`[data-dispatch-ref*="${id}"], [data-dispatch-href*="${id}"]`)
+    )
+      .map((element) => (element.textContent ?? "").replace(/\s+/g, " ").trim())
+      .join(" | ");
+  const initial = Object.fromEntries(
+    Object.entries(watched).map(([name, id]) => [name, textOf(id)])
+  );
+  const firstDraws: Record<string, number | null> = Object.fromEntries(
+    Object.keys(watched).map((name) => [name, null])
+  );
   const record: PdeRecord = {
     arrivals: [],
     cardFrames: [],
-    drawn,
+    firstDraws,
     events: [],
     inputs: [],
     longtasks: [],
@@ -240,57 +240,17 @@ function installRecorders({
       subtree: true,
     });
   }
-  const whereOf = (node: Node | null): string => {
-    const element = node instanceof Element ? node : (node?.parentElement ?? null);
-    if (element === null) return "detached";
-    const card = element.closest("[data-margin-item]");
-    if (card) return `margin ${card.getAttribute("data-margin-item")}`;
-    if (editor.contains(element)) return "editor";
-    return element.tagName.toLowerCase();
-  };
-  new MutationObserver((records) => {
-    const at = performance.now();
-    for (const mutation of records) {
-      const texts: [string, Node | null][] =
-        mutation.type === "characterData"
-          ? [[(mutation.target as CharacterData).data, mutation.target]]
-          : mutation.type === "attributes"
-            ? [
-                [
-                  (mutation.target as Element).getAttribute(mutation.attributeName ?? "") ?? "",
-                  mutation.target,
-                ],
-              ]
-            : Array.from(mutation.addedNodes).flatMap((node): [string, Node | null][] => [
-                [node.textContent ?? "", node],
-                ...(node instanceof Element
-                  ? Array.from(node.querySelectorAll("[title], [aria-label]")).flatMap(
-                      (element): [string, Node | null][] => [
-                        [element.getAttribute("title") ?? "", element],
-                        [element.getAttribute("aria-label") ?? "", element],
-                      ]
-                    )
-                  : []),
-              ]);
-      for (const [text, node] of texts) {
-        for (const needle of needles) {
-          const list = drawn[needle];
-          if (list === undefined || list.length >= 5 || !text.includes(needle)) continue;
-          const entry: Drawn = { at, frame: null, where: whereOf(node) };
-          list.push(entry);
-          requestAnimationFrame((frame) => {
-            entry.frame = frame;
-          });
-        }
+  let checking = false;
+  new MutationObserver(() => {
+    if (checking || Object.values(firstDraws).every((at) => at !== null)) return;
+    checking = true;
+    requestAnimationFrame((frame) => {
+      checking = false;
+      for (const [name, id] of Object.entries(watched)) {
+        if (firstDraws[name] === null && textOf(id) !== initial[name]) firstDraws[name] = frame;
       }
-    }
-  }).observe(document.body, {
-    attributeFilter: ["title", "aria-label"],
-    attributes: true,
-    characterData: true,
-    childList: true,
-    subtree: true,
-  });
+    });
+  }).observe(editor, { characterData: true, childList: true, subtree: true });
   const active = document.activeElement;
   return { editorFocused: active !== null && editor.contains(active), original };
 }
@@ -433,7 +393,11 @@ test("every press on the issue page answers within 200 ms while a second client 
     const recorders = await page.evaluate(installRecorders, {
       editorSelector: EDITOR_SELECTOR,
       margin: MARGIN,
-      needles: Object.values(NEEDLES),
+      watched: {
+        ask: world.first.blockAsks.q2 ?? "",
+        comment: world.comments[1] ?? "",
+        message: world.messages[1] ?? "",
+      },
     });
     expect(recorders.editorFocused, "the caret is not in the document's editor").toBe(true);
     const cards = await clickableCards(page);
@@ -545,9 +509,11 @@ test("every press on the issue page answers within 200 ms while a second client 
     const { rows, tasks } = pressAnswers({ page: pageRecord, sent, window: pressWindow });
     const firstDraws = Object.fromEntries(
       edits.map((edit) => {
-        const first = pageRecord.drawn[NEEDLES[edit.name]]?.[0];
-        const drawnAt = first === undefined ? null : (first.frame ?? first.at) + pageRecord.origin;
-        return [edit.name, drawnAt === null ? null : Math.round(drawnAt - edit.answered)];
+        const frame = pageRecord.firstDraws[edit.name] ?? null;
+        return [
+          edit.name,
+          frame === null ? null : Math.round(frame + pageRecord.origin - edit.answered),
+        ];
       })
     );
     writeFileSync(
