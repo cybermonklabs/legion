@@ -195,12 +195,12 @@ private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
         fun _ => none) = some effect at found
     split at found
     · rename_i guard
-      exact notSeven (of_decide_eq_true (andTrueLeft guard)).1
+      exact (notSeven (of_decide_eq_true (andTrueLeft guard)).1).elim
     · change ((if decide (3 = id ∧ key.issue = 0 ∧ a.starts id = none) && _ then _ else none).orElse
         fun _ => none) = some effect at found
       split at found
       · rename_i guard
-        exact notThree (of_decide_eq_true (andTrueLeft guard)).1
+        exact (notThree (of_decide_eq_true (andTrueLeft guard)).1).elim
       · cases found
   case executionGrant =>
     by_cases three : id = 3
@@ -226,7 +226,7 @@ private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
         fun _ => none) = some effect at found
       split at found
       · rename_i guard
-        exact three (of_decide_eq_true (andTrueLeft (andTrueLeft guard))).1.symm
+        exact (three (of_decide_eq_true (andTrueLeft (andTrueLeft guard))).1.symm).elim
       · cases found
   case workDecision =>
     by_cases nine : id = 9
@@ -236,7 +236,7 @@ private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
       fun _ => none) = some effect at found
     split at found
     · rename_i guard
-      exact nine (of_decide_eq_true (andTrueLeft guard)).1.symm
+      exact (nine (of_decide_eq_true (andTrueLeft guard)).1.symm).elim
     · cases found
 
 private noncomputable def aborted (merge : OpaqueMerge.State) : RuleRunner.State :=
