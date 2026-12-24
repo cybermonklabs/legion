@@ -251,6 +251,16 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if now := rig.client.Connection().NumSubscriptions(); now != held {
 		t.Errorf("the replica holds %d subscriptions after two refused subs, want the %d it held before", now, held)
 	}
+	socket := rig.openSocket(t, session)
+	sub, err := rig.client.Connection().Subscribe(bus.DeliverSubject(other), func(msg *natsgo.Msg) { socket.forward(1, msg) })
+	if err != nil {
+		t.Fatalf("install the disposable other-session forwarding subscription: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the disposable other-session forwarding subscription: %v", err)
+	}
+
 	client.send(map[string]any{"op": "unsub", "sid": 1})
 	client.ping()
 	testwait.Receive(t, "the replica's pong after the refused subscriptions and the unsubscribe", client.pongs)
