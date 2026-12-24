@@ -17,10 +17,6 @@ import (
 // workspace-no-reader notice of a keep whose read found no reader (recordPodKept), which names no
 // pod of its own and is of the issue's one pod. Its words go on the issue instead, once, however
 // often the row runs (architectCannotTake, writeUnheardPodNotice), and the row ends.
-//
-// The control is the update-stalled notice of a round that kept another pod than the architect's
-// launch waits on: that architect's session can still come, so the row waits for it and the issue
-// is written nothing.
 func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenItsArchitectWaitsOnThatPod(t *testing.T) {
 	t.Parallel()
 	stalled := func(pod string, architect claim.Token) record.Notice {

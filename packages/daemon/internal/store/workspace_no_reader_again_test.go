@@ -11,17 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A later read of a pod an observation names tells the issue's architect again where it shows
-// something new: its evidence differs from the evidence the last queued notice carried, which is
-// the newest evidence on record, since every read that changes it queues a notice
-// (recordNoReader). That holds while the notice before it still waits, so evidence a read finds in
-// that window reaches the architect too. The observation then names the new row, with no outcome,
-// so the record holds the newest telling; its first read's moment, act and evidence stay, and its
-// last read is the later read's. The end of the row it no longer names writes nothing on it.
-//
-// A later read with the evidence the last notice carried tells nobody: the architect was told what
-// it says. That read is the control of the one rule, and would queue a third notice if the rule read
-// only "a later read".
 func TestALaterNoReaderReadTellsTheArchitectAgainOnNewEvidence(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

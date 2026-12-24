@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The pod notices send the issue's architect to nobody for an act it does itself: it asks for the
-// pod's next update round with the `legion` tool's replace_pod, after a person's `Done` that names
-// the pod it records that confirmation with confirm_pod_release, and where no role of the issue
-// runs in the pod it resumes one with resume_agent. Each text below fails on the words that sent
-// it to the controller for one of those three acts, or on an operator's command the architect
-// cannot run; each must say what it does instead. Where no role can start in the pod to read it,
-// the architect asks a person now, as the controller's own steps did.
 func TestThePodNoticesSendTheArchitectToNoControllerForReplaceConfirmOrResume(t *testing.T) {
 	t.Parallel()
 	const issue, pod = "LEGION-208", "pod-a"

@@ -39,18 +39,6 @@ type controllerRunsHeld struct {
 	unread error
 }
 
-// withholdControllerRuns is plan without its default-branch run topics (defaultBranchRunTopic) that
-// the session follows only for its role, when sessionID holds a Legion controller role, and what it
-// decided. roleTopics is the registration's role_topics (listenerwire.SubscribeRequest.RoleTopics):
-// where the client names them, only a listed default-branch run topic goes. A nil list, from a
-// client that names none, says nothing of which topics the session subscribed to itself, so every
-// default-branch run topic goes.
-//
-// The topics leave the session consumer's filter and the row the
-// write stores (store.InterestPlan.Withheld), the stored row's own included, and the answer names
-// each (controllerRunWarning). The roles are read only for a plan that holds such a topic, from the
-// role claim copy, which a claim this listener wrote is in at once.
-//
 // A read the copy cannot answer leaves the plan whole: a refusal would cost the session every topic
 // it registers, and a hold would take the subject from a session that may hold no controller role,
 // such as one whose own subscription follows a watched workflow. A controller whose plan keeps such

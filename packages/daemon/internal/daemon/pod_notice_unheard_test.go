@@ -43,10 +43,6 @@ func podNoticeMessages(t *testing.T, pool *store.Pool, issue string) []string {
 // The notice is written on the issue instead, once, however often the row runs, with a person's
 // steps and the command that resumes the architect (architectCannotTake, writeUnheardPodNotice),
 // and the row ends. The idle release's pod-wait-held notice is the case here.
-//
-// The control is the same notice of the root's child, whose owner walk ends at the suspended root
-// architect: that architect is no claim of the child's pod, so its suspension holds nothing the
-// notice reports, and the row waits for it as every notice waits for an absent architect.
 func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -117,9 +113,6 @@ func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *
 // endings repeats until something outside the daemon changes, so the notice is written on the issue
 // once, beside the record of how it ended (writeUnheardPodNotice). Before, each ended with nobody
 // told. The workspace-no-reader notice is the case here.
-//
-// The control is a publish the listener takes: the architect is told, and nothing is written on the
-// issue.
 func TestAPodNoticeTheListenerWillNeverForwardIsWrittenOnTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

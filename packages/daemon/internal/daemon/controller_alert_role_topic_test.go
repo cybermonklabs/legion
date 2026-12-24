@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A controller notice of each alert kind goes to the daemon's alert route and is never published
-// to the controller's role topic, notifications.role.legion-legion-controller, nor to any other
-// listener topic. The control is a wake queued beside it and run in the same drain by the same
-// executor: it is published to the role topic, so a publish of the alert there would be seen too.
 func TestAnAlertIsNeverPublishedToTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {

@@ -79,18 +79,6 @@ func TestThePodUpdateNeedsAControllerOrOwnerGrantAnIssueKeyAndAnIssueOfTheDaemon
 	}
 }
 
-// The architect that owns an issue asks for the replacement of that issue's pod with its own
-// grant. The owner is the end of the owner walk from the issue, as the daemon's pod notices walk
-// it: the issue's own architect while its claim holds its role, else the nearest one above it. So
-// the root's architect owns the root, and the child's own architect owns the child while it holds
-// its role. Each other architect is refused 403 ISSUE_NOT_OWNED, naming the owner, and an
-// issue the daemon has no record of is 404 ISSUE_NOT_FOUND; the daemon is asked nothing for them.
-// Once the child's architect ends its turn and the operator suspends it, the walk goes up to the
-// root's architect, which then owns the child too. The daemon is told which architect asked.
-//
-// The negative control is the route taking any architect's grant with no owner check: the root
-// architect's request for the child and the foreign architect's for the root then reach the
-// daemon, where this test wants them refused.
 func TestThePodUpdateTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

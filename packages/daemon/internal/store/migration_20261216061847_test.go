@@ -25,30 +25,6 @@ const (
 	startWaitToldController = pods.StartWaitsForPodPrefix + "the controller is told: "
 )
 
-// The migration lets an observation of a pod no path can read name no controller row, and lets the
-// issue's architect record a confirmation of its pod's release with its session, both of which the
-// release before it refuses (23502, 23514). The way back, run as the migration's header carries it
-// in one transaction on a connection of its own, leaves each row as the release before reads it:
-//
-//   - each unsent architect's update-stalled and pod-wait-held notice becomes a controller notice
-//     of the same kind, which decodes (record.DecodeOutboxPayload, whose controller notice rules
-//     are the release before's) as the controller notice that release writes itself: no role on an
-//     update-stalled notice and no delivery record of the architect's. Every other row of the
-//     outbox stays as it was. The marks that say such a notice was queued stay, so the controller
-//     is told once;
-//   - a start whose last error says the architect is told says the controller is told, which the
-//     release before reads as its own mark, and a start that waits untold stays untold;
-//   - an observation that names no controller row names a positive id that no outbox row has or
-//     gets, with an outcome that says why, and an observation that names one stays as it was;
-//   - an architect's confirmation is the controller's, with the architect's session.
-//
-// Then the store is the store the release before migrated, whose checks refuse both writes again.
-// The way back runs a second time and leaves the store as the first run left it. The roll forward
-// then applies this migration alone and takes both writes again.
-//
-// The negative control is the way back without its update of the observations: the restored not
-// null refuses the observation with no controller row (23502), so the transaction ends and changes
-// nothing, and the architect's notices are still queued after it.
 func TestPodNoticesToArchitectMigrationWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
