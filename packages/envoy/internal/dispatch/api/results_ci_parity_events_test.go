@@ -399,6 +399,15 @@ func (l *ciParityListener) PublishEachWithin(_ context.Context, item contracts.E
 	return nil
 }
 
+// PublishStoredEachWithin keeps each envelope the route publishes with a lifetime, as the hub's
+// stream would store it, and answers its stream sequence.
+func (l *ciParityListener) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(topic string, duplicate, resent bool)) (uint64, error) {
+	if err := l.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	return ciParitySeq.Add(1), nil
+}
+
 type ciParityDelivery struct {
 	event string
 	body  map[string]any
