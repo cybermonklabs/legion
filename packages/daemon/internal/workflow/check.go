@@ -1042,6 +1042,10 @@ func (e *Engine) lookHasChecker(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return false, err
 	}
 	held := claims[worker]
-	return held != nil && !held.RunsNothing() && held.Pending != nil &&
-		record.LookHolds(&issue, &check, held.Role, held.Pending.CheckLook, held.Pending.LookID), nil
+	if held == nil || held.RunsNothing() || held.Pending == nil ||
+		!record.LookHolds(&issue, &check, held.Role, held.Pending.CheckLook, held.Pending.LookID) {
+		return false, nil
+	}
+	ending, err := e.store.EndSessionQueued(ctx, tx, issue.Key, check.Role)
+	return !ending, err
 }
