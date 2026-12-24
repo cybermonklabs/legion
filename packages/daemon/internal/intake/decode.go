@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -34,6 +33,7 @@ type decodedMessage struct {
 	IssueKey    string
 	ProjectKey  string
 	ClaimedSeq  int64
+	AckOnly     bool
 }
 
 type foreignHead struct {
@@ -132,6 +132,9 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		}
 		var dispatched dispatchDecoded
 		dispatched, err = decodeDispatchIssueEvent(key, project, []byte(envelope.Payload))
+		if dispatched.ackOnly {
+			return decodedMessage{AckOnly: true}, nil
+		}
 		fact, unread, issueKey, claimedSeq = dispatched.fact, dispatched.unread, key, dispatched.seq
 	case strings.HasPrefix(subject, projectTopicPrefix):
 		if envelope.Source != "dispatch" {
@@ -347,6 +350,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 		return decoded
 	}
 	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)
+	decoded.AckOnly = event.ackOnly
 	if err != nil || event.fact == nil {
 		return decoded
 	}
@@ -370,7 +374,7 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
 	}
-	decoded := dispatchDecoded{id: event.ID, seq: event.Seq}
+	decoded := dispatchDecoded{id: event.ID, seq: event.Seq, ackOnly: event.Type == checkStateChangedEvent}
 	if !IsIssueEvent(event.Type) {
 		return decoded, nil
 	}
@@ -409,6 +413,7 @@ type dispatchDecoded struct {
 	fact    Fact
 	unread  []string
 	id, seq int64
+	ackOnly bool
 }
 
 func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDecoded, error) {
@@ -424,6 +429,9 @@ func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDeco
 	}
 	if key != event.IssueKey {
 		return dispatchDecoded{}, fmt.Errorf("Dispatch durable subject key %s disagrees with event issue_key %s", key, event.IssueKey)
+	}
+	if event.Type == checkStateChangedEvent {
+		return dispatchDecoded{id: event.ID, seq: event.Seq, ackOnly: true}, nil
 	}
 	var unread []string
 	fact, err := decodeDispatchEvent(event, &unread)
@@ -449,12 +457,13 @@ func IsIssueEvent(typ string) bool {
 	return slices.Contains(issueEventTypes, typ)
 }
 
+const checkStateChangedEvent = "check.state_changed"
+
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
-	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
@@ -697,8 +706,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
-	case "check.state_changed":
-		return decodeCheckState(event)
 	case "result.recorded", "result.retracted":
 		var result struct {
 			ResultID string `json:"result_id"`
@@ -730,68 +737,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	default:
 		return nil, nil
 	}
-}
-
-var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.PassStandsReasonNoResult,
-	dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed}
-
-func decodeCheckState(event dispatchEvent) (Fact, error) {
-	var payload struct {
-		Issue           string   `json:"issue"`
-		CheckArtifactID *string  `json:"check_artifact_id"`
-		Repo            string   `json:"repo"`
-		Head            string   `json:"head"`
-		PullRequests    []int    `json:"pull_requests"`
-		Checks          []string `json:"checks"`
-		Check           *string  `json:"check"`
-		CheckVersion    *int     `json:"check_version"`
-		State           *string  `json:"state"`
-		Reason          string   `json:"reason"`
-		Roles           []string `json:"roles"`
-		Results         []string `json:"results"`
-		CICase          string   `json:"ci_case"`
-		Serial          int64    `json:"serial"`
-	}
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
-	}
-	switch {
-	case payload.Issue != event.IssueKey:
-		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
-	case payload.Repo == "":
-		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitid.Valid(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not a whole commit id: %s", payload.Head, commitid.Words)
-	case !slices.Contains(checkStateReasons, payload.Reason):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
-	case !cicase.Known(payload.CICase):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
-	}
-	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
-		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
-		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
-	if payload.CheckArtifactID != nil {
-		fact.CheckArtifactID = *payload.CheckArtifactID
-	}
-	if payload.CheckVersion != nil {
-		fact.CheckVersion = *payload.CheckVersion
-	}
-	if payload.Check == nil {
-		if payload.State != nil {
-			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)
-		}
-		return fact, nil
-	}
-	if payload.State == nil {
-		return nil, fmt.Errorf("Dispatch check.state_changed payload has no state of check %q", *payload.Check)
-	}
-	switch *payload.State {
-	case "yes", "no", "unknown":
-	default:
-		return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown", *payload.State)
-	}
-	fact.Check, fact.State = *payload.Check, *payload.State
-	return fact, nil
 }
 
 func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {

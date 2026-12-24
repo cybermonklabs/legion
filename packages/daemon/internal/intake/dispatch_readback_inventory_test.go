@@ -123,11 +123,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				})
 				return stored, delivered
 			}},
-		{name: "check.state_changed", eventType: "check.state_changed", want: "DispatchCheckState", pair: checkStatePair,
-			fields: []string{"Mark.Seq", "Head"},
-			diverge: storedWith(func(t *testing.T, event map[string]any) {
-				object(t, event, "payload")["head"] = "3333333333333333333333333333333333333333"
-			})},
 		{name: "result.recorded", eventType: "result.recorded", want: "DispatchResultChanged", variant: "result-recorded",
 			fields: []string{"Seq", "Verdict"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {

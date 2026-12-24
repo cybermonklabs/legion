@@ -117,14 +117,6 @@ type Store interface {
 
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
 
-	PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error)
-
-	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
-
-	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
-
-	HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue string) (HeldCheckStateSeqs, error)
-
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 
 	PullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error)
@@ -586,11 +578,6 @@ type Store interface {
 	SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
-
-	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
-
-	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error
-	RaiseCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error
 
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
 

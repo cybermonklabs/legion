@@ -539,25 +539,6 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
-type DispatchCheckState struct {
-	Key             string
-	Mark            record.EventMark
-	CheckArtifactID string
-	Repo, Head      string
-	PullRequests    []int
-	Checks          []string
-	Check           string
-	CheckVersion    int
-	State           string
-	Reason          string
-	Roles           []string
-	Results         []string
-	CICase          string
-	Serial          int64
-}
-
-func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
-
 type DispatchResultChanged struct {
 	Key      string
 	Seq      int64

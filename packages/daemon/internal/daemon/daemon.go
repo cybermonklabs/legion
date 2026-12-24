@@ -499,14 +499,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err == nil {
-			bound := o.catchUpAttemptBound
-			if bound == 0 {
-				bound = catchUpAttemptBound
-			}
-			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
-				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
-		}
-		if err == nil {
 			repair, cancelRepair := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairCutoverMergers(repair)
 			cancelRepair()

@@ -120,7 +120,6 @@ func (g *ciEventsRows) failureFromLane() {
 		answer: "no", reason: "fail",
 	})
 	g.requireDerived(reads, head, run, "fail", "conclusion: failure\n"+statesFailedTitle+"\n"+runPage(head, run), "routes-read-fail")
-	g.daemonHoldsState(issue, no)
 	g.noSettlerRequests(from)
 }
 
@@ -205,7 +204,6 @@ func (g *ciEventsRows) lateSuite() {
 	g.listener.start()
 	listenerDown = false
 	g.note("started the listener again")
-	g.daemonHoldsState(issue, yes)
 	g.noSettlerRequests(from)
 }
 
@@ -219,7 +217,7 @@ func (g *ciEventsRows) noEvidence() {
 	pull := g.open(issue, head, opened)
 	g.note("opened #%d at %.12s; GitHub holds acme-unit's terminal success there (check run %d), its suite and its workflow run, and no webhook of them reaches the listener",
 		pull.number, head, success.id)
-	unread := g.requireState(issue, head, from, "the opened delivery", "unread-not-absent", "unknown", "read_failed", "read_failed")
+	g.requireState(issue, head, from, "the opened delivery", "unread-not-absent", "unknown", "read_failed", "read_failed")
 
 	witness := g.issues["no-evidence"][1]
 	witnessHead := witness.head("opened")
@@ -244,7 +242,6 @@ func (g *ciEventsRows) noEvidence() {
 	g.requireNeverYes(issue, head, from, "no-read-of-head")
 	g.note("read back: receipt recovery ran for %.12s; no read or copy of quiet head %.12s; k3 there: %s",
 		witnessHead, head, eventLines(g.bus.statesOf(issue.key, "k3", head, from)))
-	g.daemonHoldsState(issue, unread)
 	g.noSettlerRequests(from)
 }
 
@@ -358,7 +355,6 @@ func (g *ciEventsRows) statusFromAppHook() {
 		state: "unread", ciCase: "read_failed", detail: []string{"a commit status proves no check", fmt.Sprintf("%q", statesCIJob)},
 		answer: "unknown", reason: "read_failed",
 	})
-	g.daemonHoldsState(issue, first)
 	g.noSettlerRequests(from)
 }
 
@@ -406,7 +402,6 @@ func (g *ciEventsRows) repairedThroughLane() {
 		answer: "no", reason: "fail",
 	})
 	g.requireDerived(reads, head, done, "fail", "conclusion: failure\n"+runPage(head, done), "routes-read-fail")
-	g.daemonHoldsState(issue, no)
 	g.noSettlerRequests(from)
 }
 
@@ -477,6 +472,5 @@ func (g *ciEventsRows) twoWorkflows() {
 			pull.number, head, id, conclusion, found, inExtra.id)
 	}
 	g.note("read back: the listener's record of #%d at %.12s keeps acme-unit as check run %s, %s: the newer pass, which Dispatch's record does not take", pull.number, head, id, conclusion)
-	g.daemonHoldsState(issue, ambiguous)
 	g.noSettlerRequests(from)
 }

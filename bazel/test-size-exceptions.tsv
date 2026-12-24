@@ -346,7 +346,6 @@
 //packages/daemon/internal/podsafety:podsafety_test	medium	moderate	-
 //packages/daemon/internal/procgroup:procgroup_test	medium	moderate	-
 //packages/daemon/internal/projection:projection_test	medium	moderate	-
-//packages/daemon/internal/record:record_check_states_test	medium	moderate	-
 //packages/daemon/internal/record:record_fence_reads_test	medium	moderate	-
 //packages/daemon/internal/record:record_test	medium	moderate	-
 //packages/daemon/internal/registry:registry_test	medium	moderate	-

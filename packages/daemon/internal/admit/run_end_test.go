@@ -83,7 +83,7 @@ func appliedFactKinds(t *testing.T) []string {
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
-			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue
 			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
@@ -350,9 +350,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
-			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
-				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {

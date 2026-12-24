@@ -14,7 +14,7 @@ Each row waits for its states on the `check.state_changed` events Dispatch appen
 
 The group's issues are filed in `acme/widgets`, and the daemon runs over the fake runtime; no agent runs.
 Each row drives one issue of its own, whose Verification document holds `k3`, a `before_merge` check whose `ci_check` names `acme-unit`, and its one pull request; every webhook goes to the real listener.
-Each row reads `k3` at its head five ways: the state Dispatch published on the broker, Dispatch's `check_states`, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` with the agent token, and the daemon's own client (`dispatch.HTTPClient.IssueResults`, the read the daemon's close makes); and it reads what the daemon holds (its store and its engine's line).
+Each row reads `k3` at its head five ways: the state Dispatch published on the broker, Dispatch's `check_states`, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` with the agent token, and the daemon's own client (`dispatch.HTTPClient.IssueResults`, the read the daemon's close makes).
 The driver keeps every message the broker carries under the CI kind of GitHub's lane.
 The stand-in attributes each request as [CI results from the record](./ci-results-from-record.md) says.
 
@@ -29,5 +29,5 @@ The rows need the run's listener to serve the webhook of the merge window App (`
 | `repaired-through-lane` | #n opened at H with `acme-unit` in progress delivered; GitHub holds its terminal failure, its suite and its workflow run | the CI repair reads each once (`repair-reads`) and the lane carries each answer (`repair-on-lane`); `k3` no after the last repair read (`no-from-repair`); the routes read the failure (`routes-read-fail`) |
 | `two-workflows` | #n opened at H; `acme-unit` fails in `.github/workflows/ci.yaml` and passes later in `.github/workflows/extra.yaml`, each delivered whole | `k3` at H no for `no_result`, CI case `ambiguous` (`ambiguous`), never yes (`never-the-newer-pass`), nothing else reached Dispatch (`lane-only`); the routes read it ambiguous, naming both runs and their files (`routes-read-ambiguous`); the listener's record of the same deliveries holds the newer pass (`listener-record-control`) |
 
-In every row the daemon holds the state the row reaches (`daemon-holds`) and the stand-in's log holds no request attributable to state settlement (`settler-requests`).
+In every row the stand-in's log holds no request attributable to state settlement (`settler-requests`).
 `listener-record-control` is the row's control: the listener's record keys its checks by name, so it holds the newer pass alone, the answer a reader of that record would give.

@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,7 +70,6 @@ type statesProof struct {
 	github      *statesGitHub
 	bus         *statesBus
 	ciRecords   nats.KeyValue
-	daemonLog   *recordingLog
 	cases       []statesCase
 	issues      map[string][]*statesIssue
 	dispatchEnv []string
@@ -184,8 +182,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	r.daemonLog = newRecordingLog(r.log())
-	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
+	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}

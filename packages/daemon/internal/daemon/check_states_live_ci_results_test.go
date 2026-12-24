@@ -112,24 +112,6 @@ func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time
 	}
 }
 
-func (r *statesProof) daemonHoldsYes(issue *statesIssue, event statesEvent) {
-	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		held, ok := r.daemonHolds(issue.key, event.repo, event.head, "k3")
-		lines := r.engineHeld(issue.key, "k3", event.head, "yes")
-		if ok && held.State == "yes" && len(lines) > 0 {
-			r.note("read back: the daemon holds k3 at %.12s of %s %s at Dispatch's sequence %d, and its engine logged %q", event.head, issue.key, held.State, held.Seq, statesHeldLine)
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("daemon-holds-yes", "within %s of the yes on the bus the daemon holds k3 at %.12s of %s as %+v (held %t) and its engine logged %d %q lines of yes",
-				statesWait, event.head, issue.key, held, ok, len(lines), statesHeldLine)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
 func (r *statesProof) noSettlerRequests(from time.Time) {
 	r.t.Helper()
 	if settled := r.github.settlement(from); len(settled) > 0 {
@@ -189,7 +171,6 @@ func (r *statesProof) beforeStart() {
 	r.listener.start()
 	listenerDown = false
 	r.note("started the listener again")
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -214,7 +195,6 @@ func (r *statesProof) recordOnly() {
 		r.fail("yes", "Dispatch's check_states holds k3 at %.12s as %q (%s, held %t), want yes", head, state, reason, held)
 	}
 	r.note("read back: %s, %s after the delivery; Dispatch's check_states holds yes", yes, yes.at.Sub(terminal).Round(time.Millisecond))
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -255,7 +235,6 @@ func (r *statesProof) lateTerminal() {
 	}
 	r.note("read back: %s, %s after the terminal event; the listener's settlements of #%d since it: %d", yes,
 		yes.at.Sub(terminal).Round(time.Millisecond), pull.number, len(r.bus.settlementsOf(pull.number, terminal)))
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -303,16 +282,12 @@ func (r *statesProof) formerHead() {
 	if state, reason, ciCase, held := r.publishedState(issue.key, "k3", h1); !held || state == "yes" {
 		r.fail("no-yes-at-h1", "Dispatch's check_states holds k3 at H1 %.12s as %q (%s/%s, held %t), want not yes", h1, state, reason, ciCase, held)
 	}
-	if held, ok := r.daemonHolds(issue.key, yes.repo, h1, "k3"); !ok || held.State == "yes" {
-		r.fail("no-yes-at-h1", "the daemon holds k3 at H1 %.12s as %+v (held %t), want not yes", h1, held, ok)
-	}
-	r.note("read back: k3 at H1 never published yes (%s); Dispatch and the daemon hold it not yes", eventLines(r.bus.statesOf(issue.key, "k3", h1, from)))
+	r.note("read back: k3 at H1 never published yes (%s); Dispatch does not hold it as yes", eventLines(r.bus.statesOf(issue.key, "k3", h1, from)))
 
 	if reads := r.github.readsOf(h1, from); len(reads) > 0 {
 		r.fail("no-read-of-h1", "the stand-in of GitHub was asked for H1 %.12s, a former head: %s", h1, requestLines(reads))
 	}
 	r.note("read back: receipt recovery read H2 and nothing read H1 %.12s (%s)", h1, r.github.summary(from))
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -365,7 +340,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 		r.fail("expired-yes", "the yes of k3 at %.12s did not follow the receipt repair's success: %s, read %s", expired.head, yesAgain, repairRead)
 	}
 	r.note("read back: %s", yesAgain)
-	r.daemonHoldsYes(expired.issue, yesAgain)
 
 	if reads := r.github.readsOf(head, from); len(reads) > 0 {
 		r.fail("no-read-of-hc", "the stand-in of GitHub was asked for %.12s before the backfill ran: %s", head, requestLines(reads))
@@ -404,7 +378,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 		r.fail("current-yes", "k3 at %.12s was published yes before the backfill read it (%s): %s", head, first, eventLines(r.bus.statesOf(issue.key, "k3", head, from)))
 	}
 	r.note("read back: the backfill's reads of %.12s (%s), then %s", head, requestLines(read), yes)
-	r.daemonHoldsYes(issue, yes)
 
 	gone := r.awaitExpired(expired, repairRead.at)
 	if state, reason, ciCase, held := r.publishedState(expired.issue.key, "k3", expired.head); !held || state != "yes" {

@@ -1,0 +1,8 @@
+kind: Removed
+body: >-
+  The daemon no longer stores a copy of Dispatch's check states or replays their history
+  at boot. It acknowledges check-state notifications without applying a fact. Dispatch
+  still publishes check states and serves them on its results routes.
+time: 2026-12-24T23:18:44Z
+custom:
+    Issue: INFRA-3570

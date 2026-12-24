@@ -44,7 +44,7 @@ var _ intake.Reader = (*Engine)(nil)
 
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
-	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
+	case intake.ClaimLaunched, intake.DispatchResultChanged:
 		return withAppliedFact(ctx, fact, nil, nil)
 	}
 	var reads FactReads

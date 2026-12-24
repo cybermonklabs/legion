@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type statesLostRun struct {
@@ -456,18 +455,4 @@ func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, even
 	}
 	g.note("read back: no backfill or API-client read of %.12s before %s (reads of it since the row began, by any process: %s)",
 		head, event, requestLines(g.github.readsOf(head, from)))
-}
-
-func (g *ciEventsRows) daemonHoldsState(issue *statesIssue, event statesEvent) {
-	g.t.Helper()
-	var got string
-	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
-		held, ok := g.daemonHolds(issue.key, event.repo, event.head, "k3")
-		lines := g.engineHeld(issue.key, "k3", event.head, event.state)
-		got = fmt.Sprintf("%+v (held %t), %d engine log lines", held, ok, len(lines))
-		return ok && held.State == event.state && held.Reason == event.reason && held.CICase == event.ciCase && len(lines) > 0
-	}) {
-		g.fail("daemon-holds", "within %s of %s, the daemon's state for %s was %s", statesWait, event, issue.key, got)
-	}
-	g.note("read back: the daemon and its engine show k3 at %.12s of %s: %s", event.head, issue.key, got)
 }

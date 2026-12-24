@@ -844,6 +844,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
+	if decoded.AckOnly {
+		return ackMessage(spec.Logger, message)
+	}
 
 	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
 	if watched && completed.Conclusion == "success" {

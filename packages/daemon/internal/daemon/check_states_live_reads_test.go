@@ -17,8 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
@@ -217,35 +215,6 @@ func (r *statesProof) publishedState(issue, check, head string) (state, reason, 
 		r.t.Fatalf("read Dispatch's published state of %s at %s of %s: %v", check, head, issue, err)
 	}
 	return state, reason, ciCase, true
-}
-
-func (r *statesProof) daemonHolds(issue, repo, head, check string) (record.HeldCheckState, bool) {
-	r.t.Helper()
-	var held record.HeadStates
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, err = r.records.HeadStates(ctx, tx, issue, repo, head)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the daemon's states of %s at %s: %v", issue, head, err)
-	}
-	state, ok := held.States[check]
-	return state, ok
-}
-
-const statesHeldLine = "workflow: a check state is held"
-
-func (r *statesProof) engineHeld(issue, check, head, state string) []loggedRecord {
-	r.daemonLog.mu.Lock()
-	defer r.daemonLog.mu.Unlock()
-	var out []loggedRecord
-	for _, line := range r.daemonLog.records {
-		if line.Message == statesHeldLine && line.Attrs["issue"] == issue && line.Attrs["check"] == check &&
-			line.Attrs["head"] == head && line.Attrs["state"] == state {
-			out = append(out, line)
-		}
-	}
-	return out
 }
 
 func eventLines(events []statesEvent) string {

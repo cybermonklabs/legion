@@ -557,19 +557,6 @@ func digestPair(t *testing.T) capturedPair {
 	return pair
 }
 
-func checkStatePair(t *testing.T) capturedPair {
-	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-1.check.state_changed"
-	fixture := readCheckStateChangedFixture(t)
-	event := checkStateEvent(t, fixture, "ACME-1", 41, fixture.CheckForm)
-	envelope := editedJSON(t, envelopeJSON(t, "dispatch-941", "dispatch", string(event)), func(fields map[string]any) {
-		fields["topic"] = subject
-	})
-	pair := pairOf(t, event, envelope)
-	pair.subject = subject
-	return pair
-}
-
 func pairOf(t *testing.T, event, envelope []byte) capturedPair {
 	t.Helper()
 	var head struct {

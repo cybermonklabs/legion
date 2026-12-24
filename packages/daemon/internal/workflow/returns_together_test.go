@@ -63,23 +63,21 @@ func newReturnWalk(t *testing.T, tasks ...planTask) *returnWalk {
 	return &returnWalk{attestationFixture: f, apply: applyFactsRaw(t, f.pool, f.engine), seq: 1000}
 }
 
-func (w *returnWalk) check(head string) {
+func (w *returnWalk) check(task, head string) {
 	w.t.Helper()
 	w.seq++
-	id := fmt.Sprintf("check-state-%d", w.seq)
-	mustTake(w.t, "CI passed at "+head, w.apply(id, intake.DispatchCheckState{
-		Key: w.issue.Key, Repo: w.issue.GitHubRepo, Head: head, Mark: record.EventMark{Seq: w.seq, At: stepClock},
-		Checks: []string{returnsCI}, Check: returnsCI, State: "yes", Roles: []string{"implementer", "tester", "reviewer"},
+	id := fmt.Sprintf("check-settlement-%d", w.seq)
+	pr := w.pulls[task]
+	mustTake(w.t, "CI passed at "+head, w.apply(id, intake.PullRequestChecks{
+		Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Generation: w.seq, Snapshot: id,
+		CheckRuns: []record.AttemptRun{{Name: returnsCI, ID: w.seq, Head: head, Conclusion: record.RunSucceeded}},
 	}))
-	if held, _ := heldStates(w.t, w.pool, w.issue.Key, head, id); held.States[returnsCI].State != "yes" {
-		w.t.Fatalf("CI at head %s = %+v, want pass", head, held)
-	}
 }
 
 func (w *returnWalk) push(task, head string, checkFirst bool) {
 	w.t.Helper()
 	if checkFirst {
-		w.check(head)
+		w.check(task, head)
 	}
 	pr := w.pulls[task]
 	mustTake(w.t, task+" pushed "+head, w.apply("push-"+head, intake.PullRequestSynchronized{
@@ -88,7 +86,7 @@ func (w *returnWalk) push(task, head string, checkFirst bool) {
 	pr.HeadSHA = head
 	w.pulls[task] = pr
 	if !checkFirst {
-		w.check(head)
+		w.check(task, head)
 	}
 }
 
@@ -187,7 +185,7 @@ func openReturnPlan(t *testing.T, back, checkFirst bool) (*returnWalk, record.Ru
 		planTask{id: returnsOwner, steps: []string{"acceptance:owner"}, agents: []claim.Agent{"architect"}, state: record.TaskPassed, place: stepPlace(1)},
 	)
 	for _, task := range []string{returnsSink, returnsInput, returnsOwner} {
-		w.check(w.pulls[task].HeadSHA)
+		w.check(task, w.pulls[task].HeadSHA)
 	}
 	w.pass(returnsInput, w.take(returnsInput, claim.RoleImplementer, 1), "first-implementation")
 	w.pass(returnsInput, w.take(returnsInput, claim.RoleTester, 2), "original-test-pass")
@@ -344,7 +342,7 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 		planTask{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
 	)
 	for _, task := range []string{"a", "b", "t", "r"} {
-		w.check(w.pulls[task].HeadSHA)
+		w.check(task, w.pulls[task].HeadSHA)
 	}
 	tester, reviewer := w.take("t", claim.RoleTester, 1), w.take("r", claim.RoleReviewer, 1)
 	mustTake(t, "T fails A", w.report("t", tester, "head-t", "fail", "tester-failed-a", "a"))

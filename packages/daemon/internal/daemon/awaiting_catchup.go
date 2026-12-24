@@ -164,16 +164,8 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) catchUpAttempt(parent context.Context) func(context.Context) error {
-	return catchUpAttemptOf(parent, w.catchUpAwaiting)
-}
-
-func (w *workflowRuntime) checkStatesAttempt(parent context.Context) func(context.Context) error {
-	return catchUpAttemptOf(parent, w.catchUpCheckStates)
-}
-
-func catchUpAttemptOf(parent context.Context, catchUp func(context.Context) error) func(context.Context) error {
 	return func(attempt context.Context) error {
-		err := catchUp(attempt)
+		err := w.catchUpAwaiting(attempt)
 		if err != nil && parent.Err() == nil &&
 			errors.Is(attempt.Err(), context.DeadlineExceeded) &&
 			errors.Is(err, context.DeadlineExceeded) && !dispatch.TransportRefusal(err) {

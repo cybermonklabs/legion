@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # gazelle:build_tags odatrace
 
 CHECK_STATES_TESTS = [
-    "TestTheIntakeDecodesACheckStateChangedEvent",
+    "TestLiveCheckStatesPassTheHeldFactGateBeforeAnOrdinaryEvent",
 ]
 
 go_library(
@@ -59,7 +59,6 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelock",
-        "//packages/envoy/cicase",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
@@ -97,6 +96,7 @@ go_test(
         "auth_service_grant_test.go",
         "backlog_test.go",
         "bind_test.go",
+        "check_state_fixture_test.go",
         "checks_concluded_test.go",
         "checks_skipped_test.go",
         "checks_statuses_test.go",
@@ -107,7 +107,6 @@ go_test(
         "cut_test.go",
         "cutcontext_test.go",
         "daemon_handlers_test.go",
-        "decode_check_state_test.go",
         "decode_merged_test.go",
         "decode_result_test.go",
         "dedupe_test.go",
