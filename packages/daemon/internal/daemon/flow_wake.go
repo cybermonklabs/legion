@@ -17,11 +17,21 @@ func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 		clock = supervise.RealClock{}
 	}
 	fired := make(chan time.Time, 1)
-	var timer supervise.Cancel
-	var armed time.Time
+	fireAt := func(at, deadline time.Time) supervise.Cancel {
+		return clock.At(at, func() {
+			select {
+			case fired <- deadline:
+			case <-ctx.Done():
+			}
+		})
+	}
+	var timer, retry supervise.Cancel
+	var armed, owed time.Time
 	defer func() {
-		if timer != nil {
-			timer.Stop()
+		for _, pending := range []supervise.Cancel{timer, retry} {
+			if pending != nil {
+				pending.Stop()
+			}
 		}
 	}()
 	for {
@@ -32,42 +42,37 @@ func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 				timer = nil
 			}
 			if !next.IsZero() {
-				timer = clock.At(next, func() {
-					select {
-					case fired <- next:
-					case <-ctx.Done():
-					}
-				})
+				timer = fireAt(next, next)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-w.flowWake.moved:
+			continue
 		case at := <-fired:
-			if !at.Equal(armed) || !at.Equal(w.flowWake.next()) {
+			switch {
+			case at.Equal(armed) && at.Equal(w.flowWake.next()):
+				w.flowWake.fired(at)
+				armed, owed = time.Time{}, at
+			case !at.Equal(owed):
 				continue
 			}
-			id := fmt.Sprintf("flow-deadline:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-			if _, err := intake.ApplyFact(ctx, w.pool, "flow-deadline", id, intake.FlowDeadline{At: at}, w.handlers...); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				retry := clock.Now().Add(flowDeadlineRetry)
-				w.log.Warn("apply the admission pass at a delivery age-out failed; it is applied again", "deadline", at, "retry_at", retry, "error", err)
-				if timer != nil {
-					timer.Stop()
-				}
-				timer = clock.At(retry, func() {
-					select {
-					case fired <- at:
-					case <-ctx.Done():
-					}
-				})
-				continue
-			}
-			w.flowWake.fired(at)
-			armed = time.Time{}
 		}
+		if retry != nil {
+			retry.Stop()
+			retry = nil
+		}
+		id := fmt.Sprintf("flow-deadline:%s:%s:%d", w.dispatchProject, w.bootID, owed.UnixNano())
+		if _, err := intake.ApplyFact(ctx, w.pool, "flow-deadline", id, intake.FlowDeadline{At: owed}, w.handlers...); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			again := clock.Now().Add(flowDeadlineRetry)
+			w.log.Warn("apply the admission pass at a delivery age-out failed; it is applied again", "deadline", owed, "retry_at", again, "error", err)
+			retry = fireAt(again, owed)
+			continue
+		}
+		owed = time.Time{}
 	}
 }
