@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
 
@@ -111,10 +112,11 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 }
 
 func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
+	t.Parallel()
 	page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: 6}}
 	page.Results = []displaymodel.SearchResult{
 		{Kind: "issue", ID: "KEY-1", Href: "/issues/KEY-1"},
-		{Kind: "issue", ID: "OWN-1", Href: "/issues/OWN-1"},
+		{Kind: "issue", ID: "OWN-1", Href: "/issues/OWN-1", Rank: 0.045},
 		{Kind: "document", ID: "doc-1", Snippet: "first document"},
 		{Kind: "comment", ID: "comment-1"},
 		{Kind: "document", ID: "doc-2", Snippet: "second document", Rank: 0.23},
@@ -138,7 +140,38 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	owner := page.Results[1]
-	if owner.Snippet != "second document" || owner.Href != "/issues/OWN-1" || owner.Rank != 0.23 {
+	if owner.Snippet != "second document" || owner.Href != "/issues/OWN-1" || owner.Rank != 0.045 {
 		t.Errorf("moved issue has wrong passage, link or score: %+v", owner)
+	}
+}
+
+func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
+	t.Parallel()
+	ranker := SearchReranking{
+		Timeout: time.Second,
+		Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
+			return []int{1, 0}, nil
+		}),
+	}
+	for _, tc := range []struct {
+		limit int
+		want  string
+	}{{1, "issue title"}, {2, "document passage"}} {
+		page := searchPage{SearchResponse: displaymodel.SearchResponse{
+			Limit: tc.limit,
+			Results: []displaymodel.SearchResult{
+				{Kind: "issue", ID: "OWN-1", Snippet: "issue title"},
+				{Kind: "document", ID: "doc", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "document passage"},
+			},
+		}, inputs: []rerank.Input{
+			{Kind: "issue", OwnerKey: "OWN-1"},
+			{Kind: "document", OwnerKey: "OWN-1"},
+		}}
+		if err := ranker.finishPage(t.Context(), searchParameters{limit: tc.limit}, &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Results) != tc.limit || page.Results[0].ID != "OWN-1" || page.Results[0].Snippet != tc.want {
+			t.Errorf("limit %d: got %+v; want issue first with %q", tc.limit, page.Results, tc.want)
+		}
 	}
 }

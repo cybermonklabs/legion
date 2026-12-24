@@ -469,7 +469,10 @@ func TestConstructTakesRerankerInputsFromAnotherResource(t *testing.T) {
 	inputs := dispatchConstructBaseInputs()
 	plain, _, err := constructDispatch(t, inputs, false)
 	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, plain), "DISPATCH_RERANKER")
+	plainEnv := appEnv(t, plain)
+	for _, key := range []string{"DISPATCH_RERANKER", "DISPATCH_AZURE_RERANK_ENDPOINT", "DISPATCH_AZURE_RERANK_DEPLOYMENT", "DISPATCH_RERANK_TIMEOUT"} {
+		require.NotContains(t, plainEnv, key)
+	}
 	require.NotContains(t, appEnv(t, plain), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
 
 	for key, value := range map[string]string{
@@ -488,6 +491,18 @@ func TestConstructTakesRerankerInputsFromAnotherResource(t *testing.T) {
 	require.Equal(t, "500ms", env["DISPATCH_RERANK_TIMEOUT"])
 	require.Equal(t, "/var/run/secrets/azure-federation/token", env["DISPATCH_AZURE_FEDERATED_TOKEN_FILE"])
 	require.NotContains(t, env, "DISPATCH_AZURE_EMBED_KEY_FILE")
+	require.NotContains(t, env, "DISPATCH_EMBEDDER")
+
+	preview := newMocks()
+	preview.Preview = true
+	for _, key := range []string{"azureRerankEndpoint", "azureRerankDeployment"} {
+		inputs[key] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	}
+	_, err = constructDispatchOnMocks(t, preview, inputs)
+	require.NoError(t, err)
+	previewEnv := appEnv(t, preview)
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
 }
 
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
