@@ -127,8 +127,9 @@ func (l executorWindowLog) FullChunks(ctx context.Context, sid uuid.UUID, callID
 // startWindowBytes is what the driver reads of the committed reply and plan, and what the
 // executor's fenced tool_started reads back, less the decimal transaction ID its opening batch
 // returns: a fixed workload's tool start, from the commit of the reply and plan to that of
-// tool_started.
-const startWindowBytes = 857
+// tool_started. 167 of these bytes are the reply's replay_scope and replay_head, which bind its
+// history to the route that received it.
+const startWindowBytes = 1024
 
 // TestToolStartWireBudget runs tool steps through the real driver and executor, both on one log
 // reached through a byte-counting proxy, and counts the PostgreSQL response bytes from the commit
