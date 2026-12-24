@@ -613,11 +613,13 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
 	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) explaintest.Statement {
 	t.Helper()
-	sent := searchStatementAttempt(t, statements, handler, target, cut, what, match, check)
-	if sent.prepareErr != nil {
-		t.Fatalf("GET %s: its %s ended in its prepare, before its arguments were sent: %v", target, what, sent.prepareErr)
+	mark := statements.mark()
+	searchAt(t, handler, target, cut, check)
+	matched := statements.matching(mark, match)
+	if len(matched) != 1 {
+		t.Fatalf("GET %s sent %d %s, want 1", target, len(matched), what)
 	}
-	return sent.statement()
+	return matched[0].statement()
 }
 
 // statement leaves out the query mode the store puts in front of a bound statement's arguments
@@ -630,10 +632,8 @@ func (s sentStatement) statement() explaintest.Statement {
 	return explaintest.Statement{SQL: s.sql, Args: args}
 }
 
-func searchStatementAttempt(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
-	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) sentStatement {
+func searchAt(t *testing.T, handler http.Handler, target, cut string, check func(answer displaymodel.SearchResponse) string) {
 	t.Helper()
-	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
@@ -644,18 +644,18 @@ func searchStatementAttempt(t *testing.T, statements *statementCounter, handler 
 	if problem := check(decodeBody[displaymodel.SearchResponse](t, response)); problem != "" {
 		t.Fatalf("GET %s %s", target, problem)
 	}
-	statements.mu.Lock()
-	defer statements.mu.Unlock()
+}
+
+func (c *statementCounter) matching(since int, match func(sql string) bool) []sentStatement {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var matched []sentStatement
-	for _, sent := range statements.sent[mark:] {
+	for _, sent := range c.sent[since:] {
 		if match(sent.sql) {
 			matched = append(matched, sent)
 		}
 	}
-	if len(matched) != 1 {
-		t.Fatalf("GET %s sent %d %s, want 1", target, len(matched), what)
-	}
-	return matched[0]
+	return matched
 }
 
 func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target string, cut asof.Cut) explaintest.Statement {

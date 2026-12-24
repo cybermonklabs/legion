@@ -1121,7 +1121,7 @@ func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
-	statements := &statementCounter{}
+	statements := &preparingCounter{}
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: database, tracer: statements, embedder: embedder,
 		cutStatementBound: pastTheRun + 100*time.Millisecond, searchCutKeywordBudget: pastTheRun,
@@ -1130,7 +1130,7 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	var answer displaymodel.SearchResponse
-	routed := searchStatementAttempt(t, statements, handler, target, cut.String(), "meaning statements",
+	routed, prepareErr := searchStatementPrepared(t, statements, handler, target, cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
 		func(answered displaymodel.SearchResponse) string {
 			answer = answered
@@ -1147,18 +1147,83 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	// The store prepares a meaning statement at a cut on its own before its batch (store.Pipeline),
 	// and the prepare's parse waits on the held embeddings, so the bound can end the statement
 	// there, before its arguments are sent.
-	if routed.prepareErr == nil {
+	if prepareErr == nil {
 		cutRoutedStatement(t, routed.statement(), search.live, 0, label+" control routed page at offset 0")
 		return
 	}
-	if !searchStatementEnded(routed.prepareErr) {
+	if !searchStatementEnded(prepareErr) {
 		t.Fatalf("%s control routed page at offset 0: its meaning statement's prepare ended with %v, want its bound (SQLSTATE 57014)",
-			label, routed.prepareErr)
+			label, prepareErr)
 	}
 	if routed.sql != search.live.SQL {
 		t.Fatalf("%s control routed page at offset 0: the route prepared other SQL than the head's statement, %d bytes against %d",
 			label, len(routed.sql), len(search.live.SQL))
 	}
+}
+
+// preparingCounter counts statements as statementCounter does, and also each prepare the store makes
+// on its own (store.Pipeline prepares before its batch) that fails: no batch sends that statement, so
+// statementCounter never sees it. A prepare pgx makes inside a query is that query's description,
+// which TraceQueryStart counted.
+type preparingCounter struct {
+	statementCounter
+	failed []failedPrepare
+}
+
+type failedPrepare struct {
+	sql string
+	err error
+}
+
+type preparingCounterQueryKey struct{}
+
+type preparingCounterPrepareKey struct{}
+
+func (c *preparingCounter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(c.statementCounter.TraceQueryStart(ctx, conn, data), preparingCounterQueryKey{}, true)
+}
+
+func (c *preparingCounter) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if _, inQuery := ctx.Value(preparingCounterQueryKey{}).(bool); inQuery {
+		return ctx
+	}
+	return context.WithValue(ctx, preparingCounterPrepareKey{}, data.SQL)
+}
+
+func (c *preparingCounter) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if sql, alone := ctx.Value(preparingCounterPrepareKey{}).(string); alone && data.Err != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.failed = append(c.failed, failedPrepare{sql: sql, err: data.Err})
+	}
+}
+
+// searchStatementPrepared answers the one statement the search sent that match takes, or, where the
+// bound ended that statement in its own prepare, that statement and the prepare's error.
+func searchStatementPrepared(t *testing.T, statements *preparingCounter, handler http.Handler, target, cut, what string,
+	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) (sentStatement, error) {
+	t.Helper()
+	statements.mu.Lock()
+	failedMark := len(statements.failed)
+	statements.mu.Unlock()
+	mark := statements.mark()
+	searchAt(t, handler, target, cut, check)
+	sent := statements.matching(mark, match)
+	statements.mu.Lock()
+	var failed []failedPrepare
+	for _, prepare := range statements.failed[failedMark:] {
+		if match(prepare.sql) {
+			failed = append(failed, prepare)
+		}
+	}
+	statements.mu.Unlock()
+	if len(sent)+len(failed) != 1 {
+		t.Fatalf("GET %s sent %d %s and ended %d in their prepare, want 1 in all", target, len(sent), what, len(failed))
+	}
+	if len(failed) == 1 {
+		return sentStatement{sql: failed[0].sql}, failed[0].err
+	}
+	return sent[0], nil
 }
 
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) []cutRoutedPage {
