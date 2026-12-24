@@ -11,7 +11,7 @@ open Engine.V6 Contracts
 theorem revisedActivityControl (merge : OpaqueMerge.State) :
     ∃ (bad : Runner { fleet := .restartsDeadlineOnActivity }) (input : InputTrace),
       Boots bad ∧ CausalInputs bad input ∧ Temporal bad ∧ bad.originalUntil = 0 ∧
-      ¬ RevisedDeadlines bad (project bad input) := by
+      ¬ CombinedDeadlines bad (project bad input) := by
   obtain ⟨_, bad, _, boot, _, fitted, _, fair, fixed, _, _, _, _, _, before, _, _, _, _, _, after, longer, _⟩ :=
     DeadlineActivity.matchedDeadlineActivity merge
   refine ⟨bad, _, boot, fitted, fair, fixed, ?_⟩
@@ -21,7 +21,7 @@ theorem revisedActivityControl (merge : OpaqueMerge.State) :
 
 theorem revisedHeartbeatControl (merge : OpaqueMerge.State) :
     ∃ pair : WorkTail.WorkPair .heartbeat merge,
-      ¬ RevisedDeadlines pair.bad (project pair.bad (WorkTail.workScript .heartbeat)) := by
+      ¬ CombinedDeadlines pair.bad (project pair.bad (WorkTail.workScript .heartbeat)) := by
   obtain ⟨pair, _, running, _, beat, _, prior, _, after, _⟩ := WorkTail.matchedHeartbeatClock merge
   refine ⟨pair, ?_⟩
   intro revised
@@ -31,7 +31,7 @@ theorem revisedHeartbeatControl (merge : OpaqueMerge.State) :
 
 theorem revisedRetentionControl (merge : OpaqueMerge.State) :
     ∃ pair : WorkTail.WorkPair .retention merge,
-      ¬ RevisedDeadlines pair.bad (project pair.bad (WorkTail.workScript .retention)) := by
+      ¬ CombinedDeadlines pair.bad (project pair.bad (WorkTail.workScript .retention)) := by
   obtain ⟨pair, _, _, _, again, late, _⟩ := WorkTail.matchedRetentionNudge merge
   have first : Nudged pair.bad 20 10 := by unfold Nudged Seen; rw [(pair.labels 20).2.1]; rfl
   have owed : (world (pair.bad.state 20)).dispatch.obligations 10 = some RetainedHistory.owed := by
@@ -41,7 +41,7 @@ theorem revisedRetentionControl (merge : OpaqueMerge.State) :
 
 theorem revisedSilenceControl (merge : OpaqueMerge.State) :
     ∃ pair : ArchitectSilence.SilencePair merge,
-      ¬ RevisedDeadlines pair.bad (project pair.bad (ArchitectSilence.silenceScript true)) := by
+      ¬ CombinedDeadlines pair.bad (project pair.bad (ArchitectSilence.silenceScript true)) := by
   obtain ⟨pair, _⟩ := ArchitectSilence.matchedSilentReplacement merge
   obtain ⟨found, _, due, _, notRetained⟩ := pair.badDeadlineTrigger
   exact ⟨pair, fun revised => unendingSilenceRefutesReplacement (attempt := 3) found due notRetained
@@ -51,7 +51,7 @@ theorem revisedSilenceControl (merge : OpaqueMerge.State) :
 theorem revisedBudgetControl (merge : OpaqueMerge.State) :
     ∃ (bad : Runner { fleet := .ignoresSpentWorkerBudget }) (input : InputTrace),
       Boots bad ∧ CausalInputs bad input ∧ Temporal bad ∧ bad.originalUntil = 0 ∧
-      ¬ RevisedDeadlines bad (project bad input) := by
+      ¬ CombinedDeadlines bad (project bad input) := by
   obtain ⟨_, bad, _, boot, _, fitted, _, fair, fixed, _, _, _, _, spent, _, _, forever, _⟩ :=
     BudgetFair.matchedSpentBudget merge
   refine ⟨bad, _, boot, fitted, fair, fixed, ?_⟩

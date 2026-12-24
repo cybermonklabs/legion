@@ -237,7 +237,9 @@ private theorem noNativeWork (kind : Case) (fault : Bool) (merge : OpaqueMerge.S
       · cases kind <;> cases fault <;>
           change put (fun _ => none) 21 (some (.stop key (.person 0) 0 3 : TerminalRequest)) id = some req at sent <;>
           simp [put, expected] at sent
-    all_goals cases kind <;> cases fault <;> intros <;> rfl
+    all_goals first
+      | (unfold EmptyDialogue; cases kind <;> cases fault <;> intro _ <;> rfl)
+      | (cases kind <;> cases fault <;> intros <;> rfl)
   all_goals cases kind <;> cases fault <;> first | (intros; rfl) | (intro h; cases h)
 
 def Case.limits : Case → NativeTiming.Limits

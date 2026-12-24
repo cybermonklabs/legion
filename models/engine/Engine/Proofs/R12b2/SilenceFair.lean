@@ -190,7 +190,7 @@ private theorem mutantTables (merge : OpaqueMerge.State) (n : Nat) :
       · change put (fun _ => none) 3 (some slot) id = some req at sent; simp [put, same] at sent
     case workSettled => intro id req sent; cases sent
     case terminalSettled => intro id req sent; cases sent
-    all_goals intros; rfl
+    all_goals first | (unfold EmptyDialogue; intro _; rfl) | (intros; rfl)
   all_goals first | (intros; rfl) | (intro h; cases h)
 
 private theorem mutantNoDuty (merge : OpaqueMerge.State) (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) :
