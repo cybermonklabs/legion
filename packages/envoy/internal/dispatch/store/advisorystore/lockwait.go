@@ -175,25 +175,27 @@ const preparedUnderLiftKey = "dispatch.advisory.prepared-under-lift"
 // statement cache on a failure but never one so prepared, and runs one so prepared for every
 // statement of that text the connection sends: a bare query, such as the keyword fill's read of
 // its cursor, as well as a lock wait. So only a new connection prepares that statement again. With
-// the close, each connection fails one statement of that text, and a pool gives the next caller a
-// fresh connection; without it, every statement of that text fails until the connection closes.
-// A 0A000 judged of a statement of another text leaves the connection open, as pgx does, so its
-// caller goes on, as a search goes on past a progress read whose plan changed: in a batch too,
-// where a statement of a lifted text, such as the save of the bound, runs beside it.
+// the close, a connection whose failure of that text is judged its own (below) fails that one
+// statement, and a pool gives the next caller a fresh connection; without it, every statement of
+// that text fails until the connection closes. A 0A000 judged of a statement of another text
+// leaves the connection open, as pgx does, so its caller goes on, as a search goes on past a
+// progress read whose plan changed: in a batch too, where a statement of a lifted text, such as
+// the save of the bound, runs beside it.
 //
-// The error names no statement. The tracer (TraceConn) judges it of the query running, or in a
-// batch of the statement after the last answer it saw, and of none while neither runs, as for a
-// call outside pgx's queries and batches (Prepare, CopyFrom, a PgConn call). pgx reads some answers
-// without the tracer, so a judged statement can be another than the one that failed: an error
-// before a batch's first answer (its deallocation or its preparation) is judged of its first
-// statement; one among the answers pgx drains after a callback's error, or after rows a callback
-// left unread, of the statement after the last answer traced; and a query whose rows its caller
-// dropped unclosed is judged running until the next query starts. Such a misjudgment closes a
-// connection needlessly, which a pool replaces, or leaves open a connection whose lifted statement
-// failed, until a failure of that statement is judged its own. On a connection without the
-// tracer, any 0A000 closes a connection that prepared under a lift. Install it on every Dispatch
-// connection configuration, beside TraceConn: store.PoolConfig, store.ConnConfig and
-// store.Connect call it.
+// The error names no statement. The tracer (TraceConn) judges it of the query it saw start and
+// not end, else in a batch of the statement after the last answer it saw, and of none while
+// neither runs, as for a call outside pgx's queries and batches (Prepare, CopyFrom, a PgConn
+// call). pgx reads some answers without the tracer, so a judged statement can be another than the
+// one that failed: an error before a batch's first answer (its deallocation, its preparation, or a
+// query rewriter's statements, such as prepareUnderLift's) is judged of its first statement; one
+// among the answers pgx drains after a callback's error, of the statement after the last answer
+// traced; once a callback leaves rows unread, each later answer of that batch, of the statement
+// before its own; and a query whose rows its caller dropped unclosed is judged running until the
+// next query starts. Such a misjudgment either closes a connection needlessly or leaves open a
+// connection whose lifted statement failed, until a failure of that statement is judged its own.
+// On a connection without the tracer, any 0A000 closes a connection that prepared under a lift.
+// Install it on every Dispatch connection configuration, beside TraceConn: store.PoolConfig,
+// store.ConnConfig and store.Connect call it.
 func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	next := config.OnPgError
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
