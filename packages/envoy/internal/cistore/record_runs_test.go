@@ -465,3 +465,68 @@ func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAppFillThatMovesARunByAppReArmsASettledHead(t *testing.T) {
+	for _, row := range []struct {
+		name                 string
+		first, second        contracts.CIObservation
+		fill                 uint64
+		fillApp              string
+		byApp                string
+		wantByAppRun         checkRunID
+		wantByAppAfterFilled bool
+	}{
+		{
+			name:   "the newest run takes the App an older run is filed under",
+			first:  withApp(recordRunsCheck("lint", 100, "completed", "failure", "2026-12-24T00:01:00Z"), "9000"),
+			second: recordRunsCheck("lint", 200, "completed", "success", "2026-12-24T00:05:00Z"),
+			fill:   200, fillApp: "9000", byApp: "9000", wantByAppRun: 100, wantByAppAfterFilled: false,
+		},
+		{
+			name:   "an older run takes an App other than the newest run's",
+			first:  withApp(recordRunsCheck("lint", 200, "completed", "success", "2026-12-24T00:02:00Z"), "9000"),
+			second: recordRunsCheck("lint", 100, "completed", "failure", "2026-12-24T00:05:00Z"),
+			fill:   100, fillApp: "7000", byApp: "7000", wantByAppRun: 100, wantByAppAfterFilled: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			recordAll(t, s, row.first, row.second)
+			stored, _ := recordRunsStored(t, s)
+			if _, filed := stored.ChecksByApp["lint"][row.byApp]; filed == row.wantByAppAfterFilled {
+				t.Fatalf("before the fill App %s's run of lint is filed %v, want %v: %+v", row.byApp, filed, !row.wantByAppAfterFilled, stored.ChecksByApp)
+			}
+			settled, _ := settleRecordRunsHead(t, s, fake)
+			fake.Advance(time.Second)
+			named := row.second
+			named.AppID, named.ObservedAt = row.fillApp, "2026-12-24T00:00:30Z"
+			recordAll(t, s, named)
+			st, _ := recordRunsStored(t, s)
+			var filled Check
+			for run := range st.eachRun() {
+				if run.CheckRunID == checkRunID(row.fill) {
+					filled = run
+				}
+			}
+			if filled.AppID != row.fillApp || filled.ObservedAt != row.second.ObservedAt {
+				t.Errorf("run %d after an older copy that names App %s is %+v, want the stored copy with that App", row.fill, row.fillApp, filled)
+			}
+			run, filed := st.ChecksByApp["lint"][row.byApp]
+			if filed != row.wantByAppAfterFilled || filed && run.CheckRunID != row.wantByAppRun {
+				t.Errorf("after the fill App %s's run of lint is %+v (filed %v), want filed %v with run %d", row.byApp, run, filed, row.wantByAppAfterFilled, row.wantByAppRun)
+			}
+			if st.Hash() == settled.Hash() || st.SettledEmitted || st.SettledHash != "" ||
+				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
+				t.Errorf("the fill moved the runs by App and did not re-arm the settled head once: before %+v, after %+v", settled, st)
+			}
+		})
+	}
+}
+
+func withApp(run contracts.CIObservation, app string) contracts.CIObservation {
+	run.AppID = app
+	return run
+}
