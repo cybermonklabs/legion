@@ -25,6 +25,10 @@ const (
 	BranchUnknown BranchAnswer = iota
 	BranchCarries
 	BranchDoesNotCarry
+	// BranchUnseen is a refused comparison (cannotSeeRepository), not a membership answer.
+	// GitHub can answer 403 or 404 for a missing branch or commit, or when the App cannot
+	// see the repository. A rate limit reported with either status is BranchUnknown instead
+	// (githubapp.CheckRepositoryResponse).
 	BranchUnseen
 )
 
@@ -48,26 +52,20 @@ type BranchCommit struct {
 
 const BranchCommitStaleAfter = 5 * time.Minute
 
+// Branches caches each repository's default branch and the result of the metadata read.
+// The server shares one cache across requests; its zero value is ready to use. Membership
+// answers are stored separately in branch_commits. Read-only callers can read the cache,
+// but keep new metadata in their own BranchCarry instead of changing it.
 type Branches struct {
-	mu       sync.Mutex
-	known    map[string]cachedBranch
-	compares map[repoBranch]compareHold
+	mu    sync.Mutex
+	known map[string]cachedBranch
 }
 
-type repoBranch struct {
-	repo   string
-	branch string
-}
-
+// BranchCarry keeps repository metadata learned by one read-only request. Its entries take
+// precedence over the process cache for the rest of that request. A writer passes nil and
+// updates the process cache instead.
 type BranchCarry struct {
-	known  map[string]cachedBranch
-	unseen map[repoBranch]bool
-}
-
-type compareHold struct {
-	unseenAt   time.Time
-	answeredAt time.Time
-	by, cause  string
+	known map[string]cachedBranch
 }
 
 type RepositoryRead int
@@ -120,6 +118,16 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed}
 }
 
+// DefaultBranch (the empty branch argument) asks branchOf to resolve the default branch named
+// by GitHub. Callers can also pass an explicit branch name.
+//
+// A refused comparison answers BranchUnseen. A rate limit, server error, timeout, or cancelled
+// comparison answers BranchUnknown. Neither is stored as a membership answer.
+//
+// A writer passes carry nil. A read-only caller records newly learned repository metadata
+// in carry rather than updating the process cache. It also passes answers (HeadAnswers),
+// where a merge it learned supplies the same membership answer as the row a writer would
+// have stored (UpsertPullRequestHead).
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -136,8 +144,6 @@ func (c *Branches) ApplyCommitOnBranch(
 var errRepositoryNotRead = errors.New("no read of the repository named its default branch, and no stored answer stands")
 
 var errRepositoryHeld = errors.New("an earlier read of the repository named no default branch, and its answer is held")
-
-var errBranchHeldUnseen = errors.New("a compare read of the branch was refused within the span its refusal is held")
 
 type BranchComparison struct {
 	onBranch bool
@@ -189,7 +195,7 @@ func (c *Branches) readCommitOnBranch(
 		if branch, read, readErr = c.branchOf(ctx, client, carry, repoFull, now, false); branch == "" {
 			return branchRead{answer: BranchUnknown, err: cmp.Or(readErr, errRepositoryNotRead)}
 		}
-	case c.isDefaultBranch(carry, repoBranch{repo: repoFull, branch: branch}):
+	case c.isDefaultBranch(carry, repoFull, branch):
 		_, read, readErr = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
@@ -205,13 +211,6 @@ func (c *Branches) readCommitOnBranch(
 	if read != RepositoryReadable {
 		return branchRead{answer: BranchUnknown, err: errors.Join(cmp.Or(readErr, errRepositoryNotRead), storedErr)}
 	}
-	pair := repoBranch{repo: repoFull, branch: branch}
-	holdable := !c.isDefaultBranch(carry, pair)
-	if holdable {
-		if refused, held := c.unseenHeld(carry, pair, now); held {
-			return branchRead{answer: BranchUnseen, err: heldError(errBranchHeldUnseen, refused)}
-		}
-	}
 	var answer bool
 	if fetched != nil && ctx.Err() == nil {
 		answer, err = fetched.onBranch, fetched.err
@@ -223,13 +222,7 @@ func (c *Branches) readCommitOnBranch(
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 			return branchRead{answer: BranchUnknown, err: errors.Join(err, storedErr)}
 		}
-		if holdable {
-			c.markUnseen(carry, pair, now, ReadIDOf(ctx), causeText(err))
-		}
 		return branchRead{answer: BranchUnseen, err: err}
-	}
-	if holdable {
-		c.markSeen(carry, pair, now)
 	}
 	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer}
 }
@@ -323,71 +316,11 @@ func (c *Branches) heldLocked(carry *BranchCarry, repo string) (cachedBranch, bo
 	return held, found
 }
 
-func (c *Branches) isDefaultBranch(carry *BranchCarry, pair repoBranch) bool {
+func (c *Branches) isDefaultBranch(carry *BranchCarry, repo, branch string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if held, _ := c.heldLocked(carry, pair.repo); held.branch != pair.branch {
-		return false
-	}
-	delete(c.compares, pair)
-	return true
-}
-
-func (c *Branches) unseenHeld(carry *BranchCarry, pair repoBranch, now time.Time) (EarlierRead, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if carry != nil && carry.unseen[pair] {
-		return EarlierRead{}, true
-	}
-	held, found := c.compares[pair]
-	if !found {
-		return EarlierRead{}, false
-	}
-	if now.Sub(held.unseenAt) < BranchCommitStaleAfter {
-		return EarlierRead{By: held.by, At: held.unseenAt, Cause: held.cause}, true
-	}
-	if now.Sub(held.answeredAt) >= BranchCommitStaleAfter {
-		delete(c.compares, pair)
-	}
-	return EarlierRead{}, false
-}
-
-func (c *Branches) markUnseen(carry *BranchCarry, pair repoBranch, readAt time.Time, by, cause string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.compares[pair].answeredAt.After(readAt) {
-		return
-	}
-	if carry != nil {
-		if carry.unseen == nil {
-			carry.unseen = map[repoBranch]bool{}
-		}
-		carry.unseen[pair] = true
-		return
-	}
-	if c.compares == nil {
-		c.compares = map[repoBranch]compareHold{}
-	}
-	held := c.compares[pair]
-	held.unseenAt, held.by, held.cause = readAt, by, cause
-	c.compares[pair] = held
-}
-
-func (c *Branches) markSeen(carry *BranchCarry, pair repoBranch, readAt time.Time) {
-	if carry != nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.compares == nil {
-		c.compares = map[repoBranch]compareHold{}
-	}
-	held := c.compares[pair]
-	held.unseenAt = time.Time{}
-	if readAt.After(held.answeredAt) {
-		held.answeredAt = readAt
-	}
-	c.compares[pair] = held
+	held, _ := c.heldLocked(carry, repo)
+	return held.branch == branch
 }
 
 func cannotSeeRepository(err error) bool {

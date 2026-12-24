@@ -57,7 +57,7 @@ var answeredReads = []string{
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
 var processHolds = map[string][]string{
-	"Branches":        {"mu", "known", "compares"},
+	"Branches":        {"mu", "known"},
 	"CommitPullReads": {"mu", "holds", "completions"},
 	"CommitHistories": {"mu", "held", "order", "size", "bound", "readBound"},
 }
