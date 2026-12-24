@@ -463,15 +463,6 @@
         "reason": { "type": "string" }
       }
     },
-    "EngineIssueStopAction": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["action_id", "kind"],
-      "properties": {
-        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "kind": { "const": "stop" }
-      }
-    },
     "EngineDecisionAction": {
       "oneOf": [
         { "$ref": "#/$defs/EngineSessionRequestAction" },
@@ -479,8 +470,7 @@
         { "$ref": "#/$defs/EngineHandoverAcknowledgeAction" },
         { "$ref": "#/$defs/EngineCloseAction" },
         { "$ref": "#/$defs/EnginePlanSelectAction" },
-        { "$ref": "#/$defs/EngineTaskTerminalAction" },
-        { "$ref": "#/$defs/EngineIssueStopAction" }
+        { "$ref": "#/$defs/EngineTaskTerminalAction" }
       ]
     },
     "EngineObligationDeferral": {

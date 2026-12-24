@@ -32,7 +32,6 @@ type releasePassEnv struct {
 	HoldDecisionsStep    bool
 	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     api.Deps
-	BlockerPolicyKeys    []string
 	ProjectOwnerFallback string
 	WebDistDir           string
 	DashboardTimeout     time.Duration
@@ -46,7 +45,6 @@ const (
 	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
-	blockerPolicyReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
 )
@@ -117,12 +115,6 @@ var releasePasses = [...]releasePass{
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)
-		},
-	},
-	blockerPolicyReleasePass: {
-		Name: "blocker-policy",
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return api.ReconcileBlockerPolicyAtBoot(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.BlockerPolicyKeys)
 		},
 	},
 	projectOwnersReleasePass: {

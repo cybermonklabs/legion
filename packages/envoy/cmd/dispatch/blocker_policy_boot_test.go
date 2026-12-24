@@ -4,11 +4,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestE7BlockerPolicyRunsBeforeServing(t *testing.T) {
+func TestE7BlockerPolicyIsRecomputedAtBoot(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"migrate", "step-off", "step-on"} {
+	for _, mode := range []string{"step-off", "step-on"} {
 		t.Run(mode, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -29,17 +30,14 @@ func TestE7BlockerPolicyRunsBeforeServing(t *testing.T) {
 				releaseResult(t, env, 0, "", "migrate")
 			}
 			env["DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS"] = "REL"
-			if mode == "migrate" {
-				releaseResult(t, env, 0, "", "migrate")
-			} else {
-				if mode == "step-off" {
-					delete(env, "DISPATCH_MIGRATE_STEP")
-				}
-				waitReadyz(t, stepProcess(t, db, env))
+			if mode == "step-off" {
+				delete(env, "DISPATCH_MIGRATE_STEP")
 			}
-			if !migrateRead[bool](t, db, eligibility) {
-				t.Fatal("the process did not reconcile the already-blocked issue")
-			}
+			waitReadyz(t, stepProcess(t, db, env))
+			testwait.Until(t, "the boot recompute to make the delivered blocker's dependent eligible", func() (bool, bool) {
+				eligible := migrateRead[bool](t, db, eligibility)
+				return eligible, eligible
+			})
 		})
 	}
 }

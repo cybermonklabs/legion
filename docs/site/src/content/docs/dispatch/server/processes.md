@@ -65,6 +65,8 @@ The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next 
 The blocker policy is different: `DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS` sets one list stored in Postgres.
 Serving processes use the same stored policy, even if they started with different lists.
 Use one list for all processes that can start against the database: the last successful reconciliation sets the policy.
+Each server start applies its list once, beside the start rather than before it serves: when the list differs from the stored policy, it stores the list and recomputes the eligibility of the blocked issues in each added or removed project, with one typed engine event per change in that transaction.
+An unknown project key or a failed recompute is logged and leaves the stored policy as it was. `envoy-dispatch migrate` does not apply the list.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.

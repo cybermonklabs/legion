@@ -2,14 +2,9 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strconv"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
@@ -231,71 +226,6 @@ func TestE7GrantFencesEligibilityEvenWhenLatestIssueSequenceIsCurrent(t *testing
 	body["eligibility_revision"], body["request_id"] = view.EligibilityRevision, uuid.NewString()
 	body["expected_revision"] = stayed.Revision
 	requireWorkEngineStatus(t, rig.send(t, "daemon-"+project, http.MethodPost, path+"/admission-grants", body), http.StatusOK)
-}
-
-func TestE7OverdueDecisionRechecksParentBeforeAtomicSelfStop(t *testing.T) {
-	t.Parallel()
-	for _, moved := range []bool{true, false} {
-		t.Run(fmt.Sprintf("reparented=%t", moved), func(t *testing.T) {
-			rig := newControllerAPIRig(t, testServerOptions{})
-			project := brokerTestProject
-			parent := rig.issue(t, project, "Original parent", map[string]any{"labels": []string{"legion"}}).Key
-			other := rig.issue(t, project, "Receiving parent", map[string]any{"labels": []string{"legion"}}).Key
-			child := rig.issue(t, project, "Waiting child", map[string]any{"labels": []string{"legion"}, "parent": parent}).Key
-			for _, key := range []string{parent, other} {
-				requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "in_progress"}), http.StatusOK)
-			}
-			path := "/api/v2/issues/" + child
-			requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
-			rig.saySession("parent", project, "architect-e7-parent")
-			seedExec(t, rig.database, "claim the parent", `update issues set claimed_by='{"kind":"session","id":"architect-e7-parent"}',claimed_at=now() where key=$1`, parent)
-			start := e7Snapshot(t, rig)
-			view := e7Issue(t, start, child)
-			now := time.Now().UTC()
-			post := map[string]any{"request_id": uuid.NewString(), "run_epoch": view.RunEpoch, "mode_epoch": view.ModeEpoch,
-				"expected_revision": view.Revision, "authority_epoch": nil, "kind": "overdue_child", "subject_issue": nil,
-				"source_id":  fmt.Sprintf("%s:%d:%d", child, view.RunEpoch, view.EligibilityRevision),
-				"owed_since": now.Add(-time.Hour).Format(time.RFC3339Nano), "deadline": now.Format(time.RFC3339Nano)}
-			opened := rig.send(t, "daemon-"+project, http.MethodPost, path+"/obligations", post)
-			requireWorkEngineStatus(t, opened, http.StatusOK)
-			var obligation engineevent.EngineRequestObligationResult
-			if err := json.Unmarshal(decodeBody[engineevent.EngineHTTPAnswer](t, opened).Result, &obligation); err != nil || obligation.AddressedIssue != parent {
-				t.Fatalf("post addressed %+v: %v", obligation, err)
-			}
-			if moved {
-				requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, path, map[string]any{"parent": other}), http.StatusOK)
-			}
-			decision := workLedgerBody(e7Issue(t, start, parent).Revision)
-			decision["obligation_ids"] = []string{obligation.ObligationID}
-			decision["actions"] = []map[string]string{{"action_id": uuid.NewString(), "kind": "stop"}}
-			decide := func() *httptest.ResponseRecorder {
-				return rig.send(t, "parent", http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", decision)
-			}
-			first := decide()
-			requireWorkEngineStatus(t, first, http.StatusOK)
-			requireSameWorkAnswer(t, first, decide())
-			answer := decodeBody[engineevent.EngineHTTPAnswer](t, first)
-			end := e7Snapshot(t, rig)
-			var state string
-			var addresses []string
-			if err := rig.database.Pool.QueryRow(t.Context(), `select state from work_obligations where obligation_id=$1`, obligation.ObligationID).Scan(&state); err != nil {
-				t.Fatal(err)
-			}
-			if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(addressed_issue order by addressed_issue),'{}') from work_obligations where subject_issue=$1 and state='open'`, child).Scan(&addresses); err != nil {
-				t.Fatal(err)
-			}
-			p, c := e7Issue(t, end, parent), e7Issue(t, end, child)
-			if moved {
-				if answer.Answer != "cancelled" || answer.Reason == nil || *answer.Reason != "premise_stale" ||
-					strings.TrimSpace(string(answer.Result)) != "null" ||
-					state != "cancelled" || p.Status != "in_progress" || c.Status != "todo" || !slices.Equal(addresses, []string{other}) {
-					t.Fatalf("stale decision: answer=%+v obligation=%s parent=%+v child=%+v open=%v", answer, state, p, c, addresses)
-				}
-			} else if answer.Answer != "committed" || state != "decided" || p.Status != "backlog" || c.Status != "backlog" || c.RunEpoch != view.RunEpoch+1 {
-				t.Fatalf("valid self-stop: answer=%+v obligation=%s parent=%+v child=%+v", answer, state, p, c)
-			}
-		})
-	}
 }
 
 func TestE7StatusOnlyExperimentAssignmentKeepsItsFirstDraw(t *testing.T) {
