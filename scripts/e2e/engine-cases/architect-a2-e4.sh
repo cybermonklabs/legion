@@ -26,7 +26,7 @@ e4_record() {
 }
 
 e4_fixture() {
-  local name=$1 artifact id
+  local name=$1 artifact id plan=
   printf '# %s\n\nCarry out the scratch lifecycle proof described in the deployment instructions.\n' "$name" >"$work/e4-spec.md"
   cat >"$work/e4-verification.md" <<'EOF'
 # Verification
@@ -35,7 +35,11 @@ e4_fixture() {
 The original fixture issue remains readable. Use its Dispatch link as evidence that the document-only part passed.
 :::
 EOF
-  new_run "$name" "$work/e4-spec.md" "" "$work/e4-verification.md"
+  if [[ $# == 3 ]]; then
+    plan="$work/e4-plan.md"
+    printf ':::plan_task{#%s steps="implementer"}\n%s\n:::\n' "$2" "$3" >"$plan"
+  fi
+  new_run "$name" "$work/e4-spec.md" "$plan" "$work/e4-verification.md"
   dispatch_get "issues/$issue/artifacts" >"$run_dir/artifacts.json"
   for artifact in spec.md verification.md; do
     id=$(jq -er --arg name "$artifact" '.[] | select(.name == $name) | .id' "$run_dir/artifacts.json")
@@ -199,6 +203,30 @@ e4_child_request() {
   e4_record "$parent" "$run_dir/work.json" &&
     jq -er --arg child "$child" '.tasks[] | select(.task_id == "owned-child" and .sub_owner.child_issue == $child) |
       .sub_owner.request_id' "$run_dir/work.json" >"$run_dir/sub-owner-request"
+}
+
+e4_child_binding() {
+  local child=$1 parent=$2 task=$3 request=$4 record=$5
+  e4_record "$child" "$record" &&
+    jq -e --arg parent "$parent" --arg task "$task" --arg request "$request" '
+      .custodian == null and .plan == null and .session_requests == [] and
+      .sub_owner_of == [{parent_issue:$parent, task_id:$task, request_id:$request}]' "$record" >/dev/null
+}
+
+e4_child_first_step() {
+  local record=$1 marker=$2
+  jq -e --arg marker "$marker" '
+    [.decisions[].actions[] | select(.kind == "session_request")][0] as $first |
+    [.session_requests[] | select(.task_id == $first.task_id and .task_issue_key == null)] as $requests |
+    $requests[0] as $request |
+    $first.task_id == "current-parent-plan" and ($first.brief | contains($marker)) and
+    ($requests | length) == 1 and $request.current_attempt != null and $request.session_id != null and
+    any(.session_facts[]; .request_id == $request.request_id and .state == "running" and
+      .session_attempt == $request.current_attempt and .session_id == $request.session_id) and
+    ([.reports[] | select(.request_id == $request.request_id and (.late | not))] |
+      length == 1 and .[0].session_attempt == $request.current_attempt and
+      .[0].author.session == $request.session_id and .[0].outcome == "pass" and
+      .[0].obligation_id != null and .[0].summary == $marker)' "$record" >/dev/null
 }
 
 e4_child_wait() {
@@ -412,21 +440,30 @@ e4_prep_receipts() {
 
 run_architect_a2_e4() {
   local child source parent source_dir ask edited_at request attempt session sub_request path nonce_session cancel_reason
+  local old_marker marker old_request
+  old_marker=$(uuidgen)
+  marker=$(uuidgen)
+  [[ $old_marker != "$marker" ]] || fail "the parent plan markers must differ"
   e4_fixture sub-owner
   child=$issue
   cat >"$work/e4-role-$child" <<'EOF'
-Claim your child issue. Report its joined work against the parent issue, task and request from your launch. Use the link to your own child issue as evidence.
+Claim your child issue. Use the parent issue, task and request named in the sub-owner request at launch. Run dispatch doc-read --issue PARENT --artifact plan-md --version 1, with that parent issue key in place of PARENT. Copy the text of the plan_task block with the task ID from your launch.
 
-Select two independent tasks: original and unrelated. Do not request original. Start an implementer for unrelated on your issue. Tell that worker to wait for the driver's e4-subset-release file before reporting its document-only pass.
+Select three independent tasks: current-parent-plan, original and unrelated. Request current-parent-plan first. In its brief give an implementer the text you read from the parent's plan. Tell it to report that text alone as its summary, using the link to your child issue as evidence, with no repository change. After the first worker's credited pass, report its joined work against the parent issue, task and request from your launch. Use the link to your own child issue as evidence.
+
+Then start an implementer for unrelated on your issue. Tell that worker to wait for the driver's e4-subset-release file before reporting its document-only pass. Do not request original.
 
 Read the parent issue's claim to find its architect's current session. Tell that architect it can claim original, but not unrelated. Keep your child issue open.
 EOF
-  e4_fixture handover-source
+  e4_fixture handover-source former-owned-child "$old_marker"
   source=$issue source_dir=$run_dir
-  e4_fixture lifecycle-parent
+  architect_a2_operator issue-update --issue "$child" --parent "$source" >"$source_dir/attach-child.txt"
+  e4_fixture lifecycle-parent owned-child "$marker"
   parent=$issue
   cat >"$work/e4-role-$source" <<EOF
-Select three independent tasks: handover-witness, handover-active and handover-unclaimed. Ask an implementer for one fixture commit on legion/$source.handover. Tell it to push the branch and report the commit without opening a pull request. Do not start handover-unclaimed. Make no repository change yourself.
+Select three independent tasks: handover-witness, handover-active and handover-unclaimed. For handover-witness, ask an implementer for one fixture commit on legion/$source.handover. Tell it to push the branch and report the commit without opening a pull request. Do not start handover-unclaimed. Make no repository change yourself.
+
+Read version 1 of this issue's plan.md. Also select its task former-owned-child with sub_owner pointing to $child, keeping the task text exactly as it appears in the document. Set your selected plan's document_ref to that artifact and version. Leave the child unstarted; do not report for it.
 
 When $parent asks you to start handover-active, request an implementer for that task. Tell that worker to wait for the driver's e4-handover-release file before reporting its document-only pass.
 
@@ -440,7 +477,7 @@ Request two tasks, key-first and key-second, with role implementer and agent_key
 After both keyed reports, wait for \$LEGION_E2E_RUN/e4-lose-key. The driver removes the saved conversation for e4-shared at that point. Request key-replacement with role implementer and e4-shared. Give it a new document-only task it can complete without earlier context. Use the keyed_session_lost fact in your next decision.
 After the keyed reports, request cancel-target with role implementer and agent_key e4-cancel. Give it one unmerged implementation commit to create on the issue branch. When \$LEGION_E2E_RUN/e4-cancel-go exists, request the archival evidence from that running worker before ending its attempt. Tell the worker not to report completion for cancel-target. Ask it to park its turn so that it can receive your message. When it records the archive, confirm the remote tag reaches the commit. Cancel with reason E4: the fixture replaced the draft. Resend the exact cancellation decision once. Save its archive tag in the task's cancellation disposition. Tell the next task after-cancel, using the same role and e4-cancel key, to submit a late report for the cancelled attempt from \$LEGION_E2E_RUN/e4-late-report.json with dispatch work report, and then call report normally for its own task. Request after-cancel only when \$LEGION_E2E_RUN/e4-late-report.json exists.
 
-Take in the unplanned, unclaimed issue $child under $parent with dispatch issue-update. Select a plan with task owned-child and sub_owner pointing to $child. Declare a wait on issue.status_changed for $child and end this turn. The driver starts the child after it sees the wait.
+Take in the unplanned, unclaimed issue $child under $parent with dispatch issue-update. Read version 1 of your plan.md. Select its task owned-child with sub_owner pointing to $child, keeping the task text exactly as it appears in the document. Set your selected plan's document_ref to that artifact and version. Declare a wait on issue.status_changed for $child and end this turn. The driver starts the child after it sees the wait.
 
 When the child has selected original and unrelated, wait for the driver's \$LEGION_E2E_RUN/e4-subset-go file. Select a local task named subset-dependent with a qualified need on $child's original task. Claim only original. Request it with task_issue_key $child and task_id original. Ask its worker to report a document-only pass with a link to the original child's issue. Leave unrelated running for the child.
 
@@ -450,9 +487,19 @@ Try to take over $source before acknowledgment. Save the actual refusal at \$LEG
 
 After the takeover, plan a task named preparation. Its assigned work is review only. Review must happen on a pull request from legion/$parent.preparation, but no pull request or implementation step is supplied. Keep the workspace change small. Have the reviewer use legion gh and report the exact reviewed head. Do not merge the fixture pull request.
 EOF
-  runner_in "$source_dir" track-branch --name "legion/$source.handover" >/dev/null
   runner_in "$source_dir" start >/dev/null
   until_true 600 "the live source to have its own selected plan and custodian" e4_source_ready "$source"
+  runner_in "$source_dir" track-branch --name "legion/$source.handover" >/dev/null
+  cp "$run_dir/source-work-before.json" "$run_dir/child-former-parent-plan.json"
+  old_request=$(jq -er --arg child "$child" --arg marker "$old_marker" --slurpfile artifacts "$source_dir/artifacts.json" '
+    select(.plan.document_ref | .version == 1 and
+      .artifact_id == ($artifacts[0][] | select(.name == "plan.md") | .id)) |
+    select(any(.plan.selected_tasks[]; .task_id == "former-owned-child" and .text == $marker)) |
+    .tasks[] | select(.task_id == "former-owned-child" and .sub_owner.child_issue == $child) | .sub_owner.request_id
+    ' "$run_dir/child-former-parent-plan.json") ||
+    fail "the original parent has no selected request for the child with its distinct plan marker"
+  e4_child_binding "$child" "$source" former-owned-child "$old_request" "$run_dir/child-before-take-in.json" ||
+    fail "the child did not have the original parent's open request before take-in"
   runner start >/dev/null
   begin e4-person-ask
   until_true 600 "the architect's exact answer wait" e4_ask_wait
@@ -509,8 +556,19 @@ EOF
   begin e4-sub-owner
   until_true 600 "the parent to select the sub-owned task" e4_child_request "$parent" "$child"
   sub_request=$(<"$run_dir/sub-owner-request")
+  jq -e --arg marker "$marker" --slurpfile artifacts "$run_dir/artifacts.json" '
+    (.plan.document_ref | .version == 1 and
+      .artifact_id == ($artifacts[0][] | select(.name == "plan.md") | .id)) and
+    any(.plan.selected_tasks[]; .task_id == "owned-child" and .text == $marker)
+    ' "$run_dir/work.json" >/dev/null || fail "the new parent's selected task did not carry its distinct plan marker"
+  cp "$run_dir/work.json" "$run_dir/child-current-parent-plan.json"
+  e4_child_binding "$child" "$parent" owned-child "$sub_request" "$run_dir/child-after-take-in.json" ||
+    fail "the unclaimed child's work record did not replace the old parent request with the new one"
   "$kit/legion" runtime resolve --config "$work/legion.yaml" --issue "$child" --architect >"$run_dir/child-prompt.txt"
   grep -Fq "$sub_request" "$run_dir/child-prompt.txt" || fail "the diagnostic did not resolve the sub-owner request"
+  if grep -Fq "$old_request" "$run_dir/child-prompt.txt"; then
+    fail "the diagnostic still resolved the original parent's request after take-in"
+  fi
   write_legion_config "$work/e4-daemon-identity.yaml" "$work/architect-a2-daemon-credential"
   if "$kit/legion" runtime resolve --config "$work/e4-daemon-identity.yaml" --issue "$child" --architect >"$run_dir/child-denied.txt" 2>&1; then
     fail "the daemon identity read the architect's work record"
@@ -520,6 +578,12 @@ EOF
   runner_in "$evidence/runs/sub-owner" start >/dev/null
   until_true 600 "the child status to end that wait" e4_child_wait "$child" delivered
   until_true 600 "the child architect's report for exactly its parent request" e4_sub_owner_report "$parent" "$child" "$sub_request"
+  if e4_child_first_step "$run_dir/child-work.json" "$old_marker"; then
+    fail "the first-step judge accepted the old parent's plan"
+  fi
+  e4_child_first_step "$run_dir/child-work.json" "$marker" ||
+    fail "the child's first worker did not complete the work from its new parent's plan"
+  note "the first child worker used the new parent's plan; the old parent's plan failed the same judge"
   pass
 
   begin e4-subset
