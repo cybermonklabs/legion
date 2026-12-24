@@ -43,4 +43,3 @@ To run the server on a database that keeps what you put in it, follow [Running i
 ## Tests
 
 Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root.
-The [compatibility testing guide](compatibility-testing.md) covers the two-build inputs and the evidence for a restore.
