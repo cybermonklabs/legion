@@ -152,20 +152,9 @@ type routedRig struct {
 // newRoutedRig builds a routed rig on a fake of its own.
 func newRoutedRig(t *testing.T, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
 	t.Helper()
-	return newRoutedRigOn(t, newFakeGrants(), nil, options, names...)
+	return newRoutedRigWith(t, newFakeGrants(), Options{}, options, names...)
 }
 
-// newRoutedRigOn builds a routed rig whose grant fake holds, read through source where a row gives
-// one (a GrantSource wrapping fake), and through fake itself otherwise.
-func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
-	t.Helper()
-	return newRoutedRigWith(t, fake, Options{Grants: source}, options, names...)
-}
-
-// newRoutedRigWith builds a routed rig whose proxy runs on o, with the bound host as its GitHub API
-// host and fake as its grant source where o names none. Every name is bound by one kind on the
-// bound host and on github.com, its credential in Authorization, and each of its slots is of the
-// installation the stand gives its account, as GitHubScopes and Installations both name it.
 func newRoutedRigWith(t *testing.T, fake *fakeGrants, o Options, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
 	t.Helper()
 	bindings := make([]proxyrules.Binding, len(names))

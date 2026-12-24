@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 // maxOwnerAnswer bounds the GitHub response to one repository ID lookup.
@@ -114,13 +113,12 @@ func (c *githubOwnerCache) keep(id int64, fullName, token string, now time.Time)
 // githubOwnerLookup asks GitHub under the bound App's installation tokens. Every lookup is
 // recorded by line, just like a forwarded call. Each one GitHub answers counts on
 // broker_airlock_github_calls_total (askRepositoryOwner) under call, the grant and the profile of
-// the call the lookup is sent for, and under the installation of the slot whose token it carries,
-// as slots names it: the value generation's installations, which the forwarded call counts by.
+// the call the lookup is sent for, and under the value generation's installation of the slot whose
+// token it carries (githubInstallation.valueInstallation), which the forwarded call counts by.
 type githubOwnerLookup struct {
-	s     *Server
-	line  func(ownerAsk)
-	call  githubCall
-	slots map[string]secrets.Installation
+	s    *Server
+	line func(ownerAsk)
+	call githubCall
 }
 
 // ownerAsk records one repository lookup under an installation slot of the bound App.
@@ -141,6 +139,7 @@ func (app boundGitHubApp) installations() []githubInstallation {
 		if token := app.value.Slots[slot]; installation && token != "" {
 			installations = append(installations, githubInstallation{
 				slot: slot, account: account, token: token, installation: app.value.GitHubScopes[slot].InstallationID,
+				valueInstallation: app.value.Installations[slot].ID,
 			})
 		}
 	}
@@ -158,7 +157,7 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	var unanswered error
 	for _, value := range installations {
 		call := l.call
-		call.installation = l.slots[value.slot].ID
+		call.installation = value.valueInstallation
 		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token, call)
 		if l.line != nil {
 			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}

@@ -96,10 +96,11 @@ type boundGitHubApp struct {
 
 // githubInstallation is one released value of a granted installation slot.
 type githubInstallation struct {
-	token        string
-	slot         string
-	account      string
-	installation int64
+	token             string
+	slot              string
+	account           string
+	installation      int64
+	valueInstallation int64
 }
 
 // ErrRepositoryUnknown means no installation of the bound App could read the repository.
