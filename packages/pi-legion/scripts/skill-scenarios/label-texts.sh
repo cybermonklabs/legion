@@ -114,25 +114,49 @@ test_binary_env() {
     esac
   done
   for name; do test_env+=(-u "$name"); done
+  # The Bun action supplies these to this launcher, not to the label's Go programs.
+  test_env+=(-u LEGION_GO_RIG_CASE_CAP_TARGET -u LEGION_GO_RIG_CASE_CAPS
+    -u LEGION_GO_RIG_CASE_CAP_CHECK -u LEGION_GO_RIG_ADAPTER)
   test_env+=(GO_TEST_WRAP=0)
 }
 
+run_go_case() {
+  local binary=$1 pattern=$2
+  if [[ -z ${LEGION_GO_RIG_CASE_CAP_TARGET:-} ]]; then
+    "${test_env[@]}" "$binary" -test.run "$pattern" -test.v
+    return
+  fi
+  # The enclosing Bun action owns XML. The Go wrapper reads its own declared runfiles;
+  # the test process still sees the label checkout, not the enclosing Bazel action.
+  env -u XML_OUTPUT_FILE "${test_env[@]}" \
+    LEGION_GO_CASE_RUNFILES="$rig_runfiles" \
+    LEGION_CASE_CAP_TARGET="$LEGION_GO_RIG_CASE_CAP_TARGET" \
+    LEGION_CASE_CAPS="${LEGION_GO_RIG_CASE_CAPS:?missing Go caps declaration}" \
+    LEGION_CASE_CAP_CHECK="${LEGION_GO_RIG_CASE_CAP_CHECK:?missing Go checker declaration}" \
+    "$rig_runfiles/_main/bazel/go/wrapper.sh" --native "${LEGION_GO_RIG_ADAPTER:?missing Go adapter}" \
+    "$binary" -test.run "$pattern"
+}
+
+# run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
+# as go test runs a test binary (test_binary_env), and exits 1 unless the test ran and passed.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary output status=0
+  local rig_runfiles=${TEST_SRCDIR:-}
   local -a test_env
   binary=$(require_binary "$pkg")
   if [ -n "$request" ]; then
     rm -f -- "$answer"
     test_binary_env
     output=$(cd "$daemon/internal/$pkg" &&
-      "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      export RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer &&
+      run_go_case "$binary" "^$name\$" 2>&1) || status=$?
   else
     test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
-    output=$(cd "$daemon/internal/$pkg" &&
-      "${test_env[@]}" "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+    output=$(cd "$daemon/internal/$pkg" && run_go_case "$binary" "^$name\$" 2>&1) || status=$?
   fi
   printf '%s\n' "$output" >&2
+  output=${output//$'\026'/}
   if [ "$status" -ne 0 ]; then
     echo "label-texts: $name failed: $binary exited $status" >&2
     exit 1

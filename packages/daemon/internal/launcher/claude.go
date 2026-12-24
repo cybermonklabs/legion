@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -287,20 +287,22 @@ func (k *claudeKeeper) run() {
 	if clk == nil {
 		clk = clock.Real()
 	}
-	ticker := clk.NewTicker(saveInterval)
+	ticker := clock.NewTicker(clk, saveInterval, false)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-k.quit:
 			return
 		case <-ticker.C():
-			ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
-			k.save(ctx)
-			cancel()
-			if k.saved != nil {
-				k.saved()
-			}
+			ticker.Took()
 		}
+		ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
+		k.save(ctx)
+		cancel()
+		if k.saved != nil {
+			k.saved()
+		}
+		ticker.Next()
 	}
 }
 

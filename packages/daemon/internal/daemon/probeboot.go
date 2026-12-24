@@ -17,8 +17,6 @@ import (
 )
 
 const (
-	// These paths belong to the deployment: a trusted probe job writes the verdict and the
-	// deployment hands the replacement daemon a read-only copy. The file is not an API input.
 	bootProbeVerdictOut  = "LEGION_BOOT_PROBE_VERDICT_OUT"
 	bootProbeVerdictFile = "LEGION_BOOT_PROBE_VERDICT_FILE"
 	bootProbeVerdictAge  = 30 * time.Minute
@@ -39,7 +37,6 @@ type bootProbeVerdict struct {
 
 func probeIdentity(cfg config.Config, reads sandboxReads, probe sandbox.ImageProbe, probeSHA string) bootProbeIdentity {
 	var hash string
-	// Do not publish a fingerprint of a configuration that contains inline credentials.
 	if cfg.SourceDigest != ([32]byte{}) && cfg.ConfigFile == "" {
 		hash = fmt.Sprintf("%x", cfg.SourceDigest)
 	}
@@ -54,8 +51,6 @@ func (key bootProbeIdentity) complete() bool {
 		key.ProbeSHA256 != "" && key.Cluster != "" && key.Namespace != "" && key.Contract > 0
 }
 
-// The deployment observes a successful preflight before it copies this file. An existing file
-// is not overwritten, so an unsuccessful attempt can never replace another run's verdict.
 func writeProbeVerdict(path string, key bootProbeIdentity, report bootprobe.ImageReport, now time.Time) error {
 	if !key.complete() {
 		return fmt.Errorf("write boot probe verdict: need an exact configuration without inline credentials and a stamped daemon revision")

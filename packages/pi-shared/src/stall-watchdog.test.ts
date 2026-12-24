@@ -18,7 +18,7 @@ import {
 
 afterEach(() => {
   jest.useRealTimers();
-});
+}, 210_000);
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;

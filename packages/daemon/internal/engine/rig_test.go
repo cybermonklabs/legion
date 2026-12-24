@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// storeRig is a database clone of its own with the daemon's schema and the test's own tables.
 func storeRig(t *testing.T, tables string) *store.Store {
 	t.Helper()
 	st := testpg.CloneStore(t, "legion_engine_test")
@@ -31,7 +30,6 @@ func finalFactOwners(t *testing.T, kind engine.Kind) *engine.Owners {
 	return owners
 }
 
-// count is the one number sql answers on st.
 func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	t.Helper()
 	var n int
@@ -41,19 +39,16 @@ func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	return n
 }
 
-// marked reports whether st holds the test source's mark of eventID.
 func marked(t *testing.T, st *store.Store, eventID string) bool {
 	t.Helper()
 	return count(t, st, `select count(*) from processed_events where source = 'test' and event_id = $1`, eventID) == 1
 }
 
-// insert is a task's write of value into table, which has one text column v.
 func insert(ctx context.Context, tx pg.Tx, table, value string) error {
 	_, err := tx.Exec(ctx, pg.Write(`insert into `+table+` (v) values ($1)`, value))
 	return err
 }
 
-// writeTask is a task on keys of root whose body writes value into table.
 func writeTask(st *store.Store, name string, root engine.Root, table, value string, keys ...engine.Key) engine.Task {
 	return engine.Task{Name: name, Keys: keys, Root: root, Open: engine.Write(st.PG(),
 		func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {

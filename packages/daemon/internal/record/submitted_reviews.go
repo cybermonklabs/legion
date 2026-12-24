@@ -138,8 +138,6 @@ func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted 
 	return nil
 }
 
-// CompletedSubmittedReviewID returns the confirmed review ID for this issue's exact request,
-// or zero if the request has no confirmed review.
 func (s *Postgres) CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `select review_id from submitted_reviews

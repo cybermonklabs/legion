@@ -17,6 +17,7 @@
 # TYPE envoy_delivery_duration_seconds histogram
 # TYPE envoy_edge_session_writes_total counter
 # TYPE envoy_fanout_unresponsive_skipped_total counter
+# TYPE envoy_github_ci_copy_stored_bytes histogram
 # TYPE envoy_interest_chunks_collected_total counter
 # TYPE envoy_interest_reaper_deleted_total counter
 # TYPE envoy_interest_reaper_stopped_total counter

@@ -32,7 +32,6 @@ type completionPosition struct {
 	task            string
 	noStep          bool
 	branch          string
-	base            string
 	workerRole      claim.Role
 	pass            int
 	at              record.TaskPlace
@@ -138,15 +137,6 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
-		}
-		if pos.plan != nil && !pos.noStep {
-			base, err := pos.plan.BaseOf(*issue, pos.task)
-			if err != nil {
-				return err
-			}
-			if base != issue.DefaultBranch {
-				pos.base = base
-			}
 		}
 		if !pos.noStep {
 			switch {

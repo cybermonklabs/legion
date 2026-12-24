@@ -32,7 +32,6 @@ import (
 
 var obsoleteHoldsLoadedRevision string
 
-// TestComposedWorkflowsCapturePrePlan uses the last planner flow before admission writes plans.
 func TestComposedWorkflowsCapturePrePlan(t *testing.T) {
 	// Not parallel: the owning driver reserved both databases and the broker for this sequence.
 	const revision = "0031d91331fc7f175b75e08c1b4aee00248d3620"
