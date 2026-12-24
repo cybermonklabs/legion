@@ -366,7 +366,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 
 	// The record exists and the server builds no catch-up removal call: a person's removal of the
 	// session's legacy follow answers 503 ENVOY_UNAVAILABLE, stays pending, and the store holds no
-	// subscription.removed. It never takes main's path.
+	// subscription.removed. It never runs the legacy part.
 	t.Run("row_03", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -379,8 +379,8 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		requireRemovalPending(t, frame, database)
 	})
 
-	// The setting is off and no record exists: a removal of the session's legacy follow runs main's
-	// path, and the record is written after its listener call and before its completion's
+	// The setting is off and no record exists: a removal of the session's legacy follow runs with the
+	// step off, and the record is written after its listener call and before its completion's
 	// transaction. The completion reads the record under the owner's lock, writes no
 	// subscription.removed but the legacy part's success, subscription.remove_legacy_done, and the
 	// request answers 503 ENVOY_UNAVAILABLE with the removal pending. The next attempt, the sweep's
@@ -454,7 +454,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		frame.listener.mu.Unlock()
 		response := dispatchRequest(t, frame.handler, http.MethodDelete, "/api/v1/issues/"+frame.key+"/subscribers/"+frame.session, nil, "alice")
 		if response.Code != http.StatusBadGateway {
-			t.Fatalf("the DELETE the listener refuses: status=%d body=%s, want main's 502", response.Code, response.Body.String())
+			t.Fatalf("the DELETE the listener refuses: status=%d body=%s, want the listener failure's 502", response.Code, response.Body.String())
 		}
 		frame.listener.mu.Lock()
 		frame.listener.failUnsubscribe = false
@@ -473,7 +473,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 
 	// The setting is off and no record exists. A keyed /api/v2 DELETE by the shared agent token,
 	// whose body's actor names the path's session, whose read of the listener's follow fails once,
-	// answers as main does, 503 ENVOY_UNAVAILABLE before any removal record, with the record's time of the
+	// answers 503 ENVOY_UNAVAILABLE before any removal record, with the record's time of the
 	// kind transition already written beside the request's transactions. The key is left
 	// released, so a repeat under it runs the removal again and answers 204, never 409
 	// KEY_COMMITTED, and writes that time again.
@@ -497,7 +497,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 
 		failed := keyedSessionRequest(t, frame.handler, http.MethodDelete, path, namingSession(frame.session, nil), key)
 		if failed.Code != http.StatusServiceUnavailable || responseCode(t, failed) != apicode.EnvoyUnavailable.Name() {
-			t.Fatalf("the DELETE whose listener read failed: status=%d body=%s, want 503 ENVOY_UNAVAILABLE as at main", failed.Code, failed.Body.String())
+			t.Fatalf("the DELETE whose listener read failed: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", failed.Code, failed.Body.String())
 		}
 		if recorded := countEventsOfType(t, database, "subscription.remove_requested"); recorded != 0 {
 			t.Fatalf("the failed DELETE recorded %d subscription.remove_requested, want none", recorded)
@@ -524,7 +524,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	// The setting is on, no record exists, and the turn-on's facts do not hold, since the store
 	// holds a tmux DELETE made 1 hour earlier, so the scheduled write holds back: the shared agent
 	// token, whose body's actor names the path's session, removes that session's follow and answers
-	// 204, as at main, with no 403.
+	// 204, with no 403.
 	t.Run("row_11", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -546,7 +546,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		kept := slices.Contains(frame.listener.interests[frame.session], follow)
 		frame.listener.mu.Unlock()
 		if response.Code != http.StatusNoContent || kept {
-			t.Fatalf("DELETE %s by the shared token naming the path's session while the turn-on is pending: status=%d body=%s, follow kept %t; want 204 with the follow gone, as at main",
+			t.Fatalf("DELETE %s by the shared token naming the path's session while the turn-on is pending: status=%d body=%s, follow kept %t; want 204 with the legacy follow gone",
 				path, response.Code, response.Body.String(), kept)
 		}
 	})

@@ -347,10 +347,10 @@ var (
 	aliceAsker = Asker{Kind: AskerPerson, ID: "alice"}
 )
 
-// With the native removal step off, a removal answers as main does: the legacy follow is removed at
-// the listener and the record completes with subscription.removed, which carries the step's mark,
-// with no transfer read and no request to catch-up; where the listener refuses the removal it
-// answers main's 502 ENVOY_UNSUBSCRIBE_FAILED and the record stays pending.
+// With the native removal step off, the legacy follow is removed at the listener and the record
+// completes with subscription.removed, which carries the step's mark, with no transfer read and no
+// request to catch-up; where the listener refuses the removal the DELETE answers 502
+// ENVOY_UNSUBSCRIBE_FAILED and the record stays pending.
 func TestAFollowRemovalWhereTheStepIsOffAnswersAsMainDoes(t *testing.T) {
 	t.Parallel()
 	frame := newRemovalFrame(t, removalFrameOptions{})
@@ -486,7 +486,7 @@ func TestAFinalRefusalEndsTheRemovalAndANewRequestMakesANewRecord(t *testing.T) 
 // on: a record with every form of the issue's topic, its legacy part marked done at once. A context
 // removed answers 204; none, or not_native, completes the record and answers 404
 // SUBSCRIBER_NOT_FOUND; no responders leaves it pending, and the next sweep completes it. With the
-// step off the same DELETE answers main's 404, asks nobody and commits nothing.
+// step off the same DELETE answers 404 SUBSCRIBER_NOT_FOUND, asks nobody and commits nothing.
 func TestARemovalWithNoLegacyFollowAsksCatchUpWhereTheStepIsOn(t *testing.T) {
 	t.Parallel()
 	frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
@@ -1249,7 +1249,7 @@ func (f removalFrame) keyedRemoval(t *testing.T, session, key string) *httptest.
 // catch-up part removed the topics from one context, and one with a legacy follow whose catch-up part
 // counted none. At either value of the step a repeat after a 204 answers 204 with one
 // subscription.removed. With the step off a repeat after the legacy part's 502 answers 409
-// KEY_COMMITTED, as main does.
+// KEY_COMMITTED.
 func TestAKeyedRepeatOfAPendingRemovalResumesItsRecord(t *testing.T) {
 	t.Parallel()
 	frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})

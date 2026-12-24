@@ -698,11 +698,11 @@ func (s *server) advanceRequestRemoval(w http.ResponseWriter, r *http.Request, s
 
 // unsubscribeSession removes the follow of own by the session the path names, as actor, where step
 // is the request's one read of the turn-on record. A session whose follow matches only a broader
-// topic keeps main's 409 NOT_REMOVABLE, at either value, before any record. With the step off it
-// answers as main does: it commits the record, calls the listener itself with no legacy lock, and
-// completes the record, answering 502 with the record pending where the listener refuses, and 503
-// pending where the completion's read finds the turn-on record, which records the listener call's
-// success (subscription.remove_legacy_done). With the step on the record takes its attempt
+// topic answers 409 NOT_REMOVABLE, at either value, before any record. With the step off it
+// commits the record, calls the listener itself with no legacy lock, and completes the record,
+// answering 502 with the record pending where the listener refuses, and 503 pending where the
+// completion's read finds the turn-on record, which records the listener call's success
+// (subscription.remove_legacy_done). With the step on the record takes its attempt
 // (advanceRemoval), and a failed read of the listener's follow answers 503 saying nothing was
 // recorded.
 func (s *server) unsubscribeSession(

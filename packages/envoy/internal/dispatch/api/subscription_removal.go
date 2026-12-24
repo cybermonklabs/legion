@@ -254,10 +254,10 @@ func scanPendingRemoval(row pgx.Row) (pendingRemoval, error) {
 }
 
 // removalBounds are the bounds of one attempt's calls, each a deadline on its own call: the legacy
-// part's listener call (zero is the listener client's own window, as at main), each transfer read,
-// and catch-up's removal, whose wait is also its request's. lockWait is how long the attempt polls
-// for the record's legacy lock (zero: one try). sweep is whether the maintenance sweep makes the
-// attempt.
+// part's listener call (zero is the listener client's own window, as in a step-off request), each
+// transfer read, and catch-up's removal, whose wait is also its request's. lockWait is how long
+// the attempt polls for the record's legacy lock (zero: one try). sweep is whether the maintenance
+// sweep makes the attempt.
 type removalBounds struct {
 	legacy, transfer, catchUp time.Duration
 	lockWait                  time.Duration
@@ -283,9 +283,6 @@ const (
 	removalCompleted
 	// removalRefused ended the record with subscription.remove_refused.
 	removalRefused
-	// removalLegacyFailed is a step-off request's failed listener call: main's 502, the record
-	// pending.
-	removalLegacyFailed
 	// removalSkipped is a sweep attempt that found the record's legacy lock held, or every slot of
 	// the legacy locks taken: no attempt, and the record waits for the next pass.
 	removalSkipped
@@ -784,12 +781,11 @@ func writeRemovalNotRecorded(w http.ResponseWriter, r *http.Request, message str
 // record's attempt, and publishes the completion it made. A completed record answers 204, or 404
 // SUBSCRIBER_NOT_FOUND where its subscription.removed says the removal removed nothing
 // (none_removed). A refused one answers its refusal: 403 OAUTH_SCOPE_REQUIRED for a stored actor
-// that proves no asker, and 502 ENVOY_UNSUBSCRIBE_FAILED for catch-up's. A step-off request's
-// failed listener call answers main's 502. A pending one answers 503 ENVOY_UNAVAILABLE, with
-// catch-up's retry interval rounded up to whole seconds as Retry-After where it gave one, else the
-// sweep's interval, and a message that the removal is recorded and finishes by itself; a "no
-// responders" cause is counted and written as the unavailable line, and every other cause is logged
-// with its cause.
+// that proves no asker, and 502 ENVOY_UNSUBSCRIBE_FAILED for catch-up's. A pending one answers 503
+// ENVOY_UNAVAILABLE, with catch-up's retry interval rounded up to whole seconds as Retry-After
+// where it gave one, else the sweep's interval, and a message that the removal is recorded and
+// finishes by itself; a "no responders" cause is counted and written as the unavailable line, and
+// every other cause is logged with its cause.
 func (s *server) writeRemovalOutcome(w http.ResponseWriter, r *http.Request, record pendingRemoval, outcome removalOutcome) {
 	switch outcome.end {
 	case removalCompleted:
@@ -807,8 +803,6 @@ func (s *server) writeRemovalOutcome(w http.ResponseWriter, r *http.Request, rec
 			return
 		}
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, fmt.Sprintf("catch-up refused the follow removal (%s): %s", outcome.code, outcome.reason))
-	case removalLegacyFailed:
-		writeError(w, r, apicode.EnvoyUnsubscribeFailed, outcome.reason)
 	default:
 		if outcome.cause == removalCauseNoResponders {
 			s.removalMarks.unavailable.Inc([2]string{"cause", removalCauseNoResponders})

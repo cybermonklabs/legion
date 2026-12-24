@@ -37,7 +37,7 @@ func (s *server) unprovenRemovalKind(r *http.Request, named *model.Actor) string
 // never lowering it. It is one statement on the pool, outside the request's transactions, so it
 // commits on its own and marks no Idempotency-Key committed (markRequestKeyCommitted): it records
 // that the request was made, whatever the request writes after it, and a keyed repeat after a 503
-// still runs the removal again, as at main.
+// still runs the removal again.
 func (s *server) recordUnprovenRemoval(ctx context.Context, kind string) error {
 	_, err := s.deps.Store.Pool.Exec(ctx, `
 		insert into unproven_session_removals (kind, last_at) values ($1, now())

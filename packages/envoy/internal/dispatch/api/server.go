@@ -480,7 +480,7 @@ type Deps struct {
 	// NativeRemoval is how a follow removal reaches catch-up and the sessions' transfer states where
 	// the native removal step is on (NativeRemoval). Nil is a process that builds none: there a
 	// removal whose step reads on answers 503 ENVOY_UNAVAILABLE and stays pending, with no listener
-	// call and no request to catch-up, and never takes main's path.
+	// call and no request to catch-up.
 	NativeRemoval NativeRemoval
 	// Telemetry reads the event store's views: the Legion board's numbers and each project's
 	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside

@@ -269,7 +269,7 @@ func subscriberRemovalRoutes(t *testing.T) []apiRoute {
 // whose body names the path's session is refused 403 OAUTH_SCOPE_REQUIRED, with no
 // subscription.remove_requested committed and no listener call, while the session's own
 // broker-issued token and a personal token holding the person scope remove it. With the step off
-// the same personal token removes it, as at main.
+// the same personal token removes it.
 func TestEverySubscriberRemovalRouteRefusesAnUnprovenSessionWhereTheStepIsOn(t *testing.T) {
 	t.Parallel()
 	routes := subscriberRemovalRoutes(t)
@@ -307,7 +307,7 @@ func TestEverySubscriberRemovalRouteRefusesAnUnprovenSessionWhereTheStepIsOn(t *
 			byUnproven := agentRequest(t, rig.handler, http.MethodDelete, path, namingSession(brokerTestSession, nil), unproven)
 			if !stepOn {
 				if byUnproven.Code != http.StatusNoContent {
-					t.Fatalf("step off: DELETE %s by a personal token without the person scope naming the path's session: status=%d body=%s, want 204 as at main",
+					t.Fatalf("step off: DELETE %s by a personal token without the person scope naming the path's session: status=%d body=%s, want 204",
 						path, byUnproven.Code, byUnproven.Body.String())
 				}
 				continue
@@ -343,8 +343,8 @@ func TestEverySubscriberRemovalRouteRefusesAnUnprovenSessionWhereTheStepIsOn(t *
 // where its body's actor names the path's session, where the native removal step is on: the route
 // asks for the person scope before it takes the path's session as the caller's own, so both
 // subscription.remove_requested and subscription.removed record the person, with the session as
-// the agent it acted beside, and never the session. With the step off the route keeps main's
-// order, which takes the path's session first and records the removal as that session.
+// the agent it acted beside, and never the session. With the step off the route takes the path's
+// session first and records the removal as that session.
 func TestAPersonScopedRemovalOfANamedSessionRecordsAskerPerson(t *testing.T) {
 	t.Parallel()
 	for _, stepOn := range []bool{true, false} {
@@ -387,7 +387,7 @@ func TestAPersonScopedRemovalOfANamedSessionRecordsAskerPerson(t *testing.T) {
 				t.Errorf("step on: %s records by %+v, want the person alice acting beside session %s", typ, by, frame.session)
 			}
 			if !stepOn && !asSession {
-				t.Errorf("step off: %s records by %+v, want session %s as at main", typ, by, frame.session)
+				t.Errorf("step off: %s records by %+v, want session %s", typ, by, frame.session)
 			}
 			return nil
 		}); err != nil {
@@ -430,7 +430,7 @@ func TestAnUnprovenSessionRemovalRecordsItsKindsTimeAndTheTimeSurvivesARestart(t
 			path := "/api/" + kind.version + "/issues/" + frame.key + "/subscribers/" + frame.session
 			response := agentRequest(t, frame.handler, http.MethodDelete, path, namingSession(frame.session, kind.origin), kind.token)
 			if response.Code != http.StatusNoContent {
-				t.Fatalf("%s: DELETE %s: status=%d body=%s, want 204 as at main", kind.name, path, response.Code, response.Body.String())
+				t.Fatalf("%s: DELETE %s: status=%d body=%s, want 204", kind.name, path, response.Code, response.Body.String())
 			}
 		}
 		others := unprovenRemovalTimes(t, database)
@@ -565,7 +565,7 @@ func TestTheRecordsStartTimeIsWrittenOnceAndItsSpanRestartsAfterAGap(t *testing.
 	}
 }
 
-// The ask and comment-thread follower DELETEs keep main's answer and leave no time in the record,
+// The ask and comment-thread follower DELETEs answer the same and leave no time in the record,
 // at either value of the native removal step: the shared token naming a session removes it from
 // an ask's and a thread's followers and is refused another session's, and a personal token without
 // the person scope naming a session removes it, and the record holds no kind's time.
@@ -597,7 +597,7 @@ func TestAFollowerRemovalLeavesNoTimeInTheRecord(t *testing.T) {
 		} {
 			response := agentRequest(t, f.handler, http.MethodDelete, removal.path, namingSession(removal.named, nil), removal.token)
 			if response.Code != removal.status || (removal.code != "" && responseCode(t, response) != removal.code) {
-				t.Fatalf("step on %t: DELETE %s naming %s: status=%d body=%s, want %d %s as at main",
+				t.Fatalf("step on %t: DELETE %s naming %s: status=%d body=%s, want %d %s",
 					stepOn, removal.path, removal.named, response.Code, response.Body.String(), removal.status, removal.code)
 			}
 		}

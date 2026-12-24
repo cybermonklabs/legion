@@ -364,8 +364,8 @@ func samePending(got TurnOnPending, want []TurnOnFact) bool {
 	})
 }
 
-// requireRemovalAsAtMain requires a person's subscriber DELETE of the frame's session to answer as
-// at main while the turn-on is pending: 204, with the session's legacy follow of the issue gone.
+// requireRemovalAsAtMain requires a person's subscriber DELETE of the frame's session to answer
+// 204 while the turn-on is pending, with the session's legacy follow of the issue gone.
 func (f latchFrame) requireRemovalAsAtMain(t *testing.T, what string) {
 	t.Helper()
 	follow := issueSubscriberBase(f.key) + ".>"
@@ -378,7 +378,7 @@ func (f latchFrame) requireRemovalAsAtMain(t *testing.T, what string) {
 	kept := slices.Contains(f.listener.interests[f.session], follow)
 	f.listener.mu.Unlock()
 	if response.Code != http.StatusNoContent || kept {
-		t.Fatalf("%s: a person's DELETE %s answered %d %s and left the follow kept %t, want 204 with the follow gone, as at main",
+		t.Fatalf("%s: a person's DELETE %s answered %d %s and left the follow kept %t, want 204 with the legacy follow gone",
 			what, path, response.Code, response.Body.String(), kept)
 	}
 }
@@ -424,7 +424,7 @@ func pendingProcess(instance string, heartbeatAt time.Time) TurnOnFact {
 // past its next try, and reads the /healthz object (Latch.Healthz given a read of the record) and
 // the database. The write's last complete UTC day starts at 00:00 UTC of 20 December. Where a fact
 // does not hold, the record is not written, /healthz names the fact as pending and the step stays
-// off, and a person's subscriber DELETE answers as at main.
+// off, and a person's subscriber DELETE answers 204 with the legacy follow gone.
 func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Parallel()
 
@@ -485,7 +485,7 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 			frame.listener.mu.Unlock()
 			path := "/api/v1/issues/" + frame.key + "/subscribers/" + frame.session
 			if response := agentRequest(t, frame.handler, http.MethodDelete, path, namingSession(frame.session, kind.origin), token); response.Code != http.StatusNoContent {
-				t.Fatalf("the %s DELETE: status=%d body=%s, want 204 as at main", kind.name, response.Code, response.Body.String())
+				t.Fatalf("the %s DELETE: status=%d body=%s, want 204", kind.name, response.Code, response.Body.String())
 			}
 			at := utc(t, "2026-12-20T00:00:00Z")
 			if tag, err := database.Pool.Exec(t.Context(), `update unproven_session_removals set last_at = $2 where kind = $1`, kind.name, at); err != nil || tag.RowsAffected() != 1 {
@@ -788,7 +788,7 @@ func TestTwoReplicasStartingAtOnceWriteOneTurnOnRecord(t *testing.T) {
 // A failed insert of the turn-on record stops nothing and leaves the step off: with the setting on,
 // every fact holding and a database user without insert on the record's table, the scheduled try
 // writes no record, /healthz names the failed write by its class, write_failed, with no text of the
-// database's error, which the log holds whole, and a person's subscriber DELETE answers as at main.
+// database's error, which the log holds whole, and a person's subscriber DELETE answers 204.
 // Once the grant is restored, the next scheduled try writes the record.
 func TestAFailedTurnOnRecordInsertLeavesTheStepOff(t *testing.T) {
 	t.Parallel()

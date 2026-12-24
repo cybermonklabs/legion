@@ -138,7 +138,7 @@ var Allowed = []Exception{
 	// the native removal step. It records that the request was made, whatever the request writes
 	// after it, so it commits on its own: in a transaction of the request it would mark the key,
 	// and a keyed repeat after a 503 that wrote no removal record would answer 409 KEY_COMMITTED
-	// where main runs the removal again. It only raises a time with greatest(), so a repeat after
+	// instead of running the removal again. It only raises a time with greatest(), so a repeat after
 	// a takeover writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/unproven_removals.go", "server.recordUnprovenRemoval"}, Reason: "records that a subscriber DELETE was made, whatever it writes after, and must mark no key"},
 	// The minute heartbeat of the record of unproven session removals, which only the native

@@ -253,7 +253,7 @@ func (hangingRead) ReadServed(ctx context.Context) (bool, error) {
 // and whose database holds neither the turn-on record nor the turn-off record, Dispatch writes the
 // record again once its read of catch-up's served key answers served, at its start or on a tick,
 // with no wait of the turn-on's facts, which no row's database holds: a removal then asks catch-up.
-// On any other answer it writes nothing, and a removal answers as at main. Each row has a database
+// On any other answer it writes nothing, and the step stays off. Each row has a database
 // of its own and, where it reads the key, a NATS server of its own, whose served key catch-up's
 // marker is put on with a KV create.
 func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
@@ -291,7 +291,7 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 	})
 
 	// (3) No bucket exists: neither the restart nor a tick writes the record, and a removal answers
-	// as at main, 204 with the follow gone.
+	// 204 with the legacy follow gone.
 	t.Run("no_bucket", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -304,7 +304,7 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		frame.requireRemovalAsAtMainAskingNothing(t, "with no bucket", remover)
 	})
 
-	// (4) The read fails at the restart, the NATS server being stopped: a removal answers as at main,
+	// (4) The read fails at the restart, the NATS server being stopped: a removal answers 204,
 	// never 503, and served_read reports read_failed at the start's time on the latch's clock. Once
 	// the server is started again and the read answers, the next tick writes the record.
 	t.Run("read_fails_then_served", func(t *testing.T) {
@@ -363,8 +363,8 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 	}
 
 	// (6) A read that answers nothing until its context ends holds the start for the read's bound
-	// alone: Start returns within 3 s, served_read reports read_failed, and a removal answers as at
-	// main. Neither this nor its parent runs in parallel, so no test beside it loads the machine.
+	// alone: Start returns within 3 s, served_read reports read_failed, and a removal answers 204.
+	// Neither this nor its parent runs in parallel, so no test beside it loads the machine.
 	t.Run("read_hangs", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedRecording(t, database, time.Hour, time.Hour, time.Minute)
