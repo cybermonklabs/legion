@@ -617,3 +617,69 @@ func TestV2IssuePullRequestHeadsAreOptInAndRespectIssueVisibility(t *testing.T) 
 		t.Fatalf("an opted-in issue with no attributed heads should return an empty list: %s", noHeads.Body)
 	}
 }
+
+func TestV2IssueSelectedPullRequestIsOptInAndUsesV1Selection(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	open := rig.issue(t, privateTestProject, "Open before a merge", nil)
+	merged := rig.issue(t, privateTestProject, "Newest merge, not newest event", nil)
+	closed := rig.issue(t, privateTestProject, "Closed pull request only", nil)
+	empty := rig.issue(t, privateTestProject, "No pull request", nil)
+	rig.makePrivate(t)
+	const repo = "acme/widgets"
+	early := time.Unix(1, 0).UTC()
+	late := early.Add(time.Hour)
+	writePullRequestHeads(t, rig.database,
+		pullRequestHead{repo: repo, number: 31, state: "open", issue: open, url: "https://github.com/Acme/Widgets/pull/31"},
+		pullRequestHead{repo: repo, number: 32, state: "merged", issue: open, mergedAt: &late},
+		pullRequestHead{repo: repo, number: 41, state: "merged", issue: merged, eventAt: &early, mergedAt: &late},
+		pullRequestHead{repo: repo, number: 42, state: "merged", issue: merged, eventAt: &late, mergedAt: &early},
+		pullRequestHead{repo: repo, number: 43, state: "closed", issue: merged, eventAt: &late},
+		pullRequestHead{repo: repo, number: 51, state: "closed", issue: closed},
+	)
+	path := func(key string) string { return "/api/v2/issues/" + key + "?exclude=artifacts" }
+	read := func(key, include string) map[string]any {
+		t.Helper()
+		reply := rig.send(t, namingToken, http.MethodGet, path(key)+include, nil)
+		requireWorkEngineStatus(t, reply, http.StatusOK)
+		return decodeBody[map[string]any](t, reply)
+	}
+	for _, include := range []string{"", "&include=pull_request_heads"} {
+		if _, present := read(open, include)["pull_request"]; present {
+			t.Fatalf("issue read without the pull_request include exposed it: %q", include)
+		}
+	}
+	for _, tc := range []struct {
+		issue, state, url string
+		number            float64
+	}{
+		{open, "open", "https://github.com/Acme/Widgets/pull/31", 31},
+		{merged, "merged", "https://github.com/acme/widgets/pull/41", 41},
+		{closed, "closed", "https://github.com/acme/widgets/pull/51", 51},
+	} {
+		got := read(tc.issue, "&include=pull_request")
+		want := map[string]any{"repo": repo, "number": tc.number, "state": tc.state, "url": tc.url}
+		if !reflect.DeepEqual(got["pull_request"], want) {
+			t.Errorf("%s selected %v, want %v", tc.issue, got["pull_request"], want)
+		}
+		if _, present := got["pull_request_heads"]; present {
+			t.Errorf("%s returned heads that were not requested", tc.issue)
+		}
+	}
+	both := "&include=pull_request,pull_request_heads"
+	got := read(open, both)
+	heads := read(open, "&include=pull_request_heads")["pull_request_heads"]
+	if list, ok := heads.([]any); !ok || len(list) != 2 {
+		t.Fatalf("expected two attributed heads: %v", heads)
+	}
+	if _, selected := got["pull_request"]; !selected || !reflect.DeepEqual(got["pull_request_heads"], heads) {
+		t.Fatalf("combined issue read did not return both pull request members: %v", got)
+	}
+	if _, present := read(empty, "")["pull_request"]; present {
+		t.Fatal("issue read without the pull_request include exposed an empty selection")
+	}
+	if selected, present := read(empty, "&include=pull_request")["pull_request"]; !present || selected != nil {
+		t.Fatalf("requested empty pull_request = %v (present %t), want explicit null", selected, present)
+	}
+	requireWorkEngineStatus(t, rig.send(t, scopedToken, http.MethodGet, path(open)+both, nil), http.StatusNotFound)
+}

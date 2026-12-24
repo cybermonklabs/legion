@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch stops open descendants in the same transaction as their parent and gives the project daemon a snapshot with a committed event watermark.
+body: Dispatch stops open descendants in the same transaction as their parent and gives the project daemon a snapshot with a committed event watermark. The v2 issue read also accepts `include=pull_request` to return the selected pull request or null when there is none.
 time: 2026-12-23T11:51:30Z
 custom:
     Issue: INFRA-3570

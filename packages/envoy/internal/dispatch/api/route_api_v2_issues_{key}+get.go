@@ -44,6 +44,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +
 			" A plan task's needs is null if the plan did not record its dependencies." +
+			" With include=pull_request, the issue also carries the pull request selected by the v1 issue read: " +
+			"open first, then merged by latest merge time, then closed. The member contains repo, number, state " +
+			"and url, or null when no pull request is attributed to the issue. It is omitted without this include. " +
+			"Request both with include=pull_request,pull_request_heads." +
 			" With include=pull_request_heads, the issue also lists its attributed pull requests with a stored " +
 			"source branch and head commit. Each row comes from one pull request record and includes repo, number, " +
 			"state, head_ref and head_sha. For a merged pull request, head_sha is its final source head, not " +
