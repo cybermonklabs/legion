@@ -135,7 +135,7 @@ native_clock_inputs = repository_rule(
 )
 
 def _native_clock_carry_resources(_os, _inputs):
-    return {"cpu": 4, "memory": 2400}
+    return {"cpu": 5, "memory": 2400}
 
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
