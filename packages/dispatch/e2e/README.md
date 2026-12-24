@@ -248,15 +248,9 @@ needs no file written again. An import of a file outside `:e2e_closure_srcs` fai
 does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`). The served web build provides modules for those callbacks.
 
-A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
-starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
-SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
-exited 143 with every stack of this suite gone and that static server still serving its fixed
-port, so the
-next run holding a stubbed row was refused with
-`http://127.0.0.1:4319/index.html is already used`. It is Playwright's own leak, not this
-suite's - a run of the stubbed layer alone, which installs no signal handler here, leaks the
-same server - so `kill` that process, or use a Ctrl-C, which stops everything.
+A SIGTERM stops the stacks this suite starts and no more. The stub static server uses a pipe
+from Playwright as its standard input. It exits when that pipe closes, even if Playwright was
+stopped by a signal.
 
 Playwright's UI mode starts the stacks itself. The UI server runs `globalSetup`
 when a client connects rather than when it begins listening, so a session
@@ -2310,13 +2304,9 @@ stubbed layer's own origin (e2e/stub/static-server.ts). The harness is the pool'
 `globalSetup` starts (e2e/harness-pool.ts).
 It is declared for a run that holds a stubbed row and for no other (e2e/stub/selection.ts
 says which runs those are and why the question has to be asked at all).
-`reuseExistingServer: false`, deliberately, and it is the one thing that makes the fixed
-port safe. The port has to be fixed because Playwright polls a URL before the command it
-starts exists; reusing whatever answers it would let a second checkout on one machine
-replay this one's rows against that one's `web/dist`, silently, since the probe only asks
-for a document every build serves. Refusing instead makes the collision a message:
-Playwright says the port is in use and names it, and `DISPATCH_E2E_STUB_PORT` moves this
-run off it.
+The static server binds port 0 and prints the address it receives. Playwright waits for that
+line and passes the port to its workers as `DISPATCH_E2E_STUB_PORT`. Concurrent runs use
+separate servers and do not share a port.
 
 `cwd`:
 Playwright runs a `webServer` command in the config's own directory, and every
