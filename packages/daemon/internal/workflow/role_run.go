@@ -63,11 +63,6 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	return false
 }
 
-// StartActs is whether queued is a start for current with an id above stop, the newest stop that
-// still acts (ActingStop), which is a start that will reach the claim. queuedStartActs,
-// ArchitectRelaunchOf and admit's entryCovered read it, so they count the same starts. A start
-// queued for news alone is no such start (StartsWork): it finishes without acting at a claim that
-// failed or retired, so it is no relaunch of an architect's claim either.
 func StartActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
 	return queued.Request.StartsWork() && queued.Request.Phase == current && queued.ID > stop
 }
