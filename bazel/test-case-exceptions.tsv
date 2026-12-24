@@ -13333,6 +13333,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestEachSessionTakesEachEventOnceAndInOrderAcrossTwoProcesses"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestEveryProcessOfAPairReportsALostStream"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess"]	300	-
+//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestIndexBuildASmallBuildBehindTheJobsPartialBuildIsRecordedOwed"]	300	["//packages/envoy/internal/dispatch/retry:retry_test","go",["TestABackoffDoublesFromItsBaseToItsCap"]]
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased"]	300	-
@@ -26903,14 +26904,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestSelectedProviderCancellationAndRedirectRefusal"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestSelectedProviderRequestAndCredentials"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestSelectedProviderResponsePermutationAndFailures"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestABackoffDoublesFromItsBaseToItsCap"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestABackoffNeverOverflows"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestABackoffReadsAnAttemptBelowOneAsTheFirst"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestACapBelowItsBaseReadsAsTheBase"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestDelayDoublesUpToTheMax"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestEachCallersBackoffKeepsItsSchedule"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestEachJitterStaysWithinItsBounds"]	300	-
-//packages/envoy/internal/dispatch/retry:retry_test	go	["TestNextStartsAtTheBaseAndDoublesToTheCap"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestACallKeepsTheFirstPieceOfItsFirstTry"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestACallsDeadlineFollowsTheInjectedClock"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds"]	300	-
