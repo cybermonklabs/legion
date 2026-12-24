@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -66,8 +68,8 @@ type searchItemKey struct{ kind, id string }
 // The queue rows are taken before the items are read, in the same transaction: a write that
 // commits after the take queues a row the take did not see, which the next batch takes and reads
 // again, and a write whose row was taken committed before the read, which sees it. The rows go
-// with the commit, so a batch that fails leaves them for the next one. form is the database's:
-// versions.HeadForm for the server's worker, or the form dispatch-seed read for its drain.
+// with the commit, so a batch that fails leaves them for the next one. The server's worker passes
+// versions.HeadForm as form.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -75,6 +77,22 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	taken, err := DrainSearchItemsQueueIn(ctx, tx, form)
+	if err != nil || taken == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
+	}
+	return taken, nil
+}
+
+// DrainSearchItemsQueueIn is DrainSearchItemsQueue's batch in tx, a transaction of the caller's,
+// which the caller commits, so the batch runs under the caller's bounds: dispatch-seed drains the
+// queue it filled in transactions that lift the role's default statement_timeout
+// (RoleStatementTimeout), with the form it read of the database. It answers how many queue rows it
+// took.
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form) (int, error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return 0, err
 	}
@@ -133,9 +151,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		if _, err := tx.Exec(ctx, deleteSearchItemsQuery, goneKinds, goneIDs); err != nil {
 			return 0, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return taken, nil
 }

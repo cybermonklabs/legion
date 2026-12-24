@@ -1,11 +1,14 @@
 kind: Fixed
 body: |-
-  `dispatch-seed` settles its event counters (each issue's, document's and project's `last_seq`, and
-  each project's `next_number`) in one transaction that sets `statement_timeout` to 0 for itself
-  (`set local`), as the seed's closing `vacuum (analyze)` does on its own connection. Before, at
-  `--scale 1`, the four updates over about 1.25 million events ran past the 30 s default
-  `statement_timeout` that migration `20261224031500_role_statement_timeout` gives the role that
-  migrates the database, and the seed failed with `canceling statement due to statement timeout`.
+  `dispatch-seed --scale 1` no longer fails on the 30 s default `statement_timeout` that migration
+  `20261224031500_role_statement_timeout` gives the role that migrates the database. Each
+  transaction the seed opens now sets `statement_timeout` to 0 for itself (`set local`), as the
+  seed's closing `vacuum (analyze)` does on its own connection: its event counters, its drain of the
+  search items queue, its batch writes and its HNSW index build. The drain runs the server's batch
+  in the seed's transaction through `store.DrainSearchItemsQueueIn`; the server's worker still
+  drains with `store.DrainSearchItemsQueue`, in a transaction of its own under the role's default.
+  Before, at `--scale 1` the event counters' updates over about 1.25 million events, and then the
+  drain's writes of search items, failed with `canceling statement due to statement timeout`.
 time: 2026-12-24T05:37:49Z
 custom:
     Issue: INFRA-8087

@@ -9,7 +9,7 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
 // keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
@@ -34,6 +34,12 @@
 // figures are production's own, per issue Legion worked, rather than ten times them: they are
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
+//
+// Each transaction the seed opens (seedRun.inTransaction) runs with no statement_timeout, as its
+// closing vacuum does on a connection of its own: the role that migrates the database gets a 30 s
+// default (migration 20261224031500_role_statement_timeout), which bounds a server's statements,
+// while the seed is a one-off bulk load of a database it alone writes, whose statements grow with
+// --scale.
 //
 // Usage:
 //

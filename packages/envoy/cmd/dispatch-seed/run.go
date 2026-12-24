@@ -172,6 +172,9 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return err
+	}
 	if err := write(ctx, tx); err != nil {
 		return err
 	}

@@ -380,9 +380,6 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 
 func (r *seedRun) settleEventCounters(ctx context.Context) error {
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-			return err
-		}
 		for _, statement := range []string{
 			`update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
 			   from (select distinct on (issue_key) issue_key, seq, created_at

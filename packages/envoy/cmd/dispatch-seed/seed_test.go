@@ -1336,13 +1336,14 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 	}
 }
 
-// settleEventCounters writes every event counter when each of its updates runs past the role's
-// default statement_timeout, as each one does over the events of a seed at --scale 1: a trigger
-// before each update of issues, artifacts and projects holds the statement past a short role
-// default, and the counters the test zeroes first must match the events again.
+// The seed's bulk steps finish when each of their statements runs past the role's default
+// statement_timeout, as they do over a seed at --scale 1: a trigger before each write of issues,
+// artifacts, projects and search_items holds the statement past a short role default. The event
+// counters the test zeroes first must match the events again, and the search items queue it
+// fills must be drained.
 //
 //nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (storetest.SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the settle's own short statements past.
-func TestTheEventCountersSettlePastTheRolesDefault(t *testing.T) {
+func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
@@ -1353,19 +1354,20 @@ func TestTheEventCountersSettlePastTheRolesDefault(t *testing.T) {
 		`update issues set last_seq = 0`,
 		`update artifacts set last_seq = 0`,
 		`update projects set last_seq = 0, next_number = 1`,
+		`insert into search_items_queue (kind, item_id) select 'issue', key from issues`,
 		fmt.Sprintf(`create function seed_test_past_the_default() returns trigger language plpgsql as $$
 		begin
 			perform pg_sleep(%g);
 			return null;
 		end $$`, storetest.LockWaitPastTheDefault.Seconds()),
 	}
-	for _, table := range []string{"issues", "artifacts", "projects"} {
-		statements = append(statements, `create trigger seed_test_past_the_default before update on `+table+
+	for _, table := range []string{"issues", "artifacts", "projects", "search_items"} {
+		statements = append(statements, `create trigger seed_test_past_the_default before insert or update on `+table+
 			` for each statement execute function seed_test_past_the_default()`)
 	}
 	for _, statement := range statements {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("unsettle the counters and hold each update past the role's default: %v", err)
+			t.Fatalf("unsettle the counters, queue the issues and hold each write past the role's default: %v", err)
 		}
 	}
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
@@ -1373,7 +1375,17 @@ func TestTheEventCountersSettlePastTheRolesDefault(t *testing.T) {
 	if err := run.settleEventCounters(ctx); err != nil {
 		t.Fatalf("settle the event counters with each update past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
 	}
+	if err := run.settleSearchItems(ctx); err != nil {
+		t.Fatalf("drain the search items queue with each write past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
 	assertEventCountersMatch(t, database)
+	var queued int
+	if err := database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&queued); err != nil {
+		t.Fatalf("count the search items queue: %v", err)
+	}
+	if queued != 0 {
+		t.Errorf("the search items queue holds %d rows after the drain, want none", queued)
+	}
 }
 
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
