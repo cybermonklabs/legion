@@ -211,20 +211,39 @@ func indexMatches(code string) []string {
 	for at := range tokens {
 		r := headReader{sql: code, tokens: tokens, at: at}
 		drop := r.keyword("drop")
-		if !drop && !r.keyword("alter") || !r.keyword("index") {
+		if !drop && !r.keyword("alter") {
 			continue
 		}
-		if drop {
-			r.keyword("concurrently")
-		}
-		if r.keyword("if") && !r.keyword("exists") {
+		if !r.keyword("index") {
 			continue
 		}
-		if name := readLockName(&r); name != "" {
+		if name := indexName(r, drop); name != "" {
 			out = append(out, name)
 		}
 	}
 	return out
+}
+
+func indexName(r headReader, drop bool) string {
+	at := r.at
+	if drop && r.keyword("concurrently") {
+		if name := indexNameAfterIfExists(r); name != "" {
+			return name
+		}
+		r.at = at
+	}
+	return indexNameAfterIfExists(r)
+}
+
+func indexNameAfterIfExists(r headReader) string {
+	at := r.at
+	if r.keyword("if") && r.keyword("exists") {
+		if name := readLockName(&r); name != "" {
+			return name
+		}
+	}
+	r.at = at
+	return readLockName(&r)
 }
 
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
