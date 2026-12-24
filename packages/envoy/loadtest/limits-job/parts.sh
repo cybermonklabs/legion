@@ -13,9 +13,7 @@
 #   L-6916 c-v1-same's #6916 sentence on the copy built at #6916's parent 5ac82ddc: readback, the
 #        captures of #6916's parent (BASE) and merge (HEAD), and their pair comparison, over the
 #        route list of V1SAME_ROUTES_COMMIT, the frozen head's measuring commit
-#   L-U  a diagnostic, not a reading: the head booted on the copy, its fill and first sweep ended,
-#        then the time of each statement of the backlink count over many issues that no reading
-#        timed (unmeasured.sh)
+#   L-U  a diagnostic, not a reading (unmeasured.sh; README.txt, "The diagnostic L-U")
 # LIMITS_PART names the Job and LIMITS_PHASES, which the maker writes beside it, its phases after
 # the restore; a Job whose LIMITS_PHASES are not its part's is refused before its builds.
 declare -gA LIMITS_PART_PHASES=(
@@ -61,8 +59,7 @@ part_runs() {
   [ -z "${LIMITS_PART:-}" ] || [[ " ${LIMITS_PART_PHASES[$LIMITS_PART]} " == *" $1 "* ]]
 }
 
-# part_names PHASE: whether this run is a part that runs PHASE. A phase that only its part runs (L-U's)
-# asks this, since part_runs answers yes for every phase in a run of no part.
+# part_names PHASE: part_runs, but false in a run of no part (L-U's phase is its part's alone).
 part_names() {
   [ -n "${LIMITS_PART:-}" ] && part_runs "$1"
 }

@@ -121,11 +121,13 @@ control unmeasured-only-in-part $S run.sh 's/^if part_names unmeasured; then$/if
 control unmeasured-phase $S parts.sh 's/\[L-U\]="unmeasured"/[L-U]="readback unmeasured"/' phase_sets
 control unmeasured-holds-first $S run.sh '/^unmeasured_hold$/d' unmeasured_steps
 control unmeasured-not-a-reading $S make-part.sh 's/diagnostic=(--label infra-7290-reading=not-a-reading)/diagnostic=()/' maker
-control unmeasured-mark-alone $U unmeasured.sh 's/"\$UNMEASURED_FROM" "\$UNMEASURED_MARK_RX"$/"$UNMEASURED_FROM"/' mark
-control unmeasured-take-leaves-mark $U unmeasured.sh "s/\"\$UNMEASURED_TAKE_FROM\" '' \"\$UNMEASURED_MARK_RX\"/\"\$UNMEASURED_TAKE_FROM\"/" take
+control unmeasured-pair-retimed $S run.sh 's/^unmeasured_steps 1-mark 2-take$/unmeasured_steps 1-mark\nunmeasured_steps 2-take/' unmeasured_steps
+control unmeasured-mark-alone $U unmeasured.sh 's/"\$UNMEASURED_AT" issue_backlink_mark_every_issue$/"$UNMEASURED_AT"/' mark
+control unmeasured-take-leaves-mark $U unmeasured.sh "s/\"\$UNMEASURED_TAKE_AT\" '' issue_backlink_mark_every_issue/\"\$UNMEASURED_TAKE_AT\"/" take
+control unmeasured-truncate-nested $U unmeasured.sh "s/set pg_stat_statements.track = 'all'; begin;/begin;/" truncate
 control unmeasured-take-bound $U unmeasured.sh 's/\[ "\$raw" = 0 \] || verdict/true || verdict/' take_never_empties
 control unmeasured-over-15s $U unmeasured.sh 's/row\["max_exec_time"\] > 15000 for/row["max_exec_time"] > 150000 for/' take
-control unmeasured-cancelled $U unmeasured.sh 's/over = bool(lines) or any/over = any/' cancelled
+control unmeasured-cancelled $U unmeasured.sh 's/sys.exit(3 if lines or any/sys.exit(3 if any/' cancelled
 control unmeasured-count-lines $U unmeasured.sh 's/log_since "\$3" | grep backlink;/log_since "$3";/' cancelled
 control unmeasured-untracked $U unmeasured.sh "s/uq() { q dispatch \"set pg_stat_statements.track = 'none'; \$1\"; }/uq() { q dispatch \"\$1\"; }/" take hold
 control unmeasured-hold-batches $U unmeasured.sh 's/_nwise(5000)/_nwise(50000)/' hold
@@ -134,7 +136,13 @@ control unmeasured-owed-text $U unmeasured.sh 's/unmeasured_sent backlink_worker
 control unmeasured-retire-one-transaction $U unmeasured.sh 's/uq "begin; set local statement_timeout = 0;/uq "set local statement_timeout = 0;/' retire
 control unmeasured-retire-wakes $U unmeasured.sh "/pg_notify('dispatch_issue_backlink_marks', '')/d" retire
 control unmeasured-retire-bound $U unmeasured.sh 's/\[ "\$left" = 0 \] || verdict/true || verdict/' retire_not_retired
-control unmeasured-settle-sweep $U unmeasured.sh "s/\[\[ \$row != ?\*'|0' \]\] || break/[[ \$row != *'|0' ]] || break/" settle
+control unmeasured-retime-only-under-sweep $U unmeasured.sh 's/"\${UNMEASURED_OVER\[\$step\]}\${UNMEASURED_SWEPT\[\$step\]}" != truetrue/"${UNMEASURED_OVER[$step]}" != true/' sweep_no_retime
+control unmeasured-retime-waits-for-sweep $U unmeasured.sh 's/until \[ "\$(unmeasured_sweep "\$UNMEASURED_SWEEPING")" = f \]; do/until true; do/' sweep_retime
+control unmeasured-sweep-bound $U unmeasured.sh 's/; break 2; }$/; break; }/' sweep_never_ends
+control unmeasured-verdict-last-timing $U unmeasured.sh 's/UNMEASURED_TIMED\[\$step\]=\$UNMEASURED_TIMING/UNMEASURED_TIMED[$step]=1/' sweep_retime sweep_retime_pair
+control unmeasured-swept-in-step $U unmeasured.sh "s/ or greatest(last_sweep_started_at, last_sweep_ended_at) >= '\$4'//" sweep_retime
+control unmeasured-relay-every-issue $U unmeasured.sh "s/uq 'select key from public.issues' >/uq 'select key from public.issues limit 64' >/" relay
+control relay-past-select $U relay_follow.py 's/selectors.DefaultSelector()/selectors.SelectSelector()/' relay_past_select
 control unmeasured-relay-ends-listen $U unmeasured.sh 's/\[ "\$(uq "select pg_terminate_backend(\$pid)")" = t \]/true/' relay
 control relay-per-socket $U relay_follow.py 's/^PER_SOCKET = 64$/PER_SOCKET = 65/' relay
 control relay-pong $U relay_follow.py 's/self.sock.sendall(masked(10, payload))/pass/' relay

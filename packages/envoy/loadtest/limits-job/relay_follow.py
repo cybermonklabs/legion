@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""relay_follow.py URL HEADERS ISSUES READY STOP (unmeasured.sh's 5-relay): one process following each
-issue of ISSUES on the live socket URL as the page does, 64 a socket (LiveSocketMaxSubscriptions);
-READY once each has its first frame or refusal, open until STOP. The image holds no WebSocket client."""
+"""relay_follow.py URL HEADERS ISSUES READY STOP: unmeasured.sh's 5-relay (README.txt). Stdlib only."""
 import base64
 import json
 import os
-import select
+import resource
+import selectors
 import socket
 import struct
 import sys
@@ -76,13 +75,16 @@ class Live:
 
 
 started = time.monotonic()
-lives = [Live(first) for first in range(0, len(keys), PER_SOCKET)]
+# More sockets than select()'s 1,024 descriptors or the default soft limit.
+resource.setrlimit(resource.RLIMIT_NOFILE, (resource.getrlimit(resource.RLIMIT_NOFILE)[1],) * 2)
+selector, lives = selectors.DefaultSelector(), []
+for first in range(0, len(keys), PER_SOCKET):
+    lives.append(Live(first))
+    selector.register(lives[-1].sock, selectors.EVENT_READ, lives[-1])
 firsts, refused, notices, answered = set(), {}, 0, False
 while not (answered and os.path.exists(stop)) and any(live.open for live in lives):
-    readable, _, _ = select.select([live.sock for live in lives if live.open], [], [], 0.5)
-    for live in lives:
-        if live.sock not in readable:
-            continue
+    for event, _ in selector.select(0.5):
+        live = event.data
         for message in live.read():
             sub = message.get("sub")
             if message.get("type") == "error":
@@ -90,6 +92,8 @@ while not (answered and os.path.exists(stop)) and any(live.open for live in live
             elif message.get("type") == "backlink_count":
                 notices += sub in firsts
                 firsts.add(sub)
+        if not live.open:
+            selector.unregister(live.sock)
     if not answered and (len(firsts) + len(refused) >= len(keys) or not all(live.open for live in lives)):
         answered = True
         codes = {code: list(refused.values()).count(code) for code in set(refused.values())}

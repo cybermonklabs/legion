@@ -253,15 +253,25 @@ case_v1same_settles() {
   done
 }
 
-# L-U's one phase boots the head on its own clone, settles it, holds its issues, then runs the five
-# steps in their order (unmeasured.sh); test-unmeasured.sh tests each step's lines.
+# L-U's one phase boots the head on its own clone, settles its fill, holds its issues, then runs the
+# steps in their order, 1-mark and 2-take as one unit (unmeasured.sh); test-unmeasured.sh tests each
+# step's lines.
 case_unmeasured_steps() {
   local out calls
   part_env
+  reset_on() { echo "CALL reset_on $*"; }
+  unmeasured_settle() { echo "CALL unmeasured_settle ${1#"$WORK"/}"; }
+  unmeasured_steps() { echo "CALL unmeasured_steps $*"; }
   out=$(LIMITS_PART=L-U LIMITS_PHASES=unmeasured TEMPLATE_SNAPSHOT=$SNAPSHOT run_phases "$WORK/steps")
-  calls=$(awk '$0 == "PHASE unmeasured" { on = 1; next } /^PHASE / { on = 0 } on && /^CALL /' <<< "$out" | tr '\n' ' ')
-  [ "$calls" = "CALL reset_on CALL unmeasured_settle CALL unmeasured_hold CALL unmeasured_mark CALL unmeasured_take CALL unmeasured_owed CALL unmeasured_retire CALL unmeasured_relay " ] ||
-    { echo "L-U's phase called '$calls'"; return 1; }
+  calls=$(awk '$0 == "PHASE unmeasured" { on = 1; next } /^PHASE / { on = 0 } on && /^CALL /' <<< "$out")
+  [ "$calls" = "CALL reset_on head real $WORK/steps/out/unmeasured/dispatch.log
+CALL unmeasured_settle steps/out/unmeasured/dispatch.log
+CALL unmeasured_hold
+CALL unmeasured_steps 0-truncate
+CALL unmeasured_steps 1-mark 2-take
+CALL unmeasured_steps 3-owed
+CALL unmeasured_steps 4-retire
+CALL unmeasured_steps 5-relay" ] || { echo "L-U's phase called:"; echo "$calls"; return 1; }
 }
 
 CASES=(part_refused part_names_copy phase_sets gate_stops maker bundle_ceiling judge_without_head v1same_settles unmeasured_steps)

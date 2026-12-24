@@ -40,8 +40,7 @@
 #                   until its backlink count's fill ends, then its 30-minute window, with the stack's
 #                   own listener, and the report of each: c-limits and c-boot-read
 #   control-load    the same window/forms on the isolated delayed head: c-limits' negative control
-#   unmeasured      L-U's alone, a diagnostic: the backlink count's statements over many issues timed
-#                   on the head once its fill and first sweep end (unmeasured.sh)
+#   unmeasured      L-U's alone: a diagnostic (unmeasured.sh)
 # Each of the three 30-minute windows runs on a clone made to owe production's count of each kind
 # of window, which its worker writes through the window; the window reports what it wrote beside
 # the fall of the owed counts (README.txt, "Owed windows in each load window"). The fill window owes
@@ -82,9 +81,8 @@
 # proof's scan-list.txt, not a check's run (capture.sh; README.txt, "Statement capture").
 # LIMITS_PART (L-V, L-B, L-H, L-C, L-6916 or L-U, with LIMITS_PHASES and TEMPLATE_SNAPSHOT) runs builds,
 # template, writes and that part's phases alone: one of the concurrent Jobs of a frozen head (parts.sh;
-# README.txt, "The four Jobs of a frozen head"), or L-U's diagnostic (unmeasured.sh). V1SAME_ROUTES_COMMIT
-# names the commit whose v1-same route list c-v1-same reads in place of MEASURE's (L-6916: the frozen
-# head's measuring commit).
+# README.txt, "The four Jobs of a frozen head"). V1SAME_ROUTES_COMMIT names the commit whose v1-same
+# route list c-v1-same reads in place of MEASURE's (L-6916: the frozen head's measuring commit).
 #
 # Where a tool this calls is not yet in the repository, the call is marked `# needs: <tool>`.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -2453,11 +2451,11 @@ phase_begin unmeasured
 reset_on head real "$PHASE_DIR/dispatch.log"
 unmeasured_settle "$PHASE_DIR/dispatch.log"
 unmeasured_hold
-unmeasured_mark
-unmeasured_take
-unmeasured_owed
-unmeasured_retire
-unmeasured_relay
+unmeasured_steps 0-truncate
+unmeasured_steps 1-mark 2-take
+unmeasured_steps 3-owed
+unmeasured_steps 4-retire
+unmeasured_steps 5-relay
 phase_end
 fi
 

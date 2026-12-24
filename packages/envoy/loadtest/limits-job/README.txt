@@ -992,9 +992,11 @@ fail where the control's keys differ from the head's;
 tests/test-unmeasured.sh runs each step of the diagnostic L-U ("The diagnostic L-U" below) on stubs: its
 statements, its lines from a constructed snapshot (the step's statements alone, a statement over 15 s
 or a cancelled count statement making it over 15 s, another statement's cancellation not), its bounds,
-the hold's batches, the settle's wait for the first sweep, and relay_follow.py against
-tests/fake-live.py (64 subscriptions a socket, a refusal, a first frame in two frames, each ping
-answered); test-parts.sh holds L-U's phase, the order of its steps and its Job's labels;
+the second timing of a step over 15 s while the sweep ran (and none otherwise, and the bound of the
+wait for the sweep), the hold's batches, the settle, and relay_follow.py against tests/fake-live.py
+(64 subscriptions a socket, a refusal, a first frame in two frames, each ping answered, and 1,025
+sockets, past select()'s 1,024 descriptors); test-parts.sh holds L-U's phase, the order of its steps
+and its Job's labels;
 CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest test_carry_proof, from
 this directory); tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
 its cases to fail.
@@ -1005,48 +1007,68 @@ L-U is a Job of its own, not a reading (make-part.sh labels it infra-7290-readin
 times the backlink count's statements over many issues that no reading timed, against main's 30 s
 role statement timeout. It restores the copy as every part does, builds, and in its one phase,
 unmeasured, resets the head onto a clone of the template (reset_on head real), waits for the fill of
-the definition the process holds (wait_backlink_fill, as v1same_settle waits), then for its first
-sweep to end with nothing owed (no raw mark, no mark in its queue, no issue mark), read each 10 s
-for up to UNMEASURED_IDLE_SECONDS (7200): the sweep counts every issue once more after the fill, so
-the server is idle only after it. It then holds every issue key from counting through the test hook
+the definition the process holds (wait_backlink_fill, as v1same_settle waits) and no longer: the
+first sweep, which starts at the fill's end, may run beside the steps, and a step timed under it is
+an upper bound. It then holds every issue key from counting through the test hook
 POST /api/v1/_test/backlink-hold (5,000 keys a request): the take still runs and a held issue keeps
-its marks, so the debt stays whole through the steps and no count runs beside them. Each step runs
-from a pg_stat_statements reset to a snapshot ($PHASE_DIR/<step>-pg-stat-statements.json); the
-harness's own statements run in sessions pg_stat_statements does not track:
+its marks (refs.BacklinkWorker.count), so the debt stays whole through the steps and no count runs
+beside them; the sweep skips a held issue (refs.BacklinkWorker.sweepIssue), so a sweep running at
+the hold ends within seconds of it. Each step runs from a pg_stat_statements reset to a snapshot
+($PHASE_DIR/<step>-t<timing>-pg-stat-statements.json); the harness's own statements run in sessions
+pg_stat_statements does not track (uq):
+  0-truncate  a truncate of refs (a counted relation that no foreign key names) in a transaction
+            rolled back, in a session with pg_stat_statements.track = all, so the truncate trigger's
+            mark of every issue (issue_backlink_mark_truncate's insert, which reads issues alone and
+            so is not the SQL of 1-mark) has a row of its own beside the truncate's
   1-mark    envoy-dispatch mark-backlink-counts of the head's binary with DATABASE_URL (the docs'
-            form), its wall time; first a truncate of refs rolled back, whose trigger writes the
-            mark of every issue (issue_backlink_mark_truncate)
+            form), its wall time
   2-take    the mark loop's take of that mark (distribution, the expansion to an issue mark per
             issue, the queue delete), from the command's end until the inbox and the definition's
-            queue are empty; in step 1's reset, with step 1's statements left out
+            queue are empty; in step 1's reset, with step 1's statement left out
   3-owed    with that whole debt pending: UNMEASURED_READS (5) rounds of the owed list and of the
             queue report's three reads (its repeatable read transaction, the fixed query read from the
             head), each the process's own text bound to the same parameters, so pg_stat_statements
-            keeps them as the process's statements (a head that no longer sends one of those texts
-            gets no read of the step's own, and the step names it); then a wait of up to 120 s for
-            the process's own report; the process's passes run its owed list each 5 s meanwhile
+            keeps them as the process's statements (unmeasured_sent finds each text in the head; a
+            head that no longer sends one gets no read of the step's own, and the step names it);
+            then a wait of up to 120 s for the process's own report, each minute; the process's
+            passes run its owed list each 5 s meanwhile
   4-retire  one transaction writes a definition unseen for 8 days that holds a copy of every count
-            and issue mark of the process's definition; a notice on the marks channel wakes the mark
-            loop, whose next pass retires it (refs.retireBacklinkDefinitions, the two deletes that
-            scan their tables); the step lasts until its row is gone
-  5-relay   relay_follow.py subscribes the UNMEASURED_RELAY_ISSUES (5,000) issues with the most
-            backlinks on the live socket, as the page subscribes, 64 a socket, under the agent
-            token; once each has its first frame or refusal, the relay's LISTEN connection
+            and issue mark of the process's definition, so the pass that retires it deletes all its
+            rows; a notice on the marks channel wakes the mark loop, whose next pass retires it
+            (refs.retireBacklinkDefinitions, the two deletes that scan their tables); the step lasts
+            until its row is gone
+  5-relay   relay_follow.py subscribes every issue of the copy on the live socket, as the page
+            subscribes, under the agent token: 64 a socket, a socket's most
+            (contracts.LiveSocketMaxSubscriptions), on as many sockets as that takes (1,123 for
+            71,846 issues), since nothing else bounds what one process follows: liveSocketSet admits
+            any number of sockets (DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS bound
+            document sockets alone), and the relay keeps one generation of subscriptions, by issue,
+            for the whole process, so its generations read after a LISTEN names every followed issue.
+            Once each subscription has its first frame or refusal, the relay's LISTEN connection
             (application_name dispatch-backlink-relay <process>) is ended with pg_terminate_backend,
             and the step lasts until the generations read of its next connection has run
-Each step prints, with the run's prefix:
-  UNMEASURED <step> wall_ms=<n> statements=<k>
+Each timing prints, with the run's prefix:
+  UNMEASURED <step> timing=<1|2> wall_ms=<n> statements=<k> sweep_running=<true|false>
   UNMEASURED-STATEMENT <step> max_ms=<n> mean_ms=<n> calls=<n> <first 120 characters of the text>
   UNMEASURED-CANCELLED <step> n=<k> <the first line>
-  UNMEASURED-VERDICT <step> over_15s=<true|false>
-a statement line for each count statement of dispatch the step ran (one whose text names
-issue_backlink, or the count itself; step 1 its two statements, step 5 the generations read), the
-slowest first, and a cancelled line where a count line of the server's log, or the step's own output,
-names a statement the role's timeout cancelled (SQLSTATE 57014), which no snapshot holds. over_15s is
-true where a statement's max_exec_time passed 15,000 ms or a statement was cancelled. A step that
-could not run its statement, or reach its end within UNMEASURED_STEP_SECONDS (600), records
-unmeasured-<step> FAIL, and the run exits 1. UNMEASURED-SETTLED, UNMEASURED-HELD, UNMEASURED-DEBT and
-UNMEASURED-FOLLOWING give the settle, the hold, the debt of steps 2 to 4 and the subscriptions.
+and each step, once its timings end:
+  UNMEASURED-VERDICT <step> over_15s=<true|false|unknown> timing=<the deciding timing> sweep_running=<true|false>
+a statement line for each count statement of dispatch the timing ran (one whose text names
+issue_backlink, or the count itself; step 0 the truncate and its trigger's insert, step 1 its one
+statement, step 5 the generations read), the slowest first, and a cancelled line where a count line
+of the server's log, or the step's own output, names a statement the role's timeout cancelled
+(SQLSTATE 57014), which no snapshot holds. A timing is over 15 s where a statement's max_exec_time
+passed 15,000 ms or a statement was cancelled. sweep_running is true where the definition's last
+sweep was running when the timing ended, or started or ended after its start
+(last_sweep_started_at, last_sweep_ended_at). Where a timing over 15 s ran beside the sweep,
+unmeasured_steps prints UNMEASURED-RETIME, waits for the sweep to end (read each 10 s, for up to
+UNMEASURED_SWEEP_SECONDS, 7200) and times its steps again; 1-mark and 2-take are timed again
+together, since the take needs a new mark. Only the last timing decides the verdict; a sweep past
+the bound leaves the first, and unmeasured-<step> FAIL. A step that could not run its statement, or
+reach its end within UNMEASURED_STEP_SECONDS (600), records unmeasured-<step> FAIL (over_15s=unknown
+where it has no lines), and the run exits 1. UNMEASURED-SETTLED, UNMEASURED-HELD, UNMEASURED-DEBT and
+UNMEASURED-FOLLOWING give the settle (with whether the sweep runs), the hold, the debt of steps 2 to 4
+and the subscriptions.
 To make its Job:
   bash make-part.sh L-U "<object> <generation> <sha256>" BASE HEAD MEASURE inputs.txt <run id>
 
