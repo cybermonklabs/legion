@@ -840,3 +840,32 @@ test("refuses project words in any case, sessions with no linked issue and unrea
     })
   ).not.toThrow();
 });
+
+// Fails if a variant of the three rules passes (review recheck at b4f47e32): a negation or "zero"
+// before an issue or link word, a unit abbreviation without a number, or a project key in the
+// plural or joined to another word by "_".
+test("refuses negated issue links, unit abbreviations, and plural or joined project keys", () => {
+  for (const question of [
+    "How many sessions ran without any issue?",
+    "How many sessions ran without any linked issue?",
+    "How many sessions were not tied to an issue?",
+    "How many sessions lacked an issue?",
+    "How many sessions had zero issues?",
+    "How many sessions are free-floating?",
+    "How many issues did the LABs close?",
+    "How many lab_team issues are open?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of [
+    "How many issues closed in a 2-wk span?",
+    "How many issues closed in the last couple wks?",
+    "How many issues closed in the last two wks?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "Which issues have no linked pull request?",
+    "Which issues are not blocked?",
+    "Show the labels of the issues in scope.",
+  ])
+    expect(check(question)).not.toThrow();
+});
