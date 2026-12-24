@@ -158,7 +158,7 @@ func TestAVerifiedCloseOfAnA2RootIsNotSetBack(t *testing.T) {
 			pool := migratedPool(t)
 			seedA2Architect(t, pool, tc.mode, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			applyOwned(t, pool, engine, "event:35", intake.DispatchIssue{Key: "LEGION-208", Seq: 35, Type: "issue.closed", Status: record.DoneStatus,
+			applyMirrored(t, pool, engine, "event:35", intake.DispatchIssue{Key: "LEGION-208", Seq: 35, Type: "issue.closed", Status: record.DoneStatus,
 				Title: "LEGION-208", ResolvedRepo: "sjawhar/legion", ActorSession: "ses-architect", Observed: true,
 				Engine: dispatch.EngineState{RunEpoch: 1, Mode: tc.mode, ModeEpoch: 2}})
 			var setBacks int
