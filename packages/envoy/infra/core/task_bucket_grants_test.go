@@ -47,7 +47,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	writer, writerLegacy, writerErrs := connectGranted(t, uri, writerSeed, 10*time.Second)
+	writer, writerLegacy, writerErrs := connectGrantedWith(t, uri, writerSeed, testnats.MaxWait(t))
 	writerJS, err := jetstream.New(writer)
 	require.NoError(t, err)
 
@@ -64,7 +64,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, first)
 	requireTaskUpdatesCaughtUp(t, writerWatch)
 
-	listener, _, listenerErrs := connectGranted(t, uri, listenerSeed, time.Second)
+	listener, listenerErrs := connectGranted(t, uri, listenerSeed)
 	listenerJS, err := jetstream.New(listener)
 	require.NoError(t, err)
 
@@ -91,7 +91,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the writer's grant could not delete a claim's value")
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, nil, 0)
 
-	session, _, sessionErrs := connectGranted(t, uri, sessionSeed, time.Second)
+	session, sessionErrs := connectGranted(t, uri, sessionSeed)
 	sessionJS, err := jetstream.New(session)
 	require.NoError(t, err)
 	refused(func(ctx context.Context) error { _, err := sessionJS.KeyValue(ctx, legiontasks.Bucket); return err })

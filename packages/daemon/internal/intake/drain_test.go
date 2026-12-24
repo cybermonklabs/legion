@@ -62,15 +62,30 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 
 type transactions struct{ begun atomic.Int64 }
 
-func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+func (c *transactions) count(sql string) {
+	sql = strings.ToLower(strings.TrimSpace(sql))
 	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
 	}
+}
+
+func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
 	return ctx
 }
 
 func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactions) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
+	}
+	return ctx
+}
+
+func (*transactions) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*transactions) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()

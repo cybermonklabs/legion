@@ -740,6 +740,11 @@ func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 	if got := shimwire.EnvValue(served, "PATH"); got != "/bin" {
 		t.Errorf("served: PATH=%q, want the carried /bin", got)
 	}
+	for _, env := range [][]string{carried, {"PATH=/bin"}} {
+		if got := metadataEnv(slices.Clone(env), ""); !slices.Equal(got, env) {
+			t.Errorf("not served: %q, want %q as it was", got, env)
+		}
+	}
 }
 
 const closeWait = 5 * time.Second

@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -34,8 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testport"
 )
@@ -63,6 +66,7 @@ func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 		Projects:     []string{brokerTestProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    now.Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -90,6 +94,7 @@ func serviceOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -103,6 +108,7 @@ func liveJobNamedToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{brokerTestProject},
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -130,6 +136,7 @@ func readOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -186,6 +193,7 @@ func machineLoginToken(jkt string) ciphertoken.Introspection {
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -812,6 +820,9 @@ func TestABrokerTokenProvedByAnotherKeyIsRefused(t *testing.T) {
 // already spent are each refused 401 with a code of its own, and a broker that answers nothing is
 // a 503 (TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter) — a caller told its
 // token was refused would discard a live one.
+// A live answer that names no validity is that 503 too, as is one whose person's not-held
+// deadline has passed, which holds for no time: neither refuses the token. A live answer that
+// holds for no time because its token expires within the broker's margin is the token not live.
 func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	t.Run("not live", func(t *testing.T) {
@@ -847,6 +858,35 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 			t.Fatalf("status=%d refusal=%+v, want 401 BROKER_TOKEN_PROOF_INVALID", response.Code, refusal)
 		}
 	})
+	for _, row := range []struct {
+		name   string
+		change func(*ciphertoken.Introspection)
+		status int
+		code   string
+	}{
+		{"an answer naming no validity", func(answer *ciphertoken.Introspection) { answer.ValidFor = nil },
+			http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
+		{"an answer whose not-held deadline passed", func(answer *ciphertoken.Introspection) {
+			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+		}, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
+		{"an answer holding for no time before its token's expiry", func(answer *ciphertoken.Introspection) { answer.ValidFor = new(int64(0)) },
+			http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newBrokerTokenRig(t)
+			caller := newBrokerCaller(t)
+			const token = "a-token-whose-answer-says-how-long-it-holds"
+			answer := liveNamedToken(caller.jkt)
+			row.change(&answer)
+			rig.broker.Says(token, answer)
+
+			response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			refusal := decodeBody[refusalAnswer](t, response)
+			if response.Code != row.status || refusal.Code != row.code {
+				t.Fatalf("status=%d refusal=%+v, want %d %s", response.Code, refusal, row.status, row.code)
+			}
+		})
+	}
 }
 
 const failingProofStoreMessage = "terminating connection due to administrator command"
@@ -2048,6 +2088,119 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 	if want := []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(ties, want) {
 		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's and the workflow's to nobody", ties, want)
+	}
+}
+
+// TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie: a session's first request ties
+// it to its person (recordSessionToken), and that tie waits on the person's session-owner lock
+// (access.TieSession), which the test holds. A tie held to the deadline of the answer the request
+// was decided on has the broker asked once more before anything is admitted: a token revoked
+// during the hold is refused, a whoami and a live socket's upgrade alike, and a token still live is
+// admitted on the fresh answer, whose end the socket counts its first check from. The broker dates
+// each answer on the verifier's clock (ciphertoken.Options.Now), a fake the row moves to the
+// deadline while the lock is held; a proof's acceptance stays on the real clock.
+//
+// Control: take the re-check out of brokerTokenActor (ciphertoken.Verifier.Recheck), and every row
+// costs one introspection, the revoked rows are admitted, and the live socket counts its first
+// check from no answer at all.
+func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		socket  bool
+		revoked bool
+	}{
+		{name: "whoami, the token revoked during the tie", revoked: true},
+		{name: "whoami, the token still live"},
+		{name: "a live socket's upgrade, the token revoked during the tie", socket: true, revoked: true},
+		{name: "a live socket's upgrade, the token still live", socket: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			caller := newBrokerCaller(t)
+			const token = "a-token-whose-first-tie-waits"
+			answer := liveNamedTokenAt(caller.jkt, fake.Now())
+			sent := fake.Now()
+			rig.broker.Says(token, answer)
+
+			hold, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the transaction that holds the lock: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+			var holder uint32
+			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
+				t.Fatalf("read the holding backend: %v", err)
+			}
+			if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
+				accessrule.SessionOwnerLock, brokerTestPerson); err != nil {
+				t.Fatalf("take the person's session-owner lock: %v", err)
+			}
+
+			path, handler := "/api/v1/whoami", rig.handler
+			opened := make(chan time.Time, 1)
+			if row.socket {
+				path = liveSocketPattern
+				handler = rig.served.liveSocketHandler(func(_ http.ResponseWriter, r *http.Request) {
+					kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+					opened <- kept.get()
+				})
+			}
+			request := caller.presenting(t, http.MethodGet, path, token, nil)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			testwait.UntilBeforeAnswer(t, "the request's tie waits on the person's session-owner lock", "the request", answered, func() (bool, bool) {
+				var waits bool
+				err := hold.QueryRow(t.Context(), `
+					select exists (
+						select 1 from pg_locks
+						where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+					)`, holder).Scan(&waits)
+				return waits, err == nil && waits
+			})
+
+			fake.Set(sent.Add(time.Duration(*answer.ValidFor) * time.Second))
+			released := fake.Now()
+			if row.revoked {
+				rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+			} else {
+				rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
+			}
+			if err := hold.Rollback(t.Context()); err != nil {
+				t.Fatalf("release the person's session-owner lock: %v", err)
+			}
+			response := <-answered
+
+			if asked := rig.broker.Count(); asked != 2 {
+				t.Errorf("the request cost %d introspections, want 2: the answer that ran out during the tie is asked for once more", asked)
+			}
+			switch {
+			case row.revoked:
+				if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+					t.Errorf("a token revoked while its tie waited: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, refusal)
+				}
+				if len(opened) != 0 {
+					t.Errorf("a token revoked while its tie waited opened a live socket")
+				}
+			case row.socket:
+				if len(opened) != 1 {
+					t.Fatalf("a token still live after its tie opened no live socket: status=%d body=%s", response.Code, response.Body.String())
+				}
+				if kept, want := <-opened, released.Add(time.Duration(*answer.ValidFor)*time.Second); !kept.Equal(want) {
+					t.Errorf("the live socket counts its first check from %s, want %s: the end of the fresh answer that admitted it", kept, want)
+				}
+			default:
+				if response.Code != http.StatusOK {
+					t.Errorf("whoami of a token still live after its tie: status=%d body=%s, want 200", response.Code, response.Body.String())
+				}
+			}
+		})
 	}
 }
 

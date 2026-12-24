@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -228,6 +229,7 @@ func relaySocketAnswer(session, jkt string, life time.Duration, projects ...stri
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -279,7 +281,7 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 }
 
 func describeUpgrade(response *http.Response) string {

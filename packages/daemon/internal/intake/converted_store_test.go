@@ -57,6 +57,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 		marker string
 		want   string
 	}{
+		{name: "no table", err: &pgconn.PgError{Code: "42P01", Message: `relation "intake_consumers" does not exist`}, fails: 1 << 30},
 		{name: "a refused read", err: refused, fails: 1 << 30, want: "read the cutover marker"},
 		{name: "a read that answers on its third try, a marker done", err: unreachable, fails: 2, marker: consumernames.CutoverDone, want: "consumer_names"},
 		{name: "a read that answers on its third try, no marker", err: unreachable, fails: 2},

@@ -731,6 +731,8 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	}
 }
 
+// A GitHub read can recover a retarget whose edit event was never applied. Its unknown
+// result is followed on the new base without an extra REST request.
 func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

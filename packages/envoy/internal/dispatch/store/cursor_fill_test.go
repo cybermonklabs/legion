@@ -230,6 +230,9 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			if from := loggedAttr(t, began, "from_key").String(); from != "" {
 				t.Errorf("from_key = %q, want empty cursor", from)
 			}
+			if batch := loggedAttr(t, began, "batch").Int64(); batch != 4 {
+				t.Errorf("batch = %d, want 4", batch)
+			}
 			filling := loggedLines(records, fill.fillingLine)
 			if len(filling) == 0 {
 				t.Fatal("expected at least one intermediate progress line")

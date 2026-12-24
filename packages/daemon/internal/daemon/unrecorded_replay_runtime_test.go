@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -298,7 +299,7 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	var lockTrace replayIdentityTrace
-	tracedStore, err := store.OpenTraced(t.Context(), testDSN(t), &lockTrace)
+	tracedStore, err := store.OpenGated(t.Context(), testDSN(t), pg.Gate{}, &lockTrace)
 	if err != nil {
 		t.Fatal(err)
 	}

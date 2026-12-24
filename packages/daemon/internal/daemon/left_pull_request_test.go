@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +26,7 @@ import (
 
 func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *testing.T) {
 	t.Parallel()
+
 	now := time.Now().UTC().Truncate(time.Second)
 	at, before := now.Add(time.Hour), now.Add(-time.Hour)
 	closedAnswer := startAnswer{state: "closed", head: "code", base: "main", mergeable: "null", mergeState: "unknown"}
@@ -34,26 +34,30 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 	closed := intake.PullRequestClosed{Repo: "acme/widgets", Number: 86, HeadSHA: "code", UpdatedAt: at}
 	away := []string{"acme/gadgets"}
 	for _, tc := range []struct {
-		name                          string
+		name string
+
 		uncorrected, unnamed, renamed bool
 		away                          []string
-		own                           []intake.Fact
-		own86                         record.PullRequestState
-		stored                        []intake.Fact
-		stored86                      record.PullRequestState
-		back                          []string
-		linkAfter                     bool
-		back86                        record.PullRequestState
-		queued86                      bool
-		readQueued                    bool
-		answer86                      startAnswer
-		done, linkBetween             bool
-		reads86                       int
-		recovered86                   [][]any
-		passedOver, unnamedOver       int
-		state86                       record.PullRequestState
-		head86, merge86               string
-		full86                        int
+
+		own      []intake.Fact
+		own86    record.PullRequestState
+		stored   []intake.Fact
+		stored86 record.PullRequestState
+
+		back       []string
+		linkAfter  bool
+		back86     record.PullRequestState
+		queued86   bool
+		readQueued bool
+		answer86   startAnswer
+
+		done, linkBetween bool
+
+		reads86                 int
+		passedOver, unnamedOver int
+		state86                 record.PullRequestState
+		head86, merge86         string
+		full86                  int
 	}{
 		{name: "the close GitHub sent closes the row", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed,
@@ -79,7 +83,7 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 			stored86: record.PullRequestMerged, state86: record.PullRequestMerged, head86: "code", merge86: "merge-86"},
 		{name: "a close while the issue was away applies in full once it comes back", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed, back: []string{"acme/widgets"}, back86: record.PullRequestOpen, queued86: true,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code", full86: 1},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a close while the issue was away applies in full by the read its return queues", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed, back: []string{"acme/widgets"}, back86: record.PullRequestOpen, queued86: true,
 			readQueued: true, state86: record.PullRequestClosed, head86: "code", full86: 1},
@@ -90,23 +94,23 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 			readQueued: true, state86: record.PullRequestMerged, head86: "code", merge86: "merge-86", full86: -1},
 		{name: "a close while the issue was away applies in full once the issue links it", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed, linkAfter: true, back86: record.PullRequestOpen, queued86: true,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code", full86: 1},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a close GitHub made before the move and the consumer applied after it applies in full once the issue comes back", away: away, answer86: closedAnswer,
 			stored:   []intake.Fact{intake.PullRequestClosed{Repo: "acme/widgets", Number: 86, HeadSHA: "code", UpdatedAt: before}},
 			stored86: record.PullRequestClosed, back: []string{"acme/widgets"}, back86: record.PullRequestOpen, queued86: true,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code", full86: 1},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a close while the issue was away applies in full once it comes back through another repository", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed, back: []string{"acme/tools", "acme/widgets"}, back86: record.PullRequestOpen, queued86: true,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code", full86: 1},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a close while the issue was away applies in full once it comes back under its repository's other name", renamed: true, away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed, back: []string{"acme/gizmos"}, back86: record.PullRequestOpen, queued86: true,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code", full86: 1},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a row that stayed open is read when the issue comes back", away: away, answer86: openAnswer,
 			back: []string{"acme/widgets"}, back86: record.PullRequestOpen, queued86: true,
-			reads86: 2, state86: record.PullRequestOpen, head86: "code"},
+			reads86: 1, state86: record.PullRequestOpen, head86: "code"},
 		{name: "a row that stayed open is read when the issue links it", away: away, answer86: openAnswer,
 			linkAfter: true, back86: record.PullRequestOpen, queued86: true,
-			reads86: 2, state86: record.PullRequestOpen, head86: "code"},
+			reads86: 1, state86: record.PullRequestOpen, head86: "code"},
 		{name: "a close applied in full before the move is not applied again when the issue comes back", away: away, answer86: closedAnswer,
 			own: []intake.Fact{closed}, own86: record.PullRequestClosed, back: []string{"acme/widgets"}, back86: record.PullRequestClosed,
 			state86: record.PullRequestClosed, head86: "code", full86: 1},
@@ -116,18 +120,18 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 				UpdatedAt: at.Add(time.Hour), Reopened: true}},
 			stored86: record.PullRequestClosed, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a close whose webhook never came is read once while the issue works", away: away, answer86: closedAnswer,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code"},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code"},
 		{name: "an open row whose head moved is read once a start for its end alone", away: away,
 			answer86: startAnswer{state: "open", head: "pushed", base: "main", mergeable: "false", mergeState: "dirty"},
 			reads86:  2, state86: record.PullRequestOpen, head86: "code"},
 		{name: "a row of an issue out of the workflow is not read", away: away, answer86: closedAnswer, done: true,
 			passedOver: 2, state86: record.PullRequestOpen, head86: "code"},
 		{name: "a row the issue links once out of the workflow is read as its issue's", away: away, answer86: closedAnswer, done: true, linkBetween: true,
-			reads86: 1, recovered86: [][]any{{"state"}}, passedOver: 1, state86: record.PullRequestClosed, head86: "code", full86: -1},
+			reads86: 1, passedOver: 1, state86: record.PullRequestClosed, head86: "code", full86: -1},
 		{name: "the close of a row its issue's record left before it carried that repository closes the row", uncorrected: true, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed, state86: record.PullRequestClosed, head86: "code"},
 		{name: "a row its issue's record left before it carried that repository is read once and no more", uncorrected: true, answer86: closedAnswer,
-			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code"},
+			reads86: 1, state86: record.PullRequestClosed, head86: "code"},
 		{name: "a row of a record that names no GitHub repository yet takes no fact and is read by no start", unnamed: true, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestOpen, unnamedOver: 2, state86: record.PullRequestOpen, head86: "code"},
 	} {
@@ -137,6 +141,14 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 			pool := isolatedOutboxPool(t)
 			seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
 			seedSecondIssue(t, pool)
+			if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'clean', mergeability = 'MERGEABLE',
+				state_read_at = $1, evidence_read_at = $1, reviews_requested = 2, head_checks = 'concluded',
+				null_mergeable_reads = 2, null_mergeable_since = $1 where number = 86`, now.Add(-2*time.Second)); err != nil {
+				t.Fatalf("record #86's last merge answer before the issue moves: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'clean', mergeability = 'MERGEABLE' where number = 87`); err != nil {
+				t.Fatalf("record #87's merge answer: %v", err)
+			}
 			var mu sync.Mutex
 			requests := map[string]int{}
 			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +222,7 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 				move(repo)
 			}
 			if tc.linkAfter {
+
 				if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = 7 where key = 'CAPTURE-1'`); err != nil {
 					t.Fatalf("set CAPTURE-1's Dispatch sequence: %v", err)
 				}
@@ -229,6 +242,15 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 					t.Fatalf("after CAPTURE-1 came back to acme/widgets or linked #86, its row is %+v and a merge-state read of it is queued: %t; want it %q and %t",
 						row, queued, tc.back86, tc.queued86)
 				}
+				if tc.queued86 {
+					apply([]intake.Fact{intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, HeadSHA: "code",
+						Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: now.Add(-time.Second)}}, record.PullRequestOpen, "older-answer")
+					pr := row86(t, pool)
+					if pr.MergeState != record.MergeStateUnread || !pr.StateReadAt.IsZero() || pr.MergeReadFence.Before(now) ||
+						pr.ReviewsRequested != nil || pr.HeadChecks != record.HeadChecksUnread || pr.NullMergeableReads != 0 {
+						t.Fatalf("an older answer obscured the read owed after a return or link: %+v", pr)
+					}
+				}
 			}
 			if tc.readQueued {
 				if _, _, _, err := w.readMergeState(ctx, pullReadOf("acme/widgets", 86)); err != nil {
@@ -239,6 +261,7 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 					t.Fatalf("after the read the return queued, #86's row is %+v and the outbox holds %d rows of CAPTURE-1 naming #86; want it %q, with %d",
 						row, full, tc.state86, tc.full86)
 				}
+
 				if tc.state86 == record.PullRequestMerged && !row.MergedAsOwn {
 					t.Fatalf("after the read the return queued, #86's row is %+v, want its merge applied in full as CAPTURE-1's own (MergedAsOwn)", row)
 				}
@@ -257,16 +280,12 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 				if _, err := pool.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ('CAPTURE-1', 'acme/widgets', 86)`); err != nil {
 					t.Fatalf("link acme/widgets#86 from CAPTURE-1: %v", err)
 				}
+				if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where number = 86`); err != nil {
+					t.Fatalf("record #86's merge answer as unknown: %v", err)
+				}
 			}
 			w.readIssuesAtStart(ctx)
 
-			var recovered86 [][]any
-			for _, line := range loggedMessages(t, logs.String(), "recovered_by_boot_read") {
-				if line["pullRequest"] == float64(86) {
-					fields, _ := line["fields"].([]any)
-					recovered86 = append(recovered86, fields)
-				}
-			}
 			counted := func(message string) int {
 				n := 0
 				for _, line := range loggedMessages(t, logs.String(), message) {
@@ -290,15 +309,15 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 				}
 			}
 			mu.Unlock()
-			if reads86 != tc.reads86 || !reflect.DeepEqual(recovered86, tc.recovered86) || passedOver != tc.passedOver || unnamedOver != tc.unnamedOver {
-				t.Fatalf("two starts asked GitHub for #86 %d times, logged recovered_by_boot_read lines of it with fields %v and counted it passed over at %d starts, as unnamed at %d; want %d, %v, %d and %d",
-					reads86, recovered86, passedOver, unnamedOver, tc.reads86, tc.recovered86, tc.passedOver, tc.unnamedOver)
+			if reads86 != tc.reads86 || passedOver != tc.passedOver || unnamedOver != tc.unnamedOver {
+				t.Fatalf("two starts read #86 %d times, passed it over at %d starts and counted it unnamed at %d; want %d, %d and %d",
+					reads86, passedOver, unnamedOver, tc.reads86, tc.passedOver, tc.unnamedOver)
 			}
 			if len(others) != 0 {
 				t.Fatalf("the starts asked GitHub %v besides the two pull requests and the branch listings: the read of a row its issue left follows no head and reads no merge state", others)
 			}
-			if reads87 != 2 {
-				t.Fatalf("two starts asked GitHub for CAPTURE-2's #87 %d times, want 2: the start reads every open row that is its issue's", reads87)
+			if reads87 != 0 {
+				t.Fatalf("two starts read CAPTURE-2's current #87 %d times, want 0", reads87)
 			}
 			row := row86(t, pool)
 			if row == nil || row.State != tc.state86 || row.HeadSHA != tc.head86 || row.MergeSHA != tc.merge86 {

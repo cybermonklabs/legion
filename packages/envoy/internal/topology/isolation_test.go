@@ -141,6 +141,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		machine = "isolation-" + string(kind)
 	case config.NATSTopology:
 		inbox = natsgrant.TopologyInbox
+	default:
+		t.Fatalf("no service entry and reply inbox for kind %q", kind)
 	}
 	account := "system:serviceaccount:envoy:isolation-" + string(kind)
 	entries, err := config.ParseNATSServices(fmt.Sprintf("%s/%s/*=%s", kind, machine, account), boot.Settings{})
@@ -157,9 +159,11 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	service := serviceOfKind(t, config.NATSTopology)
 	restricted := natsgrant.Topology()
 	createPrefix := "$JS.API.CONSUMER.CREATE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
+	before := len(restricted.Publish)
 	restricted.Publish = slices.DeleteFunc(restricted.Publish, func(subject string) bool {
 		return subject == createPrefix || strings.HasPrefix(subject, createPrefix+".")
 	})
+	require.Equal(t, 2, before-len(restricted.Publish), "remove both declared consumer-create entries and no other call")
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())

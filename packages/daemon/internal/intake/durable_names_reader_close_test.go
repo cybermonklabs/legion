@@ -80,7 +80,7 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 		testnatsinprocess.Subject("$JS.API.CONSUMER.INFO."+notificationStream+"."+abandoned))
 	opened := make(chan error, 1)
 	go func() {
-		_, err := r.d.open(context.Background(), r.github)
+		_, err := r.d.open(context.Background(), r.github, false)
 		opened <- err
 	}()
 	held.Reached(t)
@@ -103,7 +103,7 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 		testnatsinprocess.Where("the create of a fresh name of "+r.logical, func(e testnatsinprocess.Event) bool { return strings.HasPrefix(e.Subject, createPrefix) }))
 	opened := make(chan error, 1)
 	go func() {
-		_, err := r.d.open(context.Background(), r.github)
+		_, err := r.d.open(context.Background(), r.github, false)
 		opened <- err
 	}()
 	parked := held.Reached(t)

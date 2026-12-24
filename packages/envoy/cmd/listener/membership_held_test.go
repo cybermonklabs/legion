@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -87,7 +88,7 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	released := held
 	released.Held = false
 	broker.Says(token, released)
-	clock.Advance(ciphertoken.AffirmativeCacheTTL)
+	clock.Advance(time.Duration(*held.ValidFor) * time.Second)
 	response, logged = serve(brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`))
 	if response.Code != http.StatusOK || served != 1 {
 		t.Fatalf("%s's broker token once the broker answers her not held = %d %s, served %d times; want 200", person, response.Code, response.Body.String(), served)
@@ -129,13 +130,13 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	clock := &listenerClock{now: time.Now()}
+	clock := &listenerClock{now: time.Now().Truncate(time.Second)}
 	tokens := heldTestTokens(t, broker, clock)
-	deadline := clock.Now().Truncate(time.Second).Add(3 * time.Second)
+	deadline := clock.Now().Add(3 * time.Second)
 	const person, heldPerson = "ada@example.com", "bob@example.com"
 	const token, heldToken = "access-token-served-until-a-deadline", "held-access-token-carrying-a-deadline"
 	served := sessionAnswer("ses_served", person, caller.JKT())
-	served.NotHeldUntil = deadline.Unix()
+	served.NotHeldUntil, served.ValidFor = deadline.Unix(), new(int64(3))
 	broker.Says(token, served)
 	held := sessionAnswer("ses_held", heldPerson, caller.JKT())
 	held.Held, held.NotHeldUntil = true, deadline.Unix()
@@ -179,6 +180,12 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	expect("before her deadline", true)
 	clock.Advance(deadline.Sub(clock.Now()) - time.Millisecond)
 	expect("a millisecond before her deadline, from the kept answer", true)
+	if got := broker.Count(); got != 2 {
+		t.Fatalf("two presentations of each token before the deadline cost %d introspections, want 2: each answer is kept until its deadline", got)
+	}
+	lapsed := served
+	lapsed.NotHeldUntil, lapsed.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+	broker.Says(token, lapsed)
 	clock.Advance(time.Millisecond)
 	expect("at her deadline", false)
 	clock.Advance(time.Second)

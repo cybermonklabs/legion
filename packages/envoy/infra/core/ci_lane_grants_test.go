@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -48,13 +47,13 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	_, js, _ := connectGranted(t, uri, adminSeed, 10*time.Second)
+	_, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	makeCIEventsStream(t, js)
 
 	conns := make(map[string]*natsgo.Conn, len(users))
 	refusals := make(map[string]<-chan error, len(users))
 	for _, u := range users {
-		conns[u.name], _, refusals[u.name] = connectGranted(t, uri, u.seed, time.Second)
+		conns[u.name], refusals[u.name] = connectGranted(t, uri, u.seed)
 	}
 	var want []string
 	for _, u := range users {
@@ -140,7 +139,7 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	}}.Render(nil)
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	_, admin, _ := connectGranted(t, uri, adminSeed, 10*time.Second)
+	_, admin, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	makeCIEventsStream(t, admin)
 	_, err = admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err, "make the interest bucket")
@@ -151,7 +150,7 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	body, err := json.Marshal(republishing)
 	require.NoError(t, err)
 
-	hostConn, _, hostRefusals := connectGranted(t, uri, hostSeed, time.Second)
+	hostConn, hostRefusals := connectGranted(t, uri, hostSeed)
 	update := "$JS.API.STREAM.UPDATE." + interests
 	require.NoError(t, hostConn.Publish(update, body))
 	require.NoError(t, hostConn.Flush())
@@ -163,7 +162,7 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 		return struct{}{}, err == nil
 	})
 
-	listenerConn, listenerJS, _ := connectGranted(t, uri, listenerSeed, 10*time.Second)
+	listenerConn, listenerJS, _ := connectGrantedWith(t, uri, listenerSeed, testnats.MaxWait(t))
 	_, err = listenerJS.UpdateStream(&republishing)
 	require.NoError(t, err, "the listener's own user updates a bucket its listener raises")
 	const control = "written-by-listener"

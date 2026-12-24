@@ -647,6 +647,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step did not end the staging at its run's conclusion: ended %t, %v", ended, err)
 			}
 		}},
+		{"merge_bot_results", func(t *testing.T) {
+			reader := api.NewGateReader(appCtx.APIDeps(), nil)
+			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
+			answer, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4)
+			if err != nil || !answer.Read || len(answer.Failing) != 1 || answer.Failing[0] != "c2" {
+				t.Fatalf("gate results = %+v, %v; want the missing c2 at the stored head", answer, err)
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			settle(t)

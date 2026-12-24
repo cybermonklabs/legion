@@ -24,7 +24,6 @@ import (
 // route URL.
 type Cluster struct {
 	Servers        []*Server
-	OnStoredRead   func(err error)
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
@@ -598,9 +597,6 @@ func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies
 	t.Helper()
 	untilErr(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
 		err := c.streamStored(account, stream, copies, seq)
-		if c.OnStoredRead != nil {
-			c.OnStoredRead(err)
-		}
 		return err, err == nil
 	})
 }

@@ -718,6 +718,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
@@ -2324,6 +2325,7 @@ func TestTheBackfillFilesSubcommandPassesItsFlagsOn(t *testing.T) {
 		code  int
 		needs []string
 	}{
+		{"one flag reaches configuration", []string{"--verify-only"}, 1, []string{"DISPATCH_FILE_STORE_BUCKET"}},
 		{"conflicting flags rejected before configuration", []string{"--verify-only", "--restore"}, 2, []string{"--verify-only", "--restore"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

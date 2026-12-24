@@ -13,9 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/logtest"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,7 +44,7 @@ func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intak
 func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, bound time.Duration) (*logtest.Buffer, bool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+	holdingUnknown(captureInTesting)(t, pool)
 	seedSecondIssue(t, pool)
 	updated := time.Date(2026, 12, 19, 20, 2, 56, 0, time.UTC)
 	closed := currentAnswer
@@ -69,9 +67,13 @@ func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, 
 	w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 	w.githubBacklog, w.catchUpBound, w.catchUpEvery = backlog, bound, 5*time.Millisecond
 	w.readIssuesAtStart(context.Background())
+	if row := row86(t, pool); row == nil || row.State != record.PullRequestClosed {
+		t.Fatalf("the start left #86 at %+v, want closed", row)
+	}
 	return logs, early.Load()
 }
 
+// A queued event gets a chance to settle the record before the start reads GitHub.
 func TestTheStartReadWaitsForTheGitHubBacklog(t *testing.T) {
 	t.Parallel()
 	backlog := &standInBacklog{last: 94_392, behind: 3, waiting: 3}
@@ -93,6 +95,7 @@ func TestTheStartReadWaitsForTheGitHubBacklog(t *testing.T) {
 	assertBacklogLines(t, logs, true)
 }
 
+// The bound lets an owed read proceed even if the consumer cannot catch up.
 func TestTheStartReadReadsAfterItsBoundAndSaysSo(t *testing.T) {
 	t.Parallel()
 	backlog := &standInBacklog{last: 94_392, behind: -1, waiting: 94_392}
@@ -125,12 +128,8 @@ func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCat
 
 func assertBacklogLines(t *testing.T, logs *logtest.Buffer, caughtUp bool) {
 	t.Helper()
-	recovered := loggedMessages(t, logs.String(), "recovered_by_boot_read")
-	if len(recovered) != 1 || recovered[0]["pullRequest"] != float64(86) || recovered[0]["backlog_caught_up"] != caughtUp {
-		t.Fatalf("the start read logged the recoveries %v, want one, of #86, with backlog_caught_up %t", recovered, caughtUp)
-	}
 	summaries := loggedMessages(t, logs.String(), "boot_read_summary")
-	if len(summaries) != 1 || summaries[0]["recovered"] != float64(1) || summaries[0]["backlog_caught_up"] != caughtUp {
-		t.Fatalf("the start read logged the summaries %v, want one counting one recovery, with backlog_caught_up %t", summaries, caughtUp)
+	if len(summaries) != 1 || summaries[0]["backlog_caught_up"] != caughtUp {
+		t.Fatalf("the start read logged the summaries %v, want one with backlog_caught_up %t", summaries, caughtUp)
 	}
 }

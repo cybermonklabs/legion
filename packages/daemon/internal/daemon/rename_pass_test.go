@@ -807,7 +807,7 @@ func TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer(t *testing.T) {
 		Handle: func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/repos/" + renameFrom + "/installation":
-				http.Redirect(w, r, moved, http.StatusMovedPermanently)
+				http.Redirect(w, r, githubtest.URL(r, moved), http.StatusMovedPermanently)
 			case moved, "/repos/" + renameTo + "/installation":
 				fmt.Fprint(w, `{"id":77}`)
 			case "/repos/" + renameTo:

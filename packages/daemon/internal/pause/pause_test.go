@@ -653,6 +653,9 @@ func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a capable daemon's pause: %v", err)
 	}
+	if len(refusing) != len(cases) {
+		t.Fatalf("refusing daemons = %d, want %d", len(refusing), len(cases))
+	}
 	ended, _, err := refusing[0].svc.Resume(ctx, operator)
 	if err != nil || ended.ID != pause.ID {
 		t.Fatalf("the tmux daemon's resume of pause %d = %+v, %v; want it ended", pause.ID, ended, err)

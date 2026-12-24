@@ -92,6 +92,7 @@ var Anchors = []Anchor{
 	{"G3", "envoy/internal/dispatch/api/reviews.go", "func queueApprovalFacts("},
 	{"G3", "envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("},
 	{"G3", "envoy/internal/dispatch/api/v2_documents.go", "func (s *server) listArtifactReviewsV2("},
+	{"G3", "envoy/internal/dispatch/api/artifacts.go", "var latestArtifactVersionsStatement ="},
 	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"},
 	{"G4", "envoy/internal/dispatch/displaymodel/approvals.go", "type ArtifactApprovalWithTree struct {"},
 	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"},

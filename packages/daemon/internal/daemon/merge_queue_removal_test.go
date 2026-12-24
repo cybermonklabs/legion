@@ -654,13 +654,8 @@ func (r *dequeueRig) boot(t *testing.T) {
 			t.Logf("the end of the daemon's log:\n%s", log[max(0, len(log)-idleRigLogTailBytes):])
 		}
 	})
-	r.await(t, "the start read of every issue's pull request (readIssuesAtStart)", func() bool {
-		for _, issue := range r.issues {
-			if !r.github.startRead(issue.number) {
-				return false
-			}
-		}
-		return true
+	r.await(t, "the start read's boot_read_summary line (readIssuesAtStart)", func() bool {
+		return len(loggedMessages(t, r.logs.String(), "boot_read_summary")) == 1
 	})
 }
 

@@ -146,11 +146,6 @@ func appendTo(t *testing.T, path, text string) {
 	}
 }
 
-// A Claude Code resume restores the session's files from their rows before its child starts, so
-// the child finds the transcript the table holds whatever the pod's disk lost: a missing file is
-// written, as is one that holds only part of the row. A file longer than its row, which a relaunch
-// into the same pod leaves when the last save missed its last lines, is never shortened: the child
-// finds it whole, and the next save adds what the row lacked.
 func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
@@ -181,8 +176,6 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 	}
 }
 
-// A fresh transcript is saved as it grows, and only up to its last newline: a line Claude Code has
-// begun and not finished is never in the table, and joins it once finished.
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -198,9 +191,6 @@ func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	c.finish()
 }
 
-// A launcher saves over only what it last saved: once another writer has moved the row, a writer
-// the pod's replacement holds, this launcher stops saving that file, and neither its periodic
-// saves nor its last one overwrite what the other wrote.
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -218,8 +208,6 @@ func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 	c.wantRow(c.transcript, "{\"n\":1}\n"+other, "after the other writer's append")
 }
 
-// The phase reminder's record comes back with its count on a resume, so a worker in a new pod is
-// reminded where its last one left off, and a record the plugin replaces is saved again.
 func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
@@ -239,8 +227,6 @@ func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	}
 }
 
-// A save records the transcript's mtime as its row's mtime_ms, which a resume reads as when the
-// session was last written to tell whether its workspace was recreated since (resumable).
 func TestAClaudeSaveRecordsTheTranscriptsMtimeAsItsRows(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -254,9 +240,6 @@ func TestAClaudeSaveRecordsTheTranscriptsMtimeAsItsRows(t *testing.T) {
 	c.finish()
 }
 
-// A fresh transcript is marked saved only once the table holds it, which is what claude-envoy
-// waits for before the daemon records it: while the session database refuses the save, here by
-// holding a lock the save waits on, no marker is written; once the save commits the marker follows.
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -306,9 +289,6 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	c.finish()
 }
 
-// Under a session database of the pod's own the launcher keeps the session through its
-// generation's proxy socket, the one the child's URL file names in the agent's spelling.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
 	dsn := testdb.PlainDatabase(t, "legion_launcher_claude_proxy_test")
@@ -331,9 +311,6 @@ func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
 	}
 }
 
-// The session id names both kept files, so a fresh launch whose id is no uuid — one with a
-// separator or a dot that would lead either file outside CLAUDE_CONFIG_DIR — is refused before
-// anything is kept, the refusal naming the variable; a uuid is kept.
 func TestClaudeKeeperRefusesASessionIDThatIsNoUUID(t *testing.T) {
 	t.Parallel()
 	configDir := t.TempDir()
@@ -455,13 +432,6 @@ func local(t *testing.T, path string) string {
 	return string(body)
 }
 
-// A save that commits unanswered and a later save that fails outright are both saves that may have
-// landed, and the next save is refused because the first did. The keeper takes the row the first
-// left as saved and saves on from it, so the table ends holding the file whole, the last save
-// included: for a transcript it appends to, for a fresh transcript, whose marker the adopted save
-// is owed, and for a record replaced at the length its last committed save left. A row another
-// writer moved to the length a failed save would have left, with bytes of its own, is not one of
-// the keeper's, and the keeper stops saving that file rather than overwrite it.
 func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_keeper_test")
@@ -539,17 +509,6 @@ func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t 
 	})
 }
 
-// A Claude Code session's files are the role's, and the keeper that restores and saves them runs
-// in the launcher, its container's PID 1, so it never waits on what a role put at their paths and
-// never reads more of them than it needs. A fifo where a resume restores the transcript, where a
-// save opens it, or at the transcript's .legion-saved marker (SavedMarkerSuffix), which a fresh
-// transcript's first save writes, is refused in words naming it and left a fifo (refusesFifo),
-// where a plain open would wait for a writer (a reader, for the marker's write-only open) for as
-// long as none comes. A file longer than its row, here the row, one more line and a 64 MiB hole,
-// is taken as an extension of the row and left as it is, with no more of it read than one byte
-// past the row: the restore allocates a small fraction of what a read of the whole file would
-// hold in memory.
-//
 //nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T) {
 	ctx := context.Background()

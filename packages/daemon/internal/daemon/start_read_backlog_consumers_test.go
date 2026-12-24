@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
@@ -102,5 +104,72 @@ func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
 	caughtUp([]bool{false, true}, "with the GitHub message acknowledged")
 	if warned := loggedMessages(t, logs.String(), "start read: the GitHub backlog was not caught up; reading anyway"); len(warned) != 1 {
 		t.Fatalf("after the acknowledgement the starts logged %d warnings, want still the first start's one", len(warned))
+	}
+}
+
+func TestAnEditedPullRequestRecordsItsNewBaseInLifecycleOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Testing, "testing")
+	if _, err := pool.Exec(ctx, `update pull_requests set base = 'main', mergeability = 'MERGEABLE', merge_state = 'clean' where number = 86`); err != nil {
+		t.Fatal(err)
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	js := workflowJetStream(t, workflowNATS(t))
+	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+		Project: "CAPTURE", Repositories: []ghrepo.Repository{repo}, Logger: quietLogger(),
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the base edit consumer"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the base edit consumer"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := readRuntime(pool, "", quietLogger())
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- consumers.Run(run, w.handlers...) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	deliver := func(id, base string, at time.Time) {
+		t.Helper()
+		subject := intake.GitHubRepositoryPrefix(repo) + ".pr.86"
+		payload, err := json.Marshal(map[string]string{"kind": "pr", "action": "edited", "number": "86", "repo": repo.String(),
+			"head_ref": "legion/CAPTURE-1", "head_repo": repo.String(), "head_sha": "code", "state": "open",
+			"base_ref": base, "updated_at": at.Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope, err := json.Marshal(map[string]any{"event_id": id, "source": "github", "source_event_id": id, "topic": subject,
+			"dedupe_key": "github." + id, "trace_id": id, "issued_at": time.Now().UnixMilli(), "payload_summary": "pull request edited", "payload": string(payload)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := js.Publish(ctx, subject, envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the GitHub consumer to acknowledge "+id, func() bool {
+			read, err := consumers.GitHubCaughtUp(ctx, int64(ack.Sequence))
+			return err == nil && read.CaughtUp
+		})
+		var invalid int
+		if err := pool.QueryRow(ctx, `select count(*) from intake_failures where project = 'CAPTURE'`).Scan(&invalid); err != nil || invalid != 0 {
+			t.Fatalf("the consumer could not apply a well-formed event: %d failures, %v", invalid, err)
+		}
+	}
+	latest := captureHeadUpdated.Add(2 * time.Hour)
+	deliver("title-edit", "main", latest.Add(-2*time.Minute))
+	if row := row86(t, pool); row.MergeState != record.MergeStateClean || row.HeadSHA != "code" {
+		t.Fatalf("a title edit changed the head or invalidated its answer: %+v", row)
+	}
+	deliver("new-base", "release", latest)
+	deliver("stale-base", "staging", latest.Add(-time.Minute))
+	if row := row86(t, pool); row.Base != "release" || row.HeadSHA != "code" || row.MergeState != record.MergeStateUnread {
+		t.Fatalf("after the old edit was replayed, base=%q head=%q merge state=%q; want release, code, unread", row.Base, row.HeadSHA, row.MergeState)
 	}
 }

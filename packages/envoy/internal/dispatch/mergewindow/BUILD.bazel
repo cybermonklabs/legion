@@ -58,6 +58,8 @@ go_test(
     srcs = [
         "approval_carry_test.go",
         "approval_source_test.go",
+        "ask_budget_test.go",
+        "ask_order_test.go",
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
         "carry_test.go",
@@ -108,6 +110,7 @@ go_test(
         "window_caller_test.go",
         "window_checks_outside_selection_test.go",
         "window_ci_events_test.go",
+        "window_churn_test.go",
         "window_lease_test.go",
         "window_test.go",
     ],

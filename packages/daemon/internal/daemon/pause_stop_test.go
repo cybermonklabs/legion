@@ -1310,3 +1310,28 @@ func (r *pauseRig) declineRelease(role claim.Role) {
 		r.t.Fatalf("the declines recorded of %s's release = %d, want 1", pauseIssue, n)
 	}
 }
+
+func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := outboxTreeStore(t, isolatedOutboxPool(t))
+	flag := &pauseFlag{}
+	pauses, err := newProjectPause(ctx, config.Config{Project: "LEGION"}, st, "legion", &workflowRuntime{}, stillClock{}, quietLogger(), flag)
+	if err != nil {
+		t.Fatalf("build the project's pause: %v", err)
+	}
+	if flag.paused() {
+		t.Fatal("the runtime reads the project as paused while the store holds no pause")
+	}
+	_, _, err = st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+		At: time.Now(), StopRow: pause.StopRow})
+	if err != nil {
+		t.Fatalf("pause LEGION: %v", err)
+	}
+	if _, _, err := pauses.service.Load(ctx); err != nil {
+		t.Fatalf("load the pause's flag as the boot does: %v", err)
+	}
+	if !flag.paused() {
+		t.Fatal("the runtime reads the project as running after the boot loaded the store's pause")
+	}
+}

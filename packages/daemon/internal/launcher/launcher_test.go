@@ -771,7 +771,8 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
 	requireRoleNamespaces(t)
-	grace := min(waitBound(t), 3*time.Minute) / 2
+	grace := waitBound(t)
+	giveUp := time.Now().Add(grace)
 	f := newFleet(t, grace, "tester", "reviewer")
 	const handler = `trap 'printf termed > /tmp/termed; while [ ! -e /tmp/go ]; do /bin/sleep 0.01; done; printf done > /tmp/finished; exit 0' TERM
 printf ready > /tmp/ready
@@ -794,27 +795,42 @@ while :; do /bin/sleep 600 & wait; done
 	}
 
 	f.cancel()
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "both roles to be in their SIGTERM handlers at the same time", func() bool {
+	stopped := time.Now()
+	left := giveUp.Sub(stopped)
+	var missing []string
+	if !testwait.Holds(left, testwait.Poll, func() bool {
+		missing = missing[:0]
 		for _, role := range roles {
 			if _, err := os.Stat(f.roleTmp(role, "termed")); err != nil {
-				return false
+				missing = append(missing, role)
 			}
 		}
-		return true
-	})
+		return len(missing) == 0
+	}) {
+		cause := fmt.Sprintf("the launcher stops the roles one after another or sends no SIGTERM, unless the %s the start of the fleet and its roles left of the give-up was too short for both handlers to write their markers", left.Round(time.Millisecond))
+		if left <= 0 {
+			cause = "the start of the fleet and its roles took the whole give-up, so the case looked once, just after the container's stop"
+		}
+		t.Fatalf("no termed marker from %s %s after the container's stop, when the case gave up (one stop grace is %s): %s; the launcher's log: %s",
+			strings.Join(missing, " or "), time.Since(stopped).Round(time.Millisecond), grace.Round(time.Millisecond), cause, f.stderr.String())
+	}
 	for _, role := range roles {
 		if err := os.WriteFile(f.roleTmp(role, "go"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	leave := min(grace, waitBound(t))
+	leave := time.Until(giveUp)
 	var err error
 	select {
 	case err = <-f.result:
 		f.result <- err
 	case <-time.After(leave):
-		t.Fatalf("the launcher had not left %s after the case let both roles finish their handlers (one stop grace is %s): it waits on something past its roles; its log: %s",
-			leave, grace, f.stderr.String())
+		cause := fmt.Sprintf("it waits on something past its roles, unless %s was too short for its roles to finish and for it to leave", leave.Round(time.Millisecond))
+		if leave <= 0 {
+			cause = "the start and the wait for both handlers took the whole give-up, so the case gave it no time to leave"
+		}
+		t.Fatalf("the launcher had not left %s after the case let both roles finish their handlers, when the case gave up (one stop grace is %s): %s; its log: %s",
+			max(leave, 0).Round(time.Millisecond), grace.Round(time.Millisecond), cause, f.stderr.String())
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("the launcher returned %v, want its context's end", err)

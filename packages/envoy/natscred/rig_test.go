@@ -150,6 +150,7 @@ func liveFor(jkt string, tokens func(string) bool) func(context.Context, string)
 		return oauthwire.Introspection{
 			Active: true, Session: "ses_a", Person: "person@example.com", ClientID: ciphertoken.ExchangeClientID,
 			ProjectScope: ciphertoken.ProjectScopePerson, Thumbprint: jkt, ExpiresAt: time.Now().Add(15 * time.Minute).Unix(),
+			ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 		}, nil
 	}
 }

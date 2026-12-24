@@ -25,21 +25,6 @@ import (
 
 const volumeTrimOwnHoldEnv = "LEGION_LAUNCHER_VOLUME_TRIM_OWN_HOLD"
 
-// R3 by itself: the deleter's removal follows no symbolic link, with no containment to bound one
-// it did follow. The removal is called in this process, outside any namespace, against the race
-// the containment cases drive (buildRacedEntry, raceTheSwap): while it removes the names of a
-// subdirectory of the entry, the subdirectory is renamed away and a link to a directory of bait
-// outside the entry is left in its place. removeEntryAt holds the subdirectory by the descriptor
-// it opened it with, so it goes on removing what was renamed, and it meets the link only at its
-// last unlinkat(AT_REMOVEDIR), which refuses a link and opens nothing.
-//
-// Every trial reads the bait back. A trial counts as raced when the swap was made while the
-// removal was inside the subdirectory and the link still stands after it, which is a link the
-// removal met and did not unlink as a directory; the case fails when no trial raced, since then
-// it drove nothing. On 2026-11-14, kernel 4.19.0-gvisor, under go1.27.3, ten runs raced 80
-// trials of 80 with every bait held, each removal answering `unlinkat racer-victim/sub: not a
-// directory`; with followingRemoval (Root.RemoveAll) called in place of removeEntryAt, the first
-// trial raced and deleted every bait.
 func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -79,17 +64,6 @@ func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 	})
 }
 
-// A name that became a link or a file between the unlink the removal tried and the open that
-// follows it is refused by the open and unlinked as what it is now, and nothing behind it is
-// read or removed (removeEntryAt). The window is the span between two syscalls, so the case
-// makes its swap in it every time, through the seam the removal calls there
-// (betweenUnlinkAndOpen): the entry, a directory, so its unlink fails, is renamed away and a
-// link to a directory of bait, or a file, is left at its name. The bait must be read back whole,
-// the name swapped in gone and the renamed directory untouched. The negative control is the
-// removal opening that name with an open that follows a link (`O_RDONLY|O_DIRECTORY` with no
-// O_NOFOLLOW in openElementAt's place), which emptied the bait and answered the last unlinkat's
-// ENOTDIR.
-//
 //nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T) {
 	for _, swap := range []struct {
@@ -146,20 +120,6 @@ func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T)
 	}
 }
 
-// A directory something keeps creating names in does not hold its removal. The removal reads a
-// directory's names again after each pass for what was created while it removed, and the sweep
-// waits on its deleter's answer with no deadline, reading its own budget only between entries:
-// so the removal makes volumeRemovalPasses passes over the directory and answers errStillFilling
-// once names are still appearing after them, which the sweep passes over as a removal that
-// failed part way (trimmer.remove).
-//
-// Which of the writer and the removal is faster is the scheduler's to decide: a removal that
-// empties the directory between two of the writer's names finds it empty, removes it and answers
-// nil, and the writer then has nowhere to write. That outcome is no answer on the bound, so the
-// case stages the race again, up to filledTries times, until the writer stayed ahead; a removal
-// with no bound on its passes never answers while the writer runs, which the helper fails on.
-// On 2026-11-15 one run of the package in this pod met that nil once (round 23's surface run).
-//
 //nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
 	const filledTries = 20
@@ -184,14 +144,6 @@ func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
 	}
 }
 
-// A removal makes two passes over a directory whose names keep appearing, and then answers
-// errStillFilling (removeDir, volumeRemovalPasses). The case above races a writer, so it holds
-// that the removal answers and not after how many passes: a bound of one pass, or of three,
-// answers as well. Here the writer is the removal's own window between the unlink of a name and
-// its open (betweenUnlinkAndOpen): each subdirectory of the entry the removal reaches has the next
-// made beside it there, so every pass meets one new name, and the passes are counted by the
-// subdirectories it reached. Two is written out rather than read off the constant.
-//
 //nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.T) {
 	const passes = 2
@@ -225,17 +177,6 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 	}
 }
 
-// A name made in a directory after the removal's read found none and before its rmdir appeared
-// while the removal ran, as a writer's name does: the rmdir's ENOTEMPTY sends the removal back to
-// read the directory again, within volumeRemovalPasses, rather than answering it as a failure of
-// the directory's own (removeDir). TestARemovalOfADirectoryStillBeingWrittenInEnds meets that
-// window only when its writer falls behind; here the window is the removal's own
-// (beforeRemoveDir), before each rmdir of the entry, so nothing is raced. A name made before the
-// first rmdir alone is read, removed, and the entry goes; a name made before every rmdir spends
-// the passes, and the removal answers errStillFilling of the entry after volumeRemovalPasses+1
-// rmdirs; and an ENOTEMPTY that the next read finds no name for, which beforeRemoveDir answers in
-// the rmdir's place as a name no read lists, uses up no pass and is answered as it is.
-//
 //nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
 	for _, tc := range []struct {
@@ -323,12 +264,6 @@ func writeLate(t *testing.T, entry string, n int) {
 	}
 }
 
-// A name the removal cannot remove does not reach an rmdir at all: a pass over a directory that
-// removes none of its names ends removeDir with that name's error, so neither the directory
-// holding the name nor the entry above it is ever rmdir'd, and the answer is the name's own error,
-// not errStillFilling, with no writer to blame. The name is a file in a directory made 0500, whose
-// unlink fails with EACCES on every pass; beforeRemoveDir counts the rmdirs the removal reaches.
-//
 //nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfANameItCannotRemoveAnswersThatNamesErrorBeforeAnyRmdir(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -373,14 +308,6 @@ func lockedDirHolding(t *testing.T, dir, name string) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }
 
-// A directory still being written in that also holds a name whose removal fails for a reason of
-// its own is answered with that reason, not with errStillFilling: the writer is what made the
-// removal stop at its bound, but the name that failed is what would still stand once the writer
-// stopped, and it is the one an operator reading the sweep's line can act on. The name here is a
-// directory made 0500 holding a file, whose unlink fails with EACCES on every pass. The negative
-// control is removeDir answering errStillFilling at its bound whatever its passes' names had
-// failed with.
-//
 //nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -404,15 +331,6 @@ func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T)
 	}
 }
 
-// Among the names of one directory a subdirectory still being written in is no more the answer
-// than it is within one: an entry holding such a subdirectory beside a name whose removal fails
-// for a reason of its own is answered with that reason, whichever of the two the directory lists
-// first, so the case runs once with each order. The subdirectory a writer keeps filling answers
-// errStillFilling, and beside it a directory made 0500 holding a file fails its unlink with
-// EACCES. Each order is the negative control of one way to get the choice wrong: with the
-// filling subdirectory listed first, removeDir keeping the first error its pass met answers
-// errStillFilling, and with it listed last, removeDir keeping the last error it met does.
-//
 //nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -556,12 +474,6 @@ func isFillingName(name string) bool {
 	return err == nil
 }
 
-// A removal that fails deep in a tree answers an error that names the entry, the name that
-// failed and how deep that name lay, and nothing of the path between: the error is the deleter's
-// one line of answer and the sweep's one line of log (trimmer.remove), so its size must be one
-// this package chose rather than one the roles' tree happened to have. The tree is a chain 1000
-// directories deep, the last made 0500 and holding a file, whose unlink fails with EACCES. The
-// negative control is reporting the full path instead of the entry, name and depth.
 func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -624,12 +536,6 @@ func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	}
 }
 
-// A removal's error quotes the names it carries, each one a role chose: a name holding a newline
-// is written with the newline escaped, so the deleter's reply and the sweep's line in the pod's
-// log stay one line however a role named its files (removalFailure). The names are a file below
-// the entry whose unlink fails, and an entry whose own removal fails. The negative control is
-// removalFailure writing the names as they are, which put the newline in the error, and for the
-// entry itself removeEntryAt answering the fs.PathError of its own removal, which does the same.
 func TestARemovalErrorQuotesTheNamesARoleChose(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -678,39 +584,6 @@ const (
 
 const ownHoldEntries = 2000
 
-// The sweep's own deleter is no hold on the roots it deletes from. The deleter child holds every
-// directory the listing opened for the whole sweep (startContainedRemover), and the used-path set
-// is read again once volumeUsedPathsMaxAge has passed. With the child read as a process of the
-// pod, that refresh read the root as taken open after the listing: the contained sweep deleted
-// none of its 2000 entries and wrote the line that says so, where the in-process remover deleted
-// all 2000 (with the refresh leaving out the trimmer's pid alone, as it did before this change,
-// on 2026-11-14, kernel 4.19.0-gvisor, under go1.27.3).
-//
-// Each sweep is the pod's composition: the deleter the pod runs (startRemover, re-entered as
-// useContainedDeleter does), the used-path set read from a real procfs by the sweep's own
-// readUsedPaths, and the real clock, set ahead by volumeUsedPathsMaxAge between the listing and
-// the first deletion so that the set is read again before anything is deleted. The sweep runs
-// in a child cloned with roleNamespaceAttr and given a procfs of its own PID namespace at /proc,
-// where it is PID 1 as the launcher is in the roles container: the container's own /proc of the
-// pod this case was written in refused a test process the readlink of /proc/1/cwd (2026-11-14,
-// kernel 4.19.0-gvisor), which ends any sweep at its first read (sweep), and a namespace of its
-// own is a /proc whose PID 1 is the sweep's own process.
-//
-// Two controls stand beside it. The same tree swept by the in-process remover is deleted whole,
-// which is what makes the child, and not the tree, the hold the first sweep is read for. And a
-// root a separate process takes after the listing, by holding a descriptor open on it as a
-// `flock` does, is still skipped with the one line that says so, which is what makes the change
-// leave the deleter out and not the guard: with the refresh's reading replaced by an empty set,
-// that sweep deleted all 2000 entries and wrote no line, on 2026-11-15, kernel 4.19.0-gvisor,
-// under go1.27.3. That process stands at / so that the descriptor is the only path it names on
-// the root: a process standing in a root is no hold on it (usedPaths.Holds,
-// TestAProcessStandingInARootIsNoHoldOnIt).
-//
-// Build and remove the child's fixture on a memory filesystem in its own mount namespace
-// (TestASweepsOwnDeleterIsNoHoldHelper). The separate-holder control leaves all 2000 entries to
-// cleanup, so putting them on the machine's disk would make fixture I/O, not the sweep, consume
-// the child's deadline. refreshMidway forces the used-path refresh independently of the
-// filesystem's speed.
 func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -743,9 +616,6 @@ func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 
 const ownHoldSwept = "the sweep ran as PID"
 
-// TestASweepsOwnDeleterIsNoHoldHelper is one sweep of that case, as PID 1 of the namespaces it
-// was cloned into.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	sweep := os.Getenv(volumeTrimOwnHoldEnv)
@@ -859,12 +729,6 @@ func holdOpen(t *testing.T, dir string) {
 	})
 }
 
-// The sweep's deleter is the launcher's own child, and PID 1's reaper reaps every exited process
-// of the container's PID namespace but the ones it is told to leave (reapOrphans). Started through
-// the launcher's pidGuard, the deleter is one of those: a pass of the reaper made after the
-// deleter has exited and before the remover's close waits on it leaves the exit to that wait,
-// which reads the deleter's own exit status, and the guard forgets the pid once it has.
-//
 //nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -909,16 +773,6 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	}
 }
 
-// The pod's memory guard never ends the sweep's deleter. Outside every role the guard spares the
-// launcher and each process the launcher holds through its pidGuard, with everything under it
-// (podClassifier.classify), and the deleter is the launcher's own child started through that
-// same guard (startContainedRemover), the one Run hands both the trimmer and the memory guard. So
-// a deleter still running when the pod nears its memory limit is no process the guard may end.
-// The case starts the real deleter through a pidGuard, and the classifier the launcher builds
-// over that guard reads a scan of a /proc whose only processes are the test's and the deleter's,
-// each a link to the process's own directory in the machine's /proc, as
-// TestMemoryGuardOnRealRoleNamespaces reads its role's processes.
-//
 //nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -945,16 +799,6 @@ func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
 	}
 }
 
-// The real deleter answers a removal it cannot make as a refusal of that entry, in its own
-// words, and goes on answering: the sweep passes such an entry over and asks for the next one
-// (trimmer.remove). The child runs in a user namespace whose root is the test's own uid, which
-// unlinks in a directory of that uid whatever its mode, so the refusals are of names no removal
-// can make: a name longer than NAME_MAX, which the kernel answers ENAMETOOLONG, and a name with a
-// separator in it, which the deleter refuses before it resolves anything. An entry it can remove
-// is asked for last and goes, so the refusals left the deleter answering. The negative control is
-// the child answering `removed` for a removal that failed, which every deleter case before this
-// one left green.
-//
 //nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -1015,11 +859,6 @@ func requireLongNameRefusal(t *testing.T) {
 	}
 }
 
-// A request naming a descriptor below the first the trimmer passes is refused before anything is
-// opened (removeOneRequest): the directories begin at the fourth descriptor, and the trimmer
-// numbers them from 0, which every deleter case asks for, so -1 is the request one below them.
-// A refusal at -1 is no reach into the deleter's own standard error, the third descriptor, which
-// the number would otherwise name.
 func TestARequestNamingADescriptorBelowTheFirstPassedIsRefused(t *testing.T) {
 	t.Parallel()
 	err := removeOneRequest(map[int]*os.File{}, `-1 "entry"`, make([]byte, volumeRemovalNamesBytes))
@@ -1028,16 +867,6 @@ func TestARequestNamingADescriptorBelowTheFirstPassedIsRefused(t *testing.T) {
 	}
 }
 
-// A deleter that does not end when its requests do is killed once the grace is over, and the
-// remover's close returns: the launcher's Run waits on the trimmer's goroutine at the
-// container's stop, and a close that waited on a child for ever would hold it there, in the
-// process that is PID 1 of the roles container. The child here is a `sleep` that never reads
-// its standard input, started through the guard as the deleter is. The close must return no
-// sooner than the remover's grace (volumeRemoverGrace in a pod, shortened here) and no later than
-// that grace and 30 s, with the child killed.
-// A close that kills only after some longer budget fails on that bound; one that never kills
-// fails on it and on the signal too, once the sleep's own 300 s are up, or at the hang guard the
-// wait for the close runs under, if that ends sooner.
 func TestADeleterThatIgnoresTheEndOfItsRequestsIsKilledAtTheGrace(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sleep", "300")

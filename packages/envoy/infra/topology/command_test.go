@@ -555,6 +555,9 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
 		require.Empty(t, stdout.String())
+		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait"} {
+			require.Contains(t, stderr.String(), text)
+		}
 	}
 	seed, _ := testnkeys.User(t)
 	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
