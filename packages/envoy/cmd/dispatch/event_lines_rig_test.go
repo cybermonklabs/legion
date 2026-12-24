@@ -171,23 +171,24 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	for _, durable := range heldDurables {
 		rig.process.awaitLog(t, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	for _, lane := range ciLanes {
-		testwait.Until(t, "Dispatch's first read of "+lane.name.String()+" to be answered", func() (int, bool) {
-			reads := watch.answeredReads(lane.name)
-			return reads, reads > 0
-		})
-	}
+	firstAnswers := "Dispatch's first read of each CI lane's durable to be answered"
 	if clickHouse {
-		testwait.Until(t, "Dispatch's first read through "+clickHouseReadCaller+" to receive 10014", func() (int, bool) {
-			reads := 0
-			for _, request := range watch.answered(time.Now()) {
-				if request.caller == clickHouseReadCaller {
-					reads++
-				}
-			}
-			return reads, reads > 0
-		})
+		firstAnswers += ", and its first read through " + clickHouseReadCaller + " to receive 10014"
 	}
+	testwait.Until(t, firstAnswers, func() ([]string, bool) {
+		var waiting []string
+		for _, lane := range ciLanes {
+			if watch.answeredReads(lane.name) == 0 {
+				waiting = append(waiting, lane.name.String())
+			}
+		}
+		if clickHouse && !slices.ContainsFunc(watch.answered(time.Now()), func(request consumerInfoRequest) bool {
+			return request.caller == clickHouseReadCaller
+		}) {
+			waiting = append(waiting, clickHouseConsumer.String())
+		}
+		return waiting, len(waiting) == 0
+	})
 	bound := time.Now()
 	answered := map[lineKind]int{}
 	for _, request := range watch.answered(bound) {
@@ -195,7 +196,7 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 			answered[lineKind{request.caller, request.code}]++
 		}
 	}
-	testwait.Holds(eventLinesCopyBound, testwait.Poll, func() bool {
+	testwait.Holds(copyBound(t), testwait.Poll, func() bool {
 		lines := map[lineKind]int{}
 		for _, line := range notFoundOf(rig.keptLines(t)) {
 			lines[kindOf(line)]++
@@ -365,9 +366,13 @@ func countRoleSends(lines []keptLine, fact routeFact) int {
 
 const eventLinesCopyBound = 10 * time.Second
 
+func copyBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, eventLinesCopyBound, testwait.Margin())
+}
+
 func (r *eventLinesRig) requireRoleSend(t *testing.T, fact routeFact, what string) {
 	t.Helper()
-	if !testwait.Holds(eventLinesCopyBound, testwait.Poll, func() bool { return firstRoleSend(r.keptLines(t), fact) >= 0 }) {
+	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool { return firstRoleSend(r.keptLines(t), fact) >= 0 }) {
 		t.Fatalf("the %s route (event %s, role %s) has no role-send line once %s", fact.name, fact.eventID, fact.role, what)
 	}
 }
@@ -651,16 +656,19 @@ var heldDurables = []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable,
 const heldLookups = 2
 
 type ciIntakeLane struct {
-	name  consumerName
-	code  int
-	binds bool
+	name consumerName
+	code int
 }
 
+func (l ciIntakeLane) binds() bool { return l.code == consumerNotFound }
+
 var ciLanes = [...]ciIntakeLane{
-	{consumerName{cievidence.CopiesStream, bus.DispatchCIDurable}, streamNotFound, false},
-	{consumerName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound, false},
-	{consumerName{bus.Stream, bus.DispatchCINotificationsDurable}, consumerNotFound, true},
+	{consumerName{cievidence.CopiesStream, bus.DispatchCIDurable}, streamNotFound},
+	{consumerName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound},
+	{consumerName{bus.Stream, bus.DispatchCINotificationsDurable}, consumerNotFound},
 }
+
+var clickHouseConsumer = consumerName{bus.Stream, bus.ClickHouseDurable}
 
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
@@ -671,14 +679,24 @@ const (
 
 var asynchronousReaders = []string{ciReadCaller, clickHouseReadCaller}
 
+func ciLaneDurable(name consumerName) bool {
+	return slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return lane.name == name })
+}
+
+func heldDurable(name consumerName) bool {
+	return name.stream == bus.Stream && slices.Contains(heldDurables, name.durable)
+}
+
+func watched(name consumerName) bool {
+	return ciLaneDurable(name) || name == clickHouseConsumer || heldDurable(name)
+}
+
 func readerOf(name consumerName, index int) string {
 	switch {
-	case slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return lane.name == name }):
+	case ciLaneDurable(name):
 		return ciReadCaller
-	case name == (consumerName{bus.Stream, bus.ClickHouseDurable}):
+	case name == clickHouseConsumer:
 		return clickHouseReadCaller
-	case name.stream != bus.Stream || !slices.Contains(heldDurables, name.durable):
-		return ""
 	case index == heldLookups:
 		return heldCreateCaller
 	default:
@@ -737,7 +755,7 @@ func (w *consumerInfoAnswers) requests() map[consumerName][]testnats.APIRequest 
 		named, ok := strings.CutPrefix(request.Subject, "$JS.API.CONSUMER.INFO.")
 		stream, durable, _ := strings.Cut(named, ".")
 		name := consumerName{stream, durable}
-		if ok && request.Reply != "" && readerOf(name, 0) != "" {
+		if ok && request.Reply != "" && watched(name) {
 			requests[name] = append(requests[name], request)
 		}
 	}
@@ -782,7 +800,7 @@ func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
 	}) {
 		replies := requests[name]
 		first := replies
-		if readerOf(name, 0) == heldLookupCaller {
+		if heldDurable(name) {
 			first = replies[:min(heldLookups+1, len(replies))]
 		}
 		for i, reply := range first {
