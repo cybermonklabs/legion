@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"testing"
 )
 
 //go:embed testdata/*
 var fixtures embed.FS
 
-// ReadFixture reads a file from the shared testdata directory, independent of the test's working directory.
 func ReadFixture(t testing.TB, name string) []byte {
 	t.Helper()
 	data, err := fixtures.ReadFile("testdata/" + name)
@@ -23,7 +23,6 @@ func ReadFixture(t testing.TB, name string) []byte {
 	return data
 }
 
-// ReadHTTPFixture reads an HTTP answer, ignoring its optional leading comment.
 func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	t.Helper()
 	wire := ReadFixture(t, name)
@@ -42,13 +41,11 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	return answer.StatusCode, answer.Header, body
 }
 
-// NameCase gives a repository name and the verdict expected of the shared rule.
 type NameCase struct {
 	Raw     string `json:"raw"`
 	Refused bool   `json:"refused"`
 }
 
-// NameCases reads the repository names used to test the shared rule and the proxy.
 func NameCases(t testing.TB) []NameCase {
 	t.Helper()
 	const name = "github-names.json"
@@ -57,4 +54,38 @@ func NameCases(t testing.TB) []NameCase {
 		t.Fatalf("parse GitHub fixture %q: %v", name, err)
 	}
 	return cases
+}
+
+type RepositoryName struct {
+	Value      string `json:"value"`
+	Repository *struct {
+		Owner string `json:"owner"`
+		Name  string `json:"name"`
+	} `json:"repository"`
+}
+
+func RepositoryNames(t testing.TB, path string) []RepositoryName {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the repository name table: %v", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var rows []RepositoryName
+	if err := decoder.Decode(&rows); err != nil {
+		t.Fatalf("parse the repository name table %s: %v", path, err)
+	}
+	accepted, refused := 0, 0
+	for _, row := range rows {
+		if row.Repository == nil {
+			refused++
+		} else {
+			accepted++
+		}
+	}
+	if accepted == 0 || refused == 0 {
+		t.Fatalf("UNKNOWN: the repository name table %s holds %d accepted and %d refused rows, and needs at least one of each", path, accepted, refused)
+	}
+	return rows
 }

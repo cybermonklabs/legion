@@ -1,23 +1,9 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153,SC2154 # globals set and read across the sourced files, in operator-token-minters.sh's order
-# operator-token-minters/step-workload-identity.sh: the step "live: Workload Identity", over every
-# other cluster of the project and every member of the pool project's fleet. Sourced by
-# operator-token-minters.sh, whose header says what each step checks.
-# --- live: Workload Identity: every other cluster that uses the pool ---
 
 pool_name="the workload pool's project"
 [ -z "$POOL_PROJECT" ] || pool_name="project $POOL_PROJECT"
 
-# read_other_cluster STEP PRINCIPAL WHERE GROUPS [SETTINGS]: on the cluster KUBE names, no guarded
-# pair's namespace may exist (else a finding for PRINCIPAL, the cluster), and no ServiceAccount
-# outside the cluster's system namespaces, none of Kubernetes' own groups, and no binding subject
-# may hold a right of GUARD_RIGHTS, a custom or admission resource's right from the cluster's
-# discovery, a write of a binding or a role in a namespace that holds a RoleBinding
-# (binding_rights), or any of those limited by name (each a finding, its right followed by WHERE);
-# every binding of system:masters but the bootstrap one is a finding, and its other Group subjects
-# are judged by GROUPS, where the cluster takes its groups from (groups_verdict), and SETTINGS by
-# settings_verdict. The reviews carry the witness. PASS when it recorded neither a finding nor an
-# UNKNOWN.
 read_other_cluster() {
   local cstep="$1" principal="$2" where="$3" groups_mode="$4" settings="${5:-}" ns name pair acts accounts=0 sa_rec_jq sa_st=0 sa_parts=()
   local -A exists=()
@@ -44,9 +30,6 @@ read_other_cluster() {
     unknown "$cstep" "the API server refused the ServiceAccounts' list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/serviceaccounts.err")"
     return
   fi
-  # The list is read twice (uid_map's UID map and each account's record), each read its own
-  # program's text. One jq holds the list to is_list and prints the two as PART_JQ's parts; when it
-  # did not run whole, is_list runs alone, and so does each read whose part failed, at its place.
   sa_rec_jq='.items[] | [.metadata.namespace, .metadata.name] | rec'
   { jq -r -s --arg r "$principal" "$PART_JQ$JQ_REC$LIST_JQ"'
     list_merged(
@@ -58,7 +41,6 @@ read_other_cluster() {
     unknown "$cstep" "the API server's list of ServiceAccounts could not be read: $(first_line "$WORK/serviceaccounts.err")"
     return
   fi
-  # The cluster's ServiceAccounts by UID, for a member by UID that the minters' follow meets.
   if part_at sa_parts 0; then
     part_lines sa_parts >>"$WORK/uids.tsv"
   else
@@ -87,15 +69,8 @@ read_other_cluster() {
   admission_rights "$KUBE" || unknown "$cstep" "$ADMISSION_ERROR"
   admission_power "$KUBE" "$cstep"
   binding_rights || unknown "$cstep" "$BINDING_ERROR"
-  # The writes of a binding or a role in each namespace that holds a RoleBinding are reviewed
-  # beside the guard rights, and live_named reads the rules that limit any of them by name from
-  # this cluster's own roles; step-rbac.sh says why.
   join_rights guard_rights "$GUARD_RIGHTS" "$CUSTOM_RIGHTS" "$ADMISSION_RIGHTS" "$POWER_RIGHTS" "$BINDING_RIGHTS"
-  # A cluster that is no GKE cluster runs kube-controller-manager's own approver of kubelet client
-  # certificates (NODE_CLIENT_RIGHTS).
   [ "$groups_mode" != own ] || join_rights guard_rights "$guard_rights" "$NODE_CLIENT_RIGHTS"
-  # Every cluster has default/default, so a list that holds no ServiceAccount outside the system
-  # namespaces is not the cluster's whole list; its binding subjects are still reviewed.
   [ "$accounts" -gt 0 ] ||
     unknown "$cstep" "the cluster lists no ServiceAccount outside its system namespaces, though every cluster has default/default, so its list cannot be read as whole"
   if [ "$((accounts + BOUND))" -eq 0 ]; then
@@ -112,9 +87,6 @@ read_other_cluster() {
   fi
 }
 
-# The project's other clusters. A cluster is the operator's by name and location: one of the same
-# name elsewhere is another cluster of the pool, and while which one is the operator's is unknown,
-# none of that name is read.
 step="live: Workload Identity"
 if [ "$CLUSTERS_LISTED" != true ]; then
   unknown "$step" "the project's clusters could not be listed (live: clusters)"
@@ -122,7 +94,6 @@ else
   [ "$CLUSTERS_COMPLETE" = true ] ||
     unknown "$step" "the project's cluster list is incomplete (live: clusters), so a cluster it leaves out is not read"
   if [ "$CLUSTERS_COMPLETE" = true ] && [ "$OPERATOR_FOUND" = true ]; then
-    # The list's lines, counted by the shell as `wc -l` counts them: each that ends in a line break.
     cluster_lines=0
     while IFS= read -r _; do cluster_lines=$((cluster_lines + 1)); done <"$WORK/clusters.tsv"
     [ "$cluster_lines" -ne 1 ] || pass "$step" "the project runs the operator's cluster $CLUSTER alone"
@@ -146,13 +117,8 @@ else
   done 5<"$WORK/clusters.tsv"
 fi
 
-# The projects of the clusters read here other than --project (the pool project's, a fleet GKE
-# member's), whose own IAM the step after this one reads.
 declare -A OTHER_PROJECTS=()
 
-# The pool project's own clusters, when --pool-project names another project (live: clusters of the
-# pool project): each uses the pool, as the project's other clusters do. The pool project's own IAM
-# is read first, so each cluster asks who may impersonate its holders by name.
 while IFS=$'\t' read -r -u 5 cluster location _; do
   OTHER_PROJECTS[$POOL_PROJECT]=1
   label="$POOL_PROJECT/$location/$cluster"
@@ -166,13 +132,6 @@ while IFS=$'\t' read -r -u 5 cluster location _; do
     "${CLUSTER_SETTINGS["$label"]:-}"
 done 5<"$WORK/pool-clusters.tsv"
 
-# fleet_memberships: every membership of the pool project's fleet, from the GKE Hub API, every
-# page, as records in $WORK/fleet.rec: `unreachable` and the locations the listing could not reach,
-# when there are any, then one `member` per membership, with its id and location and, for a GKE
-# cluster, the cluster's project, location and name. Returns 1 with FLEET_ERROR when the listing
-# was refused or its answer cannot be read. The call is the API's own, not `gcloud container fleet
-# memberships list`: that command's list drops the answer's `unreachable` field, so a listing
-# that missed a location would read as complete.
 fleet_memberships() {
   FLEET_ERROR=""
   hub_list memberships gkehub.memberships.list "$WORK/fleet-pages.json" || { FLEET_ERROR="$HUB_ERROR"; return 1; }
@@ -182,9 +141,6 @@ fleet_memberships() {
   fi
 }
 
-# hub_list COLLECTION PERMISSION PAGES: every page of the GKE Hub API's
-# projects/$POOL_PROJECT/locations/-/COLLECTION, each page's JSON a line of PAGES. Returns 1 with
-# HUB_ERROR, naming PERMISSION, when the listing was refused or a page is not JSON.
 hub_list() {
   local token page="" quoted_page pages=0 status why merged_st merged_page
   HUB_ERROR=""
@@ -208,9 +164,6 @@ hub_list() {
       return 1
     fi
     status=0
-    # The access token, and the page token beside it, go in through curl's configuration on
-    # stdin, never on a command line. The page token is quoted for that configuration: each
-    # backslash and double quote in it is escaped with a backslash.
     quoted_page="${page//\\/\\\\}"
     quoted_page="${quoted_page//\"/\\\"}"
     {
@@ -225,9 +178,6 @@ hub_list() {
       HUB_ERROR="the GKE Hub API refused the listing of projects/$POOL_PROJECT/locations/-/$1 (it needs $2 there): $why"
       return 1
     fi
-    # One jq prints the page compact and then its next page token, each its own program's text. A
-    # page that is not one object, or a token that is not null, false or a string with no line break
-    # or NUL (which $(...) would change), runs the two reads alone, each printing its own error.
     merged_st=0
     { jq -r -c -s 'if length == 1 then .[0]
         | if type == "object" and (.nextPageToken == null or .nextPageToken == false
@@ -248,12 +198,6 @@ hub_list() {
   done
 }
 
-# fleet_scopes: the pool project's fleet scopes, from the API's scopes.list on locations/-, every
-# page (`gcloud container fleet scopes list` lists only the permitted scopes at locations/global, so
-# a scope elsewhere would read as none). A scope's namespaces and RBAC role bindings reach every
-# member cluster bound to it, the operator's namespace and Workload Identity member included, and
-# this check does not analyse them: each scope is UNKNOWN, and so is a refused listing. Sets SCOPES
-# to how many it listed.
 fleet_scopes() {
   local scope
   SCOPES=0
@@ -271,7 +215,6 @@ fleet_scopes() {
   done <"$WORK/scopes.list"
 }
 
-# rbac_only ID: whether --rbac-only-member names the membership ID.
 rbac_only() {
   local named
   for named in ${RBAC_ONLY_MEMBERS[@]+"${RBAC_ONLY_MEMBERS[@]}"}; do
@@ -280,11 +223,6 @@ rbac_only() {
   return 1
 }
 
-# The pool project's fleet: every member cluster shares the workload pool, so a ServiceAccount
-# envoy-operator/envoy-operator there is the operator's member too. The operator's own cluster,
-# and a cluster the project's list held, are read above. A listing that holds no membership cannot
-# be told from one that saw nothing, so it is UNKNOWN, unless --fleet none says the pool has no
-# fleet; with it, each membership listed is a finding. The fleet's scopes are read beside it.
 step="live: Workload Identity: the fleet of $pool_name"
 if [ -z "$POOL_PROJECT" ]; then
   unknown "$step" "no --project or --pool-project: the workload pool's project is not named"
@@ -295,7 +233,6 @@ else
   if ! fleet_memberships; then
     unknown "$step" "$FLEET_ERROR"
   else
-    # A GKE member read here in a project other than --project adds to OTHER_PROJECTS.
     while IFS="$US" read -r -u 6 what id location gke_project gke_location gke_cluster; do
       if [ "$what" = unreachable ]; then
         unknown "$step" "the listing could not reach the locations $id, so a membership registered there is not listed"
@@ -306,9 +243,6 @@ else
         finding "membership:$POOL_PROJECT/$location/$id" "is registered to the fleet of project $POOL_PROJECT, though --fleet none says it has no member" \
           "" "membership:$POOL_PROJECT/$location/$id" "" "the GKE Hub API's listing"
       if [ -n "$gke_cluster" ]; then
-        # The operator's cluster is --cluster in the operator's location, never by name alone; a
-        # member of that name in the project, while the operator's location is unknown, cannot be
-        # told from it.
         if [ "$gke_project" = "$PROJECT" ] && [ "$gke_cluster" = "$CLUSTER" ]; then
           if [ -z "$OPERATOR_LOCATION" ]; then
             unknown "live: Workload Identity on fleet member $id (cluster $gke_project/$gke_location/$gke_cluster)" \
@@ -336,15 +270,12 @@ else
           continue
         fi
         groups_config_of "$gke_cluster" "$gke_location" "$gke_project"
-        # The member's own project's IAM first (its own step), then its cluster.
         [ -z "$member_project" ] || member_project_iam "$member_project"
         read_other_cluster "$cstep" "cluster:$label" " on cluster $label" "$GROUPS_MODE" "${CLUSTER_SETTINGS["$label"]:-}"
       else
         here=$((here + 1))
         label="$POOL_PROJECT/$location/$id"
         cstep="live: Workload Identity on fleet member $id"
-        # Its own cloud's authorizers and the membership's token issuer can grant beside RBAC, and
-        # this check reads its RBAC alone.
         rbac_only "$id" ||
           unknown "$cstep" "it is no GKE cluster, so its own cloud's authorizers and token issuer may grant beside the RBAC read here; --rbac-only-member $id says it has none"
         if ! kube_for_membership "$id" "$location"; then

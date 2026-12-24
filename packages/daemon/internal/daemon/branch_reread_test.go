@@ -18,15 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replacedDraft is how far above the walk's own pull request the replay's draft is numbered: the
-// draft #3955 of INFRA-1276 stood 301 above #3654, the pull request whose row it took.
 const replacedDraft = 301
 
-// seedReplaced records the walk's issue as an earlier daemon left the record of INFRA-1276: the
-// issue in reviewing, with status needs_review, the rank and the sequence Dispatch gave, its
-// approved design gate on spec, its implementer's phases row at stepRecordsHead, and on its branch
-// the one row that daemon kept, of the draft numbered draft onto legion/<KEY>-ci-base, open,
-// written in place of the walk's own pull request, which the record holds no row of.
 func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -44,7 +37,7 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 		}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry) values ($1, 'implementer', $2, $3, 1, '', 1)`,
+		if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry) values ($1, 'implementer', $2, $3, '', 1)`,
 			r.key, string(r.token(claim.RoleImplementer)), stepRecordsHead); err != nil {
 			return err
 		}
@@ -56,8 +49,6 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 	}
 }
 
-// closeUnmerged is GitHub closing pull request number of the walk's branch, onto base, with no
-// merge, and Envoy relaying GitHub's event of it, as a person's close of a draft is relayed.
 func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	r.t.Helper()
 	r.github.closedUnmerged(number)
@@ -70,26 +61,6 @@ func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("pr-%d-closed", number), string(payload))
 }
 
-// The close of the last pull request the record holds open reads the branch on GitHub again before
-// it tells the architect anything (dispatch://INFRA-5910 D5, R2 of dispatch://INFRA-4091), which is
-// the case of INFRA-4091 replayed in the walk's repository: the record of INFRA-1276 held the draft
-// #3955 on legion/INFRA-1276, written in place of the open #3654 by an earlier daemon, and the close
-// of the draft told the architect the issue's pull request closed unmerged. The whole daemon boots
-// with a Postgres, a NATS, the real Dispatch and a fake GitHub (githubtest) over a record that holds
-// the walk's issue in reviewing with the draft, numbered replacedDraft above the walk's own pull
-// request, open onto legion/<KEY>-ci-base, as the one row of its branch. The draft then closes with
-// no merge through GitHub's event.
-//   - Case 1: GitHub holds the walk's own pull request open on the same branch onto main. The daemon
-//     reads the branch, the record then holds the own pull request open, the architect gets one
-//     pr-closed-others-open that names it, no pr-closed-unmerged is sent, and the issue stays in
-//     reviewing.
-//   - Case 2: GitHub holds no other open pull request on the branch (the own one is closed there):
-//     the close sends pr-closed-unmerged that names the draft, as today, and the record holds no
-//     row of the own one.
-//
-// The faults it catches: the close handler that sends pr-closed-unmerged with no read of the
-// branch, under which case 1 finds that notice and no record of the own pull request; and a read
-// that does not record what it finds, under which case 1 finds the record without it.
 func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -100,6 +71,7 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 		{name: "case 2: GitHub holds no other open pull request on the branch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var draft int
 			r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 				func(r *stepRecordsRig, created createdIssue, spec string) bool {
@@ -122,9 +94,17 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			// What must not come comes after the first notice, if at all: a second notice of the
-			// close, or the other kind.
-			time.Sleep(liveSettle)
+			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
+				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
+				if err != nil {
+					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+				}
+				kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+				}
+				return kinds, len(kinds) == 0
+			})
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
 				if len(unmerged) != 0 || r.pullState(liveRepo, r.number) != string(record.PullRequestOpen) {

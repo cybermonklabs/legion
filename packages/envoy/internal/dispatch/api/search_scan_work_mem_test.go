@@ -2,34 +2,27 @@ package api
 
 import (
 	"context"
-	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A search of the present that names a project, or several, gives its transaction
-// searchCountWorkMemSize of work_mem (searchParameters.readScan), so the capped count's bitmap of
-// the GIN index stays exact, and nothing else the scans open does: read with `show` inside the
-// keyword and the meaning read of such a search, and again after its bm25 read, which sets its own
-// plan settings back (readBM25), since the statement that counts runs after it; and inside the
-// same reads of a search of every project, of a search at a cut, and of the meaning scan a
-// related-item check opens, which keep the pool's default. That default must differ from
-// searchCountWorkMemSize, or the test reads nothing. The setting is written `set local`, so it ends
-// with the transaction rather than following a pooled connection to the next request.
-func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWorkMem(t *testing.T) {
+const searchCountName = "the capped count"
+
+// A search of the present runs every statement of its transaction but its capped count, the bm25
+// read and the page statement among them, at the server's default work_mem; the transaction is
+// back at the default after the count. A related-item check keeps the default throughout.
+//
+// It reads `show work_mem` inside each transaction of the present a search opens, after its begin,
+// after its bm25 read and after its count (countBM25), which is where its page statement runs. The
+// control plants #10155's scope, 16 MB for the whole transaction, and the reading must see it.
+func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *testing.T) {
 	t.Parallel()
-	if !strings.HasPrefix(searchCountWorkMem, "set local ") {
-		t.Fatalf("searchCountWorkMem = %q, want a `set local`, which ends with its transaction", searchCountWorkMem)
-	}
-	_, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	createInteractionIssue(t, handler, "ORRERY", "Orrery calibration", "The orrery drifts by a degree.")
+	createInteractionIssue(t, handler, "ASTROLABE", "Astrolabe beside the orrery", "The astrolabe sits by the orrery.")
 	ctx := context.Background()
-	served := directServer(deps)
+	drainSearchItems(t, ctx, database)
 	showWorkMem := func(t *testing.T, q queryer, where string) string {
 		t.Helper()
 		var memory string
@@ -38,59 +31,80 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 		}
 		return memory
 	}
-	pooled := showWorkMem(t, database.Pool, "before any scan")
+	pooled := showWorkMem(t, database.Pool, "before any search")
 	if pooled == searchCountWorkMemSize {
-		t.Fatalf("work_mem = %q on the pool before any scan, want a default other than a scoped search's, or this test reads nothing", pooled)
+		t.Fatalf("work_mem = %q on the pool, want a default other than a scoped count's, or this test reads nothing", pooled)
 	}
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(ctx, cut)
+	served := directServer(deps)
 	search := func(project string, projects ...string) searchParameters {
 		return searchParameters{text: "orrery", project: project, projects: projects, limit: searchDefaultLimit,
 			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	}
 	oneProject, severalProjects, everyProject := search("ORRERY"), search("", "ORRERY", "ASTROLABE"), search("")
-	cutOfOneProject := search("ORRERY")
-	cutOfOneProject.versions = &store.TextVersions{Cut: cut.Time()}
-	keywordRead, meaningRead := (*server).beginKeywordRead, (*server).beginMeaningRead
-	relatedCheck := func(served *server, ctx context.Context, _ searchParameters, _ time.Duration) (pgx.Tx, error) {
-		return served.beginMeaningScan(ctx)
-	}
-	for _, scan := range []struct {
+
+	for _, row := range []struct {
 		name       string
-		ctx        context.Context
 		parameters searchParameters
-		begin      func(*server, context.Context, searchParameters, time.Duration) (pgx.Tx, error)
-		// bm25Read is whether the transaction runs a BM25 read before the statement that counts.
-		bm25Read bool
-		want     string
+		meaning    bool
 	}{
-		{"keyword search of the present of one project", ctx, oneProject, keywordRead, true, searchCountWorkMemSize},
-		{"meaning search of the present of one project", ctx, oneProject, meaningRead, true, searchCountWorkMemSize},
-		{"keyword search of the present of several projects", ctx, severalProjects, keywordRead, true, searchCountWorkMemSize},
-		{"meaning search of the present of several projects", ctx, severalProjects, meaningRead, true, searchCountWorkMemSize},
-		{"keyword search of the present of every project", ctx, everyProject, keywordRead, true, pooled},
-		{"meaning search of the present of every project", ctx, everyProject, meaningRead, true, pooled},
-		{"keyword search at a cut", atCut, cutOfOneProject, keywordRead, false, pooled},
-		{"meaning search at a cut", atCut, cutOfOneProject, meaningRead, false, pooled},
-		{"related-item check", ctx, searchParameters{}, relatedCheck, false, pooled},
+		{"keyword search of the present of one project", oneProject, false},
+		{"meaning search of the present of one project", oneProject, true},
+		{"keyword search of the present of several projects", severalProjects, false},
+		{"meaning search of the present of several projects", severalProjects, true},
+		{"keyword search of the present of every project", everyProject, false},
+		{"meaning search of the present of every project", everyProject, true},
 	} {
-		t.Run(scan.name, func(t *testing.T) {
-			tx, err := scan.begin(served, scan.ctx, scan.parameters, searchStatementBound)
+		t.Run(row.name, func(t *testing.T) {
+			begin := served.beginKeywordRead
+			if row.meaning {
+				begin = served.beginMeaningRead
+			}
+			tx, err := begin(ctx, row.parameters, searchStatementBound)
 			if err != nil {
-				t.Fatalf("begin the scan: %v", err)
+				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if memory := showWorkMem(t, tx, "inside the scan"); memory != scan.want {
-				t.Errorf("work_mem = %q in the scan's transaction, want %s", memory, scan.want)
+			if memory := showWorkMem(t, tx, "after the begin"); memory != pooled {
+				t.Errorf("work_mem = %q after the transaction's begin, want the default %s", memory, pooled)
 			}
-			if scan.bm25Read {
-				if _, err := readBM25(ctx, tx, scan.parameters, searchStatementBound); err != nil {
-					t.Fatalf("run the bm25 read: %v", err)
-				}
-				if memory := showWorkMem(t, tx, "after the bm25 read"); memory != scan.want {
-					t.Errorf("work_mem = %q in the scan's transaction after its bm25 read, want %s for the statement that counts", memory, scan.want)
-				}
+			read, err := readBM25(ctx, tx, row.parameters, searchStatementBound)
+			if err != nil {
+				t.Fatalf("run the bm25 read: %v", err)
+			}
+			if memory := showWorkMem(t, tx, "after the bm25 read"); memory != pooled {
+				t.Errorf("work_mem = %q after the bm25 read, want the default %s", memory, pooled)
+			}
+			if read, err = countBM25(ctx, tx, row.parameters, read); err != nil {
+				t.Fatalf("run the capped count: %v", err)
+			}
+			if read.matched == nil {
+				t.Errorf("countBM25 ran no count statement for a search of the present with every index built")
+			}
+			if memory := showWorkMem(t, tx, "after the capped count"); memory != pooled {
+				t.Errorf("work_mem = %q after the capped count, where the page statement runs, want the default %s", memory, pooled)
 			}
 		})
 	}
+
+	t.Run("related-item check", func(t *testing.T) {
+		tx, err := served.beginMeaningScan(ctx)
+		if err != nil {
+			t.Fatalf("begin the related-item check's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if memory := showWorkMem(t, tx, "inside the related-item check"); memory != pooled {
+			t.Errorf("work_mem = %q in the related-item check's transaction, want the default %s", memory, pooled)
+		}
+	})
+
+	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
+		tx, err := served.beginSearchScan(ctx, append(oneProject.readScan(searchKeywordScan), searchCountWorkMem), searchStatementBound)
+		if err != nil {
+			t.Fatalf("begin the transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if memory := showWorkMem(t, tx, "after the planted begin"); memory != searchCountWorkMemSize {
+			t.Fatalf("work_mem = %q after the planted begin, want %s: the reading cannot see the old scope", memory, searchCountWorkMemSize)
+		}
+	})
 }

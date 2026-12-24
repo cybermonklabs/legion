@@ -1,4 +1,5 @@
 -- 20261115100924_server_processes_owner_lock_protocol.up.sql
+-- replaces: 20261115100924_server_processes_owner_lock_protocol.up.sql sha256:5d6704a7e1348a50496e6f083a8ae8872bcc9aa33fc19fdb5ddd1e120ac98d42
 -- INFRA-636: which owner lock protocol each registered server process (migration 0135,
 -- internal/dispatch/processes) serialises an owner's writers by, so a process of the build that
 -- serialises on the owner's advisory lock knows while a process of an earlier build, which
@@ -15,7 +16,7 @@
 -- One column with a constant default: Postgres records the default in the catalog and rewrites no
 -- row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
 -- release before this one names its columns in every insert and select it makes on the table, so
--- it neither reads nor writes this one and its rows read 0, which is what a rolling update requires
--- of a migration (cmd/dispatch/README.md, "Database migrations").
+-- it neither reads nor writes this one and its rows read 0, which is what a rolling update
+-- requires of a migration (`internal/dispatch/store/README.md`).
 alter table server_processes
   add column owner_lock_protocol integer not null default 0;

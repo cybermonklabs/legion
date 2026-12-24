@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
-# named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (each one's message), issue comments, reviews and review comments; and
+# named paths such as the built site), what a public-only run says on stdout, file names, and a
+# pull request's title, body, branch name, commits (each one's message), issue comments, reviews
+# and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
+# beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
 # rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
 # and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
 #
@@ -151,28 +152,11 @@ for index in "${!namespaces[@]}"; do
   check "namespace-$index passes" "$(is "$status" 0)"
 done
 
-echo "case: a Tailscale MagicDNS host is refused, whatever its case"
-# shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.$tailnet_example.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-)
-assert_each_refused tailnet "names a Tailscale MagicDNS host" tailnet_hosts
-
-echo "case: the reserved example tailnet passes, under any machine name, and a longer word is not" \
-  "mistaken for one"
-root=$(fixture public-tailnet)
+echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
+root=$(fixture tailnet-host)
 {
-  printf 'https://nats.%s.%s:4222\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'https://example-host-mx.%s.%s\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'nats://<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'nats://<name>.<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'host.%s.%swork, a longer word the boundary must not mistake for one\n' \
-    "$tailnet_label" "$tailnet_suffix"
+  printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
+  printf 'NATS_%s.%s\n' "$tailnet_label" "$tailnet_suffix"
 } > "$root/docs/notes.md"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -451,6 +435,48 @@ run_check "$root" docs/notes.md
 check "exits 0" "$(is "$status" 0)"
 check "scans the file" "$(contains "$out" '(1 files under docs/notes\.md)')"
 
+echo "case: a public-only run says on stdout that the deployment's own list was not checked"
+# Its notice is stderr's, so a reader of stdout alone would take a public-only pass for a pass of
+# the list: stdout says, beside the verdict, that the list was not checked and how to check it.
+# run_public_only_stdout <root> [path...]: the check public-only with no list, as CI's public-only
+# jobs run it, with `out` its stdout alone.
+run_public_only_stdout() {
+  PRIVATE_NAME_PUBLIC_ONLY=yes stdout_only=yes run_check_as pull_request '' "$@"
+}
+unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
+by_hand='agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
+root=$(fixture public-only-stdout)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+run_public_only_stdout "$root"
+check "a public-only run over a term of the list: exits 0" "$(is "$status" 0)"
+check "its verdict line on stdout says the list was not checked" \
+  "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+check "names private-names.yaml, over a same-repository pull request" \
+  "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request (not a fork's)")"
+check "names docs-pages.yaml's site_names job, over the built site" \
+  "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
+check "names the release workflows' names jobs, over their packages' changelog entries" \
+  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over their packages' changelog entries")"
+check "names pi_legion_names, over the whole packed pi-legion package" \
+  "$(contains "$out" "release\.yaml's pi_legion_names job over the whole packed pi-legion package")"
+check "names claude_envoy_names, over the Claude Code plugin's dist/ and legion/ and the whole Codex plugin" \
+  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
+check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+run_public_only_stdout "$root" docs/notes.md
+check "a public-only run over a named path says so too" \
+  "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+run_check "$root"
+check "a run with the list over the same file: fails" "$(is "$status" 1)"
+check "names the term's line" "$(contains "$out" 'docs/notes.md:1: names a term')"
+check "and says nothing of an unchecked list" "$(is "$(contains "$out" 'was not checked')" false)"
+printf '%s\n' "$key-7" >> "$root/docs/notes.md"
+run_public_only_stdout "$root"
+check "a public-only run with a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "and its stdout still says the list was not checked" \
+  "$(contains "$out" "^check-private-names: $unchecked")"
+check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
+
 echo "case: a pull request's title, body, branch name and commits, which reach main and its release notes"
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a clean title, body and commits pass" "$(is "$status" 0)"
@@ -470,6 +496,15 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
+
+for marker in '[skip ci]' '[CI Skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
+  run_pr_text "fix(dispatch): keep the inbox order $marker" "Refs LEGION-7" "fix: keep the order"
+  check "a title holding $marker fails" "$(is "$status" 1)"
+  check "  and says GitHub starts no push run of it" \
+    "$(contains "$out" '^::error::PR title holds a CI skip marker')"
+done
+run_pr_text "fix(dispatch): skip ci in the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a title that names skipping without a marker passes" "$(is "$status" 0)"
 
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -510,6 +545,27 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
   "dev@example.com" "a@$company$labs.example"
 check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
+
+echo "case: each run prints a receipt: its mode, the rules it applied, the pull request, the head and updated_at"
+# A later reading tells which edits a run covered from this line alone, by the pull request's
+# updatedAt from the answer the run read its text from. The pull request as GitHub has it now
+# differs from the event's here, so the receipt is the answer's.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+jq '.title = "fix(dispatch): keep the edited order" | .body = "Line one.\nRefs LEGION-7\n"
+  | .updated_at = "2026-12-18T10:11:12Z"' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "passes" "$(is "$status" 0)"
+check "prints one receipt: a run with the list, the title rule and rules 1 to 4, #7 at the event's head, the answer's updated_at" \
+  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T10:11:12Z)"
+check "the receipt holds no text of the title or the body" \
+  "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run's receipt names its mode, the title rule and rules 1 to 3" \
+  "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T10:11:12Z)"
+run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a run whose title fails prints its receipt too" \
+  "$(is "$status:$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)" 1:true)"
 
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -608,11 +664,31 @@ check "a git log that exits 0 with one record of the 1001 exits 2" "$(is "$statu
 check "says UNKNOWN, naming both counts" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} whole (git lists 1001 commits and 1 of its records parse)")"
 failing_git "$work/git-log-fails" log -z
-PATH="$work/git-log-fails:$PATH" run_pr_text
+# The trace checks below read each record by the time and source line it starts with, which a
+# GIT_TRACE_BARE in the harness's environment would drop.
+unset GIT_TRACE_BARE
+: > "$work/git-trace"
+PATH="$work/git-log-fails:$PATH" GIT_TRACE="$work/git-trace" run_pr_text
 check "a git log that fails exits 2" "$(is "$status" 2)"
 check "says UNKNOWN, naming the commits" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} (fatal: the case refuses this read)")"
 check "and scans nothing" "$(is "$(contains "$out" '^check-private-names:')" false)"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# GIT_TRACE writes each command git starts to the file, each record starting a line with its time
+# and source line. A path argument holding a newline and then a whole launch record would read as
+# a launch and fail this check; it cannot hide a real one.
+trace=$(< "$work/git-trace")
+trace_record='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: '
+check "the trace holds the fetch of the pull request's ref, so it saw the run's git" \
+  "$(contains "$trace" "${trace_record}built-in: git fetch -q --filter=tree:0 --no-tags origin +refs/pull/7/head:refs/pull/7/head\$")"
+maintenance_launch="${trace_record}run_command: git maintenance run --auto\([[:space:]]\|\$\)"
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and that fetch starts no git maintenance, which would outlive the run" \
+  "$(is "$(contains "$trace" "$maintenance_launch")" false)"
 # A jq that fails whenever it is handed -R and -s, which only the reading of git's records is.
 mkdir -p "$work/records-jq"
 {

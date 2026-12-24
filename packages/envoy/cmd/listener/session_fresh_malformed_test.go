@@ -19,23 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The rows below put under a key of the selection bucket a value that is not that key's record,
-// in each of the ways a principal holding a JetStream API grant can, and hold the listener to
-// failing closed for that key alone: a session's registration is refused 503 consumer_error
-// naming the key, nothing is created or bound for it, and /healthz names the key, while another
-// session is served; the sentinel's key holding such a value is a missing sentinel. Each row's
-// control is today's lenient decode of the same bytes (json.Unmarshal into the record), which
-// takes them for a record the library would act on.
-
-// awaitKeyHolds waits until key of the selection bucket holds data, and returns it.
 func awaitKeyHolds(t *testing.T, conn *natsgo.Conn, key string, holds func([]byte) bool) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +48,6 @@ func awaitKeyHolds(t *testing.T, conn *natsgo.Conn, key string, holds func([]byt
 	}
 }
 
-// storeStreamInfoAnswer has the server store its answer to a STREAM.INFO request under key: the
-// request names the key's subject as its reply, and the bucket's stream stores what the server
-// sends there. It returns the bytes the key then holds.
 func storeStreamInfoAnswer(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+key, nil); err != nil {
@@ -67,18 +56,13 @@ func storeStreamInfoAnswer(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	return awaitKeyHolds(t, conn, key, func(value []byte) bool { return bytes.Contains(value, []byte("stream_info_response")) })
 }
 
-// copyStoredMessage copies the last message on subject from in stream, its bytes and its headers,
-// onto key of the selection bucket, as a principal holding a direct get of from and a publish on
-// the key's subject can. It drops the stored Nats-Expected-* headers (a record's write carries its
-// expected last sequence), as such a principal would, since the server refuses a publish whose
-// expectation the target key does not meet. It returns the bytes the key then holds.
 func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string) []byte {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"last_by_subj": from})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := conn.Request("$JS.API.DIRECT.GET."+stream, request, 5*time.Second)
+	stored, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.DIRECT.GET."+stream, request)
 	if err != nil {
 		t.Fatalf("the direct get of %s from %s: %v", from, stream, err)
 	}
@@ -97,9 +81,6 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 	return awaitKeyHolds(t, conn, key, func(value []byte) bool { return bytes.Equal(value, stored.Data) })
 }
 
-// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
-// a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
-// registration does.
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
@@ -107,13 +88,14 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		t.Fatalf("connect the listener's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
 	return delivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
-		outcome, refusal, unlock := delivery.consumerFor(context.Background(), listenerwire.SubscribeRequest{
+		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
 		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
@@ -122,23 +104,20 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 	}
 }
 
-// selectionHub is a server whose selection bucket's cutover is done, and an admin connection to it.
 func selectionHub(t *testing.T) (string, *natsgo.Conn) {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return uri, admin
 }
 
-// consumersOf is every consumer of ENVOY_NOTIFICATIONS that belongs to sessionID: its fixed name, or
-// a name carrying it as its logical name.
 func consumersOf(t *testing.T, conn *natsgo.Conn, sessionID string) []string {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,9 +131,6 @@ func consumersOf(t *testing.T, conn *natsgo.Conn, sessionID string) []string {
 	return names
 }
 
-// requireRefusedForKeyAlone holds the listener to the fail-closed answer for key: the registration
-// is refused 503 consumer_error naming the key and the bucket, the stream holds no consumer of it,
-// /healthz names it, and another session is then served while /healthz still names key.
 func requireRefusedForKeyAlone(t *testing.T, admin *natsgo.Conn, delivery *sessionDelivery, register func(string) (*deliveryRefusal, sessionDeliveryOutcome), key, other string) {
 	t.Helper()
 	refusal, outcome := register(key)
@@ -179,9 +155,6 @@ func requireRefusedForKeyAlone(t *testing.T, admin *natsgo.Conn, delivery *sessi
 	}
 }
 
-// A session key holding the server's own STREAM.INFO answer, stored there through a request's
-// reply subject. Today's decode takes it for a record that selects no consumer and saves no
-// start, from which Ensure creates one at the first-create rule.
 func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
@@ -195,14 +168,11 @@ func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t 
 	requireRefusedForKeyAlone(t, admin, delivery, register, key, "ses_beside_the_stream_info_key")
 }
 
-// A session key holding a message of another bucket, the listener lease of KV_envoy_listener,
-// copied whole, bytes and headers, as a principal holding a direct get of the lease key can.
-// Today's decode takes it for a record that selects nothing, from which Ensure creates one.
 func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
 	ctx := context.Background()
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +180,6 @@ func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The lease's body is a stand-in of the deployment's lease: what the row holds is that a
-	// message of another bucket is no record, whatever its body.
 	if _, err := leases.Put(ctx, "lease.listener-a", []byte(`{"holder":"listener-a","renewed_at":"2026-11-21T12:00:00Z"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -225,8 +193,6 @@ func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(
 	requireRefusedForKeyAlone(t, admin, delivery, register, key, "ses_beside_the_lease_copy_key")
 }
 
-// A session key holding another session's record, a well-formed record of key X copied whole
-// under key Y. Today's decode takes it for Y's record and binds Y to X's consumer.
 func TestAFreshSessionKeyHoldingAnotherSessionsRecordIsRefusedForThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
@@ -254,10 +220,6 @@ func TestAFreshSessionKeyHoldingAnotherSessionsRecordIsRefusedForThatSessionAlon
 	}
 }
 
-// The sentinel's key holding the server's STREAM.INFO answer is a malformed sentinel: a
-// registration is refused 503 consumer_error with nothing created, and the selection health is
-// ErrMalformedSentinel. Today's decode takes the answer for a sentinel with no cutover marker, so
-// the store read as one whose cutover has not run rather than one whose sentinel is lost.
 func TestAFreshSentinelKeyHoldingAStreamInfoAnswerIsAMalformedSentinel(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)

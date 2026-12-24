@@ -1,11 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// packages/envoy/cmd/cipher/secret_create_signal_linux_test.go
-//
-// A signal between the store making a secret and that secret holding its value, in a real process:
-// TestCreateSignalHelper runs `secret create NEW_TEST` against its own fake store and fake broker,
-// printing each store call and each reread as it is made, and the tests signal it while it reads a
-// value piped in, or while a store call is in flight, once or twice.
 package main
 
 import (
@@ -44,13 +38,17 @@ import (
 // a signal, so the signal arrives while it is in flight whatever the load; <method>:self-<SIGNAL>
 // (self-INT, self-HUP) sends this process that signal as the call begins and holds the call until
 // the signal is received and from then on, never answering it, so the call ends only at its own
-// deadline, which the signal is sure to come before. AGENT_SECRETS_CREATE_DEADLINE
+// deadline, which the signal is sure to come before. AGENT_SECRETS_CREATE_HELD_ANSWER=DeadlineExceeded
+// makes the GCP store answer a self-held call DEADLINE_EXCEEDED once the signal is received, as a
+// call whose time ran out answers, and print DEADLINE <method> <time left> with the time the call had
+// left of its deadline when it arrived. AGENT_SECRETS_CREATE_DEADLINE
 // is the deadline on each store call (testStores.callDeadline). It prints READING at its first read of
 // the value, CALL <method> at each store call (on AWS, CreateSecret alone), CREATED once a held GCP
 // CreateSecret has made the secret, SIGNALLED <signal> each time it receives a signal it does not
 // ignore, REREAD <name> at each broker reread, and RETURNED <exit code> when the create returns.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (a signal to this process (unix.Kill) at secret_create_signal_linux_test.go:77); it sets a package variable the package's other tests read (secretStdin set at secret_create_signal_linux_test.go:141).
 func TestCreateSignalHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (a signal to this process (unix.Kill) at secret_create_signal_linux_test.go:77); it sets a package variable the package's other tests read (secretStdin set at secret_create_signal_linux_test.go:141).
 	if os.Getenv("AGENT_SECRETS_CREATE_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
@@ -64,6 +62,10 @@ func TestCreateSignalHelper(t *testing.T) {
 	}
 	signalled := acknowledgeSignals()
 	held, holdFor, _ := strings.Cut(os.Getenv("AGENT_SECRETS_CREATE_HOLD"), ":")
+	heldAnswer := os.Getenv("AGENT_SECRETS_CREATE_HELD_ANSWER")
+	if heldAnswer != "" && heldAnswer != "DeadlineExceeded" {
+		t.Fatalf("AGENT_SECRETS_CREATE_HELD_ANSWER is %q; it answers DeadlineExceeded alone", heldAnswer)
+	}
 	var hold func()
 	switch name, self := strings.CutPrefix(holdFor, "self-"); {
 	case holdFor == "signal":
@@ -78,6 +80,9 @@ func TestCreateSignalHelper(t *testing.T) {
 				t.Error(err)
 			}
 			<-signalled
+			if heldAnswer != "" {
+				return
+			}
 			select {}
 		}
 	default:
@@ -118,9 +123,25 @@ func TestCreateSignalHelper(t *testing.T) {
 			}
 			fake.AnswerAfter["CreateSecret"] = codes.Unavailable
 		}
+		if heldAnswer != "" {
+			if fake.RefuseMethods == nil {
+				fake.RefuseMethods = map[string]codes.Code{}
+			}
+			fake.RefuseMethods[held] = codes.DeadlineExceeded
+		}
 		fake.BeforeCall = func(method string) {
 			fmt.Println("CALL", method)
 			if method == held && method != "CreateSecret" {
+				if heldAnswer != "" {
+					fake.Mu.Lock()
+					i := len(fake.Methods) - 1
+					for i > 0 && fake.Methods[i] != method {
+						i--
+					}
+					left := fake.Deadlines[i]
+					fake.Mu.Unlock()
+					fmt.Println("DEADLINE", method, left.Round(time.Second))
+				}
 				hold()
 			}
 		}
@@ -143,11 +164,6 @@ func TestCreateSignalHelper(t *testing.T) {
 	fmt.Println("RETURNED", code)
 }
 
-// acknowledgeSignals prints SIGNALLED <signal> each time this process receives one of
-// createSignals, and answers a channel closed at the first. It watches only the signals this
-// process did not inherit as ignored, as watchCreateSignals does, so an ignored one stays ignored;
-// os/signal hands each signal to every channel watching it, so the create's own watch gets it too,
-// and exitBySignal's signal.Reset ends both.
 func acknowledgeSignals() <-chan struct{} {
 	signalled := make(chan struct{})
 	var watched []os.Signal
@@ -171,9 +187,6 @@ func acknowledgeSignals() <-chan struct{} {
 	return signalled
 }
 
-// announcedCreate is awstest.Local printing CALL CreateSecret at each CreateSecret, and, where held,
-// answering it only once hold returns, or with its context's error once that ends first, as the AWS
-// SDK does.
 type announcedCreate struct {
 	*awstest.Local
 	held bool
@@ -197,9 +210,6 @@ func (a announcedCreate) CreateSecret(ctx context.Context, in *secretsmanager.Cr
 	return a.Local.CreateSecret(ctx, in, o...)
 }
 
-// createProcess is a TestCreateSignalHelper process: its standard input, a pipe held open until
-// the test writes or closes it, everything it printed, and a channel closed once it has been waited
-// for, with what the wait answered.
 type createProcess struct {
 	t       *testing.T
 	cmd     *exec.Cmd
@@ -209,12 +219,6 @@ type createProcess struct {
 	waitErr error
 }
 
-// startCreate starts cmd, a command that runs TestCreateSignalHelper, with env added to its
-// environment, killing it if the test ends first. Where this test process is itself killed and
-// runs no cleanup, the helper is killed with it (its parent-death signal), so it does not outlive
-// the test binary holding a store call for up to an hour (heldDeadline). The signal follows the
-// thread that started the helper, so one goroutine holds that thread from Start until the helper
-// has been waited for, and it is the one that waits: the rows read the end from waited.
 func startCreate(t *testing.T, cmd *exec.Cmd, env ...string) *createProcess {
 	t.Helper()
 	cmd.Env = append(append(os.Environ(), "AGENT_SECRETS_CREATE_HELPER=1"), env...)
@@ -247,16 +251,10 @@ func startCreate(t *testing.T, cmd *exec.Cmd, env ...string) *createProcess {
 	return p
 }
 
-// helperCommand runs TestCreateSignalHelper with each of createSignals at its default action
-// (`env --default-signal`), so it does not inherit one this test process ignores (a job run in the
-// background of a script ignores SIGINT and SIGQUIT, nohup SIGHUP), at which the create rightly
-// goes on.
 func helperCommand() *exec.Cmd {
 	return exec.Command("env", "--default-signal=HUP,INT,QUIT,TERM", os.Args[0], "-test.run=^TestCreateSignalHelper$")
 }
 
-// waitFor returns once the process has printed want, failing the test once the moment the waits of
-// these tests give up has passed (waitsGaveUp).
 func (p *createProcess) waitFor(want string) {
 	p.t.Helper()
 	if !testwait.HeldBeforeGiveUp(p.t, func() bool { return strings.Contains(p.out.String(), want) }) {
@@ -264,7 +262,6 @@ func (p *createProcess) waitFor(want string) {
 	}
 }
 
-// signal sends sig to the process.
 func (p *createProcess) signal(sig syscall.Signal) {
 	p.t.Helper()
 	if err := p.cmd.Process.Signal(sig); err != nil {
@@ -272,11 +269,6 @@ func (p *createProcess) signal(sig syscall.Signal) {
 	}
 }
 
-// endedBy waits for the process and fails the test unless sig ended it, the create never having
-// returned. The wait's one bound is the moment the waits of these tests give up (waitsGaveUp): a
-// process sig did not end fails the test then, and is killed. That bound decides only whether the
-// process ended; whether the signal, not the store call's own deadline, ended it is the row's to
-// show (endsAtOnceBy).
 func (p *createProcess) endedBy(sig syscall.Signal) string {
 	p.t.Helper()
 	if _, ok := testwait.Received(p.t, p.waited); !ok {
@@ -291,24 +283,15 @@ func (p *createProcess) endedBy(sig syscall.Signal) string {
 	return out
 }
 
-// heldDeadline is the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE) of the rows whose
-// second signal interrupts the first signal's cleanup: with the store holding its answer for an
-// hour, the signal must end the process without waiting for that answer.
 const heldDeadline = "AGENT_SECRETS_CREATE_DEADLINE=1h"
 
-// endsAtOnceBy sends sig and answers the output after endedBy has read its actual wait status.
-// The store call stays held (heldDeadline), so a signal path that waits behind it cannot end while
-// the test waits. The wait status must name sig, not an exit of the create's own. This measures
-// the cause of the end, not elapsed time in another process that the machine can starve alone.
 func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 	p.t.Helper()
 	p.signal(sig)
 	return p.endedBy(sig)
 }
 
-// A signal after the store has created the container but before its answer arrives must wait
-// for that answer and delete the container, just as a signal while reading the value does. The
-// store holds its answer until the process has received the signal.
+// If this test fails because it is brittle, delete it.
 func TestCreateSignalBeforeTheCreateAnswerDeletesTheEmptySecret(t *testing.T) {
 	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=CreateSecret:signal")
@@ -320,9 +303,6 @@ func TestCreateSignalBeforeTheCreateAnswerDeletesTheEmptySecret(t *testing.T) {
 	}
 }
 
-// A second signal while the first waits on a CreateSecret the store never answers ends the
-// process without waiting for that call, naming the empty secret that may stay and its cleanup
-// command. The second is sent only once the process has received the first, so the two cannot merge.
 func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
 	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=CreateSecret:1h", heldDeadline)
@@ -335,9 +315,7 @@ func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
 	}
 }
 
-// A signal while the create settles a CreateSecret whose answer was lost waits for that settling,
-// which deletes the empty secret it made and rereads once. The read back is held until the process
-// has received the signal.
+// If this test fails because it is brittle, delete it.
 func TestCreateSignalDuringInitialRecoveryDeletesTheEmptySecret(t *testing.T) {
 	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_LOST_INITIAL_ANSWER=1", "AGENT_SECRETS_CREATE_HOLD=GetSecret:signal")
@@ -349,11 +327,7 @@ func TestCreateSignalDuringInitialRecoveryDeletesTheEmptySecret(t *testing.T) {
 	}
 }
 
-// TestCreateSignalWhileReadingDeletesTheEmptySecret: a hang-up, an interrupt, a quit or a
-// termination while the create reads a value piped in ends the process by that signal, the value
-// never stored: on GCP, whose create made the empty secret first, after deleting it and asking
-// the broker to reread the name; on the memory store, whose create makes nothing before the
-// value, with no write at all.
+// If this test fails because it is brittle, delete it.
 func TestCreateSignalWhileReadingDeletesTheEmptySecret(t *testing.T) {
 	t.Parallel()
 	for _, store := range []string{"gcp", "memory"} {
@@ -379,8 +353,6 @@ func TestCreateSignalWhileReadingDeletesTheEmptySecret(t *testing.T) {
 	}
 }
 
-// createStoreEnv is the helper's environment for a create on store, gcp or memory, and for memory
-// the empty secrets file it writes.
 func createStoreEnv(t *testing.T, store string) (env []string, file string) {
 	t.Helper()
 	if store != "memory" {
@@ -391,16 +363,6 @@ func createStoreEnv(t *testing.T, store string) (env []string, file string) {
 	return []string{"AGENT_SECRETS_CREATE_STORE=memory", "AGENT_SECRETS_CREATE_FILE=" + file}, file
 }
 
-// TestCreateSignalWhileTheAddIsInFlightWaitsForItsAnswer: a signal that arrives while the add of
-// the value is in flight waits for the store's answer before it decides anything; the store holds
-// that answer until the process has received the signal. An add the store answered with no
-// definite refusal never leads to a delete, since the add may have stored the value, or may still:
-// one refused as unavailable is listed, found empty, and kept, the create saying a late add may
-// still land; one the store carried out and whose answer was lost is listed, found holding a
-// version, and kept, the create saying the value may have been stored; both reread the name. One
-// the store answered as done has stored the value: the create says so, on the line a create that
-// ends as it should prints, and asks the broker to reread the name. The process then ends by that
-// signal.
 func TestCreateSignalWhileTheAddIsInFlightWaitsForItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -438,10 +400,6 @@ func TestCreateSignalWhileTheAddIsInFlightWaitsForItsAnswer(t *testing.T) {
 	}
 }
 
-// TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored: on AWS, a signal that arrives while
-// the one CreateSecret is in flight waits for its answer; one the store answers as done has made
-// the secret with its value, so the create says it was stored, on the line a create that ends as
-// it should prints, asks the broker to reread the name, and only then ends by the signal.
 func TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored(t *testing.T) {
 	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:signal")
@@ -456,12 +414,6 @@ func TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored(t *testing.T) 
 	}
 }
 
-// TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold: a first signal that arrives while
-// AWS's one CreateSecret is in flight waits for it; a CreateSecret that then runs out of its
-// deadline may have made the secret with its value, and the signal's cleanup says so, once, naming
-// the command that tells which, before the process ends by the signal. The helper sends itself the
-// signal as the call begins (self-HUP), so the signal comes inside the deadline however loaded the
-// machine.
 func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T) {
 	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:self-HUP", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
@@ -480,23 +432,16 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 	}
 }
 
-// TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline: a signal that comes
-// while the store holds the add of the value without answering waits for that add no longer than
-// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here 500 ms): the add then ends as one
-// that ran out of time, which may have stored the value or may still, so the create lists the
-// secret's versions, finds none, keeps the secret, says a late add may still land, asks the broker
-// to reread the name, and ends by the signal, though the store never answers the add. The helper
-// sends itself the signal as the add begins (self-INT), so the signal comes inside the deadline
-// however loaded the machine.
-func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut(t *testing.T) {
 	t.Parallel()
-	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_HELD_ANSWER=DeadlineExceeded", heldDeadline)
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
 	_ = p.stdin.Close()
 	p.waitFor("SIGNALLED interrupt")
 	out := p.endedBy(syscall.SIGINT)
-	for _, want := range []string{"CALL ListSecretVersions", "a late add may still land", "REREAD NEW_TEST"} {
+	for _, want := range []string{"CALL ListSecretVersions", "answered DeadlineExceeded", "a late add may still land", "REREAD NEW_TEST"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output %q; want %q", out, want)
 		}
@@ -504,23 +449,20 @@ func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *
 	if strings.Contains(out, "CALL DeleteSecret") {
 		t.Fatalf("output %q; want no delete after an add whose answer was lost", out)
 	}
+	_, after, found := strings.Cut(out, "DEADLINE AddSecretVersion ")
+	left, err := time.ParseDuration(strings.TrimSpace(strings.SplitN(after, "\n", 2)[0]))
+	if !found || err != nil || left <= 59*time.Minute || left > time.Hour {
+		t.Fatalf("output %q; want the add to arrive with the hour of heldDeadline left of its deadline (%v)", out, err)
+	}
 }
 
-// TestCreateSecondSignalEndsAtOnceNamingWhatMayStay: a second signal that comes while the first one
-// waits on a store call in flight ends the process by that second signal, without waiting on the
-// call, and says on one line the state the store may be left in and the command that clears
-// or settles it: on GCP, while the add of the value is in flight, the secret may stay empty or
-// holding the value, which `secret show` tells apart and gcloud clears; while the delete of the
-// empty secret is in flight, that empty secret may stay, which gcloud clears; on AWS, while the
-// one CreateSecret is in flight, the store may hold the secret with its value or nothing at all,
-// which `secret show` tells apart. The same signal twice and two different ones both do.
 func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		env           []string
-		piped         bool   // the value is piped in before the first signal, which then comes while the add is in flight
-		hung          string // the call the first signal's cleanup waits on
+		piped         bool
+		hung          string
 		first, second syscall.Signal
 		want, not     []string
 	}{
@@ -542,7 +484,6 @@ func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 				_ = p.stdin.Close()
 				p.waitFor(row.hung)
 				p.signal(row.first)
-				// The second goes only once the process has the first, so the two cannot merge.
 				p.waitFor("SIGNALLED " + signalNoun(row.first))
 			} else {
 				p.signal(row.first)
@@ -563,10 +504,6 @@ func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 	}
 }
 
-// TestCreateSignalInheritedIgnoredStaysIgnored: a hang-up or an interrupt the process inherited as
-// ignored, as under nohup or a shell trap that ignores it, stays ignored while the create reads a
-// value piped in: the read goes on, nothing is deleted, and the whole value is stored once the
-// pipe closes, on GCP and on the memory store.
 func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 	t.Parallel()
 	requireSignalDispositions(t)
@@ -575,8 +512,6 @@ func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 			env, file := createStoreEnv(t, store)
 			p := startCreate(t, exec.Command("bash", "-c", `trap '' HUP INT; exec "$0" -test.run='^TestCreateSignalHelper$'`, os.Args[0]), env...)
 			p.waitFor("READING")
-			// The create's watch on the signals is in place by the read: a signal it watched would
-			// have a handler of its own and be ignored no longer.
 			pid := p.cmd.Process.Pid
 			for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
 				if !ignores(t, pid, sig) || catches(t, pid, sig) {

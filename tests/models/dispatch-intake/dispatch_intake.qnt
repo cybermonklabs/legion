@@ -5,9 +5,6 @@
 /// that reads an issue again from Dispatch where the intake knows it lost an event. README.md names
 /// the Go each action states and what the model leaves out.
 module dispatch_intake {
-  // ---------------------------------------------------------------------------------------------
-  // Bounds.
-  // ---------------------------------------------------------------------------------------------
 
   /// A parent and its one child.
   pure val PARENT = "P"
@@ -21,13 +18,13 @@ module dispatch_intake {
 
   /// What the environment may do in one behaviour.
   type Budget = {
-    writes: int,     // status changes a person makes in Dispatch
-    copies: int,     // events Dispatch publishes a second time (its two subject forms)
-    failures: int,   // failed handlings of a delivered message
-    drops: int,      // losses of the durable consumer on the server
-    expiries: int,   // messages the stream's retention deletes while no consumer reads them
-    restarts: int,   // daemon restarts
-    replays: int,    // an operator's replays of given-up messages (GiveUps.Replay)
+    writes: int,
+    copies: int,
+    failures: int,
+    drops: int,
+    expiries: int,
+    restarts: int,
+    replays: int,
   }
 
   const BUDGET: Budget
@@ -35,9 +32,6 @@ module dispatch_intake {
   /// The most events the writes can commit: a reopen under a closed parent commits two.
   pure val MAX_EVENTS = 2 * BUDGET.writes
 
-  // ---------------------------------------------------------------------------------------------
-  // State.
-  // ---------------------------------------------------------------------------------------------
 
   /// An issue's status and its sequence: Dispatch's row (dispatch.IssueSummary's Status and
   /// LastSeq), or the daemon's copy (record.Issue's DispatchStatus and LastDispatchSeq).
@@ -96,9 +90,6 @@ module dispatch_intake {
   var spent: Budget
   var watch: Watch
 
-  // ---------------------------------------------------------------------------------------------
-  // Rules.
-  // ---------------------------------------------------------------------------------------------
 
   pure def max(a: int, b: int): int = if (a > b) a else b
 
@@ -115,8 +106,8 @@ module dispatch_intake {
     (rows.set(i, row), events.append({ issue: i, status: status, seq: row.seq }))
   }
 
-  /// The daemon applies event id (readDispatchFact, consume.go:1573-1638, then the engine's
-  /// Outdates check, engine_dispatch.go:108): an event applied before is a duplicate; one at or
+  /// The daemon applies event id (readDispatchFact, consume.go, then the engine's Outdates check,
+  /// Engine.dispatchIssue in engine_dispatch.go): an event applied before is a duplicate; one at or
   /// below the copy's sequence is outdated and changes nothing; any other moves the copy. waited
   /// says the stream delivers the event while admission holds a row of its issue for the consumer to
   /// reach it, which is what the hold waits for: such an event may apply below a row the daemon
@@ -158,13 +149,13 @@ module dispatch_intake {
   /// copy, level or not (applySummary with hold set and no links).
   pure def bootHoldsRow(copy: Row, row: Row): bool = row.seq > copy.seq
 
-  /// The give-up's wake of the issue reconcile (wakeOnGiveUps, giveup.go:524-548, which calls
-  /// ConsumerSpec.DispatchGivenUp, the daemon's wakeIssueReconcile, issue_reconcile.go:56-64).
+  /// The give-up's wake of the issue reconcile (wakeOnGiveUps, giveup.go, which calls
+  /// ConsumerSpec.DispatchGivenUp, the daemon's wakeIssueReconcile, issue_reconcile.go).
   pure def oweOnGiveUp(o: Owed, issue: str): Owed = { ...o, issues: o.issues.union(Set(issue)) }
 
   /// The daemon's copy of an issue after the issue reconcile reads Dispatch's row of it
-  /// (reconcileIssues, issue_reconcile.go:241-360): a row past the copy that shows another status
-  /// is applied as the boot's listing applies it (issueStale, :147-153); a row past the copy that
+  /// (reconcileIssues, issue_reconcile.go): a row past the copy that shows another status
+  /// is applied as the boot's listing applies it (issueStale); a row past the copy that
   /// shows the same status is level, and the copy takes the row's sequence, so no older event
   /// applies after it.
   pure def reread(copy: Row, row: Row): Row =
@@ -172,12 +163,8 @@ module dispatch_intake {
     else if (row.status != copy.status) row
     else { ...copy, seq: row.seq }
 
-  // ---------------------------------------------------------------------------------------------
-  // Init.
-  // ---------------------------------------------------------------------------------------------
 
   action init = all {
-    // Both issues are open and the daemon's copies are level with Dispatch.
     dispatch' = ISSUES.mapBy(_ => { status: TODO, seq: 1 }),
     log' = List(),
     published' = 0,
@@ -191,14 +178,12 @@ module dispatch_intake {
     watch' = { known: ISSUES.mapBy(_ => 1), applied: 1.to(MAX_EVENTS).mapBy(_ => 0), regressed: false },
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Dispatch.
-  // ---------------------------------------------------------------------------------------------
 
   /// A person's status change of issue i, under the parent rule: a parent's close is refused while
   /// its child is open, and a child's reopen under a closed parent passes include_parent, which
-  /// moves the parent into work first (status_change.go:312-325: each ancestor not in work is a
-  /// write step of its own, before the named issue's), one event per row it changes.
+  /// moves the parent into work first (statusChangeRead.steps in status_change.go: each ancestor
+  /// not in work is a write step of its own, before the named issue's), one event per row it
+  /// changes.
   action write(i: str, status: str): bool = all {
     spent.writes < BUDGET.writes,
     dispatch.get(i).status != status,
@@ -230,12 +215,9 @@ module dispatch_intake {
     intake' = intake, records' = records, owed' = owed, watch' = watch,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The stream and the durable consumer.
-  // ---------------------------------------------------------------------------------------------
 
   /// The consumer delivers its next message, once the message it delivered before was acknowledged
-  /// or naked: the intake handles one delivery at a time (consumeConsumer, consume.go:979). A
+  /// or naked: the intake handles one delivery at a time (consumeConsumer, consume.go). A
   /// message the retention deleted is passed over.
   action deliver: bool = all {
     consumer.exists,
@@ -276,11 +258,11 @@ module dispatch_intake {
     deliveries' = deliveries, intake' = intake, records' = records, owed' = owed, watch' = watch,
   }
 
-  /// The daemon makes the missing consumer (createConsumer, consume.go:622-659): at its stored
+  /// The daemon makes the missing consumer (createConsumer, consume.go): at its stored
   /// position, delivering that message again, or at the next message where it stores none. A
   /// consumer made at the next message, or at a position the stream has deleted, may have passed
   /// events it never delivered, so it tells the issue reconcile to read every issue (toldOfGap,
-  /// consume.go:632 and :656, which calls the daemon's wakeIssueRelist, issue_reconcile.go:69-74).
+  /// consume.go, which calls the daemon's wakeIssueRelist, issue_reconcile.go).
   action createConsumer: bool = all {
     not(consumer.exists),
     val gap = if (intake.position < 0) true else stream[intake.position].gone
@@ -292,9 +274,6 @@ module dispatch_intake {
     deliveries' = deliveries, intake' = intake, records' = records, spent' = spent, watch' = watch,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The daemon's intake.
-  // ---------------------------------------------------------------------------------------------
 
   /// A delivered message's handling succeeds: the daemon reads the event back from Dispatch
   /// (readDispatchFact), applies the fact as Dispatch stores it, deletes any open failure of the
@@ -314,7 +293,7 @@ module dispatch_intake {
   }
 
   /// A delivered message's handling fails (a read-back Dispatch does not answer, a decode that
-  /// fails): its failure is recorded (recordFailure, giveup.go:423), and the message is naked for a
+  /// fails): its failure is recorded (recordFailure, giveup.go), and the message is naked for a
   /// later delivery.
   action handlingFails(d: Delivery): bool = all {
     deliveries.contains(d),
@@ -328,7 +307,7 @@ module dispatch_intake {
   }
 
   /// A message that failed to the bound is given up at its next delivery (consumerRun.failed,
-  /// giveup.go:371; the model gives up at the first failure's next delivery, giveUpDue counts
+  /// giveup.go; the model gives up at the first failure's next delivery, giveUpDue counts
   /// deliveries and an hour): it is recorded for a replay, acknowledged, and the issue reconcile
   /// is told its issue.
   action giveUp(d: Delivery): bool = all {
@@ -343,7 +322,7 @@ module dispatch_intake {
   }
 
   /// The failure sweep gives up an open failure the consumer moved past without delivering it
-  /// again, as a consumer made again past it does (failureSweep, giveup.go:584-700), and tells the
+  /// again, as a consumer made again past it does (failureSweep, giveup.go), and tells the
   /// issue reconcile its issue as every give-up does.
   action sweep(at: int): bool = all {
     intake.open.contains(at),
@@ -390,9 +369,9 @@ module dispatch_intake {
     watch: { ...watch, known: watch.known.set(i, max(watch.known.get(i), row.seq)) },
   }
 
-  /// One pass of the issue reconcile over what it owes (reconcileOwed, issue_reconcile.go:98-135):
+  /// One pass of the issue reconcile over what it owes (reconcileOwed, issue_reconcile.go):
   /// it reads each owed issue's row from Dispatch, or every issue's, and applies each row past the
-  /// copy through the listing (reconcileListing, workflow.go:832). Admission applies a row at once
+  /// copy through the listing (reconcileListing, workflow.go). Admission applies a row at once
   /// where the consumer has caught up to the stream's last message (DispatchTarget). Otherwise it
   /// applies a level row at once and holds a row that moves the copy's status until the consumer
   /// catches up (admit's applySummary with hold set, and summaryLevel), so the events the stream
@@ -430,7 +409,7 @@ module dispatch_intake {
   }
 
   /// A daemon restart: what the reconcile owed and admission held was in memory and is lost, and
-  /// the boot's own listing reads every issue (relistCovered, issue_reconcile.go:79-83), which the
+  /// the boot's own listing reads every issue (relistCovered, issue_reconcile.go), which the
   /// model states as a read of every issue owed. The server keeps the consumer and its
   /// unacknowledged deliveries. What the daemon has seen of each issue is what its record holds: a
   /// row it read and held was in memory, and the restarted daemon has not seen it.
@@ -470,9 +449,6 @@ module dispatch_intake {
 
   action step = any { environment, daemon }
 
-  // ---------------------------------------------------------------------------------------------
-  // Properties.
-  // ---------------------------------------------------------------------------------------------
 
   /// Nothing the daemon could still read is waiting: Dispatch published its whole log, the
   /// consumer exists and delivered every message, none is unacknowledged, no open failure waits for

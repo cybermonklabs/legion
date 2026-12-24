@@ -1,10 +1,8 @@
-# keeps-on-two-clocks (NT-16): the core keeps its notice at the recipient to its own first publish
-# plus the keep on runner time, with no wait for the answer of its current publish or for Envoy's
-# lag, while Envoy keeps its copy to its own window on the stream's clock, so the core sends the
-# notice to the controller while a role session can still take the copy; violates exactlyOnePair.
+diff --git a/tests/models/notice-delivery/notice_delivery.qnt b/tests/models/notice-delivery/notice_delivery.qnt
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -187,9 +187,5 @@
+@@ -170,11 +170,7 @@
+   /// and at its one bound otherwise: its first publish at the target plus the keep plus Envoy's lag.
    def mustMove: bool = and {
      notice.phase == WAITING,
 -    not(notice.outstanding),
@@ -15,3 +13,4 @@
 +    not(takes(viewOf(notice.target))) or now >= notice.sent + KEEP,
    }
  
+   /// The keep a publish asks Envoy for: the time left to its first publish's keep end at the target.

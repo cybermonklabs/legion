@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// A replacement spliced into a typed block is fitted inside it, as ProseMirror fits one into a
-// callout (the engine oracle's callout-paragraph-and-code case). The fit never goes on to the
-// block's parent, where the only fit replaces the block and everything it holds: an ask given a
-// code block keeps its id and its place, holding what it cannot parse, for the document service's
-// ask-block check to refuse. ProseMirror would instead split the ask, closing it after the paragraph
-// and putting the code block after it, which no oracle case pins because Dispatch refuses the write.
 func TestSpliceKeepsAnAskItsReplacementDoesNotFit(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n\nAfter.\n")
@@ -42,12 +36,6 @@ func TestSpliceKeepsAnAskItsReplacementDoesNotFit(t *testing.T) {
 	}
 }
 
-// A replacement that is one typed block of the same type as the typed block it lands in, under its
-// id, is that block rewritten, the way the dispatch skill tells a writer to edit one (the same id,
-// the new text), so the fit replaces the block rather than nesting the rewrite inside it: the
-// document holds the id once, as the server before sjawhar/legion#1425 stores it. ProseMirror
-// would leave the old ask emptied beside the new one, under the same id, which the write's
-// block-id check would refuse.
 func TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, quote, replacement, want string }{
@@ -88,9 +76,6 @@ func TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers(t *testing.T) {
 	}
 }
 
-// Only the block itself rewritten climbs out: a replacement of the same type under another id, or
-// under none, is a different block, and a fit never replaces the typed block it lands in, so it
-// stays inside the block, which keeps its id, for the document service's checks to judge.
 func TestSpliceKeepsATypedBlockAReplacementOfItsTypeUnderAnotherIDLandsIn(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, quote, replacement, parent, id string }{

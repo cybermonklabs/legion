@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+    A start of the next change at the issue's branch reads the work its move would leave behind
+    again right before the move, so an edit a job writes while the start fetches is refused rather
+    than left on a commit nothing reaches.
+time: 2026-12-20T05:35:19Z
+custom:
+    Issue: INFRA-3570

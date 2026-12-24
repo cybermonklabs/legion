@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Auth: authAny,
+		Sight: sightFiltered,
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +
 			"search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the " +
 			"answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row " +
@@ -26,11 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "opened-hits", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: searchOpenedHitInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
-		// An opened hit belongs to the caller's own search rather than to any project: a search
-		// may span every project, and its record names none. The handler holds the write to its
-		// caller, refusing a search another caller made (SEARCH_RECORD_NOT_YOURS), as the
-		// caller-private me rows are held to theirs, so a credential that names one project
-		// reports the hits of its own searches as any other caller does.
 		Scope: scopeSession,
 		IDs:   &idRoute{Reason: "a search record id: the search_id one search's answer carried"},
 		Refusals: []apicode.Refusal{

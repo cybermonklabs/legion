@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`GET /api/v1/events/log` and `GET /api/v2/events`, sent with `Dispatch-Trees: 1`, carry each event''s display trees in its `trees` map, as an issue''s event log does; without the header they carry none, as before.'
+time: 2026-12-18T07:42:45.286817144Z
+custom:
+    Issue: INFRA-7366

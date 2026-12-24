@@ -12,18 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewWorkspaceEnv names the issue workspace the optional recorded-object helper reads in
-// tmux and in a pod alike.
 const reviewWorkspaceEnv = "LEGION_WORKSPACE"
 
-// reviewLaunch is what a review read takes from the reviewer's launch environment.
 type reviewLaunch struct {
 	workspace, head, base, git string
 }
 
-// readReviewLaunch reads the launch variables a read needs, the base tip only where base says the
-// read takes it (a diff, or a read of the base), and refuses one that is unset or malformed, naming
-// it and what the launch sets it to.
 func readReviewLaunch(ws workspaceProcess, base bool) (reviewLaunch, error) {
 	launch := reviewLaunch{
 		workspace: ws.getenv(reviewWorkspaceEnv),
@@ -52,8 +46,6 @@ func reviewLaunchVariable(name, value, want string) error {
 	return fmt.Errorf("review-read cannot use %s: it %s. Expected %s from the review launch", name, state, want)
 }
 
-// commit is the commit a file read or a listing reads, the base tip with atBase and else the
-// recorded head, and how its refusal names that commit.
 func (launch reviewLaunch) commit(atBase bool) (id, named string) {
 	if atBase {
 		return launch.base, "the base tip " + launch.base
@@ -107,7 +99,6 @@ func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command 
 			if err != nil {
 				return fmt.Errorf("diff the recorded head %s in %s=%s: %w", launch.head, reviewWorkspaceEnv, launch.workspace, err)
 			}
-			// The choice goes to stderr, so stdout is the patch alone.
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", cmd.CommandPath(), review.Decision())
 			_, err = stdout.Write(review.Patch)
 			return err

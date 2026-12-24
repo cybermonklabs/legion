@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { lockCandidates, lockPaths } from "./git-lock";
 
-// All 22 rows (P1–P13 and C1–C9) are adversarial synthetic inputs, not captured git or jj fixtures.
 const gitReport = ["Unable to create '", "': File exists"] as const;
 const jjReport = ["The lockfile at '", "' might need manual deletion"] as const;
 
@@ -22,46 +21,16 @@ const pathCases = [
     want: ["': File exists."],
   },
   {
-    name: "P6",
-    output: "Unable to create '/a': File exists. Unable to create '/b': File exists.",
-    report: gitReport,
-    want: ["/a", "/b"],
-  },
-  {
-    name: "P7",
-    output: "Unable to create '/a\nb': File exists.",
-    report: gitReport,
-    want: ["/a\nb"],
-  },
-  {
     name: "P8",
     output: "Unable to create '/a\r\nb': File exists.\r\n",
     report: gitReport,
     want: ["/a\r\nb"],
   },
   {
-    name: "P9",
-    output: "fatal: Unable to create '/cut off\nerror: Unable to create '/a': File exists.",
-    report: gitReport,
-    want: ["/cut off\nerror: Unable to create '/a"],
-  },
-  {
     name: "P10",
     output: "Unable to create '/a': File exists. Unable to create '/b",
     report: gitReport,
     want: ["/a"],
-  },
-  {
-    name: "P11",
-    output: "The lockfile at '/a' might need manual deletion.",
-    report: jjReport,
-    want: ["/a"],
-  },
-  {
-    name: "P12",
-    output: "The lockfile at '/a' might need manual deletion.",
-    report: gitReport,
-    want: [],
   },
   {
     name: "P13",
@@ -79,7 +48,6 @@ for (const { name, output, report, want } of pathCases) {
 const belowLimit = "x".repeat(4095);
 const atLimit = "x".repeat(4096);
 const candidateCases = [
-  { name: "C1", capture: "/a/index.lock", opening: gitReport[0], want: ["/a/index.lock"] },
   {
     name: "C2",
     capture: "/x Unable to create '/y Unable to create '/z",

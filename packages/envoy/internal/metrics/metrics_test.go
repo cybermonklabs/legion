@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -9,7 +10,6 @@ import (
 	"testing"
 )
 
-// scrape returns the registry's exposition text.
 func scrape(t *testing.T, r *Registry) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -17,10 +17,6 @@ func scrape(t *testing.T, r *Registry) string {
 	return recorder.Body.String()
 }
 
-// An optional gauge whose function reports no value still names itself (HELP and TYPE), so the
-// series is known to the scraper, but writes no sample line: the reader sees the value as missing,
-// never as a number the function could not stand behind. A value it does report, zero included,
-// is written as a sample.
 func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	var value atomic.Int64
 	var known atomic.Bool
@@ -51,8 +47,6 @@ func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	}
 }
 
-// A nil gauge, a field a test's handler config leaves unset, takes a set and stores nothing, as a
-// nil counter takes an add; a registered gauge's set is its next scrape's sample.
 func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	var unset *Gauge
 	unset.Set(7)
@@ -63,10 +57,62 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
-// A gauge set writes, at each scrape, one sample for each series its function answers then, in
-// the order of their label text whatever order the function answered them in, and nothing for a
-// series it has stopped answering: a series leaves the scrape with no call to delete it. An empty
-// set still names itself, so a scraper knows the metric and reads no series of it.
+func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
+	var unset *Counter
+	unset.Declare()
+	r := New()
+	declared := r.NewCounter("envoy_test_declared_total", "Writes the test counts")
+	declared.Declare()
+	labelled := r.NewCounter("envoy_test_labelled_total", "Writes the test counts by kind")
+	labelled.Declare([2]string{"kind", "repair"})
+	r.NewCounter("envoy_test_undeclared_total", "Writes the test never declares").Add(0)
+	const help = "# HELP envoy_test_declared_total Writes the test counts\n" +
+		"# TYPE envoy_test_declared_total counter\n"
+	const labelledHelp = "# HELP envoy_test_labelled_total Writes the test counts by kind\n" +
+		"# TYPE envoy_test_labelled_total counter\n"
+	const undeclared = "# HELP envoy_test_undeclared_total Writes the test never declares\n" +
+		"# TYPE envoy_test_undeclared_total counter\n"
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 0\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 0`+"\n"+undeclared; body != want {
+		t.Fatalf("before any increment the scrape reads\n%s\nwant\n%s", body, want)
+	}
+	declared.Inc()
+	declared.Declare()
+	labelled.Inc([2]string{"kind", "repair"})
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
+		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
+	var value atomic.Uint64
+	r := New()
+	r.NewFloatGaugeFunc("envoy_test_age_seconds", "Seconds the test's observation is old", func() float64 {
+		return math.Float64frombits(value.Load())
+	})
+	r.NewGaugeFunc("envoy_test_revision", "The revision the test holds", func() int64 { return 7 })
+	for _, row := range []struct {
+		value  float64
+		sample string
+	}{
+		{math.NaN(), "NaN"},
+		{0, "0"},
+		{599.5, "599.5"},
+		{600, "600"},
+		{math.Inf(1), "+Inf"},
+		{math.Inf(-1), "-Inf"},
+	} {
+		value.Store(math.Float64bits(row.value))
+		body := scrape(t, r)
+		for _, line := range []string{"# TYPE envoy_test_age_seconds gauge\n", "\nenvoy_test_age_seconds " + row.sample + "\n", "\nenvoy_test_revision 7\n"} {
+			if !strings.Contains(body, line) {
+				t.Fatalf("scrape of %v lacks %q:\n%s", row.value, line, body)
+			}
+		}
+	}
+}
+
 func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 	var mu sync.Mutex
 	var current []GaugeSample
@@ -101,10 +147,28 @@ func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 	}
 }
 
-// A label value is written as the text format requires, whichever metric carries it: a
-// backslash as \\, a double quote as \" and a line feed as \n. A value that is text the store
-// holds - a secret's id, an owner tag - can hold any of them, and unescaped each would end the
-// value or the sample's line early.
+func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
+	var calls atomic.Int64
+	r := New()
+	r.NewGaugeGroupFunc([]GaugeFamily{
+		{Name: "envoy_test_count", Help: "Rows the test counts"},
+		{Name: "envoy_test_stamp", Help: "Call the test stamps"},
+		{Name: "envoy_test_empty", Help: "Rows the test never answers"},
+	}, func() [][]GaugeSample {
+		call := calls.Add(1)
+		return [][]GaugeSample{{{Value: call}}, {{Labels: [][2]string{{"call", "this"}}, Value: call}}, nil}
+	})
+	want := "# HELP envoy_test_count Rows the test counts\n# TYPE envoy_test_count gauge\nenvoy_test_count 1\n" +
+		"# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 1\n" +
+		"# HELP envoy_test_empty Rows the test never answers\n# TYPE envoy_test_empty gauge\n"
+	if body := scrape(t, r); body != want || calls.Load() != 1 {
+		t.Fatalf("one scrape made %d calls and reads %q; want one call and %q", calls.Load(), body, want)
+	}
+	if text := string(r.Text("envoy_test_stamp")); text != "# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 2\n" || calls.Load() != 2 {
+		t.Fatalf("a read of one family made %d calls in all and reads %q", calls.Load(), text)
+	}
+}
+
 func TestALabelValueIsEscapedAsTheTextFormatRequires(t *testing.T) {
 	for _, row := range []struct{ name, value, want string }{
 		{"a backslash", `projects/1/secrets/a\b`, `projects/1/secrets/a\\b`},
@@ -131,10 +195,6 @@ func TestALabelValueIsEscapedAsTheTextFormatRequires(t *testing.T) {
 	}
 }
 
-// A label value holding none of the three characters the text format escapes is written as it
-// is, so the listener's and Dispatch's scrapes, whose label values are fixed words of their own,
-// read byte for byte as the text pinned here. One registry with each kind of metric those two
-// register, pinned whole.
 func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	r := New()
 	received := r.NewCounter("envoy_messages_received_total", "Total messages received")
@@ -166,10 +226,6 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
-// A declared series renders at 0 before its first rise, so a reader of the counter's rise from
-// the start reads it from the declaration. One Inc renders 1, and a Declare after it leaves the 1;
-// a series nothing declared and nothing raised does not render, and neither does an Add of 0,
-// which creates no series.
 func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
 	t.Parallel()
 	r := New()

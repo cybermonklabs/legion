@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  MergeBotGroupV2 adds waits: ruleset_not_cut_over for a land-mode group recorded while the rules
+  GitHub applies to the default branch do not require merge-bot from the bot's App or still hold
+  a merge_queue rule, so it lands nothing once its staging passes; null where nothing holds it
+  back.
+time: 2026-12-18T08:58:07Z
+custom:
+  Issue: INFRA-7964

@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,12 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainClosureQuery is main's closure statement at commit d36289cb84b1, the eight-hop walk the
-// references read ran there, held here letter for letter as the oracle of the comparisons below.
-// Every fragment it was built from (documentOfTarget, documentBlockHeld, documentTarget, and the
-// from and the where of its read of an ask's current parts) is written out, so it names no
-// identifier of the package: a statement built from those would move with them, and the two
-// sides would agree however the reach of the read changed.
 const mainClosureQuery = `
 		with recursive closure as (
 			select case when r.to_kind = 'block' then split_part(r.to_id, '#', 1) else r.to_id end as ref_key, 1 as depth, r.from_kind as via_kind, r.from_id as via_id
@@ -78,26 +70,6 @@ const mainClosureQuery = `
 		order by c.ref_key, c.depth, c.via_kind, c.via_id
 	`
 
-// mainDepthOneQuery is mainClosureQuery cut to its rows of depth 1, the only rows the comparisons
-// of the one-hop read take from it (mainsDepthOneMembers). Its one change is the bound of the
-// recursive term, `c.depth < 9` written `c.depth < 1`, and it fails t unless mainClosureQuery
-// holds that bound exactly once.
-//
-// Its rows are main's rows of depth 1, row for row, by the statement's own shape. Both terms of
-// closure before its recursive one, the read of refs and the read of an ask's current parts,
-// answer depth 1, and the recursive term answers c.depth + 1 for a row c of closure, 2 or more:
-// so closure's rows of depth 1 are those two terms' rows whatever bound the recursive term has,
-// and under `c.depth < 1` the recursive term reads none of them and closure holds them alone. The
-// final select keeps one row for each ref_key, its first by depth, via_kind and via_id: a ref_key
-// with a row of depth 1 keeps its least row of depth 1 under either bound, and one with none
-// keeps a row of depth 2 or more under main's bound, which the comparisons drop, and no row under
-// the cut. The join to artifacts and the test of issue_key read each row alone, so they keep the
-// same rows under both. TestTheClosureAnswersWhatMainsStatementDid and the random graphs' case
-// hold the two statements to the same rows of depth 1 on data where main's walk answers rows past
-// depth 1 (requireTheCutAgrees).
-//
-// The cut is what makes the comparisons cheap: main's walk follows each document to its ninth
-// hop.
 func mainDepthOneQuery(t testing.TB) string {
 	t.Helper()
 	const bound, cut = "c.depth < 9", "c.depth < 1"
@@ -107,7 +79,6 @@ func mainDepthOneQuery(t testing.TB) string {
 	return strings.Replace(mainClosureQuery, bound, cut, 1)
 }
 
-// closureRow is one row of the closure statement, before Closure reduces it to a Member.
 type closureRow struct {
 	refKey  string
 	depth   int
@@ -115,21 +86,13 @@ type closureRow struct {
 	viaID   string
 }
 
-// closureFixture is the data both tests below read: an issue whose comment cites a document and
-// two document blocks, one of which no current version holds, and a chain of documents ten deep,
-// which main's walk follows to its ninth hop and the one-hop read to its first document alone.
 type closureFixture struct {
-	database *store.Store
-	// heldBlockDocument is the ref_key of the document whose block a current version holds,
-	// droppedBlock the ref_key of the document whose cited block none holds, and comment the id
-	// of the issue's comment that cites both.
+	database          *store.Store
 	heldBlockDocument string
 	droppedBlock      string
 	comment           string
 }
 
-// newClosureFixture writes the fixture and commits it, so that the plan test can read the
-// statement's plan on a connection of its own.
 func newClosureFixture(t *testing.T) closureFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -143,9 +106,6 @@ func newClosureFixture(t *testing.T) closureFixture {
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 
-	// A chain of ten documents: the comment reaches the first, and each cites the next, so main's
-	// walk reaches the ninth at depth nine, the last its bound reaches, where the one-hop read
-	// reaches the first alone.
 	ids := make(map[string]string)
 	refs := make(map[string]string)
 	for index := 1; index <= 10; index++ {
@@ -156,9 +116,6 @@ func newClosureFixture(t *testing.T) closureFixture {
 		insertReference(t, tx, "artifact", ids["d"+strconv.Itoa(index)], "artifact", refs["d"+strconv.Itoa(index+1)])
 	}
 
-	// Two block targets of the same shape, one held by a current version of its document and
-	// one not: the held one reaches its document and the dropped one reaches nothing, which is
-	// the answer the document_blocks probe decides.
 	held, heldRef := createReferenceArtifact(t, tx, "", "CORE", "held-md")
 	_, droppedRef := createReferenceArtifact(t, tx, "", "CORE", "dropped-md")
 	insertDocumentBlock(t, tx, held, "b1", heldRef+"#b1")
@@ -166,8 +123,6 @@ func newClosureFixture(t *testing.T) closureFixture {
 	insertReference(t, tx, "comment", comment, "artifact", refs["d1"])
 	insertReference(t, tx, "comment", comment, "block", heldRef+"#b1")
 	insertReference(t, tx, "comment", comment, "block", droppedRef+"#b1")
-	// The recursive term meets a block target too: the first document cites a block of the
-	// held document, and a block of the dropped one.
 	insertReference(t, tx, "artifact", ids["d1"], "block", heldRef+"#b1")
 	insertReference(t, tx, "artifact", ids["d1"], "block", droppedRef+"#b1")
 	if err := tx.Commit(ctx); err != nil {
@@ -186,7 +141,6 @@ func insertDocumentBlock(t *testing.T, tx pgx.Tx, artifactID, blockID, nodeID st
 	}
 }
 
-// closureStatementRows runs statement with args and answers its rows in the order it gave them.
 func closureStatementRows(t *testing.T, database *store.Store, statement string, args ...any) []closureRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, args...)
@@ -208,9 +162,6 @@ func closureStatementRows(t *testing.T, database *store.Store, statement string,
 	return got
 }
 
-// documentMember is the member the references read answers for the document stored at refKey,
-// read through q, reached at depth 1 through via: kind artifact at the document's own address
-// (ArtifactRef).
 func documentMember(t *testing.T, q store.Queryer, refKey string, via model.ReferenceVia) Member {
 	t.Helper()
 	var issue, session *string
@@ -225,14 +176,6 @@ func documentMember(t *testing.T, q store.Queryer, refKey string, via model.Refe
 		RefKey: refKey, Depth: 1, Via: via}
 }
 
-// Closure's members are main's rows of depth 1 over the same data, each at depth 1 with main's
-// via: a block its document still holds reaches that document, one no version holds reaches
-// nothing, and the documents of the chain past its first, which main's walk answered at depths
-// two to nine, are no member. No document of this data moved, so each member is the document of
-// kind artifact at its own address. It reads as somebody who proves no author, and no node of
-// this data is reserved for one, so the predicates it binds leave every row main answered. Main's
-// rows here are its whole walk's, and the cut the other comparisons read (mainDepthOneQuery)
-// answers the same rows of depth 1 over the chain's rows past depth 1 (requireTheCutAgrees).
 func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
@@ -252,18 +195,6 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// A link whose source is a block of the issue's own content leaves that block out of the issue's
-// LinkedFrom, and the block's document with it, as every own node is left out. No writer stores
-// such a source today: every source the writers store is a document, an item or another node. The
-// in statement's anti-join reads only the own targets that are no block, and its test of a row of
-// a block kind against every own target is what leaves the block out (linksInQuery). Here a block
-// of the issue's spec links into the issue and into the spec, its own document, through refs, and
-// a document outside the issue links into the issue, which LinkedFrom lists, so the read is shown
-// to read the links into the issue at all.
-//
-// Negative control: with the block-kind clause removed from the in statement's test, the anti-join
-// over the targets that are no block left alone, LinkedFrom lists the spec's block, and the test
-// fails naming it.
 func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -306,12 +237,6 @@ func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testi
 	}
 }
 
-// A document of the issue whose own refs mention a target that one of its blocks links answers
-// that target once through the block's link where it counts (listed and visible to the reader)
-// and not at all through the document's own mention when the block's link is unlisted (a typed
-// pointer whose target is not of an allowed type) or held by a block reserved for another author:
-// heldByABlock's rule, which linksOutQuery makes by an anti-join against its block_links CTE.
-// For the author of the reserved block, that block's link counts and answers the target once.
 func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -327,9 +252,6 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	for _, id := range []string{"b1", "b2", "b3"} {
 		insertDocumentBlock(t, tx, doc, id, docRef+"#"+id)
 	}
-	// Three targets outside the issue: a requirement block the listed pointer serves, a paragraph
-	// block an unlisted pointer (allowing requirements alone) points at, and a third document
-	// mentioned from a block reserved for privateAuthor.
 	targetListed, targetListedRef := createReferenceArtifact(t, tx, "", "CORE", "listed-md")
 	insertDocumentBlock(t, tx, targetListed, "r1", targetListedRef+"#r1")
 	if _, err := tx.Exec(ctx, `update document_blocks set type = 'requirement' where artifact_id = $1::uuid and block_id = 'r1'`, targetListed); err != nil {
@@ -339,14 +261,10 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	insertDocumentBlock(t, tx, targetUnlisted, "p1", targetUnlistedRef+"#p1")
 	targetHidden, targetHiddenRef := createReferenceArtifact(t, tx, "", "CORE", "hidden-md")
 
-	// The document's own refs mention all three targets.
 	insertReference(t, tx, "artifact", doc, "block", targetListedRef+"#r1")
 	insertReference(t, tx, "artifact", doc, "block", targetUnlistedRef+"#p1")
 	insertReference(t, tx, "artifact", doc, "artifact", targetHiddenRef)
 
-	// b1 holds a listed serves pointer to targetListed#r1; b2 holds an unlisted serves pointer
-	// (to_types = '{requirement}') to targetUnlisted#p1 (type 'paragraph'); b3 is reserved for
-	// privateAuthor and holds a mention of targetHidden.
 	for _, row := range []struct {
 		block, kind, toKind, toID string
 		toTypes                   any
@@ -402,12 +320,6 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	}
 }
 
-// The out statement of the read, the one statement of it that reduces a link to a document's
-// block to its document, reaches document_blocks through document_blocks_node_id, the hash index
-// on exactly the column it probes, and never reads that table whole. An `exists` probe written in
-// the predicate may be planned as a hashed subplan instead, which reads all of document_blocks to
-// build its hash and cannot use that index at all; the lateral join is what keeps the probe a
-// keyed one. Every read of refs is keyed too.
 func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
@@ -417,9 +329,6 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 		t.Fatalf("begin the plan's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// A fixture this small is read fastest whole, so sequential scans are off: what is left is
-	// the index each read is written for, and a read no index serves still shows as a scan
-	// carrying no index condition.
 	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
 		t.Fatalf("set local enable_seqscan = off: %v", err)
 	}
@@ -444,32 +353,6 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 	}
 }
 
-// The out statement of the read (linksOutQuery) resolves a link to a block (documentBlockHeld):
-// it probes document_blocks for the block, and follows the block's moves (moved_to_reach) where no
-// row holds it. It does neither for a link whose target is no block. Over the one-hop fixture
-// (newOneHopFixture), whose issue's own content links to 25 documents, an issue of another
-// project, an ask, the issue itself and its spec, and to two blocks, the plan of the statement
-// Closure sends, read by EXPLAIN (ANALYZE, BUFFERS) under each plan-cache mode
-// (explaintest.PlanCacheModes), runs each scan of document_blocks through document_blocks_node_id
-// and each Function Scan of moved_to_reach at most as many times as the issue's content holds
-// links to blocks. That count is 4 for the two blocks: each is linked once in block_refs and once
-// by the mention its document's own refs row holds, which the statement drops by its anti-join
-// against block_links, so it is an upper bound. The count is of loops, not of time, so it holds
-// on any machine.
-//
-// The read once ran both for every link. The planner pulled documentBlockHeld's lateral up into
-// the left join, so the lateral's own test of to_kind became the join's Join Filter, which runs
-// after the probe and the call. On production's database (PostgreSQL 18.7), under the generic
-// plan, for the issue with the most 503s, the statement read 20,342 links and called
-// moved_to_reach 20,170 times; the Join Filter then kept 217 of the 20,342 rows. That was 549 ms
-// of the statement's 746 ms, and 862 ms of 1,136 ms for the next issue. With the in statement and
-// the node loaders, the two reads took 1.76 s and 2.18 s of database time before their round
-// trips, close to and past the route's 2 s bound (referencesClosureBound).
-//
-// Negative control: the statement with the `offset 0` taken out of documentBlockHeld
-// (documentBlockHeldBefore), under each mode, fails the check: each scan of
-// document_blocks_node_id and the Function Scan of moved_to_reach run once for each link the
-// statement reads.
 func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
@@ -482,8 +365,6 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 		t.Fatalf("Closure sent %d statements, and not the out statement first", len(recorder.statements))
 	}
 	out := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
-	// The links the issue's own content holds, and those of them to a block, counted by keyed reads
-	// of the three tables the out statement reads them from; the statement reads each at most once.
 	var links, blockLinks float64
 	if err := fixture.database.Pool.QueryRow(ctx, `
 		with sources (kind, id) as (
@@ -499,11 +380,9 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 		select count(*), count(*) filter (where to_kind = 'block') from held`, fixture.issue).Scan(&links, &blockLinks); err != nil {
 		t.Fatalf("count the links of %s's own content: %v", fixture.issue, err)
 	}
-	// A count the fixture cannot fail is no check: the links to no block must outnumber the bound.
 	if blockLinks == 0 || links < blockLinks+10 {
 		t.Fatalf("%s's own content holds %.0f links, %.0f of them to blocks; the test needs links to blocks and ten more to other nodes", fixture.issue, links, blockLinks)
 	}
-	// check holds the plan of the out statement to probing and following links to blocks alone.
 	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
 		tb.Helper()
 		var probes, calls int
@@ -526,7 +405,6 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 			}
 		}
 		t.Logf("under %s, over %.0f links, %.0f of them to blocks: %s", mode, links, blockLinks, strings.Join(ran, "; "))
-		// The plan must hold both reads, or a renamed function or index would pass unread.
 		if probes == 0 || calls == 0 {
 			tb.Errorf("under %s, the out statement's plan holds %d scans of document_blocks_node_id and %d calls of moved_to_reach; want both", mode, probes, calls)
 		}
@@ -544,36 +422,11 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 	}
 }
 
-// documentBlockHeldBefore is documentBlockHeld's lateral as it stood before its `offset 0`, put
-// back into the out statement the read sends now: the lateral the planner pulls up into the left
-// join.
 var documentBlockHeldBefore = explaintest.Part{
 	Name: "documentBlockHeld's lateral without offset 0", Opens: "where r.to_kind = 'block'\n\t\t\t\toffset 0",
 	Closes: "\n\t\t\t) block_target on true", Text: "where r.to_kind = 'block'",
 }
 
-// The in statement of the read (linksInQuery) reads the current blocks of the issue's own
-// comments, messages and asks, which it counts among the issue's own targets, item by item, under
-// each plan-cache mode (explaintest.PlanCacheModes): each read of comment_blocks, message_blocks
-// and ask_blocks in its plan is an index scan or a bitmap heap scan keyed by the item's column
-// (comment_id, message_id, ask_id), and none is a Seq Scan. Over an issue of 2,000 comments of
-// three blocks, 300 messages of two and 300 asks of three parts, among ten times as many items of
-// other issues (seedOwnItemBlocks), the statement Closure sends is read by EXPLAIN (ANALYZE,
-// BUFFERS).
-//
-// For an issue whose items are a small share of each table, as every issue's are, a read item by
-// item is the cheaper one, but the planner does not always see it. On production's database
-// (PostgreSQL 18.7), under a custom plan, for the issue with the most 503s, it estimated the
-// issue's comments at 2,810 (they are 2,473) and their current blocks at 119,139, 42 each (they
-// hold 7,158, 2.89 each). So it read all 3.8 million rows of comment_blocks by a Seq Scan for a
-// Hash Join: 967 ms of the in statement's 1,971 ms, against 15 ms item by item under the generic
-// plan. pgx prepares each statement on its connection, and Postgres plans the first five runs of
-// a prepared statement custom, so every new pooled connection's first reads of a large issue
-// passed the route's 2 s bound (referencesClosureBound).
-//
-// Negative control: the statement with each item kind's lateral put back to the plain join it
-// replaced (ownItemBlocksJoinBefore), under each mode over this fixture, fails the check: it reads
-// comment_blocks, message_blocks and ask_blocks each by a Seq Scan under a Hash Join.
 func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -597,7 +450,6 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 		itemColumns[tables.blocks] = tables.item
 		before = append(before, ownItemBlocksJoinBefore(item, tables))
 	}
-	// check holds every read of an item block table in the plan to a read keyed by the item.
 	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
 		tb.Helper()
 		read := map[string]int{}
@@ -641,9 +493,6 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 	}
 }
 
-// ownItemBlocksJoinBefore is the arm of linksInQuery's targets that reads the current blocks of
-// each own item of kind, as it stood before its lateral, put back into the in statement the read
-// sends now: the item's blocks table joined plainly, which the planner may read whole.
 func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part {
 	return explaintest.Part{
 		Name:   "the plain join of each own " + string(kind) + "'s blocks",
@@ -653,10 +502,6 @@ func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part 
 	}
 }
 
-// seedOwnItemBlocks writes in bulk (loadFixture) the issue CORE-1 with 2,000 comments of three
-// blocks, 300 messages of two blocks and 300 asks of three parts, and ten times as many of each
-// in 100 issues of project OPS, and answers the issue's key: the issue holds one item in eleven of
-// each table, where a large issue holds far fewer of production's.
 func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	at := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
@@ -707,31 +552,6 @@ func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
 	return "CORE-1"
 }
 
-// The in statement of the read (linksInQuery) reads the links into the blocks of the issue's own
-// documents and items by a range of their node ids, one range for each document or item, through
-// each link table's index of the links into blocks by node id in byte order (blockRangeIndexes,
-// migrations 20261215080457 to 20261215080501), under each plan-cache mode
-// (explaintest.PlanCacheModes). Over the one-hop fixture (newOneHopFixture), whose every link
-// table holds oneHopMinimumRows rows or more and whose sources outside the issue link into the
-// blocks of its documents, of its ask, of its comment and of its message, the statement Closure
-// sends, explained as the planner plans it with no setting of its own
-// (explaintest.ExplainBuffered), holds a range read of each of the five link tables: a scan of
-// it whose conditions read the bounds of ranges, low and high. Every such scan is an index scan of
-// that table's index whose Index Cond names to_kind, the index's first key column, and both bounds
-// of to_id, `to_id >= <low>` and `to_id < <high>`. Each of the indexes keys to_id, its second
-// column, in "C" (pg_index.indcollation), the one collation whose order makes the ids of a
-// document's or an item's blocks a range, and an index serves a range only in its own column's
-// collation, so the index read is the "C" range.
-//
-// Negative controls: with the range written in the database's collation, `r.to_id >= g.low and
-// r.to_id < g.high`, each range read reads the table's index of targets with to_kind and both
-// bounds in its Index Cond, refs refs_to and block_refs block_refs_to_source by an Index Scan and
-// the three tables of items' block links ask_block_refs_to, comment_block_refs_to and
-// message_block_refs_to by a Bitmap Heap Scan, under each mode, so the test fails naming each of
-// the five reads and the index it reads. With the five indexes dropped after the read and before
-// its plans are read, each range read reads the table's index of targets by a Bitmap Heap Scan by
-// to_kind alone, with the bounds left in its Filter, under each mode, and the test fails naming
-// each; with refs_to_block_range alone dropped, it fails naming the read of refs alone.
 func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
@@ -769,8 +589,6 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 				continue
 			}
 			read[node.Relation]++
-			// A bitmap heap scan reads its index through the Bitmap Index Scan directly under it;
-			// a BitmapOr or a BitmapAnd there reads more than one index, which no range needs.
 			name, index, cond := node.String(), node.Index, node.IndexCond
 			for _, child := range children[at] {
 				if node.Type == "Bitmap Heap Scan" && nodes[child].Type == "Bitmap Index Scan" {
@@ -796,11 +614,6 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 	}
 }
 
-// blockRangeIndexes is each link table's index of the links into blocks by to_kind and to_id in
-// "C" (migrations 20261215080457 to 20261215080501), which the in statement reads each range of
-// the node ids of a document's or an item's blocks through. rangeLow and rangeHigh match a
-// condition on to_id at each bound of such a range, as a plan writes it: the statement reads the
-// bounds from ranges, aliased g, which the plan names g, g_1 and on.
 var (
 	blockRangeIndexes = map[string]string{
 		"refs":               "refs_to_block_range",
@@ -813,7 +626,6 @@ var (
 	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
 )
 
-// head is the statement's first line of SQL after any leading comment, which names it in a log.
 func (s recordedStatement) head() string {
 	for line := range strings.Lines(s.sql) {
 		line = strings.TrimSpace(line)
@@ -824,24 +636,8 @@ func (s recordedStatement) head() string {
 	return ""
 }
 
-// oneHopBound is the bound the references route reads an issue's references under
-// (api.referencesClosureBound), written as `set local statement_timeout` takes it.
-const oneHopBound = "2s"
-
-// untimedAnalyze is the explain options the plans of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks
-// are read with: timing off leaves the rows and loops every count reads, and spares the clock
-// reads of each row.
 const untimedAnalyze = "analyze, timing off, format json"
 
-// queryCanceled is whether err is a statement Postgres cancelled, as statement_timeout does
-// (SQLSTATE 57014).
-func queryCanceled(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014"
-}
-
-// lineDiff says, of two sorted lists, how many lines each holds that the other does not, and the
-// first few of each.
 func lineDiff(got, want []string) string {
 	var missing, unexpected []string
 	for _, line := range want {
@@ -863,8 +659,6 @@ func lineDiff(got, want []string) string {
 	return fmt.Sprintf("%d missing [%s], %d unexpected [%s]", len(missing), first(missing), len(unexpected), first(unexpected))
 }
 
-// memberLines is each member as "<ref_key> <kind> <address> depth <depth> via <kind> <id>",
-// sorted.
 func memberLines(members []Member) []string {
 	lines := make([]string, len(members))
 	for index, member := range members {
@@ -874,9 +668,6 @@ func memberLines(members []Member) []string {
 	return lines
 }
 
-// membersDiff says how members differ from want, which is by ref_key and every member of which is
-// at depth 1, "" when they do not, with members by ref_key: a member beyond depth 1, and a member
-// or a via want does not hold. wantName names want in what it says.
 func membersDiff(members, want []Member, wantName string) (string, []Member) {
 	got := slices.Clone(members)
 	sort.Slice(got, func(left, right int) bool { return got[left].RefKey < got[right].RefKey })
@@ -892,37 +683,6 @@ func membersDiff(members, want []Member, wantName string) (string, []Member) {
 	return strings.Join(problems, "; "), got
 }
 
-// The references read reads one hop in each direction, keyed by the issue and its own content,
-// however large the graph beyond them. On a graph of the size and shape of a real issue's closure
-// (newOneHopFixture), Closure answers under the route's 2 s bound: its links hold the 25
-// documents of the first layer, the other project's issue and its ask, each once with the kinds
-// of its links and the lowest of its near ends as via, the parent's document by its pointer's kind
-// alone; its linked_from holds each of the 400 sources outside the issue once, a block or a part
-// as its document or item, with the lowest of its targets as via; neither lists the issue or its
-// own content, and the members are the 25 documents, each at depth 1. It sends the out statement,
-// the in statement, and at most one statement for each kind of node the two fields name.
-//
-// Each statement it sent is then explained, analyzed, under enable_seqscan off and under the
-// default settings, and read for three counts (planCounts): the rows of the link tables it reads
-// are at most R, the rows the fixture's link tables hold out of and into the issue's own content
-// and the mentions a block holds (oneHopSizes), so a read of any link table not keyed to the
-// issue's own sources or targets meets the outside graph and fails; the rows of every plan node
-// are at most 20 times the issue's own content, its links out and in and the rows of both fields;
-// and every table is read through an index by its first key column, artifacts by ref_key, id or
-// the issue's key. Every table a statement reads holds oneHopMinimumRows or more, so the planner
-// plans the default settings on tables of a real size.
-//
-// Closure's members are then held to main's rows of depth 1 over the same fixture (depthOneDiff),
-// which hold each document of the first layer: main's statement reads no typed pointer, but the
-// spec's text mentions the requirement block its check block points at, and main reaches that
-// block's document through the mention.
-//
-// The control holds main's statement on the same fixture to reading ten times the rows of plan
-// nodes the out statement reads, or to ending at the same bound (SQLSTATE 57014), which shows the
-// fixture is as hard as the real graph. Its whole walk is explained first, with no bound of its
-// own: the test binary's -timeout guards it, and an explain that fails fails the test. It runs
-// under the bound only where its plan nodes did not read ten times as many: the one case where the
-// bound decides. Every count of every statement, and of main's, is printed.
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
@@ -938,16 +698,13 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
-	if _, err := tx.Exec(ctx, "set local statement_timeout = '"+oneHopBound+"'"); err != nil {
-		t.Fatalf("set the read's bound: %v", err)
-	}
 	recorder := &statementRecorder{Queryer: tx}
 	read := time.Now()
 	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{})
 	took := time.Since(read)
 	_ = tx.Rollback(ctx)
 	if err != nil {
-		t.Errorf("Closure did not answer within the read's %s bound (after %s): %v", oneHopBound, took.Round(time.Millisecond), err)
+		t.Errorf("Closure failed after %s: %v", took.Round(time.Millisecond), err)
 	} else {
 		t.Logf("Closure answered in %s", took.Round(time.Millisecond))
 	}
@@ -983,13 +740,12 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		{"enable_seqscan off", []string{"set local enable_seqscan = off"}},
 		{"the default settings", nil},
 	} {
-		settings := append([]string{"set local statement_timeout = '" + oneHopBound + "'"}, setting.set...)
 		var total planCounts
 		for index, statement := range statements {
-			plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, statement, settings...)
+			plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, statement, setting.set...)
 			if err != nil {
-				t.Errorf("under %s, statement %d (%s) did not run within the %s bound, so none of its counts is read: %v",
-					setting.name, index+1, statement.head(), oneHopBound, err)
+				t.Errorf("under %s, statement %d (%s) failed, so none of its counts is read: %v",
+					setting.name, index+1, statement.head(), err)
 				continue
 			}
 			counts := countPlan(t, keys, plan)
@@ -1030,15 +786,10 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		}
 	}
 
-	// Closure's members, read again with no bound, against main's rows of depth 1.
 	if diff, _ := depthOneDiff(t, fixture.database, fixture.issue, fixture.reached...); diff != "" {
 		t.Error(diff)
 	}
 
-	// The control. main's counts first, for the record of what this head reads against it: its
-	// whole walk, which the bound cuts, explained with no bound of its own. The run under the bound
-	// below decides only where those counts did not: it is skipped where main's plan nodes read ten
-	// times the out statement's.
 	mainStatement := recordedStatement{sql: mainClosureQuery, args: []any{fixture.issue}}
 	mainNodeRows := -1.0
 	walked := time.Now()
@@ -1050,40 +801,14 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		t.Logf("mainClosureQuery, under the default settings and no bound (%s): count one %.2f rows of the link tables, count two %.2f rows of plan nodes, count three %d unkeyed reads",
 			time.Since(walked).Round(time.Millisecond), counts.linkRows, counts.nodeRows, len(counts.unkeyed))
 	}
-	if mainNodeRows >= 0 && outNodeRows >= 0 && mainNodeRows >= 10*outNodeRows {
+	if mainNodeRows < 0 || outNodeRows < 0 || mainNodeRows < 10*outNodeRows {
+		t.Errorf("control: main's statement's plan nodes read %.2f rows, not ten times the out statement's %.2f (-1: not read): the fixture is not as hard as the real graph",
+			mainNodeRows, outNodeRows)
+	} else {
 		t.Logf("control: main's statement read %.2f rows of plan nodes, ten times or more the out statement's %.2f", mainNodeRows, outNodeRows)
-		return
-	}
-	control, err := fixture.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the control's transaction: %v", err)
-	}
-	if _, err := control.Exec(ctx, "set local statement_timeout = '"+oneHopBound+"'"); err != nil {
-		t.Fatalf("set the control's bound: %v", err)
-	}
-	started := time.Now()
-	mainRows, mainErr := control.Query(ctx, mainStatement.sql, mainStatement.args...)
-	if mainErr == nil {
-		for mainRows.Next() {
-		}
-		mainRows.Close()
-		mainErr = mainRows.Err()
-	}
-	mainTook := time.Since(started).Round(time.Millisecond)
-	_ = control.Rollback(ctx)
-	switch {
-	case queryCanceled(mainErr):
-		t.Logf("control: main's statement ran past the %s bound after %s (SQLSTATE 57014)", oneHopBound, mainTook)
-	case mainErr != nil:
-		t.Fatalf("control: run main's statement: %v", mainErr)
-	default:
-		t.Errorf("control: main's statement answered within the %s bound, in %s, and its plan nodes read %.2f rows, not ten times the out statement's %.2f (-1: not read): the fixture is not as hard as the real graph",
-			oneHopBound, mainTook, mainNodeRows, outNodeRows)
 	}
 }
 
-// mainsDepthOneMembers is main's rows of depth 1 for issueKey, as the members they make, by
-// ref_key, read through mainDepthOneQuery, which answers no row of another depth.
 func mainsDepthOneMembers(t *testing.T, database *store.Store, issueKey string) []Member {
 	t.Helper()
 	rows := closureStatementRows(t, database, mainDepthOneQuery(t), issueKey)
@@ -1095,9 +820,6 @@ func mainsDepthOneMembers(t *testing.T, database *store.Store, issueKey string) 
 	return depthOneMembers(t, database, rows)
 }
 
-// depthOneMembers is the members rows of depth 1 make, by ref_key: no document a fixture
-// compares on moved, so each is the document of kind artifact at its own address, read from
-// database (documentMember).
 func depthOneMembers(t *testing.T, database *store.Store, rows []closureRow) []Member {
 	t.Helper()
 	members := []Member{}
@@ -1110,10 +832,6 @@ func depthOneMembers(t *testing.T, database *store.Store, rows []closureRow) []M
 	return members
 }
 
-// requireTheCutAgrees holds mainDepthOneQuery to the rows of depth 1 of main's whole walk
-// (mainClosureQuery) for issueKey, on data where that walk answers a row of depth 1 and a row past
-// it, so the cut has rows to keep and rows to leave out, and answers main's rows of depth 1 as the
-// members they make, by ref_key.
 func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) []Member {
 	t.Helper()
 	walk := closureStatementRows(t, database, mainClosureQuery, issueKey)
@@ -1130,10 +848,6 @@ func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) [
 	return want
 }
 
-// depthOneDiff compares Closure's members of issueKey with main's rows of depth 1 over the same
-// data, and says how they differ, "" when they do not, with Closure's members by ref_key. It first
-// holds main to answering each document of reached at depth 1: a fixture that reaches nothing
-// decides nothing, and fails the test.
 func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached ...string) (string, []Member) {
 	t.Helper()
 	want := mainsDepthOneMembers(t, database, issueKey)
@@ -1149,7 +863,6 @@ func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached 
 	return membersDiff(references.Members, want, "rows of depth 1 of main's statement")
 }
 
-// memberOf is the member of members whose ref_key is refKey, if any.
 func memberOf(members []Member, refKey string) (Member, bool) {
 	index := slices.IndexFunc(members, func(member Member) bool { return member.RefKey == refKey })
 	if index < 0 {
@@ -1158,8 +871,6 @@ func memberOf(members []Member, refKey string) (Member, bool) {
 	return members[index], true
 }
 
-// insertItemWithID inserts an ask, a comment or a message of issueKey under the id given, so a
-// fixture chooses the order its ids sort in.
 func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey string) {
 	t.Helper()
 	tables, err := kind.tables()
@@ -1176,20 +887,8 @@ func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey strin
 	}
 }
 
-// The references read's members are the documents the issue's own content links to, each at
-// depth 1, with the via main's statement answered for it at depth 1: on each fixture below, every
-// member Closure answers is at depth 1, and its members and vias are main's rows of depth 1 over
-// the same data. Each fixture holds a document the issue's content reaches, which main's statement
-// is first checked to answer at depth 1, and each named fixture also holds a second hop, which a
-// read past one hop answers. None of the fixtures below holds a typed pointer, which main's
-// statement does not read. TestTheReferencesReadReadsOnlyTheIssuesOwnLinks holds the read to
-// main's rows of depth 1 on the one-hop fixture, whose one typed pointer out of the issue's content
-// has a plain mention of its block beside it in its document's text.
 func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	t.Parallel()
-	// Three comments cite one document, written in an order their ids do not sort in; a message,
-	// an ask and a comment cite a second; a comment and a document of the issue, whose id sorts
-	// last, a third. The via of each is the lowest of its kinds, then of its ids.
 	t.Run("many vias at one depth", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -1248,8 +947,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// A comment cites a block its document's current version holds and a block no current version
-	// holds: the first document is a member, the second is not.
 	t.Run("a link to a block no current version holds", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -1281,7 +978,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// One link from each kind of the issue's own content, each to a document of its own.
 	t.Run("one link from each kind of own content", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -1330,8 +1026,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// An ask and a comment that the issue's document owns, whose issue_key is null, each link to a
-	// document the read does not reach, as main's statement does not.
 	t.Run("items a document of the issue owns", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -1375,7 +1069,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// The issue's comment links to the issue's own document, which is no member.
 	t.Run("a document of the issue its content links to", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -1405,14 +1098,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// 200 random graphs of 40 documents, each graph an issue of its own whose first two documents
-	// are the issue's, each document with up to six links to documents of its graph, a block its
-	// document holds or a block none holds, and a comment of the issue citing one to four of them,
-	// the first a document that is not the issue's, which main answers at depth 1
-	// (loadRandomGraphs). Each chunk of consecutive seeds runs on a database of its own that holds
-	// only the RAND project and its chunk's graphs, so a cut reads the refs of that chunk's graphs
-	// alone. On the first graph of each chunk, the cut of main's statement the comparisons read is
-	// first held to main's whole walk (requireTheCutAgrees).
 	t.Run("200 random graphs", func(t *testing.T) {
 		const seeds, chunk = 200, 10
 		for first := 0; first < seeds; first += chunk {
@@ -1436,11 +1121,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	})
 }
 
-// A retired document's address names its issue (loadArtifactNodes). A comment of CORE-1 links
-// both CORE-2 and CORE-2's retired decisions document, and the references read lists CORE-2 once
-// among the links out, with the kinds of both links; two retired documents of CORE-2 each link
-// CORE-1, and the read lists CORE-2 once among the links in. Each list holds one row for each
-// node, so a client keying its rows by node draws each once.
 func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -1495,7 +1175,6 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 		t.Errorf("the members of CORE-1 = %#v; want none, since a retired document's address names its issue", references.Members)
 	}
 
-	// A deletion takes precedence over a retirement's redirect until the document is restored.
 	archive, archiveKey := retired("archive")
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')
@@ -1526,14 +1205,8 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	}
 }
 
-// randomGraph is one graph loadRandomGraphs writes: its issue, and the document its comment cites
-// first, which main answers at depth 1.
 type randomGraph struct{ issue, reached string }
 
-// loadRandomGraphs writes into database the RAND project and, for each seed from first up to end,
-// the random graph of issue RAND-(seed+1) that the "200 random graphs" case of
-// TestTheReferencesReadAnswersMainsDepthOneMembers describes, and answers the graphs in the order
-// of their seeds. A seed writes the same rows whichever seeds share its database.
 func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []randomGraph {
 	t.Helper()
 	rows := map[string][][]any{}

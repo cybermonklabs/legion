@@ -6,31 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-// OpenPullRequest opens a pull request of head, a branch of repo, against base on repo, whose REST
-// API github calls, with title and body (POST /repos/{owner}/{repo}/pulls), and answers its number.
-// GitHub refuses an open with 422 for two reasons, which the message of the answer's error tells
-// apart (errors[].message, as the captures pull-create-exists-422 and pull-create-nocommits-422
-// hold it). A head that has an open pull request already, "A pull request already exists for
-// <owner>:<head>.", answers the number of the open one onto base (githubrest.Client.OpenPullRequestsOn,
-// which lists every open pull request of the branch, each onto a base of its own), so an open made
-// again opens none. A head that holds no commit base lacks, "No commits between <base>
-// and <head>", is an error that says so; every other answer is an error too, each naming the
-// repository and both branches and wrapping GitHub's *githubrest.Answer.
-//
-// The title and the body are published on GitHub as a comment is, so each passes the deployment's
-// private-name rules first: rules, the rule set the daemon compiled from the deployment's rule file
-// at boot, run alone (leakguard.RuleSet.Check). A text they match, and a rule pass that could not
-// be made to run, are each an error, and nothing is sent. Nil rules are a deployment that names no
-// rule file, and no private-name rule runs. Either way the open reads no environment, as
-// ClosePullRequest reads none.
 func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, head, base, title, body string, rules *leakguard.RuleSet) (int, error) {
 	failed := func(err error) error {
 		return fmt.Errorf("open the pull request of %s against %s on %s: %w", head, base, repo, err)
@@ -69,8 +54,6 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 	}
 }
 
-// pullRefusal is the message of the first error of GitHub's 422 to the open of a pull request
-// (errors[].message), "" where body holds none.
 func pullRefusal(body string) string {
 	var refused struct {
 		Errors []struct {
@@ -83,40 +66,62 @@ func pullRefusal(body string) string {
 	return refused.Errors[0].Message
 }
 
-// ClosePullRequest closes pull request number of repo, whose REST API github calls, with comment
-// written on it first (POST /repos/{owner}/{repo}/issues/{number}/comments, then PATCH
-// /repos/{owner}/{repo}/pulls/{number} with the state closed), and answers whether it closed it. A
-// pull request GitHub shows closed already, merged or not, is left as it is, with no comment, so a
-// close made again writes nothing. Every answer other than 2xx is an error naming the repository and
-// the pull request and wrapping GitHub's *githubrest.Answer.
-//
-// The comment is published on GitHub as a pull request's body is, so it passes the deployment's
-// private-name rules first: rules, the rule set the daemon compiled from the deployment's rule file
-// at boot, run alone (leakguard.RuleSet.Check). A comment they match, and a rule pass that could
-// not be made to run, are each an error, and nothing is sent. Nil rules are a deployment that names
-// no rule file, and no private-name rule runs. Either way the close reads no environment: the rules
-// are what its caller hands it, never a rule file its process's environment may point at.
-func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int, comment string, rules *leakguard.RuleSet) (bool, error) {
-	failed := func(err error) error {
-		return fmt.Errorf("close pull request #%d on %s: %w", number, repo, err)
-	}
-	if rules != nil {
-		if err := rules.Check(ctx, "the write", leakguard.Record{Label: "the pull request's comment", Text: comment}); err != nil {
-			return false, failed(err)
-		}
-	}
+func PullRequestOpen(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int) (bool, error) {
 	var pull githubrest.PullRequest
 	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
-		return false, failed(err)
+		return false, fmt.Errorf("read pull request #%d on %s: %w", number, repo, err)
 	}
-	if pull.State != "open" {
-		return false, nil
+	return pull.State == "open", nil
+}
+
+func CommentMarker(id string) string {
+	return "\n\n<!-- legion-key: " + id + " -->"
+}
+
+func CheckComment(ctx context.Context, body string, rules *leakguard.RuleSet) error {
+	if rules == nil {
+		return nil
 	}
-	if err := github.Post(ctx, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": comment}, nil); err != nil {
-		return false, failed(err)
+	return rules.Check(ctx, "the write", leakguard.Record{Label: "the pull request's comment", Text: body})
+}
+
+func PostComment(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int, body, id string, rules *leakguard.RuleSet) (int64, error) {
+	failed := func(err error) error {
+		return fmt.Errorf("comment on pull request #%d on %s: %w", number, repo, err)
 	}
+	if err := CheckComment(ctx, body, rules); err != nil {
+		return 0, failed(err)
+	}
+	var comment struct {
+		ID int64 `json:"id"`
+	}
+	if err := github.Post(ctx, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": body + CommentMarker(id)}, &comment); err != nil {
+		return 0, failed(err)
+	}
+	return comment.ID, nil
+}
+
+func FindComment(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int, id string, since time.Time) (int64, bool, error) {
+	path := fmt.Sprintf("/issues/%d/comments?since=%s", number, url.QueryEscape(since.UTC().Format(time.RFC3339)))
+	comments, err := githubrest.GetPages[struct {
+		ID   int64  `json:"id"`
+		Body string `json:"body"`
+	}](ctx, github, path)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the comments of pull request #%d on %s: %w", number, repo, err)
+	}
+	marker := CommentMarker(id)
+	for _, comment := range comments {
+		if strings.HasSuffix(comment.Body, marker) {
+			return comment.ID, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int) error {
 	if err := github.Patch(ctx, fmt.Sprintf("/pulls/%d", number), map[string]string{"state": "closed"}, nil); err != nil {
-		return false, failed(err)
+		return fmt.Errorf("close pull request #%d on %s: %w", number, repo, err)
 	}
-	return true, nil
+	return nil
 }

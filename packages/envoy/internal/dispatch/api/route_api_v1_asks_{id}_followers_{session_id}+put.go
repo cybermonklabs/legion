@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Auth:        authAny,
+	Sight:       sightPath,
 	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
 	Handler:     (*server).followAsk,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),

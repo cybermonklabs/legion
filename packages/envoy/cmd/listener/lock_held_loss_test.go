@@ -23,20 +23,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// lockLetGoBound is how soon a call made under a session's lock, or a role's keep guard, while the
-// listener's main connection is down must let that lock go: half of sendRequestBudget (3.5 s), the
-// shortest budget any of the paths these rows drive runs under (a registration's; a consumer
-// delete's and a relay restart's are 5 s). A path that waits for the connection with the lock held
-// keeps it to its budget's end at least, past this bound; one that answers the loss at once, unsent,
-// lets it go within bus.ConnLockWait of its call, which the bound leaves seventeen times over for a
-// loaded machine.
 const lockLetGoBound = sendRequestBudget / 2
 
-// mainHeldRig is a listener's /v1 routes and session consumers whose main client - the one its
-// interest registry, its session store and its stored-message reads go through - reaches the hub
-// through a hold (testnats.ReplyHold), while its session-consumer connection reaches the hub
-// directly: a cut of the hold takes the main connection down and leaves every consumer call
-// answered, as a hub that drops one of the listener's two connections does.
 func mainHeldRig(t *testing.T, options ...bus.ConnectOption) (*sessionConsumerRig, *testnats.ReplyHold, *bus.Client) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -45,8 +33,6 @@ func mainHeldRig(t *testing.T, options ...bus.ConnectOption) (*sessionConsumerRi
 	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil), hold, client
 }
 
-// cutMainConnection cuts the hold and refuses every reconnect through it until the test ends or
-// Restore, and returns once client reads its connection down.
 func cutMainConnection(t *testing.T, hold *testnats.ReplyHold, client *bus.Client) {
 	t.Helper()
 	hold.Cut()
@@ -57,11 +43,6 @@ func cutMainConnection(t *testing.T, hold *testnats.ReplyHold, client *bus.Clien
 	})
 }
 
-// sessionLockLetGo takes sessionID's lock ahead of path, starts path on a goroutine of its own,
-// waits for path to wait for that lock behind it, and lets it go, so path takes it: path is then the
-// lock's one user, and the lock has no user once path lets it go. It requires path to let the lock
-// go within lockLetGoBound of that, and another caller to take the lock within bus.ConnLockWait once
-// it has, with the main connection still down. It returns the channel closed once path returns.
 func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, sessionID string, path func()) <-chan struct{} {
 	t.Helper()
 	unlock := locks.lock(sessionID)
@@ -99,27 +80,6 @@ func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, ses
 	return returned
 }
 
-// A call the listener makes on its main client while it holds a session's lock, with that
-// connection down, sends nothing and answers the loss at once (bus.WithLockHeld): the lock is let go
-// rather than held across a wait for the connection, so a registration or a relay restart of the
-// session takes it within bus.ConnLockWait. Each of the four paths that hold the lock across such a
-// call is driven with the main connection cut and every reconnect refused: a registration's pass
-// (registerPass, whose row write is its first main-client call under the lock), a consumer delete
-// (deleteConsumer, whose leader read of the session's record is), a relay restart
-// (sessionRelays.restart, whose read of the session's interests is) and a write of the filter the
-// stored row asks for (storedFilterWrite, whose read of that row is). The row holds the lock first,
-// starts the path, which waits for it, and hands it over; the path must let it go within
-// lockLetGoBound, and another caller then takes it within bus.ConnLockWait while the connection is
-// still down. The registration answers the loss, which its caller waits for holding nothing
-// (registersAgain), and the restart answers relayReconnected with the loss, which the relay's loop
-// waits for holding nothing. The filter write waits for the connection holding nothing
-// (relockAfterReconnect) and, once the connection is back, takes the lock again and filters the
-// consumer on a topic a writer that sets no filter stored on the row before the cut.
-//
-// The negative control is request_lost.go and kv.go before the mark (no WithLockHeld wait in
-// connForRequest nor BoundedOn): each path waits for the connection with the lock held until its
-// budget ends, and each subtest fails at its lockLetGoBound check. The filter write's subtest fails
-// there too with its own mark taken out (storedFilterWrite's bus.WithLockHeld).
 func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 	t.Parallel()
 	t.Run("registerPass", func(t *testing.T) {
@@ -142,7 +102,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		budgetEnds, _ := budget.Deadline()
 		var passErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, nil)
+			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, nil, false)
 		})
 		testwait.Receive(t, "the registration's pass to return", returned)
 		if !errors.Is(passErr, bus.ErrRequestLostWithConnection) {
@@ -209,19 +169,6 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 	})
 }
 
-// A handover of a role's kept lane whose read of the lane on the main client lost its connection
-// lets the role's keep guard go before it waits for the connection (drainKeptRole,
-// runTakenRoleDrain): another handover of the role, or the sweep, takes the guard while the
-// connection is down, and once the connection is back the handover takes the guard again and hands
-// the kept copy to the role's holder. The hold withholds the reply to the handover's first
-// stored-message read, the lane head's, so the handover holds the guard with that read in flight,
-// which the row reads as a guard it cannot take (the control); then the hold cuts the connection
-// and refuses every reconnect. The row takes the guard within lockLetGoBound while the handover
-// still runs and the connection is still down, gives it back, and lets the connection back.
-//
-// The negative controls restore a wait for reconnect before releasing the guard, separately in
-// drainKeptRole and runTakenRoleDrain. Each fails at the guard-acquisition assertion while the
-// hold still refuses every reconnect.
 func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 	t.Parallel()
 	for _, handover := range []struct {
@@ -284,8 +231,6 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 				t.Fatalf("the handover returned (%v) before another caller took the role's guard: it gave the lane up rather than waiting for the connection with the guard let go", err)
 			default:
 			}
-			// StatusChanged releases the guard synchronously, with nats.go already down;
-			// client.Connected() follows asynchronously in DisconnectErrHandler.
 			if client.Connection().IsConnected() {
 				release()
 				t.Fatal("the main connection read up again while the hold still refused every reconnect, so the row cannot tell a guard let go from a connection back")
@@ -304,31 +249,6 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 	}
 }
 
-// A sweep lets a role's keep guard go across every wait for the main client's connection, in both
-// places it holds the guard (handOverSweptRole, sweepKeptRoleLanes), so another handover of the role
-// takes the guard while the connection is down, and once the connection is back the role's kept
-// copies reach its holder. Each subtest cuts the main connection and refuses every reconnect, takes
-// the guard within lockLetGoBound while the connection is still down
-// (sweptGuardRig.takeGuardWhileDown), gives it back, and lets the connection back.
-//
-// The sweep's handover of a role that holds a takeover record runs the record's pass first, under
-// the guard (sweptRoleHandover). With the connection already down that pass answers the loss at
-// once, unsent, and the handover lets the guard go while it waits for the connection; once the
-// connection is back it takes the guard again, runs the pass, and hands the role's lane, the copy
-// the pass took from the previous holder among it, to the holder.
-//
-// The sweep reads the head of each lane of a role under the role's guard. The proxy holds back the
-// read of the default lane's head, so the sweep holds the guard with that read in flight, which the
-// row reads as a guard it cannot take (the control); the cut then loses that read after it was
-// sent, and the pass leaves that lane to its next pass. The sweep then reads the head of the role's
-// 30-minute lane with the connection down, which sends nothing and answers the loss at once: the
-// sweep lets the guard go while it waits for the connection, and once the connection is back takes
-// the guard again and reads that lane again, so the same pass hands its copy over. The sweep's next
-// pass reads the default lane again and hands it over.
-//
-// The negative control of each subtest is its mark taken out (bus.WithLockHeld in
-// sweptRoleHandover, and the head reads' in sweepKeptRoleLanes): the call made with the connection
-// down waits for it with the guard held, and the subtest fails at its take of the guard.
 func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	t.Run("handOverSweptRole", func(t *testing.T) {
@@ -403,9 +323,6 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 	})
 }
 
-// sweptGuardRig is a listener's delivery config whose main client reaches the hub through a hold
-// (testnats.ReplyHold) dialed to upstream, with role claimed by a live holder (claimRoleWith), and
-// every forward of a kept copy to that holder recorded (handed) rather than sent.
 type sweptGuardRig struct {
 	harness listenerDeliveryHarness
 	cfg     listenerDeliveryHandlerConfig
@@ -433,7 +350,6 @@ func newSweptGuardRig(t *testing.T, upstream, role, holder string) *sweptGuardRi
 	return rig
 }
 
-// keep keeps a message to the role, named name, on the lane keep names, and returns it.
 func (r *sweptGuardRig) keep(t *testing.T, keep bus.Keep, name string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, r.role+"-"+name)
@@ -443,9 +359,6 @@ func (r *sweptGuardRig) keep(t *testing.T, keep bus.Keep, name string) contracts
 	return item
 }
 
-// takeGuardWhileDown takes the role's guard within lockLetGoBound, which holder gives up while the
-// hold refuses every reconnect only if it lets the guard go across its wait for the connection, and
-// returns the guard's release once it has read the main connection still down.
 func (r *sweptGuardRig) takeGuardWhileDown(t *testing.T, holder string) func() {
 	t.Helper()
 	guardCtx, cancel := context.WithTimeout(testwait.Context(t), lockLetGoBound)
@@ -461,8 +374,6 @@ func (r *sweptGuardRig) takeGuardWhileDown(t *testing.T, holder string) func() {
 	return release
 }
 
-// requireHanded fails the test unless the holder was handed a forward of each of keys, the dedupe
-// keys of the copies the role's lanes held.
 func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 	t.Helper()
 	r.mu.Lock()
@@ -474,22 +385,9 @@ func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 	}
 }
 
-// A registration whose interest row write lost its connection while its answer was in flight waits
-// for that connection holding nothing, plans again from the row the bucket holds, makes the pass
-// again, and answers 200 (registerSession, registersAgain). The hold withholds the reply to the
-// registration's first write of the interest bucket and then drops the main connection, which the
-// client dials again at once (WithPromptReconnect); the session-consumer connection stays up. The
-// row reads the answer and the line the registration logs for the pass it made again.
-//
-// The negative control is api.go before registersAgain: the lost write is the registration's
-// answer, 503, and the row fails at its check of the status.
+//nolint:paralleltest // the registration must answer within sendRequestBudget's 3.5 s of its arrival, and that span holds the main connection's reconnect and a second pass.
 func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(t *testing.T) {
-	// Not parallel: the registration must answer within sendRequestBudget's 3.5 s of its arrival,
-	// and that span holds the main connection's reconnect and a second pass.
 	rig, hold, _ := mainHeldRig(t, bus.WithPromptReconnect())
-	// The routes are put back on the real clock, which the rig holds: the registration recovers on
-	// the new connection within its own budget (sendRequestBudget) or answers 503, and only the
-	// clock ends that budget.
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	const sessionID = "ses_register_lost_write"
 	held := hold.Hold("$KV." + bus.InterestBucket + ".")
@@ -503,7 +401,19 @@ func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(
 		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
 		answers <- answer{recorder.Code, recorder.Body.String()}
 	}()
-	testwait.Receive(t, "the hold to withhold the answer to the registration's write of its interest row", held.Withheld())
+	early := testwait.Until(t, "the hold to withhold the answer to the registration's write of its interest row, or the registration to answer first", func() (*answer, bool) {
+		select {
+		case <-held.Withheld():
+			return nil, true
+		case got := <-answers:
+			return &got, true
+		default:
+			return nil, false
+		}
+	})
+	if early != nil {
+		t.Fatalf("the registration answered %d %s before the hold withheld its interest row's write, so the write never met the dropped connection this row makes", early.status, early.body)
+	}
 	hold.Drop()
 	got := testwait.Receive(t, "the registration's answer", answers)
 	if got.status != http.StatusOK {

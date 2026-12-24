@@ -9,9 +9,6 @@ import (
 	"path/filepath"
 )
 
-// result is the Job's result: its run, the harness's commit, the worker image, the state step's
-// record and each binary's, in the order the run named them. A record that is missing stands as
-// one whose error says so.
 type result struct {
 	RunID    string            `json:"run_id"`
 	Harness  string            `json:"harness"`
@@ -33,7 +30,6 @@ func reportCommand(args []string) int {
 		usage()
 	}
 	r := result{RunID: *runID, Harness: *harness, Image: *image, Binaries: []json.RawMessage{}}
-	// The result goes to stdout, so what the report says of a missing record goes to stderr.
 	read := func(path string, standIn func(reason string) any) json.RawMessage {
 		raw, err := os.ReadFile(path)
 		if err == nil && !json.Valid(raw) {

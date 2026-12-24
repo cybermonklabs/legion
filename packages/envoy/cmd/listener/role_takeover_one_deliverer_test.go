@@ -30,25 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errDelivererRefused is what a row has a seam of the session relay answer in place of its claim
-// read or its copy's publish: the read or the publish did not answer.
 var errDelivererRefused = errors.New("the row refused this call")
 
-// delivererRig is a relayRig - the listener's /v1 routes, its session consumers relayed to the
-// stand-ins of the sessions it serves - whose session registry judges every record at a clock the
-// test moves (stateClock) and keeps a record past the gone horizon, as a deployment does, so a
-// holder past the live window still has a record. The publish route's confirmation record is set,
-// so a role publish goes through the route as a client's does. The rig is built as the role window
-// rig is (role_window_unchanged_test.go, newWindowRig), less the role lane, which no row here
-// publishes on. The routes' bounds and the bounds of the listener's configuration each hold on a
-// clock nothing moves (holdRouteBounds, holdRigDeliveryBounds), so a relay's claim read, its
-// copy, a takeover pass and a handover are answered by the bus and never by a bound a loaded
-// machine outlasted.
-//
-// The session relay's two seams (relayClaimRead, relayCopy) count every call and answer nil unless
-// a row refuses them, so a row reads how many claim reads the relay made; beforeCopy stops every
-// takeover pass before its first copy while holdPassCopies is set, so a row reads the relay's own
-// copy and no pass's.
 type delivererRig struct {
 	*relayRig
 	clock *stateClock
@@ -70,9 +53,6 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
 	consumers := newSessionConsumerRigAt(t, client, url, clock.Now, session.WithSessionTTL(2*session.GoneHorizon))
-	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
-	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
-	// relays take their copy of it.
 	holdRouteBounds(consumers.deps)
 	holdRigDeliveryBounds(t, consumers)
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
@@ -80,8 +60,6 @@ func newDelivererRig(t *testing.T) *delivererRig {
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
-	// The relays' own bounds hold the same way (newRelayBounds), set before the binding starts the
-	// first relay.
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
 	consumers.deps.confirmed = newConfirmedRecord(t)
@@ -111,8 +89,6 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	return rig
 }
 
-// serveOK serves a POST of body to path on the rig's own /v1 routes and fails the test unless it
-// answers 200; it returns the answer's body.
 func (rig *delivererRig) serveOK(t *testing.T, path string, body any) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -127,23 +103,16 @@ func (rig *delivererRig) serveOK(t *testing.T, path string, body any) []byte {
 	return recorder.Body.Bytes()
 }
 
-// claim has sessionID claim role outright through POST /v1/roles/set, as the process instance
-// names (none when it is empty).
 func (rig *delivererRig) claim(t *testing.T, sessionID, role, instance string) {
 	t.Helper()
 	grantRoleClaim(t, rig.mux, sessionID, role, instance, false)
 }
 
-// release has sessionID's process instance hand role back, and fails the test unless no claim of
-// role stands after it (releaseRoleThrough).
 func (rig *delivererRig) release(t *testing.T, sessionID, role, instance string) {
 	t.Helper()
 	releaseRoleThrough(t, rig.mux, rig.harness.registry, sessionID, role, instance)
 }
 
-// publishToRole publishes message to role's topic through the publish route, from no sender
-// session, and returns its event id; it fails the test unless the route answers 200, which it
-// does once the stream stored the forward on the holder's own subject.
 func (rig *delivererRig) publishToRole(t *testing.T, role, message string) string {
 	t.Helper()
 	var answer struct {
@@ -156,9 +125,6 @@ func (rig *delivererRig) publishToRole(t *testing.T, role, message string) strin
 	return answer.EventID
 }
 
-// storeDispatchMessage stores on sessionID's own subject the message Dispatch's API sends a
-// session for a route to role: an envelope of source dispatch on the session's own topic whose
-// role mark names role. It returns its event id.
 func (rig *delivererRig) storeDispatchMessage(t *testing.T, sessionID, role string) string {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "dispatch-"+id.New())
@@ -168,7 +134,6 @@ func (rig *delivererRig) storeDispatchMessage(t *testing.T, sessionID, role stri
 	return item.EventID
 }
 
-// storeOn stores item on sessionID's own subject and returns its stream sequence.
 func (rig *delivererRig) storeOn(t *testing.T, sessionID string, item contracts.Envelope) uint64 {
 	t.Helper()
 	ack, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(sessionID), marshalListenerEnvelope(t, item))
@@ -178,14 +143,11 @@ func (rig *delivererRig) storeOn(t *testing.T, sessionID string, item contracts.
 	return ack.Sequence
 }
 
-// storedOn is every message the stream holds on subject, in stream order (storedEnvelopes).
 func (rig *delivererRig) storedOn(t *testing.T, subject string) []storedEnvelope {
 	t.Helper()
 	return storedEnvelopes(t, rig.harness.client, subject)
 }
 
-// lastSeqOf is the highest stream sequence among the messages of eventIDs on sessionID's own
-// subject, failing the test when the stream holds any of them nowhere there.
 func (rig *delivererRig) lastSeqOf(t *testing.T, sessionID string, eventIDs ...string) uint64 {
 	t.Helper()
 	held := rig.storedOn(t, contracts.LegacyAgentSubject(sessionID))
@@ -200,24 +162,17 @@ func (rig *delivererRig) lastSeqOf(t *testing.T, sessionID string, eventIDs ...s
 	return last
 }
 
-// keptCopies is how many copies of eventID role's kept lane holds.
 func (rig *delivererRig) keptCopies(t *testing.T, role, eventID string) int {
 	t.Helper()
 	return copiesOf(rig.storedOn(t, bus.KeptRoleSubject(role)), eventID)
 }
 
-// ackedThrough reports whether sessionID's consumer has every message through seq acknowledged.
 func (rig *delivererRig) ackedThrough(t *testing.T, sessionID string, seq uint64) bool {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	return err == nil && info.AckFloor.Stream >= seq
 }
 
-// awaitAckedThrough waits until sessionID's consumer has every message through seq acknowledged,
-// with the test binary's deadline as its only bound (testwait.Until), whose failure names the ack
-// floor it last read, or the read's error: a registration with a new epoch restarts the relay at
-// the ack floor, which deletes the consumer and creates it again, so a read between the two finds
-// none and is asked again.
 func (rig *delivererRig) awaitAckedThrough(t *testing.T, sessionID string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -230,10 +185,6 @@ func (rig *delivererRig) awaitAckedThrough(t *testing.T, sessionID string, seq u
 	})
 }
 
-// relayLines is every line of the listener's log that names sessionID as its session, eventID as
-// its event, and a holder: the session relay's line for a role message it copied to the role's
-// kept lane rather than sent (takeOverFrame). Every line is the JSON of the listener's own
-// logger, so one that does not decode fails the test.
 func (rig *delivererRig) relayLines(t *testing.T, sessionID, eventID string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -249,8 +200,6 @@ func (rig *delivererRig) relayLines(t *testing.T, sessionID, eventID string) []m
 	return lines
 }
 
-// requireOneRelayLineEach fails the test unless the listener logged exactly one relay line per
-// event of eventIDs for session, naming role and holder.
 func requireOneRelayLineEach(t *testing.T, rig *delivererRig, session, role, holder string, eventIDs ...string) {
 	t.Helper()
 	for _, eventID := range eventIDs {
@@ -266,9 +215,6 @@ func requireOneRelayLineEach(t *testing.T, rig *delivererRig, session, role, hol
 	}
 }
 
-// aSessionMessageIsDeliveredWithNoClaimRead is row 4 in the setting of the row that runs it: a
-// message to sessionID that is not a role message, stored once the row's role messages are
-// settled, reaches the session, and the session relay reads no role claim while it delivers it.
 func aSessionMessageIsDeliveredWithNoClaimRead(t *testing.T, rig *delivererRig, sessionID string, heard *heardFrames) {
 	t.Helper()
 	t.Run("4 a message to the session that is not a role message is delivered with no claim read", func(t *testing.T) {
@@ -281,12 +227,8 @@ func aSessionMessageIsDeliveredWithNoClaimRead(t *testing.T, rig *delivererRig, 
 	})
 }
 
-// relayCopyLine is the session relay's line for a role message it copied to the role's kept lane
-// rather than sent.
 const relayCopyLine = "listener session relay copied a role message to the role's kept lane: another session holds the role, or none does"
 
-// requireOneCopyLine fails the test unless the listener logged exactly one relay copy line for
-// the message stored at seq on session's own subject, naming role and holder.
 func requireOneCopyLine(t *testing.T, rig *delivererRig, session, role, holder string, seq uint64) {
 	t.Helper()
 	lines := linesIn(rig.harness.logs.String(), relayCopyLine, map[string]any{"session_id": session, "stream_seq": float64(seq)})
@@ -299,9 +241,6 @@ func requireOneCopyLine(t *testing.T, rig *delivererRig, session, role, holder s
 	}
 }
 
-// requireNoKeptCopyEnded fails the test when the kept lane's walk ended a copy because no read
-// can tell its role: its line (hourUndecodableLine) and its count (hourUndecodable), which every
-// role message a row stores must be spared.
 func requireNoKeptCopyEnded(t *testing.T, rig *delivererRig) {
 	t.Helper()
 	if lines := linesIn(rig.harness.logs.String(), hourUndecodableLine, nil); len(lines) != 0 {
@@ -312,27 +251,6 @@ func requireNoKeptCopyEnded(t *testing.T, rig *delivererRig) {
 	}
 }
 
-// The listener delivers a role message to a session only while the role's claim names that
-// session. A role message that reaches a session's relay while another session holds the role, or
-// none does, is copied to the role's kept lane and acknowledged, and the session receives none
-// of it; a holder that continues while it holds its role receives its role messages; and a claim
-// read or a copy that does not answer leaves the message neither delivered nor acknowledged,
-// until it answers. The relay tells a role message by its topic and its role mark alone, each by
-// its exact key, so a role message that a read of its whole envelope refuses or misreads is still
-// one, and it reaches the holder. A message whose role no read can tell is no role message, and
-// the relay delivers it to the session whose subject holds it, as every message to the session
-// that is no role message is, with no claim read.
-//
-// Each row is a listener of its own over an account of its own. A session is a stand-in of its
-// process (startSessionStandIn) registered in consumer mode through the listener's own route, and
-// a crash is its connection closing. The role messages of a row are two publishes to the role
-// through the publish route, which the route stores on the holder's own subject, and one message
-// as Dispatch's API sends a holder for a route to the role, whose role mark names the role. Rows 5a
-// to 5e store messages on a session's own subject as bytes (storeFrames): role messages of every
-// shape a reader of JSON can read wrongly (roleFramesOfEveryShape), and messages whose role no
-// read can tell (framesNoReadCanTellTheRoleOf). Their sessions are processes that read each frame
-// as bytes (hearMarks), so a frame that reached one is counted by its mark however little of it a
-// reader of JSON takes, with the issued_at it carries.
 func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("1 after a takeover the previous holder registers again and receives none of the role's messages, each reaches the new holder, one relay line per message", func(t *testing.T) {
@@ -352,7 +270,6 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 			rig.publishToRole(t, role, "second role message"),
 			rig.storeDispatchMessage(t, previous, role),
 		}
-		// The holder takes each and writes none: its consumer holds all three for an ack.
 		heardFirst.awaitEach(t, fmt.Sprintf("the holder %s to receive each of %v", previous, events), events...)
 		last := rig.lastSeqOf(t, previous, events...)
 		first.close()
@@ -363,16 +280,12 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		rig.claim(t, next, role, "")
 		heardNext.awaitEach(t, fmt.Sprintf("the new holder %s to receive each of %v once it claimed %s", next, events, role), events...)
 
-		// The previous holder's session id registers again, with a new epoch, so its relay
-		// restarts its consumer at the ack floor and has all three to judge again.
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, previous)
 		second := startSessionStandIn(t, rig.url, previous, answerDone)
 		heardSecond := hear(t, second)
 		rig.subscribe(t, consumerRegistration(previous, "epoch-2"))
 		rig.awaitAckedThrough(t, previous, last)
 		aSessionMessageIsDeliveredWithNoClaimRead(t, rig, previous, heardSecond)
-		// The message to the session came after the three in stream order, so the relay had
-		// judged all three when the session received it.
 		requireNoneHeard(t, heardSecond, "the previous holder "+previous+" registered again", events...)
 		requireOneRelayLineEach(t, rig, previous, role, next, events...)
 	})
@@ -469,7 +382,6 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		rig.refuseClaimRead.Store(true)
 		eventID := rig.publishToRole(t, role, "while the claim cannot be read")
 		seq := rig.lastSeqOf(t, holder, eventID)
-		// Two refused reads: the frame was given back once and delivered to the relay again.
 		testwait.Until(t, fmt.Sprintf("the session relay to read role %s's claim at least twice once the message was stored", role), func() (int64, bool) {
 			reads := rig.claimReads.Load()
 			return reads, reads >= 2
@@ -493,8 +405,6 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 			next     = "ses_deliverer_threeb_next"
 			role     = "deliverer-threeb"
 		)
-		// No takeover pass copies anything in this row, so the only copy of the message is the
-		// relay's own.
 		rig.holdPassCopies.Store(true)
 		previousStandIn := startSessionStandIn(t, rig.url, previous, answerDone)
 		heardPrevious := hear(t, previousStandIn)
@@ -505,8 +415,6 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		rig.subscribe(t, consumerRegistration(next, "epoch-1"))
 		rig.claim(t, next, role, "")
 
-		// A forward that resolved the previous holder before the claim moved, stored on its own
-		// subject after the claim, while the previous holder is still registered and reading.
 		rig.refuseCopy.Store(true)
 		late := listenerTestEnvelope(contracts.RoleTopicPrefix+role, roleForwardDedupePrefix+"late-forward-"+id.New())
 		seq := rig.storeOn(t, previous, late)
@@ -549,34 +457,17 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		frames := roleFramesOfEveryShape(t, role)
 		seqs := rig.storeFrames(t, sessionID, frames)
 		rig.awaitAckedThrough(t, sessionID, seqs[len(seqs)-1])
-		// Each copy the walk forwards is stored on the holder's own subject, and the holder's
-		// relay reads the role's claim before it sends that frame. The holder has received
-		// every copy, the role message stored after them and the message to itself below, before
-		// row 4 counts claim reads, so none of those reads falls in its count.
 		heardHolder.awaitEachMark(t, fmt.Sprintf("the holder %s to receive every role message from role %s's kept lane", holder, role), frames...)
-		// A copy forwarded twice can reach the holder after the first copy of every frame has,
-		// so the holder's counts below are read once it received a role message stored after
-		// the frames, which takes their path behind them (laterRoleMessage) and so reaches it
-		// after any such copy the relay or the walk made before that message's, and then a
-		// message to itself stored once the handover ended, which reaches it after any the
-		// handover made later (awaitHandoverReceived).
 		later := laterRoleMessage(t, role)
 		rig.storeFrames(t, sessionID, []markedFrame{later})
 		heardHolder.awaitEachMark(t, fmt.Sprintf("the holder %s to receive %q, stored after the frames", holder, later), later)
 		rig.awaitHandoverReceived(t, role, holder, heardHolder)
-		// The message to the session came after the role messages in stream order, so the relay
-		// had judged each of them when the session received it.
 		aSessionMessageIsDeliveredWithNoClaimRead(t, rig, sessionID, heard)
 		for i, frame := range frames {
 			t.Run("case: "+frame.shape, func(t *testing.T) {
 				if n := heard.countMark(frame.mark); n != 0 {
 					t.Errorf("the session %s, which does not hold role %s, received %q %d times, want none: it received %v", sessionID, role, frame, n, heard.allMarks())
 				}
-				// The holder answers each frame done at once, so its consumer sends a frame again
-				// only after its ack wait (bus.SessionConsumerAckWait, 60s) passes with no
-				// acknowledgement: a second frame here is a second copy forwarded, which the
-				// copy's message id rules out, and it would have reached the holder before the
-				// role message stored after the frames did.
 				if n := heardHolder.countMark(frame.mark); n != 1 {
 					t.Errorf("the holder %s received %q %d times, want once: it received %v", holder, frame, n, heardHolder.allMarks())
 				}
@@ -640,10 +531,6 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		}
 		for _, frame := range frames {
 			t.Run("case: "+frame.shape, func(t *testing.T) {
-				// The session answers each frame done at once, so its consumer sends a frame
-				// again only after its ack wait (bus.SessionConsumerAckWait, 60s) passes with no
-				// acknowledgement, and these counts are read once it has acknowledged every frame
-				// (awaitAckedThrough), after which it sends none again.
 				if n := heard.countMark(frame.mark); n != 1 {
 					t.Errorf("the session %s received %q %d times, want once: it received %v", sessionID, frame, n, heard.allMarks())
 				}
@@ -717,18 +604,11 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 }
 
-// relayBenchSession and relayBenchRole are the session the relay benchmark delivers to and the
-// role that session holds.
 const (
 	relayBenchSession = "ses_relay_bench"
 	relayBenchRole    = "relay-bench"
 )
 
-// relayBench is one listener's /v1 routes and session relays over the package's NATS server, as
-// newSessionConsumerRigOn and newRelayRig build them for a test, with a stand-in of one session's
-// process on its relay subject: it answers every frame received and done as the plugin does, and
-// hands on the frame's stream sequence (frames). The session is registered in consumer mode and
-// holds relayBenchRole.
 type relayBench struct {
 	client *bus.Client
 	frames chan uint64
@@ -742,7 +622,6 @@ func newRelayBench(b *testing.B) *relayBench {
 		b.Fatalf("connect the listener: %v", err)
 	}
 	b.Cleanup(client.Close)
-	// The stores below create the buckets they find missing, on a fixture's connection.
 	bustest.Fixture(client.Conn)
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
@@ -762,15 +641,12 @@ func newRelayBench(b *testing.B) *relayBench {
 	if err := sessions.WaitForCacheReady(ready); err != nil {
 		b.Fatalf("wait for the session registry's cache: %v", err)
 	}
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	b.Cleanup(dedupeCache.Stop)
 	b.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logger := logging.NewWithWriter("relay-bench", io.Discard)
-	// The configuration newListenerDeliveryHarnessOn builds, which takes a *testing.T, with its own
-	// bounds and its forward's window held on a clock nothing moves (newHeldBounds), as every rig of
-	// these files holds them.
 	held := newHeldBounds()
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
@@ -788,6 +664,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		deliveryDuration:    met.NewHistogram("bench_delivery_duration", "bench", metrics.DefaultBuckets),
 		roleKeptExpired:     met.NewCounter("bench_role_kept_expired", "bench"),
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
+		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
 		publishDeadLetter:   client.PublishStoredAs,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
@@ -825,9 +702,9 @@ func newRelayBench(b *testing.B) *relayBench {
 			_ = msg.Respond([]byte(relayReplyDone))
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			b.Errorf("a frame carries stream sequence %q: %v", msg.Header.Get(relayHeaderStreamSeq), err)
+			b.Errorf("a frame carries stream sequence %q: %v", msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 			return
 		}
 		bench.frames <- seq
@@ -853,9 +730,6 @@ func newRelayBench(b *testing.B) *relayBench {
 	return bench
 }
 
-// deliver times item, stored on the session's own subject, from the start of its store to its
-// frame at the session's stand-in. One message is relayed before the timer starts, so the relay is
-// pulling and the claim it reads is warm.
 func (r *relayBench) deliver(b *testing.B, item contracts.Envelope) {
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -880,12 +754,6 @@ func (r *relayBench) deliver(b *testing.B, item contracts.Envelope) {
 	}
 }
 
-// BenchmarkTheSessionRelayDeliversAFrame times the session relay's delivery of one message: from
-// its store on the session's own subject to its frame at the session's stand-in, through the
-// session's consumer and the relay, with the stand-in answering each frame received and done as
-// the plugin does. The two kinds are a role message of a role the session holds - an envelope on
-// the role's topic, as a forward to the role's holder is stored - and a message to the session
-// itself. Each is relayed one at a time, so ns/op is one message's whole delivery.
 func BenchmarkTheSessionRelayDeliversAFrame(b *testing.B) {
 	bench := newRelayBench(b)
 	b.Run("a role message of a role the session holds", func(b *testing.B) {

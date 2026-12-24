@@ -17,10 +17,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -28,12 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// maxWindowNameLength bounds a window name well inside tmux's own limit
-// (MAX_TMUX_WINDOW_NAME_LENGTH, runtime-tmux.ts).
 const maxWindowNameLength = 160
 
-// treeName is the window an issue's panes share: the key lowercased, or when too long, a prefix
-// and a hash of the whole (treeName, runtime-tmux.ts).
 func treeName(issue string) string {
 	full := strings.ToLower(issue)
 	if len(full) <= maxWindowNameLength {
@@ -44,12 +42,8 @@ func treeName(issue string) string {
 	return full[:maxWindowNameLength-len(suffix)-1] + "-" + suffix
 }
 
-// controllerWindow is the window the daemon's own controller (`controller: daemon`) runs in, and
-// the working directory under the state directory it starts in: it works on no issue, so it shares
-// no issue's window, and no issue key, which always holds a `-`, is ever this name.
 const controllerWindow = "controller"
 
-// windowKey is what spec's pane shares a window by: its issue, or the controller's own window.
 func windowKey(spec runtime.SpawnSpec) string {
 	if spec.Role == claim.RoleController {
 		return controllerWindow
@@ -57,12 +51,6 @@ func windowKey(spec runtime.SpawnSpec) string {
 	return spec.Issue
 }
 
-// runtimeOwned are the variables every pane gets from the runtime itself, the whole of each
-// value: with the composed names (composed), whose value the operator begins and the runtime
-// finishes, it is exactly what panePairs sets for a tree pane
-// (TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime), which the shared validator refuses in a
-// spec's Env and as a secret's pointer. A controller pane is told controllerOwned in place of the
-// tree, the issue, the issue key it stamps and the workspace.
 var runtimeOwned = map[string]bool{
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
@@ -72,61 +60,21 @@ var runtimeOwned = map[string]bool{
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
-	// The person sign-in trade, off on every pane (runtime.PersonTradeVariable).
+	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 	runtime.PersonTradeVariable: true,
-	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
-	// leak check: the daemon's setting alone, so no operator's pane variable and no spec moves it.
-	leakguard.CheckerVar: true,
+	leakguard.CheckerVar:        true,
 }
 
-// EmptiedGHVariables are the three variables a pane with a gh bundle is told as the empty value,
-// which gh ignores: a token or a host in the daemon's own environment would otherwise outrank
-// the bundle's files (panePairs). It is one row of the `runtime.tmux` table of
-// docs/deployment.md each, which is why it is exported: `legion config check`'s inventory of the
-// names the boot refuses reads it beside VariablesTheRuntimeSets (cmd/legion's
-// TestConfigCheckRefusesWhatTheBootRefuses).
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
-// controllerOwned are the variables a controller pane is told in place of a tree pane's
-// LEGION_TREE, LEGION_ISSUE, LEGION_ISSUE_TRAILER and LEGION_WORKSPACE: the controller marker the
-// plugin classifies the session by, and LEGION_SLACK_CHANNELS, which the plugin requires of the
-// controller the daemon launches — always empty here, since only a controller enrolled with the
-// secrets broker (runtime.kubernetes.agent_secrets) may have Slack channels
-// (config.checkSlackChannels).
 var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_CHANNELS": true}
 
-// composed are the pane variables neither side sets alone: the operator's own pane variables
-// (Options.PaneEnv, `runtime.tmux.pane_env`) may set one, the runtime writes this launch's share
-// into the value the operator wrote (panePairs), and a launch spec may not set one (ownedNames).
-// That is why CheckOperatorNames holds a pane variable to runtimeOwned and controllerOwned alone
-// and lets a composed name through: it is the operator's to set, since composing is what the
-// runtime does with it. A provider key of that name is refused all the same, since every pane
-// carries it.
-//
-// A pane is told one pair of such a name and never two: a second pair of one name in a process's
-// environment leaves the value the child reads to the C library's lookup, which answers with the
-// first, so the composed value could go unread — and for the spend attributes the runtime's own
-// pairs are written last on purpose (runtime.SpendAttributesVariable).
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
-// launcherOwned are the variables a pod's launcher sets itself on every role it starts, and no
-// pane is told by anything of Legion's: leakguard.BytecodeCheckerVar, the bytecode pair of the
-// shared leak check a pod's install built (internal/launcher's bytecodeCheckerEnv). A pane has no
-// such install, and its guard holds the check it finds to that pair wherever the name is set, so
-// no launch spec (ownedNames), operator's pane variable or provider key (CheckOperatorNames) may
-// set it. It stays out of runtimeOwned, which is exactly what panePairs sets. Its name begins
-// LEGION_, so no pane inherits it from the daemon's environment either (PaneEnvironment).
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
-// ownedNames is every variable a launch spec may not set: the ones the runtime sets on some pane
-// itself, the composed ones, whose value is the operator's to begin and the runtime's to finish,
-// the ones only a pod's launcher sets (launcherOwned), and PATH, which the launch composes itself
-// (launchPath) from the launcher directory and the operator's PATH, so a spec's own would reach
-// no pane. The shared refusal reads one set (runtime.ValidateSpawnSpec).
-// PATH rides no pair, so it is no runtimeOwned name; the operator's pane variable of that name is
-// theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
-	owned := map[string]bool{"PATH": true}
+	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
@@ -135,24 +83,10 @@ var ownedNames = func() map[string]bool {
 	return owned
 }()
 
-// validateSpawnSpec refuses a spec the runtime cannot honour exactly, before anything touches the
-// disk or tmux: the shared refusal (runtime.ValidateSpawnSpec) — nothing may reach a pane as a -e
-// value that is a secret, or that overrides a variable the runtime sets — then tmux's own. A claim
-// token names the pane's secret files, so it is one file name.
-//
-// providerKeys are the names the shim will export into OMP's environment from the provider-env
-// directory. The shim skips a NAME whose NAME_FILE pointer the pane carries and refuses to start
-// over a NAME the pane already carries (internal/shim/config.go:59-98), so a spec that collides
-// with one is refused here rather than launch a pane without its key. operatorEnv is the
-// operator's pane variables (Options.PaneEnv): a spec variable or secret pointer of the same name
-// would have one of the two silently win, so it is refused too.
 func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEnv map[string]string) error {
 	if err := runtime.ValidateSpawnSpec(spec, ownedNames); err != nil {
 		return err
 	}
-	// The token names the pane's secret files, and it is one file name: the shared validation
-	// above holds it to the token of an agent of the spec's issue (claim.AgentToken), or the
-	// project's controller token, neither of which has a separator in it.
 	token := string(spec.Claim)
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("spawn %s: "+format, append([]any{token}, args...)...)
@@ -182,23 +116,6 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 	return nil
 }
 
-// workspaceDir is the workspace spec's agent works, under the daemon's state directory, which its
-// pane is told as LEGION_WORKSPACE: the issue's jj workspace the daemon provisioned
-// (WorkspaceDir), which must exist; for a configuration with no repository,
-// `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no checkout,
-// `<state_dir>/controller`, made here. Every pane starts in its workspace.
-// The two it makes are the pane's own working directory, so under a pane user each is 02770 of
-// that user's group (paneuser.Modes.SharedDir), one an earlier run left included; without one
-// each is made by os.MkdirAll alone, as it has always been, and one that stands keeps its mode
-// and its owner (paneuser.Modes.MakeDirForPaneUser). The issue's workspace is the workspace
-// helper's to make as that user, and this only reads it.
-//
-// `<state_dir>/workspaces` is one of the directories the pane user writes, so a pane may rename
-// its own working directory away and put a symlink of its own in its place. The maker of the two
-// made here opens the directory above each following no symlink and makes it under that
-// descriptor under a pane user, so a symlink at either name is refused, naming the path, rather
-// than a directory made or a mode given where it leads, and the launch fails with that error,
-// deleting nothing.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
@@ -229,12 +146,6 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	return dir, nil
 }
 
-// WorkspaceDir is the issue workspace under the state directory stateDir that every pane of
-// issue's roles starts in and is told as LEGION_WORKSPACE (workspaceDir): the issue's jj workspace
-// of repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
-// `<state_dir>/workspaces/<issue>` for a configuration with no repository. It reads and makes
-// nothing. The workflow engine names it in every task it composes (workflow.Config.WorkspaceDir,
-// which the daemon reads from here).
 func WorkspaceDir(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
 	if repository.IsZero() {
 		return filepath.Join(workspace.WorkspaceRoot(stateDir), issue), nil
@@ -255,11 +166,6 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// secretFiles are the files a spec's secrets are written to, under `<state_dir>/secrets`: the
-// boot token as `<claim>`, each other secret as `<claim>-<lowercased name>`, so one claim token
-// names every file its pane holds (TmuxRuntime.paneEnvPairs, runtime-tmux.ts; extraSecretName,
-// secrets.ts). The boot token's pointer is LEGION_BOOT_TOKEN_FILE and comes first; the rest follow
-// sorted by name.
 func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	dir := runtime.SecretsDir(stateDir)
 	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: filepath.Join(dir, string(spec.Claim)), Value: spec.BootToken}}
@@ -273,47 +179,20 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	return files
 }
 
-// PaneInputs are the runtime's own values a pane's -e pairs carry.
 type PaneInputs struct {
 	StateDir, Workspace, DaemonURL, EnvoyURL, DispatchURL, DispatchTokenFile string
 	NATSURLs                                                                 []string
-	// PaneStateDir is the state directory the pane itself is told, its LEGION_STATE_DIR
-	// (panePairs): `<state_dir>/panes` under a pane user, which that user writes in
-	// (paneuser.PaneStateDir), and "" without one, where the pane is told StateDir as every pane
-	// was told it before a deployment could give its panes a user of their own.
-	PaneStateDir string
-	// GHOwnersDir is the claim's gh bundle root (runtime.GHConfigDir), the pane's
-	// LEGION_GH_OWNERS_DIR, GHDefault the bundle's default owner, whose directory is the pane's
-	// GH_CONFIG_DIR, and GH the real gh the pane's `legion gh` runs, its LEGION_GH_PATH; an empty
-	// GHDefault is the controller of a project with no GitHub owner, whose GH_CONFIG_DIR is the
-	// empty root itself, so its gh acts as nobody; an empty GHOwnersDir is none, and the pane is
-	// then told no gh credential variable at all.
-	GHOwnersDir, GHDefault, GH string
-	// OperatorEnv is the operator's pane variables (runtime.tmux.pane_env), PiConfigFiles the
-	// operator's Oh My Pi overlays every pane names (runtime.tmux.pi_config_files),
-	// RoleConfigFiles the ones this pane's role alone names (role_config_files), and Variants the
-	// arms of the project's declared experiments this pane's unit was drawn into
-	// (runtime.SpawnSpec.Variants), whose own overlays the pane names last, in the order the
-	// project's file declares the experiments; nil for none.
-	OperatorEnv     map[string]string
-	PiConfigFiles   []string
-	RoleConfigFiles []string
-	Variants        []runtime.Variant
-	// LeakCheck is the shared public leak check the daemon resolved on its own machine
-	// (resolveLeakCheck), the pane's PUBLIC_LEAK_CHECK; "" where the machine carries none, and
-	// the pane is then told no such variable. LeakCheckManifestSHA256 is the deployment's checker
-	// (Options.LeakCheckManifestSHA256), the pane's leakguard.CheckerVar, "" where the deployment names
-	// no shared leak check. Told a checker and no check, the pane's `legion gh` refuses every
-	// public write with the setup error naming the check; told neither, it refuses none for the
-	// check's absence.
-	LeakCheck, LeakCheckManifestSHA256 string
+	PaneStateDir                                                             string
+	GHOwnersDir, GHDefault, GH                                               string
+	SessionDSNFile                                                           string
+	OperatorEnv                                                              map[string]string
+	PiConfigFiles                                                            []string
+	RoleConfigFiles                                                          []string
+	Variants                                                                 []runtime.Variant
+	LeakCheck, LeakCheckManifestSHA256                                       string
+	DispatchBroker                                                           []string
 }
 
-// paneStateDir is what this runtime's panes are told as their LEGION_STATE_DIR
-// (PaneInputs.PaneStateDir): the panes' own directory under the state directory where the
-// deployment gives them a Unix user of their own, since that user may pass through the state
-// directory and not write in it; "" where it names no pane user, under which a pane is told the
-// daemon's own state directory, as every pane was told it before.
 func (r *Runtime) paneStateDir() string {
 	if r.pane == nil {
 		return ""
@@ -321,50 +200,6 @@ func (r *Runtime) paneStateDir() string {
 	return paneuser.PaneStateDir(r.stateDir)
 }
 
-// panePairs are a pane's -e pairs, in one order: the variables every Legion pane is told (the
-// identity — a tree pane's tree and issue, and, where the project names its repository, the issue
-// key it stamps into its commits (LEGION_ISSUE_TRAILER, left out of a pane that stamps none), or
-// the controller's marker LEGION_CONTROLLER=1 — the daemon, state (the panes' own state
-// directory under a pane user, PaneInputs.PaneStateDir) and, for a tree pane, workspace
-// variables; for the controller, its empty LEGION_SLACK_CHANNELS; the Envoy and Dispatch
-// variables; for a pane with a GHOwnersDir, GH_CONFIG_DIR, its default owner's directory of gh
-// files, with GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the empty string, which gh ignores, so no
-// token in the daemon's environment outranks the file — a non-empty GH_TOKEN would — then
-// LEGION_GH_OWNERS_DIR, the bundle's root, and
-// LEGION_GH_PATH, the real gh the `legion gh` wrapper first on the pane's PATH runs;
-// PI_SHELL_PREFIX, which keeps this daemon's launcher directory first in the agent's bash tool
-// (its legion, its gh and, where workerbin.Install writes each, its git and its jj);
-// PI_CONFIG_FILES, the operator's overlays, then the role's own, then the
-// overlays of each arm this pane's unit was drawn into, in the order the project's file declares
-// the experiments, and nothing of Legion's own, which names no
-// settings overlay at all — empty where none of the three names one), PERSON_SIGNIN_TRADE=off,
-// which holds the pane off the person sign-in of the operator, whose HOME a pane with no pane
-// user inherits (runtime.PersonTradeVariable), PUBLIC_LEAK_CHECK where the daemon
-// resolved a shared public leak check on its own machine (LeakCheck) and nothing where it
-// resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256), the operator's
-// pane variables sorted, less the composed one (composed) and less PATH, then
-// OTEL_RESOURCE_ATTRIBUTES itself, the operator's own spend attributes with this launch's issue
-// and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
-// issue it serves, then the
-// spec's own variables sorted, then a `<NAME>_FILE` pointer per secret file. PATH is never among
-// them — tmux replaces a pane's PATH from the spawning client's after it copies the -e pairs, and
-// a spec may not set it (ownedNames) — so the PATH the launch composes (launchPath) reaches a
-// pane through the export in the pane's own command instead (shimShellCommand); and neither is
-// any secret's value. No XDG base
-// directory is among them either: a pane reads the operator's own, as it reads the rest of the
-// daemon's environment, and under a pane user it reads none of them (PaneUserEnvironment). No other tool path
-// is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
-// workerbin.Install writes each, and the first jj and the first git on that PATH otherwise.
-//
-// A composed name is told once, which is why the operator's loop leaves it out: a second pair of
-// one name leaves the value the pane's process reads to the C library's lookup, which answers
-// with the first, and the composition's whole point is that the daemon's attributes are written
-// after the operator's, where the detector's last-wins assignment gives them the key.
-//
-// PUBLIC_LEAK_CHECK is no runtime-owned name (runtimeOwned), which is why it sits where it does:
-// an operator's pane variable and a spec's own Env are told after it and so outrank it, since an
-// operator may point a pane at another copy of the check, and a name the runtime owned could be
-// set by neither.
 func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) []string {
 	var pairs []string
 	add := func(name, value string) { pairs = append(pairs, "-e", name+"="+value) }
@@ -394,7 +229,12 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
 		add("DISPATCH_URL", in.DispatchURL)
-		add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
+		if in.DispatchBroker == nil {
+			add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
+		}
+		for _, pair := range in.DispatchBroker {
+			pairs = append(pairs, "-e", pair)
+		}
 	}
 	if in.GHOwnersDir != "" {
 		add("GH_CONFIG_DIR", ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
@@ -403,6 +243,10 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
+	}
+	if in.SessionDSNFile != "" {
+		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
+		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
@@ -419,11 +263,6 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 			add(name, in.OperatorEnv[name])
 		}
 	}
-	// The pair is added whatever the composition answers, where the composer's two other callers
-	// skip an empty one (sandbox.composeEntry, daemon.gateEnvironment): every pane carries a role
-	// (runtime.ValidateSpawnSpec refuses a spec without one, and no backend runs the empty role),
-	// so the composition always holds legion.role at least and is never empty. The difference is
-	// deliberate, and a reader need not prove it here.
 	add(runtime.SpendAttributesVariable, runtime.SpendResourceAttributes(in.OperatorEnv[runtime.SpendAttributesVariable], spec))
 	for _, name := range sortedKeys(spec.Env) {
 		add(name, spec.Env[name])
@@ -434,12 +273,6 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	return pairs
 }
 
-// PaneVariables is a launch's environment without the launch, for a process this runtime does not
-// start that must be told exactly what a pane is: the rigs under packages/pi-legion/scripts, which
-// run Oh My Pi under it. It returns the variables panePairs tells a pane for spec, NAME=value in
-// their order, files being the secret files they point at. The error is the signature's, kept
-// because the rigs call this function against older checkouts of this module as well as this one;
-// nothing here can fail any more, now that the runtime makes no directory for a pane.
 func PaneVariables(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) ([]string, error) {
 	pairs := panePairs(spec, in, files)
 	variables := make([]string, 0, len(pairs)/2)
@@ -449,7 +282,6 @@ func PaneVariables(spec runtime.SpawnSpec, in PaneInputs, files []runtime.Secret
 	return variables, nil
 }
 
-// paneReport is what a `-P -F` report names: the new window (new-window only), the pane, its pid.
 type paneReport struct {
 	window, pane string
 	pid          int
@@ -460,9 +292,6 @@ var (
 	paneID   = regexp.MustCompile(`^%\d+$`)
 )
 
-// readPaneReport reads new-window's `"#{window_id} #{pane_id} #{pane_pid}"` or split-window's
-// `"#{pane_id} #{pane_pid}"`. A command that did not succeed, and a malformed report, are a launch
-// failure naming the command and tmux's stderr, never the report itself (parsePaneReport, tmux.ts).
 func readPaneReport(command string, res result, expectWindow bool) (paneReport, error) {
 	if res.exitCode != 0 {
 		return paneReport{}, fmt.Errorf("tmux %s%s", command, failed(res))
@@ -488,14 +317,6 @@ func readPaneReport(command string, res result, expectWindow bool) (paneReport, 
 	return report, nil
 }
 
-// Spawn starts a fresh agent for spec's claim: under the launch lock, a refusal while the claim's
-// process still runs, then the pane's secrets and its composed system prompt written as files and a
-// pane in the issue's window, or a new window for it, running `legion worker-shim` around OMP. The
-// returned locator carries the incarnation read at launch.
-// A spec that names a session to continue, by its file (ResumeSessionFile) or by its id
-// (ResumeSession), or that asks the agent's own command to resolve one (ResumeByAgent), is
-// refused before anything is touched: continuing a recorded agent is Resume's, so there is one
-// path to `--resume`, and a fresh agent continues nothing.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -508,30 +329,6 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	return r.launch(ctx, spec)
 }
 
-// Resume starts the agent prev's claim recorded, again, from the session spec names by exactly one
-// of its file (ResumeSessionFile) and its id (ResumeSession, for a claim that records no file of
-// it) — after waiting, up to the stop grace, for prev's incarnation to be gone: one claim, one
-// process. A spec naming neither has nothing to continue, and one naming both names two sessions.
-// A spec asking the agent's own command to resolve the id (ResumeByAgent) is refused, whatever it
-// names: this runtime looks a session up by its id itself, on the daemon's host (launch), so it
-// never answers runtime.ErrSessionLookupUnavailable and no pane's agent resolves an id. Each of
-// these refusals comes before anything is touched. A nil prev means no previous incarnation is
-// known (a claim suspended across a daemon restart) and there is nothing to wait for; under
-// runtime.tmux.take_over, so does a prev of the runtime this one takes over (foreign), whose
-// process this runtime cannot see, and without the key such a prev is refused, naming the key
-// (paneOf). The session is resumed where it is: at its recorded path, or, by its name, in another
-// working directory's folder of the recorded path's sessions directory, of the pane's own, or of
-// the one under `<state_dir>/home/.local/share/omp` (sessionFileOf, legacySessionsDir), where a
-// session carried over from a pod lands; a session named by its id alone is resumed from its
-// newest file in any working directory's folder of those same directories of the launch
-// (sessionFileByID). Under a pane user it is resumed from the directories that pane keeps its
-// own data in and from nowhere else, a session this daemon's own panes left behind being
-// carried there first (launch). One found nowhere starts nothing and wraps
-// runtime.ErrSessionFileMissing, which the claim's machine answers by forgetting the session and
-// spawning a fresh agent, charged nothing and reported. That holds whether or not take_over is
-// set: the folders searched are the same, and a session no folder holds is gone whichever runtime
-// last wrote it — under the key most such sessions are the taken-over runtime's, which neither the
-// recorded path nor the previous incarnation tells from this host's own.
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeByAgent:
@@ -554,8 +351,6 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	return r.launch(ctx, spec)
 }
 
-// awaitGone waits, up to the stop grace, until loc's incarnation is no longer its pane's process,
-// then stops watching it.
 func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -580,28 +375,11 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
-// launch is Spawn's and Resume's shared half: every check that needs no tmux, the composed system
-// prompt among them (runtime.ComposePrompt), then the launch gate (Options.LaunchGate), then,
-// under the launch lock, the refusal of a claim whose process still runs, the secret files, the
-// prompt's file, the claim's gh bundle and the pane. The prompt is composed before anything is
-// written, so a prompt file that cannot be read leaves no file behind. The gate runs before
-// anything of the launch is made, minted or searched for, so a launch it refuses leaves nothing
-// behind either, and outside the launch lock, since it runs Oh My Pi and every other launch would
-// wait it out. The refusal of a live claim comes before the
-// writes, so a refused launch rewrites none of the files the live process reads. The prompt's
-// file is written before the pane opens (runtime.WriteSystemPrompt says why).
-//
-// A resume finds the file it continues before the pane's files are written
-// (resumedSession), and goes on as the resume of that file. A session found nowhere, and a
-// search that fails, open no pane, whatever the claim recorded and whether or not the operator's
-// takeover is on (takingOverSession): the search is the same search either way, and a session
-// nothing holds is the same fact however the daemon is configured, which is also what a
-// taken-over runtime's session gets, since nothing tells it from this host's own.
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -620,17 +398,27 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
-		found, err := r.resumedSession(ctx, spec, launcher, workDir)
+		var found string
+		if r.sessionInDatabase(backend) {
+			found, err = r.resumedRow(ctx, spec)
+		} else {
+			found, err = r.resumedSession(ctx, spec, launcher, workDir)
+		}
 		if err != nil {
 			return runtime.Locator{}, err
 		}
-		// From here the spec has the one shape runtime.SpawnSpec gives a resume of a file: the
-		// file, and no id.
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
-	// The credential is minted before the launch lock, since a mint is a network call every other
-	// launch would wait out; only the writes into the claim's directories wait for the refusal.
+	var identity *paneIdentity
+	if r.paneBroker != nil && backend == runtime.BackendOmp {
+		made, err := newPaneIdentity(spec, resumedByID)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		identity = &made
+	}
 	credential, err := r.mintGitHubCredential(ctx, spec)
 	if err != nil {
 		return runtime.Locator{}, err
@@ -652,33 +440,38 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// The pane's PATH is the launcher directory first, then the pane's own PATH — the operator's
-	// own pane variable (`runtime.tmux.pane_env`) where that names one, else the daemon's own as
-	// the pane environment carries it — with the launcher directory removed (paneLaunchPath). The
-	// operator leads the PATH they write with that directory, and boot refuses one that does not,
-	// the pane variable's included (daemon's readTmux, CheckLauncherFirst).
+	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
+	var broker []string
+	if identity != nil {
+		r.endPaneSession(spec.Claim, "")
+		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		broker = r.paneBroker.pairs(registrar, keyDir)
+		if identity.fresh {
+			host.Session = identity.registration.Session
+		}
+	}
 	path := r.paneLaunchPath()
-	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
+	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
 	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
+	}
+	if promptArms != "" {
+		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
+		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
-	// The check is resolved here, once per launch, in the daemon's own environment, so every
-	// pane is told the check this machine holds (resolveLeakCheck). A machine that carries
-	// none is no launch failure. A broken setup on this machine — a check named and not there, a
-	// file of the check's name on PATH that is no executable, a pointer file that cannot be read
-	// or names nothing — is told to the pane all the same, as the path it names
-	// (leakguard.BrokenAt), so the pane's `legion gh` refuses every public write for it, as the
-	// daemon's own guard would, whatever the deployment runs. Where
-	// no place names a check at all, the pane is told no PUBLIC_LEAK_CHECK: under a deployment
-	// that names a shared leak check (Options.LeakCheckManifestSHA256) its public writes are refused,
-	// naming the missing check, and under one that names none they run the guard's rules alone,
-	// and nothing is said of it here: boot has said once that no check is configured. Every
-	// broken setup is said at the launch.
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -689,44 +482,31 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "why", err)
 		}
 	}
-	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
-	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
-	// role_config_files names for a deployment role of that name.
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
-		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
+		SessionDSNFile: r.sessionDSNFile,
+		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
+		DispatchBroker: broker,
 	}, files)
-	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
+		return runtime.Locator{}, err
+	}
+	if identity != nil {
+		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
+	}
+	return loc, nil
 }
 
-// launchGitHubCredential is the GitHub credential a launch mints for its claim before the launch
-// lock (mintGitHubCredential) and writes into the claim's gh directory once the lock is held and
-// the refusal has passed (writeGitHubCredential).
 type launchGitHubCredential struct {
-	// root is the claim's gh directory, "" when the runtime mints no credential
-	// (Options.GitHubBundles nil: a daemon with no GitHub Apps).
-	root   string
-	bundle ghconfig.Bundle
-	// noOwner is set for a controller whose project has no GitHub owner to mint for
-	// (runtime.ErrNoGitHubOwner): its gh acts as nobody, and bundle goes unwritten.
+	root    string
+	bundle  ghconfig.Bundle
 	noOwner bool
 }
 
-// mintGitHubCredential mints spec's role its GitHub credential for the repository spec names,
-// through a memo of its own from the daemon's source (Options.GitHubBundles), the one the
-// refresher's walks take theirs from, asked on the claim's issue, whose plan can define the role
-// and then decides its App (appauth.RoleApps.Of). The controller's is asked for by owner instead
-// (Options.ControllerCredential), the one function a controller's bundle is made from here, by
-// this launch and by the refresh of the pane it opens (refreshGitHubCredentials): it works no
-// repository, and the launch asks for no owner, which takes the first owner the project serves,
-// sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
-// records no repository for names none either, and gets the bundle appauth.GitHubCredential
-// builds for a call that names no repository.
-//
-// It writes nothing: a mint is a network call, made before the launch lock, and the claim's
-// directories are written only after the refusal (writeGitHubCredential).
 func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec) (launchGitHubCredential, error) {
 	if r.newGitHubBundles == nil {
 		return launchGitHubCredential{}, nil
@@ -740,25 +520,16 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
-		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
+		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, appauth.LaunchFailure(err))
 	}
 	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, noOwner: noOwner}, nil
 }
 
-// writeGitHubCredential writes credential, which mintGitHubCredential minted for spec, into the
-// claim's gh directory, its caller holding the launch lock past the refusal, and answers the
-// bundle's default owner, the directory GH_CONFIG_DIR names: "" when the runtime mints no
-// credential or the controller's gh acts as nobody.
 func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launchGitHubCredential) (string, error) {
 	switch {
 	case credential.root == "":
 		return "", nil
 	case credential.noOwner:
-		// A project with no GitHub owner to mint for still runs its controller, with gh acting
-		// as nobody, as `legion controller start` and the sandbox runtime do there: its gh
-		// directory, which GH_CONFIG_DIR still names so no gh configuration elsewhere is read in
-		// its place, is left an empty 0700 directory (ghconfig.EmptyBundle), so no token an
-		// earlier launch wrote outlives this one.
 		if err := ghconfig.EmptyBundle(credential.root, r.pane.Modes()); err != nil {
 			return "", fmt.Errorf("spawn %s: empty the github credential: %w", spec.Claim, err)
 		}
@@ -775,14 +546,6 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	return bundle.Default, nil
 }
 
-// openPane puts the pane on the server, its caller holding the launch lock: into the window of a
-// pane of the same issue — or, for the controller, of the controller's own window — that still
-// verifies as its recorded process, else into a new window named for it (windowKey). The pane is
-// recorded — its incarnation read, the process watched with the repository its launch built the
-// gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default (the zero Repository
-// for none), and ghDefault, the bundle's default owner, whose directory is the pane's
-// GH_CONFIG_DIR ("" for a pane holding no gh files) — before the lock is released, so the next
-// spawn on the issue can share its window and no orphan sweep mistakes it for one.
 func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
@@ -806,7 +569,6 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		return runtime.Locator{}, errors.Join(fmt.Errorf("spawn %s: %w", spec.Claim, err), r.killUnrecorded(ctx, report))
 	}
 	if !alive {
-		// The pane closes itself with its process; there is nothing left to record or reap.
 		return runtime.Locator{}, fmt.Errorf("spawn %s: pane %s exited before its process identity could be recorded (/proc/%d/stat unreadable)",
 			spec.Claim, report.pane, report.pid)
 	}
@@ -820,16 +582,6 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 	return loc, nil
 }
 
-// awaitPaneCommand waits, bounded by the command timeout, until the pane's process runs the pane's
-// command. tmux reports a new pane's pid at fork, and until that child execs its command it is a
-// copy of the server, which a probe reads as not running its harness; supervision takes that for a death
-// and relaunches the claim over its still-starting process (LEGION-274). A process that exits
-// meanwhile is left to the caller's identity read, which reports it; one still the server's copy
-// when the bound runs out is an error, and the caller kills its pane (killUnrecorded), so no
-// process the daemon never recorded runs on.
-// The bound runs on the runtime's clock (Options.Clock), so a test that moves that clock past
-// the command timeout ends this wait too. The pause between two reads is the machine's 10 ms, so
-// a fake clock that stands still keeps the launch reading the pane until the pane execs.
 func (r *Runtime) awaitPaneCommand(ctx context.Context, report paneReport) error {
 	deadline := r.clock.Now().Add(r.commandTimeout)
 	for {
@@ -848,10 +600,6 @@ func (r *Runtime) awaitPaneCommand(ctx context.Context, report paneReport) error
 	}
 }
 
-// killUnrecorded kills report's pane after an error left its process unrecorded: no locator is
-// returned for it, so nothing else would end it (runtime.Runtime's Spawn and Resume). A pane
-// already gone is gone; any other failure is returned (killLaunched), so the launch error says the
-// process may still run.
 func (r *Runtime) killUnrecorded(ctx context.Context, report paneReport) error {
 	if err := r.killLaunched(ctx, killPaneArgv(r.socket, report.pane), paneGoneStderr); err != nil {
 		return fmt.Errorf("kill pane %s, whose process pid %d was never recorded: %w", report.pane, report.pid, err)
@@ -859,9 +607,6 @@ func (r *Runtime) killUnrecorded(ctx context.Context, report paneReport) error {
 	return nil
 }
 
-// refuseLiveIncarnation refuses a launch for a claim whose watched process still runs: one claim,
-// one process. A watched process that no longer verifies is dropped; one that cannot be verified
-// blocks the launch, since it may be running.
 func (r *Runtime) refuseLiveIncarnation(ctx context.Context, token claim.Token) error {
 	for _, entry := range r.trackedProcesses() {
 		if entry.locator.Claim != token {
@@ -886,11 +631,6 @@ func (r *Runtime) refuseLiveIncarnation(ctx context.Context, token claim.Token) 
 	return nil
 }
 
-// issueWindow is the window a new pane for issue splits into: the window of the first watched pane
-// on the issue that still verifies as its recorded process (TmuxRuntime.probedWindowId,
-// runtime-tmux.ts). A live window alone proves nothing — after a server is recreated the same @N
-// names another issue's window — and a pane that cannot be verified is simply not shared; a fresh
-// window costs nothing but a window. "" is a new window.
 func (r *Runtime) issueWindow(ctx context.Context, issue string) (string, error) {
 	for _, entry := range r.trackedProcesses() {
 		if entry.issue != issue {
@@ -911,17 +651,6 @@ func (r *Runtime) issueWindow(ctx context.Context, issue string) (string, error)
 	return "", nil
 }
 
-// ensureSession makes the private session exist, returning true only when this call created it —
-// its caller then owns killing the bootstrap window once its own window is open (ensureSession,
-// tmux.ts). The bootstrap pane is deliberately unmarked: reconciliation reaps marked daemon
-// windows, not the private server's own placeholder or a human pane. The launch lock serializes
-// callers.
-//
-// Unlike the shipped ensureSession, the session is not marked with the owner option. tmux reads
-// `#{@legion_owner}` for a window or pane by falling back from the window's options to its
-// session's, so a marked session made every window in it read as the daemon's — a window a human
-// opened by hand included, which reconciliation then reaped. Only the windows the daemon opens
-// carry the marker.
 func (r *Runtime) ensureSession(ctx context.Context) (bool, error) {
 	res, err := r.run(ctx, hasSessionArgv(r.socket, r.socket))
 	if err != nil {
@@ -940,10 +669,6 @@ func (r *Runtime) ensureSession(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// openWindow opens a window named name running pane, in the private session, which it makes
-// exist first. If the window fails and the session turns out to have vanished in between — its
-// last pane exiting as this one opened — the session is recreated and the window tried once more;
-// any other failure is the launch's (TmuxRuntime.openWindow, runtime-tmux.ts).
 func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (paneReport, error) {
 	created, err := r.ensureSession(ctx)
 	if err != nil {
@@ -953,8 +678,6 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (p
 	if first == nil {
 		return report, nil
 	}
-	// Once the launch's context has ended, no retry can run, and the first failure is what says a
-	// window the launch opened may still run (killOpened).
 	if ctx.Err() != nil || created && !noServerStderr.MatchString(first.Error()) {
 		return paneReport{}, first
 	}
@@ -974,13 +697,6 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (p
 	return report, nil
 }
 
-// openWindowIn is one new-window: its answer is read, then the creator of the session kills its
-// bootstrap window, then a failed new-window is the launch's failure. The pane marks its own
-// window before it starts the shim, so a crash that loses the report still leaves a reapable owner
-// marker; after the report this method repeats the marker and treats a failure as a launch failure
-// (markOwner and openWindow, tmux.ts). Every failure after new-window opened its window, the
-// bootstrap cleanup's or the marker's, by an exit or by a signal ending the client, kills that
-// window (killOpened).
 func (r *Runtime) openWindowIn(ctx context.Context, name string, pane []string, createdSession bool) (paneReport, error) {
 	res, err := r.run(ctx, newWindowArgv(r.socket, r.socket, name, pane))
 	if err != nil {
@@ -1012,10 +728,6 @@ func (r *Runtime) openWindowIn(ctx context.Context, name string, pane []string, 
 	return report, nil
 }
 
-// killOpened kills window, which new-window opened for a launch that then failed with err, and
-// answers err, joined with the kill's failure where it did not succeed (killLaunched), so the
-// launch error says the window's agent may still run, until ReconcileOrphans reaps it by its owner
-// marker.
 func (r *Runtime) killOpened(ctx context.Context, window string, err error) error {
 	if killErr := r.killLaunched(ctx, killWindowArgv(r.socket, window), windowGoneStderr); killErr != nil {
 		return errors.Join(err, fmt.Errorf("kill window %s, which the failed launch opened: %w", window, killErr))
@@ -1023,11 +735,6 @@ func (r *Runtime) killOpened(ctx context.Context, window string, err error) erro
 	return err
 }
 
-// killLaunched runs argv, the kill-pane or kill-window of what a failed launch left unrecorded
-// (killUnrecorded, killOpened). It runs even once ctx has ended, since the caller's deadline may be
-// what failed the launch, bounded by runTmux's own timeout. A kill whose stderr matches gone found
-// its target already gone, and succeeded. A kill that could not run answers its own error, and one
-// that exited non-zero, timed out or that a signal ended answers `tmux<exited>`.
 func (r *Runtime) killLaunched(ctx context.Context, argv []string, gone *regexp.Regexp) error {
 	res, err := r.run(context.WithoutCancel(ctx), argv)
 	switch {
@@ -1039,10 +746,6 @@ func (r *Runtime) killLaunched(ctx context.Context, argv []string, gone *regexp.
 	return fmt.Errorf("tmux%s", exited(res))
 }
 
-// splitWindow splits pane into window and tiles the layout (splitWindow, tmux.ts). The pane is open
-// once split-window reports it, so a select-layout that does not succeed, by its exit, by a signal
-// ending its client or by a client that could not run, is logged and the pane returned: the launch
-// then records the pane, or kills it (killUnrecorded) when a later step fails.
 func (r *Runtime) splitWindow(ctx context.Context, window string, pane []string) (paneReport, error) {
 	res, err := r.run(ctx, splitWindowArgv(r.socket, window, pane))
 	if err != nil {

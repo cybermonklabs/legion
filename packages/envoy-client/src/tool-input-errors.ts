@@ -2,17 +2,6 @@ import { dispatchToolSpecs } from "@legion/contracts";
 import type { z } from "zod";
 import { commandFlags, commandLine, commandName, fieldFlag } from "./dispatch-command";
 
-/**
- * A tool call refused before any request left the process. `problems` lists every
- * defect found in one pass so the caller fixes them all with a single retry. A Dispatch tool is
- * named as its `dispatch` command (`dispatch message was not called`), followed by the command's
- * flags and an example; an Envoy tool by its own name (`envoy_send was not called`).
- *
- * `aboutAFlag` false leaves the list of flags out: the problem is the value a flag carries and
- * not which flags the command takes, so a list of them is noise the reader must read past. The
- * example stays, since it shows the value's own shape. A refusal leaves the list out only when
- * every problem it lists is about the value a flag carries. Every other refusal keeps it.
- */
 export class ToolInputError extends Error {
   readonly tool: string;
   readonly problems: readonly string[];
@@ -54,7 +43,6 @@ function exampleFor(tool: string): Record<string, unknown> {
   return { ...spec?.example };
 }
 
-/** Strips optional/nullable/default wrappers so the node's own `def.type` is visible. */
 function unwrap(schema: z.ZodType | undefined): z.ZodType | undefined {
   let current = schema;
   while (current !== undefined) {
@@ -69,7 +57,6 @@ function unwrap(schema: z.ZodType | undefined): z.ZodType | undefined {
   return current;
 }
 
-/** The object shape a schema declares, or undefined for anything that is not an object. */
 function shapeOf(schema: z.ZodType | undefined): Readonly<Record<string, z.ZodType>> | undefined {
   const unwrapped = unwrap(schema);
   if (unwrapped === undefined) return undefined;
@@ -79,7 +66,6 @@ function shapeOf(schema: z.ZodType | undefined): Readonly<Record<string, z.ZodTy
     : undefined;
 }
 
-/** The schema node a zod issue path addresses. */
 function schemaAt(schema: z.ZodType, path: readonly PropertyKey[]): z.ZodType | undefined {
   let current: z.ZodType | undefined = schema;
   for (const key of path) {
@@ -134,11 +120,6 @@ function describeExpected(expected: string, schema: z.ZodType | undefined): stri
   }
 }
 
-/**
- * How an issue path is written. As JSON it is the dotted path (`options.1.label`); as a command
- * line its first segment is the flag that sets the field and the rest follows it, so
- * `options.1.label` reads `--option[1] label` and `ops.0.find` reads `--ops-json[0] find`.
- */
 function pathText(path: readonly PropertyKey[], cliTool: string | undefined): string {
   const [head, ...rest] = path.map(String);
   if (cliTool === undefined || head === undefined) return path.map(String).join(".");
@@ -155,14 +136,6 @@ function pathText(path: readonly PropertyKey[], cliTool: string | undefined): st
   return tail === "" ? flag : `${flag} ${tail}`;
 }
 
-/**
- * One line per zod issue, worded for the model that made the call: what is missing,
- * what is unknown (and what would be accepted), what the allowed values are, and how far
- * over a cap a value is. `schema` is the strict object schema that produced the issues;
- * it supplies the allowed top-level keys and nested object shapes. Parse with
- * `{ reportInput: true }` so string lengths and rejected values are available. For a Dispatch
- * tool, each field is named by the `dispatch` flag that sets it; for an Envoy tool, by its key.
- */
 export function formatZodIssues(
   issues: readonly z.core.$ZodIssue[],
   schema: z.ZodType,
@@ -183,8 +156,6 @@ export function formatZodIssues(
         if (cliTool !== undefined && issue.path.length === 0) {
           return issue.keys.map((key) => `unknown flag ${fieldFlag(cliTool, key)}`);
         }
-        // A nested object's allowed keys are its own: the tool's top-level keys would send a
-        // model that mistyped a document-edit operation's key back with the same operation.
         const here = Object.keys(shapeOf(schemaAt(schema, issue.path)) ?? {}).join(", ") || allowed;
         const where = path === "" ? "" : ` in ${path}`;
         return issue.keys.map((key) => `unknown field "${key}"${where}; allowed: ${here}`);

@@ -9,8 +9,10 @@ go_library(
 
 go_test(
     name = "metrics_test",
+    size = "small",  # keep
     srcs = [
         "metrics_test.go",
+        "series_test.go",
         "stalled_scrape_test.go",
     ],
     embed = [":metrics"],

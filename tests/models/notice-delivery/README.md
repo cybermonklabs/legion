@@ -44,7 +44,7 @@ raise, which comes at time 0.
 | `answer` | The executor gives the core the result of the current attempt (`onResult`, `Step.lean:119-123`; `Rules.apply` takes only the current attempt's result). `stored` and `held` keep the notice with its receipt owed; `failed` publishes it again, or moves it on where it must move. No answer ends a notice. |
 | `ack` | The holder's live session takes a frame stored on its agent subject, inside the frame's window, and Envoy sends the sender a receipt (#10420). |
 | `takeover` | The holder lost the role before its session read a stored frame. The next claim's takeover pass copies the frame to the lane's kept lane under its key, keeping the frame's own window (`runTakeoverPass`, `keepTakenRoleFrame`, `role_takeover.go`), or does not copy a frame past its window. |
-| `handOver` | Envoy hands a kept copy inside its window to the lane's live session (`drainKeptRole`, `role_keep.go:1469`) and sends the sender a receipt. |
+| `handOver` | Envoy hands a kept copy inside its window to the lane's live session (`drainKeptRole`, `role_keep.go`) and sends the sender a receipt. |
 | `drop` | A walk drops a kept copy past its window (`keptCopyExpired`, `judgeKeptRoleCopy`) and sends the sender a dead letter, which can be lost. |
 | `report` | A receipt or a dead letter reaches the daemon, on time or late. A receipt ends the notice whatever its target (`takeCopy`, `Step.lean:106`: the one rule that ends a notice). A dead letter for the notice's current target moves it on once its current publish is answered: from the role to the controller, and from the controller into the outage item (`expire`, `Step.lean:101-102`). A dead letter for a target it has left changes nothing. Both match the notice and the target, not the attempt. |
 | `roleChanges`, `ctrlChanges`, `tellHolder` | The role's session starts or ends, Legion's ability to start one changes, its issue's eligibility changes; the controller starts or ends, or its project is paused. The core hears each as a holder event, mapped to its holder states (`Holder`, `State.lean:80-83`; NT-17: Envoy's live session is `running`, none is `startable` or `notStartable`), any time later. |
@@ -100,7 +100,7 @@ Envoy's listener has no route by which a sender withdraws a kept copy, so no rul
 | `keep-false-publish` | NT-10 | The executor sends keep false, as `Publish` does today. | `keptCopyTaken` becomes unreachable. |
 | `core-bound-from-sent` | NT-16 | The core's own rules at `5e58256c`: every publish asks Envoy for the full keep, and a failed answer is published again until the bound. | `exactlyOnePair` |
 | `keeps-on-two-clocks` | NT-16 | The core keeps the notice to its own first publish plus the keep on runner time, with no wait for its current answer or for Envoy's lag, while Envoy keeps its copy to its own window on the stream's clock. | `exactlyOnePair` |
-| `no-receipt` | — | Envoy sends no receipt when a session takes a frame or a kept copy, as today's listener sends none (`role_keep.go:1631`). The core waits out its point on a notice already taken and sends the controller a second copy. | `exactlyOnePair` |
+| `no-receipt` | — | Envoy sends no receipt when a session takes a frame or a kept copy, as the listener did before cybermonklabs/legion#10420 (merged 2026-12-22) added the take receipt. The core waits out its point on a notice already taken and sends the controller a second copy. | `exactlyOnePair` |
 | `reached-at-stored` | NT-12 | The core ends the notice at Envoy's 200, as the daemon at `53fce86d` read it (`noticeOutcome`), before the holder's session acknowledged the frame. | `reachedMeansTaken` |
 | `lost-answer-as-failed` | NT-14 | A lost answer given to the core as failed rather than held. A dead letter of an earlier attempt's copy then moves the notice on after a session took a later attempt's frame. | `exactlyOnePairByTlc` |
 
@@ -132,7 +132,7 @@ Simulation misses this trace at `ci` bounds, so TLC decides the fault.
 - A live session takes a frame stored on its agent subject inside the frame's window, or loses the role and the takeover copies it. A session that holds the role and reads a frame after its window is not checked.
 - A takeover's copy keeps the frame's own window, the keep its publish asked for, from the frame's store time.
 - A session that registers takes every kept copy inside its window that Envoy hands it; a handover may also never come.
-- Envoy sends a receipt for every frame or kept copy a session takes, and a dead letter for every kept copy it drops (#10420; today's listener sends no receipt).
+- Envoy sends a receipt for every frame or kept copy a session takes, and a dead letter for every kept copy it drops (#10420).
 
 ### Recovery
 
@@ -168,4 +168,4 @@ Simulation of 200,000 samples finds no violation of the three holds, reaches eac
 witnesses, and catches each of the four faults it checks. The `deep` depth runs no exhaustive
 check: TLC over its bounds does not decide within a 30-minute bound, and a check that does not
 finish proves nothing. The holds, `exactlyOnePairByTlc` and the two faults only an exhaustive
-search decides (`keep-false-publish`, `lost-answer-as-failed`) are decided at `ci`, the CI target.
+search decides (`keep-false-publish`, `lost-answer-as-failed`) are decided at `ci`.

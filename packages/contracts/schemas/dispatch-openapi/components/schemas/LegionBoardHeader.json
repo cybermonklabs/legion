@@ -1,18 +1,5 @@
 {
   "properties": {
-    "facts_cursor_age_seconds": {
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
-    "facts_updated_at": {
-      "format": "date-time",
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "p0_holders": {
       "type": [
         "null",
@@ -59,9 +46,7 @@
     "queue_length",
     "read_at",
     "read_ok",
-    "read_error",
-    "facts_updated_at",
-    "facts_cursor_age_seconds"
+    "read_error"
   ],
   "type": "object"
 }

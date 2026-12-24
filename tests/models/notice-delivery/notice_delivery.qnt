@@ -13,13 +13,6 @@
 /// nothing, and the keep-time publish of cybermonklabs/legion#10289. README.md names the Go and the
 /// Lean each action states, and the clock, recovery and delivery assumptions.
 module notice_delivery {
-  // ---------------------------------------------------------------------------------------------
-  // Bounds. The protocol's times are parameters, not constants of the code: the deployed keep is
-  // one hour (Limits.default's keep, Notice/State.lean:240; roleKeepWindow), and so is Envoy's lag,
-  // deployed too (Limits.default's lag). One time unit here stands for the longest of Envoy's
-  // sweep interval, a dead letter's or a receipt's delivery and the stream clock's lead, so the
-  // model checks the order of the events around the keep's end, not its length.
-  // ---------------------------------------------------------------------------------------------
 
   /// The core's keep, and the most keep time the daemon asks Envoy for (keep_for). Two units, so a
   /// publish again after a failure, paced to the next unit, still has time left to ask for.
@@ -52,9 +45,9 @@ module notice_delivery {
 
   /// What the environment may do in one behaviour.
   type Budget = {
-    churn: int,    // changes of the role's session, startability or eligibility
-    ctrl: int,     // changes of the controller's session or its project's pause
-    losses: int,   // lost answers, failed forwards and lost dead letters
+    churn: int,
+    ctrl: int,
+    losses: int,
   }
   const BUDGET: Budget
   /// The stream clock's leads over the listener's clock a behaviour may choose from, each at most
@@ -64,26 +57,20 @@ module notice_delivery {
   pure val ROLE = "role"
   pure val CTRL = "controller"
 
-  // The core's phases of the notice.
   pure val NONE = "none"
   pure val WAITING = "waiting"
   pure val REACHED = "reached"
   pure val OUTAGE = "outage"
 
-  // What the executor gives the core for one publish (Outcome, Notice/State.lean:148-153).
-  pure val OK_STORED = "stored"   // 200 holder: stored on the holder's agent subject, its receipt owed
-  pure val OK_HELD = "held"       // 202, or an answer that did not come (notify.ErrAnswerLost)
-  pure val FAILED = "failed"      // 404 with nothing kept, or 504
+  pure val OK_STORED = "stored"
+  pure val OK_HELD = "held"
+  pure val FAILED = "failed"
 
-  // A copy's states.
-  pure val STORED = "stored"      // on the holder's agent subject, its session's ack owed
-  pure val KEPT = "kept"          // on the lane's kept lane
-  pure val TAKEN = "taken"        // a session's consumer acknowledged it
-  pure val DROPPED = "dropped"    // a walk dropped it, or a takeover did not copy it
+  pure val STORED = "stored"
+  pure val KEPT = "kept"
+  pure val TAKEN = "taken"
+  pure val DROPPED = "dropped"
 
-  // ---------------------------------------------------------------------------------------------
-  // State.
-  // ---------------------------------------------------------------------------------------------
 
   /// What the core was last told of a holder (Holder, Notice/State.lean:80-83): the role's state
   /// mapped from Envoy's registry and Legion's start (NT-17), and its eligibility.
@@ -117,19 +104,19 @@ module notice_delivery {
 
   /// Observations, never decisions.
   type Watch = {
-    roleTook: bool,       // a role session took a copy
-    ctrlTook: bool,       // a controller session took a copy
-    lateRoleTake: bool,   // a role session took a copy after a controller session took one
-    lateCtrlTake: bool,   // the controller took a copy after a role session took one
-    atOnceFromRole: bool, // the core moved the notice on from its role at once, its holder no longer taking it
-    keptTaken: bool,      // a session took a copy Envoy kept at a publish's 202
-    takenOver: bool,      // a session took a takeover's copy of a frame its holder did not read
-    shortTaken: bool,     // a session took a copy whose publish asked for less than the full keep
-    receipted: bool,      // a receipt ended the notice
-    outageOnLetter: bool, // the controller copy's dead letter wrote the notice into the outage item
-    lateLetter: bool,     // a report came after the core had moved the notice on
-    fellBack: bool,       // the core moved a held notice on at its own point
-    reachedUntaken: bool, // the core ended a notice as reached that no session took
+    roleTook: bool,
+    ctrlTook: bool,
+    lateRoleTake: bool,
+    lateCtrlTake: bool,
+    atOnceFromRole: bool,
+    keptTaken: bool,
+    takenOver: bool,
+    shortTaken: bool,
+    receipted: bool,
+    outageOnLetter: bool,
+    lateLetter: bool,
+    fellBack: bool,
+    reachedUntaken: bool,
   }
 
   var now: int
@@ -153,9 +140,6 @@ module notice_delivery {
   var spent: Budget
   var watch: Watch
 
-  // ---------------------------------------------------------------------------------------------
-  // Rules.
-  // ---------------------------------------------------------------------------------------------
 
   /// A holder takes a notice: it is eligible, and its session runs or Legion can start one
   /// (Holder.takes, Notice/Step.lean:48-49).
@@ -252,9 +236,6 @@ module notice_delivery {
   /// A copy is past its window on the listener's clock (keptCopyExpired).
   def expired(c: Copy): bool = now > c.until
 
-  // ---------------------------------------------------------------------------------------------
-  // Init.
-  // ---------------------------------------------------------------------------------------------
 
   action init = all {
     now' = 0,
@@ -279,9 +260,6 @@ module notice_delivery {
       reachedUntaken: false },
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The holders.
-  // ---------------------------------------------------------------------------------------------
 
   /// The role's session starts or ends, Legion's ability to start one changes, or its issue's
   /// eligibility changes. A session starts only for an eligible role Legion can start.
@@ -325,9 +303,6 @@ module notice_delivery {
     notice' = notice, rows' = rows, answers' = answers, copies' = copies, reports' = reports, spent' = spent, watch' = watch,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The notice core.
-  // ---------------------------------------------------------------------------------------------
 
   /// A producer raises the notice to the role (Rules.apply's raise and publish, Notice/Step.lean:94-96
   /// and :170-173): the core publishes it when the role takes it, and moves it on at once otherwise.
@@ -358,11 +333,8 @@ module notice_delivery {
     ctrlView' = ctrlView, answers' = answers, copies' = copies, reports' = reports, spent' = spent,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The executor and Envoy's listener.
-  // ---------------------------------------------------------------------------------------------
 
-  /// The executor carries a publish to Envoy (publishKept, outbox.go:468), with keep false today
+  /// The executor carries a publish to Envoy (publishKept, outbox.go), with keep false today
   /// or with the keep time (#10289's keep_for), under the row's key. Envoy answers a repeat of a key
   /// a session of the lane was stored or took with 200 and forwards it to no one (beforeForward's
   /// repeat), stores a new frame for a live holder (200 holder), or fails the forward (504); with no
@@ -450,7 +422,7 @@ module notice_delivery {
   }
 
   /// Envoy hands a kept copy inside its window to the lane's live session (drainKeptRole,
-  /// role_keep.go:1469), whose consumer acknowledges it, and sends the sender a receipt.
+  /// role_keep.go), whose consumer acknowledges it, and sends the sender a receipt.
   action handOver(c: Copy): bool = all {
     copies.contains(c),
     c.state == KEPT,
@@ -508,9 +480,6 @@ module notice_delivery {
     ctrlView' = ctrlView, answers' = answers, copies' = copies, spent' = spent,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Time.
-  // ---------------------------------------------------------------------------------------------
 
   /// Work that must happen before time goes on: a publish the executor must carry by now, an answer
   /// to give the core, a kept copy past its window that no walk dropped within SWEEP, a stored frame
@@ -556,9 +525,6 @@ module notice_delivery {
     tick,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Properties.
-  // ---------------------------------------------------------------------------------------------
 
   /// G6 (notice_reaches_someone): each notice reaches a session of its recipient, or the
   /// controller, or the outage item, within the bound: a notice still waiting at its recipient
