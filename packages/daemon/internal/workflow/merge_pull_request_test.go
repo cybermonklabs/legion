@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -136,6 +137,10 @@ func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
 	seedTaskBranch(t, pool, root.Key, "b", branch+".b")
 	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch + ".b", Base: root.DefaultBranch,
 		State: record.PullRequestOpen, Number: 45, HeadSHA: "head-b", Failing: []string{}})
+	if _, err := pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+		values ($1, $2, $3, 'admission')`, root.Project, root.Key, stepClock.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	engine := noCheckEngine()
 	merged := ownMergedFact()
 	merged.MergedAt = stepClock
@@ -152,6 +157,15 @@ func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
 	}
 	if reads := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindCloseRead)); len(reads) != 0 {
 		t.Fatalf("the early merge requested issue close reads while task b still ran: %v", reads)
+	}
+	var delivered *time.Time
+	var number *int
+	if err := pool.QueryRow(t.Context(), `select delivered_at, delivery_pr_number from flow_runs where project = $1 and issue = $2`,
+		root.Project, root.Key).Scan(&delivered, &number); err != nil {
+		t.Fatal(err)
+	}
+	if delivered == nil || delivered.IsZero() || number == nil || *number != merged.Number {
+		t.Fatalf("delivery time = %v, pull request = %v; want task a's merge #%d", delivered, number, merged.Number)
 	}
 }
 
