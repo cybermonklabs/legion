@@ -289,7 +289,7 @@ def go_binary(**kwargs):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, shard_resources = {}, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, fixture_binary = False, shard_resources = {}, **kwargs):
     """A Go test with explicitly declared runtime files.
 
     The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
@@ -312,9 +312,12 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
+    shard_check_tags applies to that check alone, not to the test shards.
 
     shard_resources maps one-based shard numbers to CPU core or memory MiB overrides. Shards
     without overrides keep the resource tags in `tags`."""
+    if shard_check_tags and not shards:
+        fail("%s: shard_check_tags requires shards" % name)
     all_files()
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
@@ -340,6 +343,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         attrs = kwargs,
         case_caps = case_caps,
         keep_inner_args = not shared_inner,
+        shard_check_tags = shard_check_tags,
         shards = shards,
         shard_resources = shard_resources,
     )
@@ -385,7 +389,7 @@ def model_go_case_cap(name, case_caps):
         case_caps,
     )
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, case_caps = None, shard_resources = {}):
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, shard_resources = {}):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
@@ -434,7 +438,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
             # List the same architecture's race binary that the shards run.
-            tags = [tag for tag in tags if tag == "x86_64"],
+            tags = [tag for tag in tags if tag == "x86_64"] + shard_check_tags,
             target_compatible_with = attrs.get("target_compatible_with"),
         )
         if tools:
