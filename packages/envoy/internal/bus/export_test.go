@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
@@ -134,6 +135,10 @@ func WithClosedHook(hook func()) ConnectOption {
 
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
+}
+
+func WithStreamReadOverlapClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamReadOverlapClock = c })
 }
 
 func HookCoverage(c *Client) (events, covered uint64) {

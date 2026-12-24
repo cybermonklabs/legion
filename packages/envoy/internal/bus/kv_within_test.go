@@ -411,8 +411,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	if err != nil {
 		t.Fatalf("open the observer's bucket: %v", err)
 	}
-	caller, cancel := context.WithTimeout(rowWait(t), 10*time.Second)
-	defer cancel()
+	caller := rowWait(t)
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
 	done := make(chan error, 1)

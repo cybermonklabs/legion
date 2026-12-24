@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -116,12 +117,18 @@ func lostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, what s
 	}
 }
 
-func answeredOnceBack(t *testing.T, hold *testnats.ReplyHold, what string, held <-chan *testnats.HeldReplies, answers <-chan error) error {
+// answeredOnceBack needs client's keeper on a held clock (WithKeepClock(clocktest.Held())):
+// reconnectWaits counts the reconnect waits of the whole client, and a keeper pass on the wall
+// clock can wait during the cut and raise it, so the row would pass when the call it checks never waited.
+func answeredOnceBack(t *testing.T, hold *testnats.ReplyHold, client *Client, what string, held <-chan *testnats.HeldReplies, answers <-chan error) error {
 	t.Helper()
 	awaitWithheld(t, what, held, noFlush, answers)
+	waits := client.reconnectWaits.Load()
 	hold.Cut()
-	testwait.Quiet(t, "the answer of "+what, answers, outage,
-		"a step that sends again without waiting for the reconnect sends into the outage, where nats.go refuses the send (ErrReconnecting) and the step ends on it; no state of the step's says it is waiting for the reconnect, and the only later action, the restore, is what it waits for, so the row holds the outage for forty of the pauses between two sends")
+	testwait.UntilBeforeAnswer(t, what+"'s wait for the reconnect (the last read is the client's count of its waits since the cut)", what, answers, func() (uint64, bool) {
+		since := client.reconnectWaits.Load() - waits
+		return since, since > 0
+	})
 	hold.Restore()
 	return testwait.Receive(t, "the answer of "+what+" once the connection was back", answers)
 }
@@ -161,7 +168,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 		{"createBucketStream", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
 			var kv KeyValue
 			held := heldNow(hold, jsAPI("STREAM.CREATE", "KV_"+bucket))
-			if err := answeredOnceBack(t, hold, "a bucket's create", held, runHeld(ensure(t, client, client.JS(), &kv))); err != nil {
+			if err := answeredOnceBack(t, hold, client, "a bucket's create", held, runHeld(ensure(t, client, client.JS(), &kv))); err != nil {
 				t.Fatalf("the open whose create the drop lost = %v, want the bucket open once the connection was back", err)
 			}
 			usable(t, kv)
@@ -169,7 +176,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 		{"ensureKeyValue's lookup", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
 			heldBucket(t, client, bucket)
 			var kv KeyValue
-			if err := answeredOnceBack(t, hold, "a bucket's lookup", heldNow(hold, streamRead), runHeld(ensure(t, client, client.JS(), &kv))); err != nil {
+			if err := answeredOnceBack(t, hold, client, "a bucket's lookup", heldNow(hold, streamRead), runHeld(ensure(t, client, client.JS(), &kv))); err != nil {
 				t.Fatalf("the open whose lookup the drop lost = %v, want the bucket open once the connection was back", err)
 			}
 			usable(t, kv)
@@ -178,7 +185,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			heldBucket(t, client, bucket)
 			arm, held := armOnce(hold, streamRead)
 			var kv KeyValue
-			if err := answeredOnceBack(t, hold, "a found bucket's read", held, runHeld(ensure(t, client, armedStreamInfo{client.JS(), true, arm}, &kv))); err != nil {
+			if err := answeredOnceBack(t, hold, client, "a found bucket's read", held, runHeld(ensure(t, client, armedStreamInfo{client.JS(), true, arm}, &kv))); err != nil {
 				t.Fatalf("the open whose read of the bucket it found the drop lost = %v, want the bucket open once the connection was back", err)
 			}
 			usable(t, kv)
@@ -187,7 +194,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			heldBucket(t, client, bucket)
 			arm, held := armOnce(hold, streamRead)
 			var kv KeyValue
-			if err := answeredOnceBack(t, hold, "a bucket's handle open", held, runHeld(ensure(t, client, armedStreamInfo{client.JS(), false, arm}, &kv))); err != nil {
+			if err := answeredOnceBack(t, hold, client, "a bucket's handle open", held, runHeld(ensure(t, client, armedStreamInfo{client.JS(), false, arm}, &kv))); err != nil {
 				t.Fatalf("the open whose handle open the drop lost = %v, want the bucket open once the connection was back", err)
 			}
 			usable(t, kv)
@@ -195,7 +202,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 		{"SetKeyValueMaxAge", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
 			heldBucket(t, client, bucket)
 			var age time.Duration
-			if err := answeredOnceBack(t, hold, "a bucket's age setting", heldNow(hold, streamRead), runHeld(func() error {
+			if err := answeredOnceBack(t, hold, client, "a bucket's age setting", heldNow(hold, streamRead), runHeld(func() error {
 				var err error
 				age, err = SetKeyValueMaxAge(testwait.Context(t), client.Conn, client.JS(), bucket, time.Hour)
 				return err
@@ -209,10 +216,15 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 		{"keepStream", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
 			cfg := *client.streamConfig
 			var restored []string
-			if err := answeredOnceBack(t, hold, "a keeper's read of the stream", heldNow(hold, streamInfoSubject), runHeld(func() error {
-				var err error
-				restored, err = keepStream(testwait.Context(t), client.log(), client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
-				return err
+			if err := answeredOnceBack(t, hold, client, "a keeper's read of the stream", heldNow(hold, streamInfoSubject), runHeld(func() error {
+				// The row drives the keeper's own step (keeperStep) under a run of reads on the
+				// client's clock (startReads). Production's keeper carries no run, so its reconnect
+				// cap stays on the wall clock (readLimitOf); the row moves the cap onto the client's
+				// clock to take it out of the verdict.
+				return client.keeperStep(startReads(testwait.Context(t), client.ownClock()), func(ctx context.Context) (err error) {
+					restored, err = keepStream(ctx, client.log(), client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
+					return err
+				})
 			})); err != nil || len(restored) != 0 {
 				t.Fatalf("the keeper's pass whose read the drop lost restored %v (%v), want the stream read once the connection was back and found needing nothing", restored, err)
 			}
@@ -220,14 +232,18 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 		{"readBucketStream, then raiseStream", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
 			heldBucket(t, client, bucket)
 			var info *nats.StreamInfo
-			err := answeredOnceBack(t, hold, "a keeper's read of a bucket it raises", heldNow(hold, streamRead), runHeld(func() error {
-				ctx := testwait.Context(t)
-				var err error
-				if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket); err != nil {
+			err := answeredOnceBack(t, hold, client, "a keeper's read of a bucket it raises", heldNow(hold, streamRead), runHeld(func() error {
+				// The row drives the keeper's own step (keeperStep) under a run of reads on the
+				// client's clock (startReads). Production's keeper carries no run, so its reconnect
+				// cap stays on the wall clock (readLimitOf); the row moves the cap onto the client's
+				// clock to take it out of the verdict.
+				return client.keeperStep(startReads(testwait.Context(t), client.ownClock()), func(ctx context.Context) (err error) {
+					if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket); err != nil {
+						return err
+					}
+					_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
 					return err
-				}
-				_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
-				return err
+				})
 			}))
 			if info == nil || info.Config.Name != "KV_"+bucket {
 				t.Fatalf("the keeper's read of a bucket it raises whose reply the drop lost = %+v (%v), want the bucket's stream read once the connection was back", info, err)
@@ -305,7 +321,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client, hold := heldClient(t)
+			client, hold := heldClient(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithKeepClock(clocktest.Held()))
 			t.Cleanup(hold.Restore)
 			row.run(t, client, hold)
 		})

@@ -179,8 +179,8 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.Un
 	endsOnlyAt(t, fake, guard, "the start's hang guard", opened.done)
 }
 
-func startReads(ctx context.Context, fake *clocktest.Fake) context.Context {
-	return withReadLimit(withWaitClock(ctx, fake))
+func startReads(ctx context.Context, clk clock.Clock) context.Context {
+	return withReadLimit(withWaitClock(ctx, clk))
 }
 
 func TestAnUnansweredBucketLookupIsSentAgainAndTheStartGoesOn(t *testing.T) {

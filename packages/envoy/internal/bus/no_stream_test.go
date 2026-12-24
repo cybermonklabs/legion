@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const noStreamRowWait = 30 * time.Second
-
 type scriptedWrite struct {
 	script []error
 	sends  int
@@ -170,7 +168,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	streams, err := jetstream.New(conn)
+	streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the jetstream context: %v", err)
 	}
@@ -180,7 +178,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	}
 	counted := &countedLegacy{KeyValue: legacy, conn: conn}
 	kv := NewKeyValue(counted, watch, streams)
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = testwait.UntilGiveUp(t)
 	return kv, counted, js, config
 }
 
@@ -331,9 +329,18 @@ func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothin
 	afterGiveUp := legacy.conn.Stats().OutMsgs
 	openRead()
 	openAnswer()
-	testwait.Receive(t, "the abandoned BoundedOn closure to exit", exited)
-	if sent := legacy.conn.Stats().OutMsgs - afterGiveUp; sent != 0 {
-		t.Errorf("the abandoned BoundedOn write sent again after its caller gave up: %d additional messages", sent)
+	// The closure's exit is the end of its sends, and a send after the give-up fails the row as it
+	// goes out: a write that kept sending would exit only once its retry span ended.
+	if sent := testwait.Until(t, "the abandoned BoundedOn closure to exit, sending nothing after its caller gave up", func() (uint64, bool) {
+		sent := legacy.conn.Stats().OutMsgs - afterGiveUp
+		select {
+		case <-exited:
+			return sent, true
+		default:
+			return sent, sent != 0
+		}
+	}); sent != 0 {
+		t.Fatalf("the abandoned BoundedOn write sent again after its caller gave up: %d additional messages", sent)
 	}
 	if err := serve(); err != nil {
 		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
@@ -708,7 +715,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 		return counted.KeyValue.Put(key, value)
 	}
 	kv := NewKeyValue(counted, opened.WatchHandle(), opened.Streams())
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = testwait.UntilGiveUp(t)
 
 	if err := adminJS.DeleteStream("KV_" + InterestBucket); err != nil {
 		t.Fatalf("delete bucket stream: %v", err)

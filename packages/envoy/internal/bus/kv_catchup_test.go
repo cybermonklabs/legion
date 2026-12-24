@@ -134,28 +134,24 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 	}
 }
 
-const refusalWait = 2 * time.Second
-
 // If this test fails because it is brittle, delete it.
 func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
-	start := time.Now()
-	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{
+	_, err := ensureKeyValue(testwait.Context(t), slog.Default(), testwait.UntilGiveUp(t), conn, js, &nats.KeyValueConfig{
 		Bucket:   catchupBucket,
 		Storage:  nats.FileStorage,
 		Replicas: 5,
 	})
-	waited := time.Since(start)
 	if err == nil {
 		t.Fatalf("ensure a bucket with 5 copies on a 3-member cluster succeeded, want a refusal")
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the ensure ended at the test's give-up with %v, want the server's refusal before it", err)
+	}
 	if !strings.Contains(err.Error(), ReplicasEnvVar) {
 		t.Fatalf("the refusal = %v, want it to name %s", err, ReplicasEnvVar)
-	}
-	if waited >= refusalWait {
-		t.Fatalf("the refusal took %s, want it answered within %s rather than waited out", waited.Round(time.Millisecond), refusalWait)
 	}
 }
 
@@ -308,11 +304,16 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAMemberThatNeverAppliesACreateEndsAtTheCallersContext(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+	// The member never applies the create, so the wait answers only once the caller's context
+	// ends. The row ends it, with context.DeadlineExceeded as its cause, at the member's second
+	// read, so the end comes once the member was read again and not on a clock.
+	ctx, end := context.WithCancelCause(testwait.Context(t))
+	defer end(nil)
 	reads := 0
 	_, err := awaitBucketApplied(ctx, slog.Default(), catchupBucket, BucketMissing, func() (struct{}, error) {
-		reads++
+		if reads++; reads == 2 {
+			end(context.DeadlineExceeded)
+		}
 		return struct{}{}, nats.ErrBucketNotFound
 	})
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, nats.ErrBucketNotFound) {

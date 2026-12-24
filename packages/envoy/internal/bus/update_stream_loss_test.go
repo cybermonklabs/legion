@@ -2,12 +2,14 @@ package bus
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,8 +26,6 @@ func (r *readsWhileDown) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	}
 	return r.JetStreamContext.StreamInfo(stream, opts...)
 }
-
-const updateLossOutage = 40 * bucketAppliedInterval
 
 // If this test fails because it is brittle, delete it.
 func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *testing.T) {
@@ -55,8 +55,10 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 		return update, true
 	}
 	reads := &readsWhileDown{JetStreamContext: js, conn: conn}
+	waits := clocktest.New(time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
+	ctx = startReads(ctx, waits)
 
 	held := hold.Hold(jsAPI("STREAM.UPDATE", name))
 	answered := make(chan error, 1)
@@ -65,12 +67,16 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold the update's answer", held.Withheld())
+	reconnectCap := waits.Now().Add(RequestTimeout)
 	hold.Cut()
 	testwait.Until(t, "nats.go to read the connection down through the cut", func() (bool, bool) {
 		connected := conn.IsConnected()
 		return connected, !connected
 	})
-	time.Sleep(updateLossOutage)
+	testwait.UntilBeforeAnswer(t, "the step's wait for the reconnect to arm its cap on the step's clock", "the update step", answered, func() ([]time.Time, bool) {
+		armed := waits.Armed()
+		return armed, slices.ContainsFunc(armed, reconnectCap.Equal)
+	})
 	hold.Restore()
 
 	if err := testwait.Receive(t, "the step's answer once the connection was back", answered); err != nil {

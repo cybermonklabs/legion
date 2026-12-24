@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/nats-io/nats.go"
@@ -59,7 +60,7 @@ func (r *BucketExistsReply) StreamConfig() (jetstream.StreamConfig, error) {
 // (internal/bus/bustest), on a server of its own. Its waits end with ctx, the caller's, or at the
 // start's hang guard (EnsureKeyValue).
 func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
-	return openCopiedBucket(ctx, conn, js, bucket, replicas, openOrCreate)
+	return openCopiedBucket(ctx, startHangGuard, conn, js, bucket, replicas, openOrCreate)
 }
 
 // CreateMissingCopiedBucket creates bucket, one a listener copies, with its configuration at
@@ -74,15 +75,15 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 // unanswered, waits for the member to apply the create, and opens the handle it returns.
 // Its waits end with ctx, and it sends no request once ctx has ended (addBucketStream).
 func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
-	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
+	return openCopiedBucket(ctx, startHangGuard, conn, js, bucket, replicas, createOnly)
 }
 
-func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
+func openCopiedBucket(ctx context.Context, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+	return openKeyValue(ctx, loggerOwning(conn), guard, conn, js, &config, mode)
 }
 
 // CopiedBucketStreamConfig is the stream a create of bucket, one a listener copies, at replicas

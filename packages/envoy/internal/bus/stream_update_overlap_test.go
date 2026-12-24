@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testing.T) {
@@ -78,9 +80,13 @@ const otherWriterMaxBytes = 7 << 20
 
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
-	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
-	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
-	defer cancel()
+	ctx, end := context.WithCancelCause(countedReads(testwait.Context(t)))
+	defer end(nil)
+	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true, sentThen: func(sends int) {
+		if sends == 2 {
+			end(context.DeadlineExceeded)
+		}
+	}}
 
 	_, err := updateStream(ctx, slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 
@@ -166,6 +172,7 @@ type scriptedUpdateJetStream struct {
 	landed       bool
 	otherWrite   bool
 	neverAnswers bool
+	sentThen     func(sends int)
 	sent         []nats.StreamConfig
 	reads        int
 }
@@ -174,6 +181,9 @@ func (js *scriptedUpdateJetStream) UpdateStream(cfg *nats.StreamConfig, _ ...nat
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	js.sent = append(js.sent, *cfg)
+	if js.sentThen != nil {
+		js.sentThen(len(js.sent))
+	}
 	if js.neverAnswers {
 		return nil, nats.ErrTimeout
 	}

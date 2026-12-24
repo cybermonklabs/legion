@@ -57,6 +57,7 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	subjectsRereadClock         clock.Clock
+	streamReadOverlapClock      clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
@@ -792,6 +793,7 @@ type Client struct {
 	subjectsRereadFor       time.Duration
 	subjectsRereadAt        time.Time
 	subjectsRereadClock     clock.Clock
+	streamReadOverlapClock  clock.Clock
 	slowConsumers           atomic.Uint64
 	marker                  atomic.Pointer[markerGate]
 	coreQueues              []string
@@ -1028,6 +1030,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		subjectsRereadClock:         opts.subjectsRereadClock,
+		streamReadOverlapClock:      opts.streamReadOverlapClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -1451,6 +1454,13 @@ func (c *Client) rereadClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
+}
+
+func (c *Client) overlapClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.streamReadOverlapClock, clock.Real())
 }
 
 // setWait is a wait an option set in place of one of the bus's own: a span, or an end that each
