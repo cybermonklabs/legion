@@ -285,7 +285,7 @@ func TestAMigratedLaterReviewerPreparesItsSavedBranch(t *testing.T) {
 			r, input, attempt := seedMigratedReviewerJoin(t, tc.bound)
 			r.boot()
 			reviewer := r.token(claim.RoleReviewer)
-			branch := claim.TaskBranch(r.key, "join")
+			branch := claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the migrated reviewer's step-2 run to open", func() bool {
 				row := r.taskRows()["join"]
 				return row.position == 2 && row.open
@@ -379,7 +379,7 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 		steps: map[string]string{"a": "implementer", "join": "planner reviewer"},
 	}))
 
-	inputBranch, joinBranch := claim.IssueBranch(r.key), claim.TaskBranch(r.key, "join")
+	inputBranch, joinBranch := claim.IssueBranch(r.key), claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
 	input := r.repo.Commit(t, inputBranch, map[string]string{"a.txt": "the input to the saved review\n"}, "a passed before the migration")
 	var pull struct{ Number int }
 	if bound {
