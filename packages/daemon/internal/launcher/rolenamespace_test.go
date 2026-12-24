@@ -42,8 +42,12 @@ func requireRoleNamespaces(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a role's namespaces need Linux")
 	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
-	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, dir) })
+	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, self, dir) })
 	if roleNamespaces.refusal != "" {
 		skipOutsideCI(t, "%s", roleNamespaces.refusal)
 	}
@@ -55,11 +59,7 @@ var roleNamespaces struct {
 	refusal string
 }
 
-func probeRoleNamespaces(t *testing.T, dir string) string {
-	self, err := os.Executable()
-	if err != nil {
-		return fmt.Sprintf("a role's namespaces: the test binary: %v", err)
-	}
+func probeRoleNamespaces(t *testing.T, self, dir string) string {
 	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
