@@ -13,17 +13,12 @@ are paths under this package. A spec file that no target runs carries the reason
 `spec_targets_test` fails on a spec with neither, so a spec dropped from every target is named.
 """
 
-# A target is a browser target when its data holds one of these: the step targets take the whole
-# harness, a group target the runner that starts a lane's projects, and a stub engine target the
-# stub runner.
 _BROWSER_DATA = [
     "e2e_group_command",
     "e2e_harness_data",
     "e2e_stub_command",
 ]
 
-# A browser target whose data holds one of these starts the Dispatch server, so its rows are
-# real-stack; every other browser target serves the built web app alone.
 _REAL_STACK_DATA = [
     "dispatch_e2e_binaries",
     "dispatch_e2e_verified_github_binaries",
@@ -40,9 +35,6 @@ FULL_STUB_PROJECTS = [
     "stub-phone",
 ]
 
-# The projects of the full lane by stack, as the group targets' runner,
-# dispatch-browser-shard-suite.sh, selects them: its one `projects=` list, a `--project=stub*` for
-# the stub stack and every other project for the real stack.
 _LANE_PROJECTS = {
     "full": {
         "real": [
@@ -59,10 +51,6 @@ _LANE_PROJECTS = {
     },
 }
 
-# The runner scripts whose targets name no project, each with the projects it selects:
-# `e2e:multiprocess:run` and `e2e:embedder:run` (package.json) run `chromium`, and
-# e2e/visual-run.sh runs `visual` and `visual-phone`. A target with an `e2e-project:` tag takes that
-# project before this table, as the alone and bus targets of e2e/sealed-browser-run.sh do.
 _RUNNER_PROJECTS = {
     "e2e/cross-build-run.sh": ["chromium"],
     "e2e/multiprocess-run.sh": ["chromium"],
