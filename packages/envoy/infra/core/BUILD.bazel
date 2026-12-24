@@ -192,14 +192,11 @@ go_tagged_test(
     tags = ["resources:memory:2100"],
 )
 
-# Each census waits out every request it sends, one for each account on each of three servers,
-# and the push rig restarts its server over and over, so these cases run in parts of their own and
-# each part ends well inside the 60 s deadline.
 # keep
 _LAYOUTLIVE_PARTS = {
+    "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",
-        "TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload",
         "TestTheCensusReadsTheDefaultRender",
     ],
     "layoutlive_hold_census_test": [
