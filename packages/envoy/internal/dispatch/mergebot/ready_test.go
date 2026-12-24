@@ -85,6 +85,16 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"the bot's own check failed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.FailedChecks = []string{checknames.MergeBotCheck}
 		}, mergebot.LeftOut{}},
+		{"the bot's own check failed at its head under the cutover's rules", func(p *mergewindow.PullRequest, in *mergebot.Input) {
+			in.Snapshot.Rules = cutOverRules()
+			p.FailedChecks = []string{checknames.MergeBotCheck}
+			p.CheckRuns = append(p.CheckRuns, mergewindow.CheckRun{Name: checknames.MergeBotCheck, Conclusion: "failure", App: mergewindow.MergeBotApp, Failed: true})
+		}, mergebot.LeftOut{}},
+		{"merge-bot from another App failed at its head", func(p *mergewindow.PullRequest, in *mergebot.Input) {
+			in.Snapshot.Rules = mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{checknames.MergeBotCheck: {actionsApp}}}
+			p.FailedChecks = []string{checknames.MergeBotCheck}
+			p.CheckRuns = append(p.CheckRuns, mergewindow.CheckRun{Name: checknames.MergeBotCheck, Conclusion: "failure", App: actionsApp, Failed: true})
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeBotCheck}},
 		{"an UNKNOWN mergeable answer", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Mergeable = mergewindow.MergeableUnknown
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotMergeable}},
@@ -165,6 +175,11 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 	}
 }
 
+// The window and bot exclude the bot's own merge-bot from readiness to avoid a circular
+// dependency: here the rules pin merge-bot to no App, so the bot's own run satisfies it. A head
+// whose other facts hold is admitted by mergewindow.Evaluate and enters the group even when that
+// check has no success. Merge-bot that the rules take from another App holds the head
+// (TestMergeBotReadyLeavesOutAHeadWhoseMergeBotFromAnotherAppFailed).
 func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)
@@ -180,6 +195,29 @@ func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.
 	g := mergebot.Build(in)
 	if members := botMembers(g); len(members) != 1 || members[0] != 7 {
 		t.Fatalf("the group holds %v, want #7; it left out %+v", members, g.LeftOut)
+	}
+}
+
+// Merge-bot that the rules take from another App is no check of the bot's own (spec R1, "Required
+// checks and conflict"): where it failed at a head whose other facts hold, the window reads the
+// head not ready, by its own rule and by the strict rule of the bot's mode, and the head stays out
+// of the group, unlike the bot's own failed merge-bot above.
+func TestMergeBotReadyLeavesOutAHeadWhoseMergeBotFromAnotherAppFailed(t *testing.T) {
+	t.Parallel()
+	pull := readyPull(7, 1)
+	pull.FailedChecks = []string{checknames.MergeBotCheck}
+	pull.CheckRuns = append(pull.CheckRuns, mergewindow.CheckRun{Name: checknames.MergeBotCheck, Conclusion: "failure", App: actionsApp, Failed: true})
+	for _, strict := range []bool{false, true} {
+		s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired, BotHeadChecks: strict,
+			Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{checknames.MergeBotCheck: {actionsApp}}}, PullRequests: []mergewindow.PullRequest{pull}}
+		evaluation := mergewindow.Evaluate(s, nil)
+		want := "not ready: the required check " + checknames.MergeBotCheck + " failed at " + pull.Head[:7]
+		if len(evaluation.Admissions) != 1 || evaluation.Admissions[0].Readiness != want {
+			t.Fatalf("strict=%t: the window admits %+v, want #7 read %q", strict, evaluation.Admissions, want)
+		}
+		g := mergebot.Build(mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
+			Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50})
+		requireLeftOut(t, g, mergebot.LeftOut{Number: 7, Head: pull.Head, Rank: pull.Rank, Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeBotCheck})
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -532,9 +533,11 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
-		name      string
-		route     *string
-		claim     *model.Actor
+		name  string
+		route *string
+		claim *model.Actor
+		// copyTopic is the topic the publisher records the session's copy under: its agent
+		// subject, or the role's topic for a forward to the role's holder.
 		copyTopic string
 		earlier   int
 	}{
@@ -1375,7 +1378,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		return ids
 	}
 	fresh()
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -1387,7 +1390,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	}
 	claim := claims[0]
 	unpublished := fresh()
-	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
 

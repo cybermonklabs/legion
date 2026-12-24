@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "dashboard_refusal_test.go",
         "dashboard_test.go",
+        "lock_waits_test.go",
         "log_restore_test.go",
         "two_builds_test.go",
     ],

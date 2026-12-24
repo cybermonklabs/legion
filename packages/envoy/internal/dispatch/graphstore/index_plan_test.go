@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -72,7 +73,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	writeProbeTuples(t, ctx, pool)
 	longValue := writeOneLongValue(t, ctx, pool)
 	writeSubtree(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_tuples`); err != nil {
 		t.Fatalf("analyze the tuple log: %v", err)
 	}
 	rows := requirePlanSeedSize(t, ctx, pool)
@@ -1202,7 +1203,9 @@ type declaredIndex struct {
 	name, table          string
 	keys, predicate      string
 	unique               bool
-	concurrent           bool
+	// concurrent is a build `create index concurrently` in a migration whose first line is
+	// `-- pgmigrate:non-transactional`, the one way such a build reaches the database.
+	concurrent bool
 }
 
 func (index declaredIndex) called() string {

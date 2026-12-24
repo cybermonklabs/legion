@@ -35,6 +35,10 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
+func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
+	return store.ExecLockWait(ctx, tx, personLock, login)
+}
+
 type Context struct {
 	Path    string `json:"path"`
 	Project string `json:"project"`
@@ -89,7 +93,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if grant.Login != run.Login {
 		return Run{}, errors.New("run and grant name different people")
 	}
-	if _, err := tx.Exec(ctx, personLock, run.Login); err != nil {
+	if err := lockPersonRuns(ctx, tx, run.Login); err != nil {
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
 	var queued int

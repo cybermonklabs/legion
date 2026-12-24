@@ -27,6 +27,10 @@ const (
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
 
+func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
+	return store.ExecLockWait(ctx, tx, instanceLock, instance)
+}
+
 var (
 	ErrDecisionCallBudget = errors.New("the run has spent its model calls")
 	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
@@ -60,7 +64,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	}
 	defer tx.Rollback(ctx)
 	if limit > 0 {
-		if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 			return nil, fmt.Errorf("lock the instance's runs: %w", err)
 		}
 		var held int64
@@ -127,7 +131,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			returning `+runColumns+`, coalesce(r.kind, ''), r.shape, r.lease_token::text, r.lease_ends_at, `+modelCallLimit+`
 		`, c.id, instance, leaseTerm.Seconds()), &claimed.Kind, &claimed.Shape, &claimed.LeaseToken, &claimed.LeaseEndsAt, &claimed.CallLimit)
 		if errors.Is(err, pgx.ErrNoRows) {
-			continue
+			continue // The work budget ran out since the candidate read.
 		}
 		if err != nil {
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
@@ -197,14 +201,14 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 		return time.Time{}, err
 	}
 	var login string
 	if err := tx.QueryRow(ctx, `select author_login from going_runs where id = $1::uuid`, id).Scan(&login); err != nil {
 		return time.Time{}, err
 	}
-	if _, err := tx.Exec(ctx, personLock, login); err != nil {
+	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return time.Time{}, err
 	}
 	if err := lockLease(ctx, tx, id, token); err != nil {
@@ -273,12 +277,13 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, kee
 }
 
 type NewStep struct {
-	Number        int
-	Kind          string
-	Body          json.RawMessage
-	Note          string
-	Whole         *string
-	Frames        []Frame
+	Number int
+	Kind   string
+	Body   json.RawMessage
+	Note   string
+	Whole  *string
+	Frames []Frame
+	// PrepareFrames can edit frames under the same lease and transaction as the step.
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
 }
 

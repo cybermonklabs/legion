@@ -68,8 +68,28 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 	return model.MemberKind(kind), nil
 }
 
+// The lock order every access write takes, so no two of them wait on each other in a cycle: the
+// machine-login approval lock of the person a removal takes off the list
+// (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
+// lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
+// person's approval lock before any of the others, since it may wait there for an approve the
+// secrets broker has not answered, and so holds no project's lock while it does; an approval of the
+// person's takes that lock alone, so no cycle forms through it. It takes it only where a read that
+// takes no lock finds that the removal owes the revocation of the person's machine logins
+// (RemovalOwes), since the person's approve does not wait for the lock and is refused while
+// another holds it; a removal that finds it owes only under the project's lock takes it then
+// without waiting (store.RecordMachineLoginRevocation). A write of a group (PutGroup, DeleteGroup)
+// takes the name and then the projects its delete sweeps; a write of a project's list that names a
+// group takes the same name before the project (LockForAccessWrite), so a delete of that group and
+// the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
+// write, seeing the delete committed, finds no group. Each lock of this package lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait), since its holder may rightly hold it past the role's default, and the
+// statements after it run under the bound in force before.
+
+// LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -280,7 +300,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 }
 
 func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
 	return nil
@@ -725,7 +745,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 }
 
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int

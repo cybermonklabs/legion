@@ -64,8 +64,20 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
-	cancel        context.CancelCauseFunc
-	end           *socketEnd
+	canWrite      SocketWriteCheck
+	earlierPage   bool
+	deletes       int64
+	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
+	// the peer that cause's close frame and close the connection (sjawhar/ygo
+	// provider/websocket/server.go, ServeHTTP's context watcher).
+	cancel context.CancelCauseFunc
+	// end is the connection's end decision state. ServeHTTP passes it to the connection's
+	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
+	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
+	// and socketEnd observes it at each decision.
+	end      *socketEnd
+	joining  atomic.Bool
+	instance atomic.Pointer[roomInstance]
 }
 
 type schemaAdmissions struct {
@@ -82,10 +94,37 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
-func (a *schemaAdmissions) remove(admission *schemaAdmission) {
+func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissionKey, page schemaPage, writable bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	admission.key, admission.page, admission.writable = key, page, writable
+}
+
+func (a *schemaAdmissions) remove(admission *schemaAdmission) {
+	a.mu.Lock()
 	delete(a.sockets, admission)
+	a.mu.Unlock()
+	if admission.end != nil {
+		admission.end.finish()
+	}
+	if instance := admission.instance.Load(); instance != nil {
+		instance.unbindSocket(admission)
+	}
+}
+
+func (a *schemaAdmissions) closing(room string, instance *roomInstance, unjoined bool) []*socketEnd {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var ends []*socketEnd
+	for admission := range a.sockets {
+		if admission.key.room != room || admission.end == nil {
+			continue
+		}
+		if joined := admission.instance.Load(); joined == instance || (joined == nil && unjoined && admission.joining.Load()) {
+			ends = append(ends, admission.end)
+		}
+	}
+	return ends
 }
 
 func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token string) bool {

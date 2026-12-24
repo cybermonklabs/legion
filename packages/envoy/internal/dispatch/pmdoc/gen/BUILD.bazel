@@ -21,7 +21,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "internal/dispatch/pmdoc/gen",
@@ -135,4 +136,5 @@ pmdoc_base_module_files(
     base = "@pmdoc_base_modules//:base",
 )
 
+# This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

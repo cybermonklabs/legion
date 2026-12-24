@@ -126,7 +126,7 @@ func newObservedRig() observedRig {
 }
 
 func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route string, handler http.HandlerFunc) {
-	HandlerOn(route, handler, rig.clock, nil).ServeHTTP(w, request.WithContext(WithObserver(request.Context(), rig.observer)))
+	HandlerOn(route, handler, rig.clock, nil, nil).ServeHTTP(w, request.WithContext(WithObserver(request.Context(), rig.observer)))
 }
 
 func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
@@ -136,7 +136,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 		rig.serve(w, httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(w http.ResponseWriter, _ *http.Request) {
 			rig.clock.Advance(30 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			_, _ = w.Write([]byte(`{"ok":true}`)) // ends at t+40 ms
 			rig.clock.Advance(10 * time.Millisecond)
 		})
 		requireObserved(t, rig.registry, http.MethodGet, "/r", "2xx", 0.04)
@@ -321,7 +321,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("a route that served nothing has no sample", func(t *testing.T) {
 		rig := newObservedRig()
-		HandlerOn("/idle", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), rig.clock, nil)
+		HandlerOn("/idle", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), rig.clock, nil, nil)
 		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/served", nil), "/served", func(http.ResponseWriter, *http.Request) {})
 		text := string(rig.registry.Text(RequestDurationMetric))
 		if !strings.Contains(text, `route="/served"`) || strings.Contains(text, `route="/idle"`) {
@@ -330,7 +330,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("a request no observer serves is timed by nothing", func(t *testing.T) {
 		rig := newObservedRig()
-		HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("x")) }), rig.clock, nil).
+		HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("x")) }), rig.clock, nil, nil).
 			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		if text := string(rig.registry.Text(RequestDurationMetric)); strings.Contains(text, "_count") {
 			t.Fatalf("an unobserved request was observed:\n%s", text)

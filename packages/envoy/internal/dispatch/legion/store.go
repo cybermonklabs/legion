@@ -42,10 +42,40 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 	return nil
 }
 
+// ObservationsLockKey is the first key of the observations' lock, the transaction advisory lock
+// (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
+// immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
+// read's (recordObservations), a batch of state events' (recordEvents), a seeded history's
+// (legiontest's seeding.write) and the load-test seed's copy (dispatch-seed's
+// copyLegionObservations). It is the change log's lock in shape (delivery's
+// lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
+// id this build draws is therefore drawn only once every row of this build below it has committed
+// or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
+// (legionfacts' readObservationPage), never meets a row of this build below one it has read.
+// Without it the intake's runners, one per project, insert at once, and a row of one project could
+// commit after a higher id of another project that a reader had already passed. That is true of
+// this build's writers alone: the previous release's intake takes no such lock, so while a process
+// of that release serves, one of its inserts can commit below an id the cursor has passed. The
+// Legion facts consumer covers it by reading each project whole once no live process serves
+// another stamped build (legionfacts' legionProjects).
+//
+// After it a writer locks only what no transaction waiting for it holds, so the lock closes no
+// cycle: its project's legion_current rows (the insert's trigger), which nothing but an insert into
+// legion_observations writes, and so nothing before this lock; its project's cursor row and held
+// parts, which an intake writer locked as its transaction began (lockPosition), and which no
+// transaction writes without that cursor row, so two writers of one project take turns on it before
+// either reaches this lock; FOR KEY SHARE on its projects row (its inserts' foreign keys), which
+// waits only for FOR UPDATE, a delete or a change of the key, none of which a writer takes; and the
+// notification queue's lock, which a transaction takes only as it commits.
 const ObservationsLockKey int32 = 6901
 
+// QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
+// insert queued after it runs under it in the batch's one round trip and holds it to the commit of
+// the transaction the batch is sent in. Its wait lifts the session's default statement_timeout and
+// keeps any bound the transaction set of its own (store.QueueLockWait): another write of
+// observations ahead holds the lock to its commit.
 func QueueLockObservations(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
+	store.QueueLockWait(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
 }
 
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
@@ -332,7 +362,12 @@ func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, err
 }
 
 type Current struct {
-	Newest   []Newest
+	// Newest is every field that holds a value: every field of every issue the newest good read
+	// carried or a later state event gave a value, and the project's own under AdmissionKey. The
+	// Legion board's cards are these.
+	Newest []Newest
+	// Reported is every issue the daemon reports, against the `tree` its newest observation names
+	// for it, "" where it names none (ReadCurrent says which issues those are).
 	Reported map[string]string
 }
 

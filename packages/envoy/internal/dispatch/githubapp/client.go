@@ -884,14 +884,8 @@ var (
 const installationsPerPage = 100
 
 // ListInstallations lists every installation of this App (GET /app/installations,
-// JWT-authenticated, paginated): LEGION-567's merged-PR search must cover every installation the
-// App has, not only the one covering the configured deploy repository, since the population rule
-// (an author allowlist) names no installation or org boundary. Cached for installationsCacheTTL,
-// as RepositoryToken's owner/repo cache is: the install list changes only when a human
-// installs/uninstalls the App, far slower than any reconcile pass needs a fresh answer. Unlike
-// this cache's own pre-ttlCache form, a zero-installations answer is now cached too
-// (ttlCache.fresh tests presence, not a non-nil slice): an App installed nowhere re-fetches at
-// most once per TTL instead of on every call.
+// JWT-authenticated, paginated). It caches the answer, including an empty list, for
+// installationsCacheTTL: installation membership changes on human timescales.
 func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) {
 	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
@@ -1036,19 +1030,8 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 
 const installationRepositoriesPerPage = 100
 
-// ListInstallationRepositoriesByID lists every repository ("owner/name") installation installs
-// -- GET /installation/repositories (an installation-token endpoint, paginated), under a token
-// minted directly by id (ListInstallations already resolved the id; there is no representative
-// owner/repo to mint one through RepositoryToken's own owner/repo-keyed cache). LEGION-567's
-// merged-PR search needs this to scope its query to exactly each installation's own repositories:
-// an unqualified GitHub search query is NOT scoped by the authenticating token for
-// public-repository content -- it searches all of public GitHub (confirmed live against a real
-// installation token) -- so the caller must supply an explicit repo: qualifier per repository
-// instead of relying on the token alone. Cached for installationsCacheTTL per installation id,
-// for the same reason ListInstallations caches its own answer: round 4's reconcile pass refetched
-// every installation's full repository list on every pass, multiplying the across-installation
-// search's own cost by the installation count for data that changes on human timescales, not
-// every five minutes.
+// ListInstallationRepositoriesByID lists the repositories of one installation. It uses the
+// installation ID to mint a token without a repository name and caches the list per installation.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
 	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
@@ -1134,11 +1117,6 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // decodes) when it fits within the response limit. If reading fails, it returns the received
 // bytes, status and headers beside the error, so the native receipts keep any price GitHub sent
 // without hiding the failed transfer.
-//
-// Some GitHub Apps' installation tokens can read a repository's REST endpoints but are refused by
-// the REST `/search/issues` endpoint for a private repository ("cannot be searched... do not have
-// permission") -- GraphQL's `search` connection does not share that restriction, which is why
-// delivery/github_prs.go's merged-PR search uses this instead of REST search.
 //
 // It is held by three of the shared rate limits. The token's own installation scope holds it with
 // every limit recorded there but a REST call's primary limit, which GitHub counts apart from

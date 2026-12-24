@@ -18,34 +18,102 @@ import (
 const reportedDifferences = 20
 
 type projection struct {
-	name        string
-	nodeKind    string
-	table       string
-	note        string
-	rows        string
-	nodes       string
-	tuples      string
-	names       string
-	authored    bool
-	pastBound   string
-	unmarked    string
-	owed        string
-	rowOwed     string
+	// name is the kind as the report names it, nodeKind the kind of graph_nodes row it
+	// projects and table the relation its rows come from, for the report.
+	name     string
+	nodeKind string
+	table    string
+	// note says what this kind's two sides are where that is not the plain one row per node,
+	// so the report says what it checked rather than only what it found.
+	note string
+	rows string
+	// nodes is the kind's nodes at any state. It names no state: presentNodes wraps it.
+	nodes string
+	// tuples, where it is set, holds the kind triple by triple, over the triple of holding node,
+	// tuple kind and far end, and nodes is unused. It is a
+	// select of (from_kind, from_id, kind, to_kind, to_id): one row per relation of the kind a
+	// present node states now (heldTuples). rows then answers (row_label, node_kind, node_address,
+	// kind, to_kind, to_id): one row per relation a projection row states, of the node it names.
+	// A row no tuple states is a difference named at the row, and a tuple no row projects one
+	// named at the tuple, so a tuple moved to the wrong far end reads as the row it left and the
+	// tuple it became, and the other rows of that node read nothing.
+	tuples string
+	// names is a select of one text column, the kind's row side, which the census reads once for
+	// the run (readNames) and which rows and pastBound read as $1, rather than reading it again in
+	// every statement that reads the rows: a row side that reads the event log scans it, and no
+	// index narrows that scan. Two kinds with one names read it once between them, as a role and
+	// its page do. It is empty for a kind whose rows read their own table.
+	names string
+	// authored says names reads as $1, $2 and $3 the kinds, ids and times of storedAuthors
+	// (censusAuthors), which the census reads once for the run (readStoredAuthors), as it reads
+	// each kind's names once: its arms read the store's log, the largest table, and the person and
+	// session kinds would otherwise each read them in their own names.
+	authored bool
+	// pastBound counts the addresses this kind's row side names that are past the store's bound
+	// (graphstore.MaxAddressBytes), which the writers left unprojected on purpose: it is a full
+	// `select count(*)`, reads $1 where names is set, and is empty for a kind no address of which
+	// can pass the bound. The census reports the count as a class of its own and
+	// excludes those addresses from both comparisons, so a row no store entry answers by design
+	// is no difference.
+	pastBound string
+	// unmarked counts the rows of the kind's table that name no node and are no difference: an
+	// asks or ask_followers row a process of the release before wrote, which graph_edges' old
+	// arms answer until the decisions step's backfill or catch-up marks it. It is a full
+	// `select count(*)` of the rows of the kind's own population - an ask's
+	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
+	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
+	// The row side reads marked rows alone, and the census reports the count as a class of its
+	// own, which the handoff's list for the root names as the test of the three old arms. Empty
+	// for a kind whose row names no node only by a defect.
+	unmarked string
+	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
+	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
+	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
+	// a kind whose every node has its row from the write that stated it.
+	owed string
+	// rowOwed is the row side's owed predicate, over node, the graph_nodes row a row of the kind
+	// names (its columns null where the store holds none), that holds where the row is owed its
+	// deletion by a writer that has not run yet rather than standing wrong: such a row is no
+	// row-side difference. Empty for a kind every writer of whose rows deletes a row in the write
+	// that ends its node.
+	rowOwed string
+	// emptyAgrees says a kind that holds no row, no present node and no unmarked row is no refusal:
+	// one of the tie kinds, a decision's, a reading's and an answered or
+	// followed ask's, which a deployment holds none of until an agent writes a decision or a
+	// person answers an ask. Every other kind is one every store holds rows of, and checking
+	// none of it refuses.
 	emptyAgrees bool
-	mayBeEmpty  bool
+	// mayBeEmpty says a deployment can hold no row of this kind - no run of the command bar, no
+	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
+	// it either (Unpopulated leaves it out). The run and frame kinds and the visibility and state
+	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind are such kinds.
+	mayBeEmpty bool
 }
 
 type KindReport struct {
-	Kind, NodeKind, Table, Note     string
-	Rows, Nodes                     int64
-	Triples                         bool
+	Kind, NodeKind, Table, Note string
+	// Rows and Nodes are how many of each side the census read. Of a kind held triple by triple
+	// (Triples), Rows counts the relations its rows state and Nodes the relations the store states.
+	Rows, Nodes int64
+	// Triples says the kind is held triple by triple (projection.tuples): Nodes counts tuples, a
+	// row difference is a row no tuple states and a node difference a tuple no row projects.
+	Triples bool
+	// RowDifferences and NodeDifferences are how many there are in each direction, and the
+	// Reported slices the first reportedDifferences of them, each as its cause and its row.
 	RowDifferences, NodeDifferences int64
 	ReportedRows, ReportedNodes     []Difference
-	PastBound                       int64
-	CountsUnmarked                  bool
-	Unmarked                        int64
-	EmptyAgrees                     bool
-	MayBeEmpty                      bool
+	// PastBound is how many addresses this kind's row side named that are past the store's bound,
+	// each a class of its own and no difference (projection.pastBound).
+	PastBound int64
+	// CountsUnmarked says the kind holds its table's rows that name no node as a class of their
+	// own, and Unmarked is how many there are, none of them a difference (projection.unmarked).
+	CountsUnmarked bool
+	Unmarked       int64
+	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
+	// (projection.emptyAgrees).
+	EmptyAgrees bool
+	// MayBeEmpty is the kind's projection.mayBeEmpty: zero rows of it refuse nothing.
+	MayBeEmpty bool
 }
 
 func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 && k.Unmarked == 0 }
@@ -53,18 +121,48 @@ func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 && k.Unmar
 type Difference struct{ Cause, At string }
 
 type StoreReport struct {
-	Kinds             []KindReport
+	Kinds []KindReport
+	// Projects is the project census (ProjectCensus): for each kind whose nodes carry a project
+	// or parties, its rows with no node, with a node naming neither, and with a node naming
+	// another than the row's. Every count of it refuses the census. ProjectIncomplete names the
+	// first of those rows (ProjectComplete), as many as the census names differences of a kind.
 	Projects          []ProjectKindReport
 	ProjectIncomplete []string
-	Absent            bool
-	AbsentBecause     string
-	StoreOnly         []StoreOnlyReport
-	Dangling          DanglingReport
-	Collisions        []Collision
+	// Absent is true where the database is no store this build can census (storeAbsence), and
+	// AbsentBecause says why: graph_nodes does not exist, or a migration this binary embeds is not
+	// applied yet. Every kind's read is this build's, written against the schema its migrations
+	// leave, so over such a database the census reads no kind.
+	Absent        bool
+	AbsentBecause string
+	// StoreOnly is, for each tuple kind no table projects (copied_from, moved_to and removed_by),
+	// how many the store states now, how many of those reach a far end that does not resolve and
+	// how many reach one in a document that still owes its block index and is not retired
+	// (storeOnlyRead). An unresolved far end refuses the census; a count does not, and neither does
+	// a far end left out.
+	StoreOnly []StoreOnlyReport
+	// Dangling is the dangling-citation counter over the restore's work (danglingCitations), and
+	// Collisions the collision census of the same work (CollisionsOf), the block ids the restore
+	// must change for each issue: both read the census's snapshot, so both answer before the
+	// restore moves anything. Neither refuses the census: the returning set counts before the
+	// restore by design, and the moved set is a finding the driver that watches it holds to zero.
+	Dangling   DanglingReport
+	Collisions []Collision
+	// Decisions is what the decisions step's third phase still owes (DecisionsCensus), set by the
+	// census command from docs' reader of the decisions documents' sections, nil where no caller
+	// read it. It refuses nothing.
+	//
 	// kept for one release: decisions-documents-fn
 	Decisions *DecisionsCensus
-	Sizing    *SizingReport
-	ReadSeq   int64
+	// Sizing is what the sizing pass found, or nil when it was not asked for.
+	Sizing *SizingReport
+	// ReadSeq is the read sequence the census saw: the highest graph_tuples.seq its snapshot
+	// holds, which is graph_tuples.seq at the commit the census read, and 0 for a store that
+	// holds no tuple or is Absent. R29 of the parent change's specification has a query, a census
+	// and an approval each record the read sequence it saw, so storeCensus reads it inside the
+	// census's own repeatable-read transaction, in the snapshot every kind is read in. Read on
+	// any other snapshot, it could name a tuple a write committed after the census's snapshot was
+	// taken, which none of the census's counts saw.
+	ReadSeq int64
 }
 
 type StoreOnlyReport struct {
@@ -121,6 +219,32 @@ func (r *StoreReport) Refused() bool {
 	return len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0 || r.Unresolved() > 0
 }
 
+// StoreCensus reads the node and tuple store against the tables that project it, in one
+// read-only repeatable-read transaction on a connection of its own. It writes nothing: the
+// transaction is read only, and every statement it runs is a select, but for the `set local jit =
+// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
+// the store's type nodes in (installStoreBlockSchema).
+//
+// A difference is reported by its cause and by the row it was found at, in both directions: a
+// projection row naming no node, naming a node the store does not hold or naming one it holds
+// gone; a row whose shared fields disagree with its node's; and a node the store holds present
+// that no row projects, named with its state.
+//
+// Two writes can state one fact twice by design and nothing here reads wrong for it: a tuple at
+// the source_event sentinel is outside both repeat keys, and the backfill writes every fact it
+// cannot date from a row's own event at that sentinel, so two runs at once that both read a row
+// before either names its node each append a tuple stating the same fact. The current read takes
+// the newest asserting tuple per far end, which is that same fact, and this census counts nodes
+// and projection rows rather than tuples.
+//
+// sizing adds the growth pass (SizingReport), which reads the same snapshot. The growth pass
+// reads no table of the store but its type nodes, and those only where the store holds them, so
+// it runs on a database this build's migrations have not reached, where the census reads no kind
+// and says the store is absent (storeAbsence).
+//
+// declined is the restore's test of which returns it declines (ReturnDeclined), which the
+// dangling-citation counter reads its returning set through: nil where the caller has none, and
+// then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
 func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
 	return storeCensus(ctx, databaseURL, sizing, declined, nil)
 }
@@ -138,6 +262,9 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
 	report := &StoreReport{}
 	if report.AbsentBecause, err = storeAbsence(ctx, tx); err != nil {

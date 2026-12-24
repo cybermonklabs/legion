@@ -19,14 +19,25 @@ import (
 )
 
 type Query struct {
-	Origins        text.Origins
-	Direction      string
-	Kind           string
-	ID             string
-	Kinds          []string
-	ExcludeKinds   []string
-	Since          *int64
-	Through        *int64
+	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
+	// excerpt is cut around as references (itemExcerpt).
+	Origins   text.Origins
+	Direction string
+	Kind      string
+	ID        string
+	Kinds     []string
+	// ExcludeKinds drops edge kinds the caller never means by "referenced by": an ask's
+	// inbound `replies_to` edges are its own clarification thread, which its card renders.
+	ExcludeKinds []string
+	Since        *int64
+	// Through bounds a Since read at a safe horizon of the event log (events.Horizon), at or
+	// below which every event is final: event ids are not commit order, so a caller that moved
+	// its since past a returned edge's source_seq would never be shown an edge whose event
+	// drew a lower id and committed later.
+	Through *int64
+	// WholeDocuments, on a document's "in" read, lists the items and documents that cite it or
+	// one of its current blocks, and no block: a citing document is listed by its own edges,
+	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
 }
 
@@ -55,7 +66,16 @@ func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource)
 }
 
 type ExcerptSource struct {
-	Head     string
+	// Head is the text the read cut the excerpt from: the string the node's loader scanned - an
+	// issue's title, a document's name, an ask's question, a comment's or a message's body, a
+	// component's title, a finding's or a run's words, and each other node's own text - whose head
+	// the excerpt is (resolvedNode.name). It is "" for an excerpt the read did not cut, a block's
+	// stored excerpt.
+	Head string
+	// BlockSum is, for a document block's stored excerpt, the text_sha256 of its document_blocks
+	// row: the SHA-256 (hex, BlockTextSum) of the block's text, which the index writes in the row
+	// that holds the excerpt it cut from that text (BlockIndexing). It is "" for every other
+	// excerpt, a block of an ask, a comment or a message among them.
 	BlockSum string
 }
 
@@ -65,7 +85,9 @@ type edgeRow struct {
 	otherID   string
 	createdAt time.Time
 	sourceSeq *int64
-	atBlock   *string
+	// atBlock is the node id of the queried document's, comment's, message's or ask's block at
+	// the queried end — a part, for an ask — on such a read of an edge at one of its blocks.
+	atBlock *string
 }
 
 var itemKinds = []ItemKind{ItemComment, ItemMessage, ItemAsk}
@@ -239,7 +261,7 @@ func blockKindAt(kind string) string {
 	return "block"
 }
 
-func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]Edge, error) {
+func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -251,7 +273,7 @@ func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) (
 	return edges, nil
 }
 
-func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -317,7 +339,7 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 
 const EdgesTag = "/* refs.Edges */"
 
-func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]edgeRow, error) {
+func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		return []edgeRow{}, nil
 	}
@@ -425,24 +447,30 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
 	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	rows, err := q.Query(ctx, sql.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("read graph edges: %w", err)
-	}
-	defer rows.Close()
 	edges := []edgeRow{}
-	for rows.Next() {
-		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
-			return nil, fmt.Errorf("scan graph edge: %w", err)
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(sql.String(), args...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var row edgeRow
+			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+				return fmt.Errorf("scan graph edge: %w", err)
+			}
+			edges = append(edges, row)
 		}
-		edges = append(edges, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate graph edges: %w", err)
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read graph edges: %w", err)
+		}
+		return nil
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
 	}
 	return edges, nil
 }
+
+const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
 	return query.Kind == "comment" &&

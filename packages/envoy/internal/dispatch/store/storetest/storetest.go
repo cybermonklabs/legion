@@ -1,3 +1,74 @@
+// Package storetest gives each Postgres-backed Dispatch test its own fully migrated database, and
+// waits for backends to queue behind a lock a test holds (WaitForLockWaiters). It is an ordinary
+// package rather than a _test.go file so every package whose tests need a Dispatch database can
+// import it; Go cannot share test-only code across packages.
+//
+// Open clones each database from a template migrated once for each Postgres server, set of
+// migrations and login, which every test process that runs against that server as that login
+// finds and clones. Running every migration in its declared execution mode is most of the
+// Postgres work a test would otherwise do, so a package's wall time would scale with its test
+// count times the speed of the Postgres it runs against; a clone costs one create database.
+// Open's template is the server's (serverTemplate): its name, dispatch_shared_v1_<16 hex>_<12 hex>
+// (templateName), holds the digest of the embedded migration files and of the steps storetest
+// adds to them (templateDigest), and the login's key (loginKey). The first test process to look
+// for a template no process has made makes it, with this tree's runner, under the build lock, an
+// exclusive advisory lock in the server's postgres database; every other finds it. Each process
+// keeps the hold, a shared advisory lock, on the template it resolved for as long as it runs
+// (templateConn), and resolves it again where it lost the hold and a sweep dropped the template
+// (createFrom). A test process drops a server template in two places only. A process that made one
+// then sweeps: it drops each other template of its scheme and login that no running process holds,
+// so a server that outlives runs keeps the templates in use plus the newest. And a maker drops,
+// under the build lock, a database of its template's name that a cut-off drop left invalid, which
+// no process can clone, before it builds the template again (buildUnderLock). docs/testing/a-database-a-go-test-creates.md, "A
+// database a Go test creates", says how to drop one by hand. Every other template is the test
+// binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
+// each filled template (Filled), a copy of Open's, or of another filled template's (Filled.From),
+// into which a Fill writes rows once, for tests that each need the same rows; OpenFilled clones it.
+// For tests that need state written by a process, Built starts from a copy of Open's template, of
+// template1 (Template1) or of another Built's, and is the binary's own too. OpenBuilt clones the
+// result.
+//
+// Main and Run find or make Open's template in TestMain, before any test runs, so no test pays for
+// it: making it took 3.8 to 8.5 s of the first test that asked in CI's envoy-go job, and finding it
+// costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
+// names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
+// before the tests, so no test pays for them, and MainEagerBuilt (or RunEagerBuilt) makes each Built
+// it names, with the Built that each one's From field names where that is not Template1. Any other
+// template is made by the first test that asks.
+//
+// Before that, Main and Run take the binary's slots of the server's test connection budget
+// (testdb.MainSlots): Dispatch test binaries sharing one Postgres server and one slot directory
+// (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
+// at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
+// binaries that run at once wait for each other's slots rather than spend the server's
+// max_connections. docs/testing/the-test-connection-budget.md, "The test connection budget", says how it is counted.
+//
+// A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
+// wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
+// 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
+// a few hundred bytes of log; Postgres forces a checkpoint before and after the copy.
+//
+// The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
+// to the whole server DatabaseURLEnv names, which can hold other databases (the one
+// packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
+// outlives the run. It sets two settings of each database it makes, a template included, which go
+// with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
+// role starts each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout), the default that migration
+// 20261224031500_role_statement_timeout gives the server's role in production's database, which a
+// copy of a database does not keep. So each test runs under production's statement bound, and a
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
+// turns autovacuum off for two tables, embeddings and search_items, which each clone copies
+// (embeddingsStatistics, searchItemsStatistics).
+//
+// A test's database is dropped in the background once the test ends, and Main waits for the
+// drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
+// package testing against the same server queues on its one checkpointer: a test that waited for
+// its own drop spent that queue's time on its clock.
+//
+// Run reports the number of per-test databases made, the time spent acquiring admin connections,
+// creating databases and opening pools, and the wall time with at least one database being made.
+// The summary excludes template creation (including filled templates) and teardown.
 package storetest
 
 import (
@@ -46,7 +117,9 @@ var shared struct {
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
 	dropFails []string
-	dropping  map[string]string
+	// dropping is each drop not yet ended, by its database, with the statement it runs or last
+	// ran (goDrop, teardownExec): what Run names at its bound.
+	dropping map[string]string
 }
 
 const openKey = "this tree's runner (storetest.Open)"
@@ -57,7 +130,9 @@ func Open(t testing.TB) *store.Store {
 }
 
 func migrateWithThisTree(databaseURL string) error {
-	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.Migrate(ctx)
+	}); err != nil {
 		return err
 	}
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -72,8 +147,14 @@ func migrateWithThisTree(databaseURL string) error {
 }
 
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {
@@ -361,11 +442,13 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name), timing); err != nil {
-		if template == emptyTemplate {
-			t.Fatalf("turn JIT off on %s: %v", name, err)
-		}
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
+	what := "the clone " + name
+	if template == emptyTemplate {
+		what = name
+	}
+	end, bounded := testdb.ConnectEnd(t)
+	if err := productionSettings(end, bounded, name, what, timing); err != nil {
+		t.Fatal(err)
 	}
 	return template
 }
@@ -433,7 +516,9 @@ type From struct {
 }
 
 type Filled struct {
-	Key  string
+	// Key names the template in the test binary.
+	Key string
+	// Fill writes the template's rows through database.
 	Fill func(ctx context.Context, database *store.Store) error
 	From *Filled
 }
@@ -662,8 +747,8 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			return
 		}
 		entry.name = name
-		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), nil); err != nil {
-			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
+		if err := productionSettings(end, bounded, name, "the template database", nil); err != nil {
+			entry.err = err
 			return
 		}
 		connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
@@ -686,6 +771,16 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 
 func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+}
+
+func productionSettings(end time.Time, bounded bool, name, what string, timing *cloneTiming) error {
+	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), timing); err != nil {
+		return fmt.Errorf("turn JIT off on %s: %w", what, err)
+	}
+	if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout), timing); err != nil {
+		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	}
+	return nil
 }
 
 func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
