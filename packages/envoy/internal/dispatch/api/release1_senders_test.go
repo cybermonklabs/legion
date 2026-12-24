@@ -41,9 +41,31 @@ import (
 // is settled failed with its cause, and every one of the later release's rows reads as it did. The
 // listener was sent each reply's attempt 1 once, under its comment intent's key, and its message
 // attempt 2 once, under its message intent's key, and nothing else; and the sweep's reads scan none
-// of comments, messages or events whole.
+// of comments, messages or events whole. A superseded attempt of this build that a message intent
+// comes to name between the superseded pass's read and its settle is left as it was.
 func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
+	t.Run("a superseded attempt a message intent names after the read", func(t *testing.T) {
+		t.Parallel()
+		commits := storetest.NewCommitBetweenReads("from comment_deliveries d")
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), tracer: commits})
+		rig := sweepRig{t: t, database: database}
+		issue := createTestIssue(t, handler, "SUPERSEDED", "A superseded attempt")
+		comment := rig.supersededAttempt(issue)
+		before := storetest.LaterReleaseRows(t, database, []string{comment}, storetest.PostCommentSideReads...)
+		commits.Arm(func() { rig.nameAttemptByMessageIntent(issue, comment, 1) })
+		if err := served.settleSupersededMentions(context.Background()); err != nil {
+			t.Fatalf("the sweep's superseded pass: %v", err)
+		}
+		if !commits.Fired() {
+			t.Fatal("the message intent did not commit at the end of the superseded pass's read")
+		}
+		after := storetest.LaterReleaseRows(t, database, []string{comment}, storetest.PostCommentSideReads...)
+		if !maps.Equal(after, before) {
+			t.Errorf("the superseded pass settled the attempt a message intent came to name after its read:\n%s",
+				storetest.LaterReleaseDiff(before, after))
+		}
+	})
 	ctx := context.Background()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	statements := &storetest.StatementArgsRecorder{}
@@ -359,4 +381,35 @@ func (rig sweepRig) mirrorMessageAttempt(post string, attempt int) {
 		select message_id, 'session:s1', attempt, delivery, session_id, state, claimed_at, created_at, requested_by
 		from message_deliveries where message_id = $1 and attempt = $2
 	`, post, attempt)
+}
+
+func (rig sweepRig) supersededAttempt(issue string) string {
+	rig.t.Helper()
+	var comment string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', '@s1 a comment of this build')
+		returning id::text
+	`, issue).Scan(&comment); err != nil {
+		rig.t.Fatalf("write the comment of this build: %v", err)
+	}
+	rig.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, 'session:s1', 'steer')`, comment)
+	rig.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, envelope_id, claimed_at,
+		                                created_at, requested_by)
+		values ($1, 'session:s1', 1, 'steer', 's1', 'pending', null, null, now() - interval '12 minutes',
+		        '{"kind":"user","id":"alice"}'),
+		       ($1, 'session:s1', 2, 'steer', 's1', 'sent', 'envelope-later', now() - interval '11 minutes',
+		        now() - interval '11 minutes', '{"kind":"user","id":"alice"}')
+	`, comment)
+	return comment
+}
+
+func (rig sweepRig) nameAttemptByMessageIntent(issue, post string, attempt int) {
+	rig.t.Helper()
+	rig.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+		                              dedupe_id, claimed_at, created_at)
+		values ('message', $1::uuid, 'session:s1', $2, 'issue:' || $3, 's1', 'direct', 'steer', $1::uuid::text || ':steer',
+		        now(), now())
+	`, post, attempt, issue)
 }
