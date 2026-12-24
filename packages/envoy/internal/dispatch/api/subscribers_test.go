@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestMatchingTopics(t *testing.T) {
@@ -177,7 +176,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		if state.listing != "" {
-			w.Header().Set(listenerwire.SuspendedListingHeader, state.listing)
+			w.Header().Set("Envoy-Suspended-Listing", state.listing)
 		}
 		WriteJSON(w, http.StatusOK, state.sessions)
 	})

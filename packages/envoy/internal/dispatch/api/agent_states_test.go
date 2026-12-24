@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const tmuxPlaceWire = `{` +
@@ -512,17 +511,17 @@ func TestAProcessReadsOnlyAStoredRosterAskedAsItAsks(t *testing.T) {
 		"session_id": holder, "title": "Asleep", "state": "suspended", "marked_at": "2026-12-22T08:09:10Z",
 		"last_seen": time.Now().Add(-2 * time.Hour).UnixMilli(), "projects": []string{"TEST"},
 	}})
-	enabledListener.listing = listenerwire.SuspendedListingComplete
+	enabledListener.listing = "complete"
 	disabledURL, _ := newFakeListener(t, nil, []map[string]any{})
 	enabled, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: enabledURL, sessionMarks: &testSessionMarks{}})
 	disabled, _, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: disabledURL, store: database})
 	key := claimedSessionIssue(t, enabled, holder)
 
-	requireHolderRead(t, enabled, "the enabled process", key, "suspended", model.RouteHolderUnresponsive, false)
-	requireHolderRead(t, disabled, "the disabled process after the enabled one stored its answer", key, envoy.StateGone, model.RouteNoHolder, true)
+	requireHolderRead(t, enabled, "the enabled process", key, "suspended", "holder_unresponsive", false)
+	requireHolderRead(t, disabled, "the disabled process after the enabled one stored its answer", key, "gone", "no_holder", true)
 	expireStoredRoster(t, served)
-	requireHolderRead(t, disabled, "the disabled process", key, envoy.StateGone, model.RouteNoHolder, true)
-	requireHolderRead(t, enabled, "the enabled process after the disabled one stored its answer", key, "suspended", model.RouteHolderUnresponsive, false)
+	requireHolderRead(t, disabled, "the disabled process", key, "gone", "no_holder", true)
+	requireHolderRead(t, enabled, "the enabled process after the disabled one stored its answer", key, "suspended", "holder_unresponsive", false)
 }
 
 // The listener leaves a standing mark off its list when it cannot read the mark or may not show
@@ -538,16 +537,16 @@ func TestAHolderAPartialListingLeavesOutIsUnknownNotGone(t *testing.T) {
 		listing, holderState, routeStatus string
 		takeable                          bool
 	}{
-		{"", model.ClaimHolderUnknown, model.RouteUnknown, false},
-		{listenerwire.SuspendedListingPartial, model.ClaimHolderUnknown, model.RouteUnknown, false},
-		{listenerwire.SuspendedListingComplete, envoy.StateGone, model.RouteNoHolder, true},
+		{"", "unknown", "unknown", false},
+		{"partial", "unknown", "unknown", false},
+		{"complete", "gone", "no_holder", true},
 	} {
 		listener.mu.Lock()
 		listener.listing = tc.listing
 		listener.mu.Unlock()
 		expireStoredRoster(t, served)
 		requireHolderRead(t, handler, "listing "+strconv.Quote(tc.listing), key, tc.holderState, tc.routeStatus, tc.takeable)
-		for _, filter := range []string{model.RouteUnknown, model.RouteNoHolder} {
+		for _, filter := range []string{"unknown", "no_holder"} {
 			listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
 			if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), `"key":"`+key+`"`) != (filter == tc.routeStatus) {
 				t.Errorf("listing %q, route_status=%s: %d %s; want the issue only under %s", tc.listing, filter, listed.Code, listed.Body.String(), tc.routeStatus)

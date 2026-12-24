@@ -72,7 +72,7 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	if row := rows[0]; row.State != "suspended" || row.MarkedAt != markedAt || row.Title != "waiting" || row.Host != "example-devpods" {
 		t.Fatalf("suspended row = %+v", row)
 	}
-	if rows[2].State != "live" || rows[3].State != listenerwire.SessionSuspended {
+	if rows[2].State != "live" || rows[3].State != "suspended" {
 		t.Fatalf("the non-edge roster should show both no-project states: %s", body)
 	}
 	if _, presence := d.sessions.Lookup("asleep"); presence != session.Gone {
@@ -121,8 +121,8 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", name, response.Code, response.Body.String())
 		}
-		if got := response.Header().Get(listenerwire.SuspendedListingHeader); got != want {
-			t.Errorf("%s: %s %q, want %q: %s", name, listenerwire.SuspendedListingHeader, got, want, response.Body.String())
+		if got := response.Header().Get("Envoy-Suspended-Listing"); got != want {
+			t.Errorf("%s: Envoy-Suspended-Listing %q, want %q: %s", name, got, want, response.Body.String())
 		}
 	}
 	get := func(path string) *httptest.ResponseRecorder {
@@ -132,9 +132,9 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 	}
 	const path = "/v1/sessions?include=unresponsive,suspended"
 	listing("a list that asks for no marks", get("/v1/sessions?include=unresponsive"), "")
-	listing("every standing mark listed", get(path), listenerwire.SuspendedListingComplete)
+	listing("every standing mark listed", get(path), "complete")
 	marks.set("finished", ended)
-	listing("an ended mark beside a listed one", get(path), listenerwire.SuspendedListingComplete)
+	listing("an ended mark beside a listed one", get(path), "complete")
 	for name, record := range map[string]string{
 		"unknown visibility": `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","visibility":{"unknown":{}}}`,
 		"no visibility":      `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z"}`,
@@ -142,13 +142,13 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 		"an unreadable mark": `{`,
 	} {
 		marks.set("left-out", record)
-		listing(name, get(path), listenerwire.SuspendedListingPartial)
+		listing(name, get(path), "partial")
 	}
 	marks.set("left-out", "")
-	listing("the left-out mark removed", get(path), listenerwire.SuspendedListingComplete)
-	listing("a caller who may not see the mark", filteredQueryAtEdge(t, handler, path, "awake", "OTHER"), listenerwire.SuspendedListingPartial)
+	listing("the left-out mark removed", get(path), "complete")
+	listing("a caller who may not see the mark", filteredQueryAtEdge(t, handler, path, "awake", "OTHER"), "partial")
 	available = false
-	listing("marks that cannot be read", get(path), listenerwire.SuspendedListingPartial)
+	listing("marks that cannot be read", get(path), "partial")
 	off := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{})
 	response := httptest.NewRecorder()
 	off.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
