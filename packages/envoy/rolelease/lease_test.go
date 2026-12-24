@@ -158,7 +158,10 @@ func everyMemberLease() rolelease.Lease {
 			},
 			"OTHER": {
 				Handled: 3, StreamID: leaseStream,
-				Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{PublicationID: "pub-9", Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce}},
+				Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
+					PublicationID: "pub-9", Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce,
+					Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 6, Count: 40},
+				}},
 			},
 			"_": {StreamID: leaseStream},
 		},
@@ -214,7 +217,9 @@ func largestLease(projects int) rolelease.Lease {
 				Session: session, ClientInstanceID: instance, Pair: pair, AttemptID: escaped, PublicationID: escaped,
 				Role: role, Project: project, StreamID: leaseStream, Sequence: rolelease.MaxCounter,
 			},
-			Pending:   &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{PublicationID: escaped, Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce}},
+			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
+				PublicationID: escaped, Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair,
+			}},
 			Retention: &rolelease.RetentionDescriptor{From: rolelease.MaxCounter - 1, Through: rolelease.MaxCounter, StreamID: leaseStream, RangeID: keyHash64},
 		}
 	}
@@ -255,6 +260,13 @@ func leaseFixtures() []leaseFixture {
 	drained.Active.PendingBoundary = &rolelease.PendingBoundary{ID: keyHash32, Phase: rolelease.BoundaryDrained}
 	drained.Active.PendingImport = nil
 
+	copyless := everyMemberLease()
+	lost := copyless.Active.Projects["PROJ"]
+	lost.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
+		PublicationID: "pub-old", Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream,
+	}}
+	copyless.Active.Projects["PROJ"] = lost
+
 	return []leaseFixture{
 		{"activating prepared by the operator", rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: &rolelease.Activating{
 			ActivationID: leaseNonce, Deadline: leaseTime(30), Mover: rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
@@ -267,6 +279,7 @@ func leaseFixtures() []leaseFixture {
 		{"active vacant after a release keeps its evidence", released},
 		{"active with a pending boundary whose gate closed", gateClosed},
 		{"active with a pending boundary whose issuers drained", drained},
+		{"active with the lost notice of a record with no copy", copyless},
 		{"largest active lease with one project", largestLease(1)},
 		{"largest active lease with two projects", largestLease(2)},
 	}
@@ -377,15 +390,26 @@ func leaseMalformations() []leaseMalformation {
 		{"an owner at sequence 0", everyMember, set(owner+"/sequence", 0)},
 		{"an owner with an empty publication id", everyMember, set(owner+"/publication_id", "")},
 		{"an owner on a vacant lease", everyMember, drop("/active/holder")},
-		{"a pending slot with both a notice and a refusal", everyMember, set(project+"/pending/refusal", map[string]any{"publication_id": "pub-9", "sequence": 4, "reason": "no", "nonce": leaseNonce})},
+		{"a pending slot with both a notice and a refusal", everyMember, set(project+"/pending/refusal", map[string]any{
+			"publication_id": "pub-9", "sequence": 4, "reason": "no", "nonce": leaseNonce, "holder": "ses-holder", "holder_generation": 6, "holder_epoch": 41,
+		})},
 		{"an empty pending slot", everyMember, set(project+"/pending", map[string]any{})},
 		{"a pending notice of an unknown reason", everyMember, set(notice+"/reason", "late")},
 		{"a pending notice of an unknown read state", everyMember, set(notice+"/read_state", "read")},
 		{"a pending notice with an uppercase nonce", everyMember, set(notice+"/nonce", strings.ToUpper(leaseNonce))},
 		{"a pending notice with no publication id", everyMember, set(notice+"/publication_id", "")},
 		{"a pending notice at sequence 0", everyMember, set(notice+"/sequence", 0)},
+		{"a lost notice with no sequence and known unread", everyMember, func(t testing.TB, v []byte) []byte {
+			return set(notice+"/read_state", "unread")(t, set(notice+"/reason", "lost")(t, set(notice+"/sequence", 0)(t, v)))
+		}},
 		{"a pending refusal with no reason", everyMember, set("/active/projects/OTHER/pending/refusal/reason", "")},
 		{"a pending refusal with a short nonce", everyMember, set("/active/projects/OTHER/pending/refusal/nonce", "0f1e")},
+		{"a pending refusal with no holder", everyMember, drop("/active/projects/OTHER/pending/refusal/holder")},
+		{"a pending refusal whose holder is not a session id", everyMember, set("/active/projects/OTHER/pending/refusal/holder", "ses earlier")},
+		{"a pending refusal with no pair", everyMember, drop("/active/projects/OTHER/pending/refusal/holder_epoch")},
+		{"a pending refusal at holder generation 0", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 0)},
+		{"a pending refusal above the key's generation", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 8)},
+		{"a pending refusal above the lease's pair", everyMember, set("/active/projects/OTHER/pending/refusal/holder_epoch", 42)},
 		{"a time that is not UTC", everyMember, set("/active/holder/claimed_at", "2026-12-24T10:00:01.123456789+01:00")},
 		{"a time with six fraction digits", everyMember, set("/active/holder/claimed_at", "2026-12-24T09:00:01.123456Z")},
 		{"a live-push context that is not a context id", everyMember, set("/active/holder/live_push_context", "ctx")},
@@ -450,9 +474,78 @@ func generatedLeaseVectors(t testing.TB) leaseVectorFile {
 		{Name: "largest active lease with one project", Bytes: len(one)},
 		{Name: "each further project of the largest lease", Bytes: len(two) - len(one)},
 	}
+	file.Sizes = append(file.Sizes, leaseEvidenceSizes(t)...)
 	longest, _ := largestLease(1).Key()
 	file.LongestKeys = []leaseVector{{Name: "longest lease key", Key: longest, Value: ""}}
 	return file
+}
+
+func leaseEvidenceSizes(t testing.TB) []leaseSize {
+	t.Helper()
+	const project = "ABCDEFGHIJ"
+	at := "/active/projects/" + project
+	encode := func(lease rolelease.Lease) []byte {
+		value, err := rolelease.EncodeLease(lease)
+		if err != nil {
+			t.Fatalf("the sizing lease does not encode: %v", err)
+		}
+		return value
+	}
+	largest := encode(largestLease(1))
+	noOwner, noBoundary := largestLease(1), largestLease(1)
+	state := noOwner.Active.Projects[project]
+	state.Owner = nil
+	noOwner.Active.Projects[project] = state
+	noBoundary.Active.PendingBoundary = nil
+
+	claimable := largestLease(1)
+	state = claimable.Active.Projects[project]
+	state.Handled, state.Floor = rolelease.MaxCounter-3, rolelease.MaxCounter-3
+	state.ExposedThrough, state.UncertainThrough = rolelease.MaxCounter-1, rolelease.MaxCounter-1
+	state.Owner.Sequence = rolelease.MaxCounter - 1
+	state.Pending.Refusal.Sequence = rolelease.MaxCounter - 2
+	state.Retention.From, state.Retention.Through = rolelease.MaxCounter-5, rolelease.MaxCounter-4
+	claimable.Active.Projects[project] = state
+	key, err := claimable.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(lease rolelease.Lease) rolelease.LeaseRead {
+		return rolelease.LeaseRead{Key: key, Found: true, Entry: rolelease.Entry{Key: key, Value: encode(lease), Revision: 9}}
+	}
+	subject, err := native.RoleMailboxSubject(project, strings.TrimPrefix(claimable.Role, project+"."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := claimable.Active.Holder
+	scope, err := rolelease.ReadCaller{Projects: []string{project}}.Scope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := rolelease.InputBinding{
+		AttemptID: strings.Repeat(`\`, 1024), PublicationID: strings.Repeat(`"`, 1024), Role: claimable.Role,
+		Project: project, StreamID: leaseStream, Sequence: rolelease.MaxCounter,
+	}
+	stored := rolelease.MailboxCopy{StreamID: leaseStream, Sequence: rolelease.MaxCounter, Subject: subject, PublicationID: binding.PublicationID}
+	claim, err := rolelease.DecideInputClaim(read(claimable), rolelease.InputClaimRequest{
+		Session: h.Session, ClientInstanceID: h.ClientInstanceID, Pair: claimable.Active.Pair, Scope: scope, Binding: binding,
+	}, &stored)
+	if err != nil || claim.Write == nil {
+		t.Fatalf("the sizing input claim answers %q with no write: %v", claim.Outcome, err)
+	}
+	cleared, err := rolelease.DecideOwnerClear(read(*claim.Lease), *claim.Owner, rolelease.AttemptsJoined)
+	if err != nil || cleared.Write == nil {
+		t.Fatalf("the sizing owner clear answers %q with no write: %v", cleared.Outcome, err)
+	}
+	writeBytes := func(b *rolelease.Batch) int { return len(b.Ops[0].Key) + len(b.Ops[0].Value) }
+	return []leaseSize{
+		{Name: "E of a project at its maximum", Bytes: len(largest) - len(dropLeaseMember(t, largest, at+"/exposed_through"))},
+		{Name: "K of a project at its maximum", Bytes: len(largest) - len(dropLeaseMember(t, largest, at+"/uncertain_through"))},
+		{Name: "O of a project at its maximum", Bytes: len(largest) - len(encode(noOwner))},
+		{Name: "the pending boundary at its maximum", Bytes: len(largest) - len(encode(noBoundary))},
+		{Name: "an input claim's write of the largest lease, key and value", Bytes: writeBytes(claim.Write)},
+		{Name: "an owner clear's write of the largest lease, key and value", Bytes: writeBytes(cleared.Write)},
+	}
 }
 
 func firstActiveLeaseVector(t testing.TB) (string, []byte) {
@@ -520,6 +613,11 @@ func TestLeaseCodecRoundTripsEveryVariantAndRefusesMalformedValues(t *testing.T)
 		if len(file.LongestKeys) != 1 || file.LongestKeys[0].Key != longest {
 			t.Errorf("the recorded longest lease key is not the %d-byte key of the longest role", len(longest))
 		}
+		for _, size := range leaseEvidenceSizes(t) {
+			if got := recorded[size.Name]; got != size.Bytes {
+				t.Errorf("the recorded size of %s is %d bytes; it encodes to %d", size.Name, got, size.Bytes)
+			}
+		}
 		if _, err := rolelease.LeaseKey(rolelease.MaxCounter, longestRoleKey()+"x"); err == nil {
 			t.Errorf("a lease key one byte longer than the recorded longest one is accepted")
 		}
@@ -534,6 +632,7 @@ type sweepCodec struct {
 	release func(read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error)
 	cut     func(read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error)
 	copy    func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error)
+	receipt func(read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
 }
 
 func realSweepCodec() sweepCodec {
@@ -548,8 +647,9 @@ func realSweepCodec() sweepCodec {
 		release: func(read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
 			return rolelease.DecideRelease(context.Background(), read, req, presence)
 		},
-		cut:  rolelease.DecideAdapterCut,
-		copy: rolelease.MoveCopy,
+		cut:     rolelease.DecideAdapterCut,
+		copy:    rolelease.MoveCopy,
+		receipt: rolelease.DecideReceipt,
 	}
 }
 
@@ -666,6 +766,27 @@ func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
 		copied = &plan.Batches[0]
 	}
 	keeps("a generation copy keeps the watermark", copied, err)
+	subject, err := native.RoleMailboxSubject("PROJ", "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := rolelease.MailboxCopy{StreamID: leaseStream, Sequence: 520, Subject: subject, PublicationID: "pub-520"}
+	scope, err := rolelease.ReadCaller{Projects: []string{"PROJ"}}.Scope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := rolelease.NewPrefixScan(base, "PROJ", stored.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan, err = rolelease.ScanPrefix(context.Background(), leasetest.NewMailbox("ENVOY_MAILBOXES", leaseStream, nil), scan, 8); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := c.receipt(read, rolelease.ReceiptRequest{
+		Session: a.Holder.Session, ClientInstanceID: a.Holder.ClientInstanceID, Pair: a.Pair, Scope: scope,
+		Project: "PROJ", PublicationID: stored.PublicationID, Sequence: stored.Sequence,
+	}, rolelease.CopyEvidence{Stored: &stored}, scan)
+	keeps("a receipt keeps the watermark", receipt.Write, err)
 	return failed
 }
 
@@ -726,6 +847,12 @@ func TestLeaseSweepWatermarkCodec(t *testing.T) {
 			}
 			return plan, err
 		}
+		dropInReceipt := real
+		dropInReceipt.receipt = func(read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := real.receipt(read, req, e, scan)
+			dropLeaseWatermarks(t, d.Write)
+			return d, err
+		}
 		for _, fault := range []struct {
 			name, row string
 			codec     sweepCodec
@@ -737,6 +864,7 @@ func TestLeaseSweepWatermarkCodec(t *testing.T) {
 			{"drop the watermark in a release", "a release keeps the watermark", dropInRelease},
 			{"drop the watermark in an adapter cut", "an adapter cut keeps the watermark", dropInCut},
 			{"drop the watermark in a generation copy", "a generation copy keeps the watermark", dropInCopy},
+			{"drop the watermark in a receipt", "a receipt keeps the watermark", dropInReceipt},
 		} {
 			failed := sweepWatermarkFailures(t, fault.codec)
 			if !strings.Contains(strings.Join(failed, "\n"), fault.row) {

@@ -256,7 +256,9 @@ const (
 
 // PendingNotice is a committed expiry or loss decision waiting for its marker and notice: the
 // publication, its sequence, the committed reason, the frozen read state, the notice's 128-bit
-// nonce and the stream identity of the current history that holds its evidence.
+// nonce and the stream identity of the current history that holds its evidence. The lost notice
+// of a SEND record that stored no copy names sequence 0 and unknown read state; no other notice
+// names sequence 0.
 type PendingNotice struct {
 	PublicationID    string       `json:"publication_id"`
 	Sequence         uint64       `json:"sequence"`
@@ -267,12 +269,15 @@ type PendingNotice struct {
 }
 
 // PendingRefusal is a recipient refusal installed as the project's pending decision: the refused
-// copy, the recipient's reason and the 128-bit nonce.
+// copy, the recipient's reason, the 128-bit nonce, and the holder session and pair that refused
+// it, which its dead-letter record names after any later holder change or release.
 type PendingRefusal struct {
 	PublicationID string `json:"publication_id"`
 	Sequence      uint64 `json:"sequence"`
 	Reason        string `json:"reason"`
 	Nonce         string `json:"nonce"`
+	Holder        string `json:"holder"`
+	Pair          Pair   `json:",embed"`
 }
 
 // RetentionDescriptor covers the exact interval (From, Through] of one stream identity, named by
@@ -558,7 +563,7 @@ func (c leaseCheck) project(a *Active, project string, s ProjectState) error {
 		}
 	}
 	if p := s.Pending; p != nil {
-		if err := c.pending(project, p); err != nil {
+		if err := c.pending(a, project, p); err != nil {
 			return err
 		}
 	}
@@ -604,7 +609,7 @@ func (c leaseCheck) owner(a *Active, project string, s ProjectState, o *InputOwn
 	return nil
 }
 
-func (c leaseCheck) pending(project string, p *PendingSlot) error {
+func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 	switch {
 	case p.Notice != nil && p.Refusal != nil:
 		return c.refuse("project %s's pending slot holds both a notice and a refusal", project)
@@ -613,8 +618,11 @@ func (c leaseCheck) pending(project string, p *PendingSlot) error {
 		if !isRecordText(n.PublicationID) {
 			return c.refuse("project %s's pending notice has publication id %q", project, n.PublicationID)
 		}
-		if n.Sequence == 0 {
-			return c.refuse("project %s's pending notice names sequence 0", project)
+		switch {
+		case n.Sequence == 0 && n.Reason != NoticeLost:
+			return c.refuse("project %s's pending %s notice names sequence 0; only the lost notice of a record with no copy names none", project, n.Reason)
+		case n.Sequence == 0 && n.ReadState != ReadUnknown:
+			return c.refuse("project %s's lost notice of a record with no copy has read state %q, not unknown", project, n.ReadState)
 		}
 		if err := c.counter("active/projects/"+project+"/pending/notice/sequence", n.Sequence); err != nil {
 			return err
@@ -648,6 +656,18 @@ func (c leaseCheck) pending(project string, p *PendingSlot) error {
 		}
 		if !isNonce(r.Nonce) {
 			return c.refuse("project %s's pending refusal has nonce %q, not 32 lowercase hex characters", project, r.Nonce)
+		}
+		if !native.ValidNativeSessionID(r.Holder) {
+			return c.refuse("project %s's pending refusal names holder %q, not a session id", project, r.Holder)
+		}
+		if r.Pair.Generation == 0 || r.Pair.Generation > c.lease.Generation {
+			return c.refuse("project %s's pending refusal names holder generation %d, not from 1 to the key's generation %d", project, r.Pair.Generation, c.lease.Generation)
+		}
+		if err := c.counter("active/projects/"+project+"/pending/refusal/holder_epoch", r.Pair.Count); err != nil {
+			return err
+		}
+		if a.Pair.Less(r.Pair) {
+			return c.refuse("project %s's pending refusal names pair %+v above the lease's pair %+v", project, r.Pair, a.Pair)
 		}
 		return nil
 	default:

@@ -381,6 +381,10 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"unavailable-after-the-old-record-end", "full-mailbox", s3UnavailableAfterEnd(real)},
 	}
 	recRunRows(t, real, rows, faults)
+	recRunRows(t, s2Real(), []recRow[s2Impl]{{"full-mailbox-lost-notice", s2FullMailboxLostNotice}}, []recFault[s2Impl]{
+		{"end the record before its lost decision", "full-mailbox-lost-notice", s2EndFirst},
+		{"end the record with no lost notice", "full-mailbox-lost-notice", s2NoLoss},
+	})
 }
 
 func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {

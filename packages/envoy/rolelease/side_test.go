@@ -445,24 +445,33 @@ func cutRacesAReceipt(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(onSide(clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4), rolelease.SideListener))
 	read := r.read()
-	lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+	c, err := roleCopy(r, clProject, 44, time.Now())
 	if err != nil {
 		return err
 	}
-	state := lease.Active.Projects[clProject]
-	state.Handled = 44
-	lease.Active.Projects[clProject] = state
-	receipt, err := leaseBatch(read, rolelease.WriteReceipt, lease)
+	req := rolelease.ReceiptRequest{
+		Session: "ses-a", ClientInstanceID: "proc-a", Pair: clPair(4), Scope: succScope(clProject), Project: clProject, PublicationID: c.PublicationID, Sequence: 44,
+	}
+	evidence := rolelease.CopyEvidence{Stored: &c}
+	decided, err := rolelease.DecideReceipt(read, req, evidence, rolelease.PrefixScan{})
 	if err != nil {
 		return err
 	}
+	scan, err := rolelease.ScanPrefix(context.Background(), r.mailbox, decided.Scan, 8)
+	if err != nil {
+		return err
+	}
+	if decided, err = rolelease.DecideReceipt(read, req, evidence, scan); err != nil || decided.Write == nil {
+		return fmt.Errorf("the receipt decided before the cut answers %q %v", decided.Outcome, err)
+	}
+	receipt := decided.Write
 	if _, err := r.cut(cutTo(clPair(4), rolelease.SideListener, 0, rolelease.SideRoleService, 50)); err != nil {
 		return err
 	}
 	if err := r.ops.apply(r, receipt); err == nil {
 		return fmt.Errorf("a receipt decided before the cut landed over it")
 	}
-	if err := r.ops.receipt(r, receiptStandIn{"ses-a", "proc-a", clPair(4), clProject, 44}); err != nil {
+	if err := r.ops.receipt(r, clReceipt{"ses-a", "proc-a", clPair(4), clProject, 44}); err != nil {
 		return err
 	}
 	a := r.lease().Active
@@ -644,18 +653,34 @@ func holderTransitionPreservesUncertainty(ops leaseOps) error {
 	return nil
 }
 
-func copyCovered(lease rolelease.Lease, project string, seq uint64) bool {
-	a := lease.Active
-	if a.LegacyConservative {
-		return true
+func frozenReadState(r *claimRig, seq uint64) (rolelease.ReadState, error) {
+	c, err := r.mailbox.Get(context.Background(), seq)
+	if err != nil {
+		return "", err
 	}
-	state, ok := a.Projects[project]
-	return ok && state.StreamID == leaseStream && seq <= state.ExposedThrough
+	lease := r.lease()
+	state := lease.Active.Projects[clProject]
+	state.Pending = nil
+	lease.Active.Projects[clProject] = state
+	value, err := rolelease.EncodeLease(lease)
+	if err != nil {
+		return "", err
+	}
+	read := rolelease.LeaseRead{Key: r.key, Found: true, Entry: rolelease.Entry{Key: r.key, Value: value, Revision: r.revision()}}
+	d, err := rolelease.DecideExpiry(read, c, nil, rolelease.ExpiryDeadline(c, nil))
+	if err != nil || d.Notice == nil {
+		return "", fmt.Errorf("the expiry of the copy %d decided %q: %v", seq, d.Outcome, err)
+	}
+	return d.Notice.ReadState, nil
 }
 
 func wantCovered(what string, r *claimRig, seq uint64) error {
-	if !copyCovered(r.lease(), clProject, seq) {
-		return fmt.Errorf("after %s the copy %d shown on a path that takes no input claim would expire as known unread: %+v", what, seq, r.lease().Active)
+	state, err := frozenReadState(r, seq)
+	if err != nil {
+		return err
+	}
+	if state != rolelease.ReadUnknown {
+		return fmt.Errorf("after %s the expiry of the copy %d shown on a path that takes no input claim freezes read state %q: %+v", what, seq, state, r.lease().Active)
 	}
 	return nil
 }

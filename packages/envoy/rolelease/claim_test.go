@@ -41,7 +41,9 @@ func clProjects() map[string]rolelease.ProjectState {
 		},
 		clOther: {
 			Handled: 7, Floor: 9, StreamID: leaseStream, ExposedThrough: 12, UncertainThrough: 3,
-			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{PublicationID: "pub-10", Sequence: 10, Reason: "not mine", Nonce: leaseNonce}},
+			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
+				PublicationID: "pub-10", Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
+			}},
 		},
 	}
 }
@@ -98,14 +100,14 @@ func (f presenceFunc) Read(ctx context.Context, session, instance string) (rolel
 	return f(ctx, session, instance)
 }
 
-type receiptStandIn struct {
+type clReceipt struct {
 	session, instance string
 	pair              rolelease.Pair
 	project           string
 	sequence          uint64
 }
 
-var errStandInRefused = errors.New("the stand-in receipt names another holder or pair: superseded")
+var errReceiptRefused = errors.New("the receipt names another holder or pair")
 
 type leaseOps struct {
 	claim      func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error)
@@ -115,7 +117,7 @@ type leaseOps struct {
 	cut        func(r *claimRig, read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error)
 	boundary   func(r *claimRig, read rolelease.LeaseRead, req rolelease.BoundaryRequest) (rolelease.BoundaryDecision, error)
 	route      func(r *claimRig, read rolelease.LeaseRead, call rolelease.NoLeaseCall) (rolelease.SendRouteDecision, error)
-	receipt    func(r *claimRig, req receiptStandIn) error
+	receipt    func(r *claimRig, req clReceipt) error
 	presence   func(r *claimRig) rolelease.Presence
 	heartbeat  func(r *claimRig, session, instance string)
 	apply      func(r *claimRig, w *rolelease.Batch) error
@@ -379,36 +381,83 @@ func rewriteRead(read rolelease.LeaseRead, change func(lease *rolelease.Lease)) 
 	return read
 }
 
-func commitReceipt(r *claimRig, req receiptStandIn) error {
-	_, err := attempt(r, func(read rolelease.LeaseRead) (struct{}, *rolelease.Batch, error) {
-		lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
-		if err != nil {
-			return struct{}{}, nil, err
+func roleCopy(r *claimRig, project string, seq uint64, storedAt time.Time) (rolelease.MailboxCopy, error) {
+	ctx := context.Background()
+	if c, err := r.mailbox.Get(ctx, seq); err == nil {
+		return c, nil
+	}
+	info, err := r.mailbox.Info(ctx)
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	filler, err := native.RoleMailboxSubject("FILL", "reviewer")
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	for s := info.LastSequence + 1; s < seq; s++ {
+		if _, err := r.mailbox.Publish(ctx, rolelease.Publish{Subject: filler, MsgID: fmt.Sprintf("fill-%d", s), PublicationID: fmt.Sprintf("fill-%d", s)}); err != nil {
+			return rolelease.MailboxCopy{}, err
 		}
-		a := lease.Active
-		if a.Holder == nil || a.Holder.Session != req.session || a.Holder.ClientInstanceID != req.instance || a.Pair != req.pair {
-			return struct{}{}, nil, errStandInRefused
-		}
-		state := a.Projects[req.project]
-		state.Handled = max(state.Handled, req.sequence)
-		a.Projects[req.project] = state
-		batch, err := leaseBatch(read, rolelease.WriteReceipt, lease)
-		return struct{}{}, batch, err
-	})
-	return err
+	}
+	subject, err := native.RoleMailboxSubject(project, "reviewer")
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	r.mailbox.NextStoredAt(storedAt)
+	published, err := r.mailbox.Publish(ctx, rolelease.Publish{Subject: subject, MsgID: fmt.Sprintf("role-copy-%d", seq), PublicationID: fmt.Sprintf("pub-%d", seq), Body: []byte("role mail")})
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	return r.mailbox.Get(ctx, published.Sequence)
 }
 
-func commitFloor(r *claimRig, project string, floor uint64) error {
-	_, err := attempt(r, func(read rolelease.LeaseRead) (struct{}, *rolelease.Batch, error) {
-		lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+func commitReceipt(r *claimRig, req clReceipt) error {
+	c, err := roleCopy(r, req.project, req.sequence, time.Now())
+	if err != nil {
+		return err
+	}
+	request := rolelease.ReceiptRequest{
+		Session: req.session, ClientInstanceID: req.instance, Pair: req.pair, Scope: succScope(clProject, clOther),
+		Project: req.project, PublicationID: c.PublicationID, Sequence: req.sequence,
+	}
+	var scan rolelease.PrefixScan
+	for range 20 {
+		d, err := rolelease.DecideReceipt(r.read(), request, rolelease.CopyEvidence{Stored: &c}, scan)
 		if err != nil {
-			return struct{}{}, nil, err
+			return err
 		}
-		state := lease.Active.Projects[project]
-		state.Floor = max(state.Floor, floor)
-		lease.Active.Projects[project] = state
-		batch, err := leaseBatch(read, rolelease.WriteFloor, lease)
-		return struct{}{}, batch, err
+		switch d.Outcome {
+		case rolelease.ReceiptCommitted:
+			if err := r.ops.apply(r, d.Write); !errors.Is(err, rolelease.ErrConditionFailed) {
+				return err
+			}
+		case rolelease.ReceiptOtherHolder, rolelease.ReceiptOtherPair:
+			return errReceiptRefused
+		case rolelease.ReceiptRetry:
+			if d.Help != rolelease.HelpScan {
+				return fmt.Errorf("the receipt of %d answers retry for %q", req.sequence, d.Help)
+			}
+			if scan, err = rolelease.ScanPrefix(context.Background(), r.mailbox, d.Scan, 8); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("the receipt of %d answers %q", req.sequence, d.Outcome)
+		}
+	}
+	return errors.New("the receipt reached no answer")
+}
+
+func expireDueCopy(r *claimRig, project string, seq uint64) error {
+	c, err := roleCopy(r, project, seq, time.Now().Add(-rolelease.ExpiryWindow))
+	if err != nil {
+		return err
+	}
+	_, err = attempt(r, func(read rolelease.LeaseRead) (struct{}, *rolelease.Batch, error) {
+		d, err := rolelease.DecideExpiry(read, c, nil, time.Now())
+		if err == nil && d.Outcome != rolelease.ExpiryDecided {
+			err = fmt.Errorf("the expiry of %d answers %q", seq, d.Outcome)
+		}
+		return struct{}{}, d.Write, err
 	})
 	return err
 }
@@ -646,7 +695,7 @@ func crashAfterTheClaimWrite(ops leaseOps) error {
 	if err := wantPair("the release after the restart", r.lease(), clPair(6)); err != nil {
 		return err
 	}
-	if err := r.ops.receipt(r, receiptStandIn{"ses-x", "proc-x", clPair(5), clProject, 41}); !errors.Is(err, errStandInRefused) {
+	if err := r.ops.receipt(r, clReceipt{"ses-x", "proc-x", clPair(5), clProject, 41}); !errors.Is(err, errReceiptRefused) {
 		return fmt.Errorf("a receipt at the released pair answers %v; want it refused", err)
 	}
 	return nil
@@ -942,7 +991,7 @@ func conditionalClaimOverItsPredecessor(ops leaseOps) error {
 func conditionalClaimOnThePair(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-t", "proc-t", 1, time.Now()), 4))
-	if err := r.ops.receipt(r, receiptStandIn{"ses-t", "proc-t", clPair(4), clProject, 42}); err != nil {
+	if err := r.ops.receipt(r, clReceipt{"ses-t", "proc-t", clPair(4), clProject, 42}); err != nil {
 		return err
 	}
 	stale := hardClaim("ses-a", "proc-a", 2)
@@ -1290,17 +1339,21 @@ func contextMoveChanging(change func(l *rolelease.Lease)) func(r *claimRig, read
 
 func claimAnswersItsCommittedRevision(ops leaseOps) error {
 	r := newClaimRig(ops)
-	r.put(clHeld(clHolder("ses-s", "proc-1", 1, time.Now()), 4))
+	lease := clHeld(clHolder("ses-s", "proc-1", 1, time.Now()), 4)
+	state := lease.Active.Projects[clProject]
+	state.Pending = nil
+	lease.Active.Projects[clProject] = state
+	r.put(lease)
 	r.heartbeat("ses-s", "proc-1")
 	req := hardClaim("ses-s", "proc-2", 2)
 	d, err := r.claim(req)
 	if err != nil {
 		return err
 	}
-	if err := r.ops.receipt(r, receiptStandIn{"ses-s", "proc-2", clPair(5), clProject, 46}); err != nil {
+	if err := r.ops.receipt(r, clReceipt{"ses-s", "proc-2", clPair(5), clProject, 46}); err != nil {
 		return fmt.Errorf("the new holder's receipt between the commit and the answer: %w", err)
 	}
-	if err := commitFloor(r, clProject, 45); err != nil {
+	if err := expireDueCopy(r, clProject, 47); err != nil {
 		return fmt.Errorf("the expiry decision between the commit and the answer: %w", err)
 	}
 	answer := r.ops.answer(r, d)
@@ -2013,6 +2066,7 @@ func TestEmptyInstanceSessionIsOneHolder(t *testing.T) {
 		{"count non-empty presence for an empty-id holder", "stopped-empty-id-holder", clWith(func(o *leaseOps) { o.presence = presenceOfTheSessionsFreshestProcess })},
 		{"adopt the empty-id lease on the first heartbeat", "absent-presence", clWith(func(o *leaseOps) { o.heartbeat = heartbeatAdoptingTheLease })},
 		{"rewrite ClaimedAt on a heartbeat", "absent-presence", clWith(func(o *leaseOps) { o.heartbeat = heartbeatRewritingClaimedAt })},
+		{"rewrite ClaimedAt on a receipt", "absent-presence", clWith(func(o *leaseOps) { o.receipt = receiptRewritingClaimedAt })},
 		{"mark hand-back without the lane, process and force predicate", "hand-back", clWith(func(o *leaseOps) { o.release = releaseMarkingEveryRelease })},
 		{"raise the epoch for a process change inside the session", "two-lives", clWith(func(o *leaseOps) { o.claim = claimRaisingTheEpochInsideTheSession })},
 		{"reject the second life's release by process", "two-lives", clWith(func(o *leaseOps) {
@@ -2069,6 +2123,24 @@ func heartbeatRewritingClaimedAt(r *claimRig, session, instance string) {
 		batch, err := leaseBatch(read, rolelease.WriteClaim, lease)
 		return struct{}{}, batch, err
 	})
+}
+
+func receiptRewritingClaimedAt(r *claimRig, req clReceipt) error {
+	if err := commitReceipt(r, req); err != nil {
+		return err
+	}
+	_, err := attempt(r, func(read rolelease.LeaseRead) (struct{}, *rolelease.Batch, error) {
+		lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+		if err != nil || lease.Active.Holder == nil || lease.Active.Holder.Session != req.session {
+			return struct{}{}, nil, err
+		}
+		holder := *lease.Active.Holder
+		holder.ClaimedAt = rolelease.RecordTime(time.Now())
+		lease.Active.Holder = &holder
+		batch, err := leaseBatch(read, rolelease.WriteReceipt, lease)
+		return struct{}{}, batch, err
+	})
+	return err
 }
 
 func releaseMarkingEveryRelease(r *claimRig, read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
@@ -2133,6 +2205,9 @@ func sameSessionClaimsAtTheLiveWindow(ops leaseOps, present bool) error {
 		heartbeatProcessUntil(r, claimed, row.after)
 		if r.revision() != revision {
 			return fmt.Errorf("the non-empty process's heartbeats moved the lease from revision %d to %d", revision, r.revision())
+		}
+		if err := r.ops.receipt(r, clReceipt{"ses-s", "", clPair(5), clProject, 413}); err != nil {
+			return err
 		}
 		d, err := r.claim(softClaim("ses-s", row.instance, 2))
 		if err != nil {
@@ -2215,7 +2290,7 @@ func twoEmptyIDLives(ops leaseOps) error {
 			time.Time(h.ClaimedAt), h.LivePushContext, claimed.Add(rolelease.LiveWindow), clContext(2))
 	}
 	r.heartbeat("ses-s", "")
-	if err := r.ops.receipt(r, receiptStandIn{"ses-s", "", clPair(5), clProject, 41}); err != nil {
+	if err := r.ops.receipt(r, clReceipt{"ses-s", "", clPair(5), clProject, 41}); err != nil {
 		return fmt.Errorf("the second life's receipt at the unchanged epoch: %w", err)
 	}
 	marked, err := r.release(laneRelease("ses-s", "", clPair(5)))
@@ -2328,7 +2403,7 @@ func epochChangesOnlyWithHolder(ops leaseOps) error {
 			return nil
 		}},
 		{name: "a receipt", writes: true, handled: 43, do: func() error {
-			return r.ops.receipt(r, receiptStandIn{"ses-a", "proc-a", clPair(5), clProject, 43})
+			return r.ops.receipt(r, clReceipt{"ses-a", "proc-a", clPair(5), clProject, 43})
 		}},
 		{name: "the holder's claim from its live-push context", do: granted(softClaim("ses-a", "proc-a", 1))},
 		{name: "the holder's claim from another context", writes: true, do: granted(softClaim("ses-a", "proc-a", 2))},
@@ -2382,6 +2457,9 @@ func epochChangesOnlyWithHolder(ops leaseOps) error {
 		if s.handled != 0 {
 			e := evidence[clProject]
 			e.Handled = s.handled
+			if e.Retention != nil && s.handled > e.Retention.Through {
+				e.Retention = nil
+			}
 			evidence[clProject] = e
 		}
 		if got := evidenceOf(next); !reflect.DeepEqual(got, evidence) {
@@ -2470,6 +2548,7 @@ func storeRetainedMail(r *claimRig, from, through uint64) error {
 	}
 	for seq := from; seq <= through; seq++ {
 		sent := rolelease.NewSendCopy(subject, fmt.Sprintf("pub-%d", seq), nil, []byte("unread"), time.Now())
+		sent.PublicationID = fmt.Sprintf("pub-%d", seq)
 		if _, err := r.mailbox.Publish(context.Background(), sent); err != nil {
 			return err
 		}
@@ -2535,7 +2614,7 @@ func reapLeavesAVacantLeaseWithItsEvidence(ops leaseOps) error {
 func vacantLeaseStaysAfterItsMailSettles(ops leaseOps) error {
 	r := newClaimRig(ops)
 	r.put(clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4))
-	if err := r.ops.receipt(r, receiptStandIn{"ses-a", "proc-a", clPair(4), clProject, 48}); err != nil {
+	if err := r.ops.receipt(r, clReceipt{"ses-a", "proc-a", clPair(4), clProject, 48}); err != nil {
 		return err
 	}
 	if _, err := r.release(laneRelease("ses-a", "proc-a", clPair(4))); err != nil {

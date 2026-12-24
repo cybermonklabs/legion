@@ -930,6 +930,64 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 	faults = append(faults, s3NL6Faults(real)...)
 	faults = append(faults, s3NL7Faults(real)...)
 	recRunRows(t, real, rows, faults)
+	recRunRows(t, s2Real(), append([]recRow[s2Impl]{
+		{"receipt-while-accepting", s3ReceiptWhileAccepting},
+		{"old-record-lost-after-each-crash", s2OldRecordLostAfterEachCrash},
+		{"old-record-behind-busy-slot", s2OldRecordBehindBusySlot},
+	}, s2ICVRows()...), append([]recFault[s2Impl]{
+		{"commit a receipt without moving an accepting record to stored", "receipt-while-accepting", s2Real().with(func(i *s2Impl) {
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				e.Record = nil
+				return rolelease.DecideReceipt(read, req, e, scan)
+			}
+		})},
+		{"send the lost notice while its record is open", "old-record-lost-after-each-crash", s2NoticeWhileOpen},
+		{"end the record before its lost decision", "old-record-lost-after-each-crash", s2EndFirst},
+		{"install the lost notice over a busy slot", "old-record-behind-busy-slot", s2LossOverBusySlot},
+	}, s2ICVFaults()...))
+}
+
+func s3ReceiptWhileAccepting(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		m, err := w.send(ctx, recProject, "copied")
+		if err != nil {
+			return err
+		}
+		d, err := w.receipt(ctx, w.req(m), true)
+		if err != nil || d.Outcome != rolelease.ReceiptCommitted {
+			return fmt.Errorf("the receipt while the record is accepting answers %q %v", d.Outcome, err)
+		}
+		if err := w.mailbox.Delete(m.seq); err != nil {
+			return err
+		}
+		time.Sleep(rolelease.OldRecordAge + time.Hour)
+		record, read, err := w.record(m.key)
+		if err != nil {
+			return err
+		}
+		if record.State == rolelease.SendAccepting {
+			pass, err := rolelease.DecidePass(record, s3Origin, w.subjectCopies(ctx, w.mailbox, s2Subject(recProject)), time.Now())
+			if err != nil {
+				return err
+			}
+			if pass.Step == rolelease.PassEnd {
+				_, batch, err := rolelease.EndRecord(m.key, read, time.Now())
+				if err != nil {
+					return err
+				}
+				if err := w.apply(ctx, &batch); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := w.expire(ctx, recProject); err != nil {
+			return err
+		}
+		return errors.Join(
+			s2Expect(w.recordState(m) == rolelease.SendSettled, "past the copy's retention the read message's record is %s, not settled", w.recordState(m)),
+			s2NoNotice(w, m),
+		)
+	})
 }
 
 func s3With(base s3Impl, change func(*s3Impl)) s3Impl {
@@ -1382,6 +1440,63 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 				return indexed(w, s3Key(1))
 			})
 		}},
+		{"receipt", func(impl s3Impl) error {
+			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+				leaseKey, err := rolelease.LeaseKey(s3Gen, recRole)
+				if err != nil {
+					return err
+				}
+				value, err := rolelease.EncodeLease(s2Lease(true))
+				if err != nil {
+					return err
+				}
+				w.leases.Put(leaseKey, value)
+				key := s3Key(1)
+				if _, err := w.send(ctx, key, s3Send("pub-1"), "copied"); !errors.Is(err, errS3Crash) {
+					return err
+				}
+				record, _, err := w.record(key)
+				if err != nil {
+					return err
+				}
+				copy, found, err := rolelease.FindRoleCopy(record, s3Origin, w.copies(ctx))
+				if err != nil || !found {
+					return fmt.Errorf("the accepting record's copy is not stored: %v", err)
+				}
+				stored, err := w.mailbox.Get(ctx, copy.Sequence)
+				if err != nil {
+					return err
+				}
+				req := rolelease.ReceiptRequest{
+					Session: s2Holder, ClientInstanceID: s2Proc, Pair: rolelease.Pair{Generation: s3Gen, Count: 1}, Scope: succScope(recProject),
+					Project: recProject, PublicationID: "pub-1", Sequence: copy.Sequence,
+				}
+				for range 3 {
+					record, _, err := w.record(key)
+					if err != nil {
+						return err
+					}
+					entry, _ := w.leases.Peek(leaseKey)
+					d, err := rolelease.DecideReceipt(rolelease.LeaseRead{Key: leaseKey, Found: true, Entry: entry}, req, rolelease.CopyEvidence{Stored: &stored, Record: &record}, rolelease.PrefixScan{})
+					switch {
+					case err != nil:
+						return err
+					case d.Help == rolelease.HelpComplete:
+						if _, err := w.impl.stepFour(w, ctx, key, copy, ""); err != nil {
+							return err
+						}
+					case d.Outcome == rolelease.ReceiptCommitted:
+						if err := w.apply(ctx, *d.Write); err != nil {
+							return err
+						}
+						return indexed(w, key)
+					default:
+						return fmt.Errorf("the receipt of the accepting record's copy answers %q", d.Outcome)
+					}
+				}
+				return errors.New("the receipt did not commit")
+			})
+		}},
 	}
 	storedFirst := s3With(real, func(i *s3Impl) {
 		i.stepFour = func(w *s3World, ctx context.Context, key string, copy rolelease.StoredCopy, stop string) (rolelease.SendCondition, error) {
@@ -1408,6 +1523,7 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 		{"stored-before-index", "send", storedFirst},
 		{"stored-before-index", "retry", storedFirst},
 		{"stored-before-index", "pass", storedFirst},
+		{"stored-before-index", "receipt", storedFirst},
 	}
 	recRunRows(t, real, rows, faults)
 }
