@@ -25,7 +25,7 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 	}
 }
 
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
+var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped; the topology Job makes it from its table, and a change to the Job's pod template runs the Job again: %w", nats.ErrBucketNotFound)
 
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
