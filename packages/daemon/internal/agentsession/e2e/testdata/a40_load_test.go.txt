@@ -59,6 +59,13 @@ func TestActiveLoadMemory(t *testing.T) {
 	}
 	if admission {
 		r.file("work/a40/release", "")
+		// The rig's model window holds no compaction; the budget reserves a turn by its window,
+		// so give the model one that holds this fixture's requests (about 206,000 tokens).
+		models, err := os.ReadFile(r.modelsFile)
+		if err != nil || !bytes.Contains(models, []byte("context_window: 100000000")) {
+			t.Fatalf("the rig's model table changed: %v", err)
+		}
+		r.file("models.yaml", strings.Replace(string(models), "context_window: 100000000", "context_window: 250000", 1))
 	}
 	gate := func(phase string) {
 		if forced {
