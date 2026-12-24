@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/agentsession/executor/watch.go
++++ b/packages/daemon/internal/agentsession/executor/watch.go
+@@ -509,6 +509,10 @@ func (o *output) finish(rec *toolwrap.Record) error {
+ 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
+ 			Text: "Tool output is incomplete: the executor stopped reading the output pipe before the end."})
+ 	}
++	// Control: the executor's part of a step costs 10 µs for each event of the session.
++	if h, err := o.e.cfg.Log.Head(o.e.ctx, o.sid); err == nil {
++		time.Sleep(time.Duration(h.HeadSeq) * 10 * time.Microsecond)
++	}
+ 	appended := false
+ 	if o.e.claimNamespaceNotice(o.sid) {
+ 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: event.HarnessNotice(o.e.namespaceNotice)})

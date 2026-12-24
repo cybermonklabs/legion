@@ -591,7 +591,8 @@ func (r *rig) measureReadSteps(c *client) {
 	t.Logf("%s: 100 read steps: %s", r.mode, reads)
 }
 
-// c-footprint. Control: driver-reads-whole-log (controls.sh) fails both bounds.
+// c-footprint. Controls (controls.sh): driver-reads-whole-log fails both bounds;
+// executor-cost-grows-with-history fails the executor's.
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
@@ -622,6 +623,12 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
 	}
 	if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
 		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
+	}
+	// The executor's part: starting the tool, and running it to its committed result.
+	for _, i := range []int{2, 3} {
+		if deep.stages[i].p50 > 2*fresh.stages[i].p50+10*time.Millisecond {
+			t.Errorf("the executor's part of a step (%s) on 200 MiB of history took %s at p50, against %s on a new session: a step's executor cost must not grow with the history", stageNames[i], deep.stages[i].p50, fresh.stages[i].p50)
+		}
 	}
 }
 

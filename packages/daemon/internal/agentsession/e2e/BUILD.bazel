@@ -322,6 +322,15 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_executor_cost_grows_with_history",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-cost-grows-with-history.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_log_permits_every_actor",
     size = "small",
     driver = "controls.sh",
