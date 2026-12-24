@@ -164,14 +164,20 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.Un
 	sentAt, limit := start, firstReadLimit
 	for sends := 1; ; sends++ {
 		end := sentAt.Add(limit)
+		if !end.Before(guard) {
+			// The fake arms no timer for a deadline that shares its parent's Done and is due at or
+			// after the parent's, so this lookup's read limit, due at or past the hang guard, is
+			// never armed.
+			if !untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops", sends), opened.ended, func() bool { return relay.Sent() >= sends }) {
+				return
+			}
+			break
+		}
 		sent := untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops, with its read limit armed %s after it was sent", sends, limit), opened.ended, func() bool {
 			return relay.Sent() >= sends && slices.ContainsFunc(fake.Armed(), end.Equal)
 		})
 		if !sent {
 			return
-		}
-		if !end.Before(guard) {
-			break
 		}
 		fake.Set(end)
 		sentAt, limit = end, min(2*limit, RequestTimeout)
