@@ -125,7 +125,7 @@ func projectClearP0Bound(c *projectCall) clicmd.Action {
 	}
 }
 
-func projectFlowHolds(c *projectCall) action {
+func projectFlowHolds(c *projectCall) clicmd.Action {
 	on := c.flags.Bool("on", false, "enable flow holds")
 	off := c.flags.Bool("off", false, "disable flow holds")
 	reason := c.flags.String("reason", "", "why the flow holds change (required)")
@@ -134,7 +134,7 @@ func projectFlowHolds(c *projectCall) action {
 			return code
 		}
 		if *on == *off {
-			return refuse(c.cmd, "give exactly one of --on or --off")
+			return clicmd.Refuse(c.cmd, "give exactly one of --on or --off")
 		}
 		return c.send(ctx, "/flow-holds", api.OperatorFlowHoldsRequest{Holds: on, Reason: *reason}, printFlowHoldsAnswer)
 	}
