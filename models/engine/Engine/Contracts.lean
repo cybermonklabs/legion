@@ -905,7 +905,6 @@ whether another reader is already running afterwards. -/
 def ReaderDepartsAt (before after : RuleRunner.State) (key : EscalationKey) (attempt : SessionId) : Prop :=
   (world before).currentArchitect key attempt ∧ ¬ (world after).currentArchitect key attempt
 
-
 /-- The first unanswered registration after a departure may follow a
 wake that clears an earlier answered registration on the same run. -/
 def DeferredDepartureWait {rules : Rules} (r : Runner rules) (b : Boundary) (n departed : Nat)
@@ -928,8 +927,17 @@ def DeferredDepartureWait {rules : Rules} (r : Runner rules) (b : Boundary) (n d
         (world (r.state (cleared + 1))).daemon.personWaits key.issue = none) ∧
     WaitDeliveryDebt r b (accepted + 1) key duty
 
-/-- The first conclusion of the drain that lost the reader can restore
-native start responsibility for the same open duty. -/
+/-- The exact edge at which this duty last became open, whether its
+durable source is new or an existing source becomes eligible again. -/
+def LastDutyOpening {rules : Rules} (r : Runner rules) (opened through : Nat)
+    (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
+  opened < through ∧ ¬ DutyOpen (r.state opened) key duty ∧
+  NativeDutyDrain.source (timed (r.state (opened + 1))) duty.native = some debt ∧ debt.key = key ∧
+  ∀ k, opened < k → k ≤ through →
+    DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline)
+
+/-- The reader's drain returns start responsibility to A2 on a reverse
+finish, or on a native abort for a duty that was not open at its fence. -/
 def DepartedDutyOwedAtNativeInstall {rules : Rules} (r : Runner rules) (n departed : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
   ∃ fence settled old res owner target abort,
@@ -940,28 +948,41 @@ def DepartedDutyOwedAtNativeInstall {rules : Rules} (r : Runner rules) (n depart
       CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1) ∧
     CutoverConclusion r settled key.issue (old + 1) owner target abort ∧
-    (if abort then owner else target) = .a2 ∧
+    ((owner = .a1 ∧ target = .a2 ∧ abort = false) ∨
+      (owner = .a2 ∧ target = .a1 ∧ abort = true ∧ ¬ DutyOpen (r.state fence) key duty ∧
+        (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = none ∧
+        ∃ opened debt, fence < opened ∧ opened < n ∧ LastDutyOpening r opened (settled + 1) key duty debt)) ∧
     CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res ∧
     (∀ k, departed < k → k ≤ settled + 1 →
       DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = DutyClock (r.state n) duty) ∧
     ArchitectOwed (r.state (settled + 1)) key
 
-/-- The exact debt and clock survive loss of the reader, with an immediate
-successor, a later admitted wait, or native start responsibility at install. -/
+/-- Actual loss of a live reader before its first read of this duty keeps
+the same debt and clock with its replacement or its admitted person wait. -/
 def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
   ReaderDepartsAt (r.state m) (r.state (m + 1)) key attempt ∧
     (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
     DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
-    ((ArchitectOwed (r.state (m + 1)) key ∨
+    (ArchitectOwed (r.state (m + 1)) key ∨
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
       ∃ ask, RegisteredWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
-        (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty) ∨
-    DeferredDepartureWait r b n m key duty ∨ DepartedDutyOwedAtNativeInstall r n m key duty)
+        (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty)
 
 def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
   ∃ m ≥ n, DepartedDutyAt r b n m key duty attempt
+
+/-- Live delivery can account for a successor that the same debt reaches
+after the departure. Fresh delivery and resumed generations use the
+immediate departure outcome above. -/
+def LiveDepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
+  DepartedDuty r b n key duty attempt ∨
+    ∃ m ≥ n, ReaderDepartsAt (r.state m) (r.state (m + 1)) key attempt ∧
+      (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
+      DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
+      (DeferredDepartureWait r b n m key duty ∨ DepartedDutyOwedAtNativeInstall r n m key duty)
 
 def RuntimeAvailable {rules : Rules} (r : Runner rules) (b : Boundary) (send : Nat)
     (id : SessionId) (ticket : StartClock) : Prop :=
@@ -1629,15 +1650,6 @@ def LegacyDeliveryOwnerCut {rules : Rules} (r : Runner rules) (n owned : Nat)
       (if abort then owner else target) = .a1 ∧
       CutoverRunAt (r.state owned) key (if abort then old + 2 else old + 1) res)
 
-/-- The exact edge at which this duty last became open, whether its
-durable source is new or an existing source becomes eligible again. -/
-def LastDutyOpening {rules : Rules} (r : Runner rules) (opened through : Nat)
-    (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
-  opened < through ∧ ¬ DutyOpen (r.state opened) key duty ∧
-  NativeDutyDrain.source (timed (r.state (opened + 1))) duty.native = some debt ∧ debt.key = key ∧
-  ∀ k, opened < k → k ≤ through →
-    DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline)
-
 /-- Native delivery excludes an exact open duty assigned to A1 at its
 last opening or by an exact covered carry. The actual installing edge
 and the same run, reservation and source determine that responsibility. -/
@@ -1660,7 +1672,7 @@ def LegacyOwnsDeliveryDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n 
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
     ¬ LegacyOwnsDeliveryDuty r b n key duty →
-    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
+    DeliveryOutcome r b n key duty ∨ LiveDepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
       LateDutyCutover r b n key duty ∨ LegacyCarriedDuty r b n key duty
 
 def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
