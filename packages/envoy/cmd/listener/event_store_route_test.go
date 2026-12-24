@@ -143,18 +143,30 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 			t.Fatalf("eventStoreChecks names %s, and no case there goes through the listener's routes", dir)
 		}
 	}
+	mark := time.Now()
+	step := func(name string) {
+		t.Logf("timing: setup %s %.2fs", name, time.Since(mark).Seconds())
+		mark = time.Now()
+	}
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	store.Migrate(t)
+	step("Start")
+	store.MigrateSchema(t)
+	step("MigrateSchema")
+	store.StartReader(t)
+	step("StartReader")
 	store.GrantReaders(t)
+	step("GrantReaders")
 	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
 	listener.waitHealthy(t)
+	step("listener")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
 	requireCIStreamAsFound(t, listener)
+	step("requireCIStreamAsFound")
 	route := &listenerSender{listener: listener}
 	for index, loaded := range cases {
 		if index%eventStoreParts != part {
