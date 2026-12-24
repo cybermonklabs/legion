@@ -273,8 +273,6 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	}
 }
 
-// batchStatementTrace is statementTrace that also records each statement a batch sends, as a
-// start: refs.Edges sends the reference list's edge read in a batch, which a QueryTracer never sees.
 type batchStatementTrace struct{ *statementTrace }
 
 func (b batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {

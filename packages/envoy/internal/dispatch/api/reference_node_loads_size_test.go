@@ -80,9 +80,8 @@ func TestReferenceNodeLoadsAtProductionSize(t *testing.T) {
 	b.finish()
 }
 
-// referenceLoadCapture delegates only the edge read, the first batch refs.Edges sends. Each loader
-// sees zero rows after it supplies its SQL and arguments, so neither its explain nor another
-// loader's is pre-warmed.
+// referenceLoadCapture delegates only the edge read. Each loader sees zero rows after it
+// supplies its SQL and arguments, so neither its explain nor another loader's is pre-warmed.
 type referenceLoadCapture struct {
 	edgeQueryer refs.BatchQueryer
 	loads       []benchtime.Statement

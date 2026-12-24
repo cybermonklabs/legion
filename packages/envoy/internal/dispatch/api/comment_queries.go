@@ -690,8 +690,7 @@ func queueCommentSides(ctx context.Context, b *pgx.Batch, comments []model.Comme
 
 // queueCommentSideTables queues in b the reads hydrateCommentSideTables makes, the side tables'
 // statement (queueCommentSides) and the blocks the replies answer, and answers the apply that
-// stamps them onto comments, and redacts status comments as hydrateCommentSideTables does, once
-// the stage has released its connection.
+// stamps them onto comments once the stage has released its connection.
 func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, comments)
 	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)

@@ -237,8 +237,6 @@ func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
 		b.t.Fatal(err)
 	}
 	refs.QueueAskPartRows(&batch, ids)
-	// The count's statement_timeout save, set and restore around it read no table and take no
-	// argument; the count and the part rows are the statements with arguments, in that order.
 	read := slices.DeleteFunc(slices.Clone(batch.QueuedQueries), func(q *pgx.QueuedQuery) bool { return len(q.Arguments) == 0 })
 	for i, name := range []string{"refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"} {
 		q := read[i]

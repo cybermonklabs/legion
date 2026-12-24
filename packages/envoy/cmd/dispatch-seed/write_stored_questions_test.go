@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// This file sorts after every other test file of the package, so its tests come last in
-// dispatch-seed_test's list: rules_go deals the shards by each test's place in that list, and a
-// test added here moves no other test to another shard.
-
 // --stored-questions writes nothing but the questions it reads, so it refuses every flag of the
 // seed's data set; the database comes from one flag, and a --database-url-file it cannot read is
 // refused without its value, which can be a database URL given in the file's place.

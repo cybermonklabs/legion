@@ -740,13 +740,10 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 	}
 }
 
-// connectHook is the statement in which each connection a pool opens records the session's default
-// statement_timeout (store.RecordDefaultStatementTimeoutQuery), before any statement a test sends.
 func connectHook(statement SentStatement) bool {
 	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
 }
 
-// withoutConnectHooks is trips without the exchange that holds only a connection's connect hook.
 func withoutConnectHooks(trips []RoundTrip) []RoundTrip {
 	return slices.DeleteFunc(trips, func(trip RoundTrip) bool {
 		return len(trip.Statements) == 1 && connectHook(trip.Statements[0])

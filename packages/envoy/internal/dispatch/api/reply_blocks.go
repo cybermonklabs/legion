@@ -211,8 +211,6 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	return nil
 }
 
-// statusProjectSight is the test of a Dispatch status comment's projects for a viewer whose rows
-// are hidden from them, and nil for one who sees every project.
 func statusProjectSight(ctx context.Context) func(string) bool {
 	if viewerHidesRows(ctx) {
 		return projectSeen(ctx)

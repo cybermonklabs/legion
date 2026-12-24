@@ -313,8 +313,6 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	refs.QueueAskPartRows(&batch, ids)
 	add("refs.AskPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
-	// The count runs between its statement_timeout's save and set before it and the restore
-	// after it (store.QueueStatementTimeout).
 	for _, ids := range [][]string{ids, {missingReadID, missingReadID}} {
 		from := batch.Len()
 		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
@@ -406,8 +404,6 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 		if len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing {
 			continue
 		}
-		// Opening a connection is the pool's work before any read: its connect hook's exchange is
-		// none of the read's round trips.
 		if len(trip.Statements) == 1 && trip.Statements[0].ConnectionFirst && trip.Statements[0].SQL == store.RecordDefaultStatementTimeoutQuery {
 			continue
 		}
