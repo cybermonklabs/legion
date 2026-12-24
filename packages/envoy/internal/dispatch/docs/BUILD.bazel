@@ -689,13 +689,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
-    of = "docs_test",
+    of = "docs_norace_test",
     args = [
         "-test.run",
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
     deadline = 120,
+    shared = True,
     tags = [],
 )
 
