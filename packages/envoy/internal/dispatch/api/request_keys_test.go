@@ -830,7 +830,7 @@ func TestAHolderCommitsNoWriteOnceARepeatFreedItsKeyAndAnotherClaimedIt(t *testi
 		t.Fatalf("the claim of the freed key: status=%d body=%s, want the request run as run 5", claimed.Code, claimed.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the first holder's commit result", slow); err != errRequestKeyTakenOver {
+	if err := testwait.Receive(t, "the first holder's commit result", slow); !errors.Is(err, errRequestKeyTakenOver) {
 		t.Fatalf("the first holder's commit = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {

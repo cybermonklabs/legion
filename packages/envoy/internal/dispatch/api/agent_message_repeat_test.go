@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -691,7 +692,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	_, _, err := direct.createStoredMessage(slow, "", nil,
 		createMessageInput{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
 		model.Actor{Kind: "user", ID: "alice"}, &recoveryHandle[messageRecovery]{})
-	if err != errRequestKeyTakenOver {
+	if !errors.Is(err, errRequestKeyTakenOver) {
 		t.Fatalf("the slow holder's write = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if messages := countMessages(t, database); messages != 0 {
