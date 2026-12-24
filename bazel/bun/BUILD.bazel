@@ -11,10 +11,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The TypeScript compiler's module, lib/typescript.js, of the declared install (@bun_checkout): one
-# file, so a build action that parses TypeScript (packages/dispatch/e2e/import-closure.bzl) holds
-# it and not the whole install, and its key follows the version bun.lock resolves. The install's
-# node_modules/typescript is a link into Bun's store, whose target the second read extracts.
 genrule(
     name = "typescript",
     srcs = ["@bun_checkout//:install.tar"],
@@ -31,5 +27,4 @@ cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

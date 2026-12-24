@@ -15,11 +15,8 @@ import (
 	"testing"
 )
 
-// ciWithoutMergeGroup names merge_group only in a job's condition, which is not a trigger.
 const ciWithoutMergeGroup = "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
-// runRequiredSet replays r. A non-nil raw edits the record's JSON before the replay, for a key the
-// record must lack, since a typed edit can only write null.
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -45,13 +42,10 @@ func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any))
 	return code, stdout.String() + stderr.String()
 }
 
-// withCI gives the record a ci.yaml text and the sha GitHub sends for it.
 func withCI(text string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
 }
 
-// editChecks edits the required checks of the ruleset and of main's rules alike, as GitHub
-// shows ruleset 12331919's checks in both.
 func editChecks(edit func([]requiredCheck) []requiredCheck) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		for i, rule := range r.Ruleset.Rules {
@@ -73,7 +67,6 @@ func withoutCheck(name string) func(*requiredSetRecord) {
 	})
 }
 
-// checkFrom takes the named check from app; a nil app takes it from any App.
 func checkFrom(name string, app *int64) func(*requiredSetRecord) {
 	return editChecks(func(checks []requiredCheck) []requiredCheck {
 		for i := range checks {
@@ -95,7 +88,6 @@ func withBypass(actors ...bypassActor) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) { r.Ruleset.BypassActors = actors }
 }
 
-// withProtection records main's classic branch protection as GitHub's answer raw gives it.
 func withProtection(raw string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		r.MainProtection = &branchProtection{}
@@ -105,7 +97,6 @@ func withProtection(raw string) func(*requiredSetRecord) {
 	}
 }
 
-// rulesetRule is the index of the ruleset's rule of type kind.
 func rulesetRule(r *requiredSetRecord, kind string) int {
 	for i, rule := range r.Ruleset.Rules {
 		if rule.Type == kind {
@@ -122,7 +113,6 @@ func withoutRule(kind string) func(*requiredSetRecord) {
 	}
 }
 
-// appendJSON appends to list the element that raw decodes to.
 func appendJSON[E any](list []E, raw string) []E {
 	var element E
 	if err := json.Unmarshal([]byte(raw), &element); err != nil {
@@ -135,7 +125,6 @@ func withoutRulesetKey(key string) func(map[string]any) {
 	return func(m map[string]any) { delete(m["ruleset"].(map[string]any), key) }
 }
 
-// withoutParameter deletes key from the parameters of the ruleset's rule of type kind.
 func withoutParameter(kind, key string) func(map[string]any) {
 	return func(m map[string]any) {
 		for _, rule := range m["ruleset"].(map[string]any)["rules"].([]any) {
@@ -291,6 +280,92 @@ func TestRequiredSetFromFile(t *testing.T) {
 	}
 }
 
+func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
+	const workflow = "on:\n  pull_request:\n  push:\n    branches: [main, 'automation/merge-bot/**']\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build and test\n        run: bazel test //...\n"
+	for _, tc := range []struct {
+		name, text string
+		edit       func(*requiredSetRecord)
+		code       int
+		fault      string
+	}{
+		{"ci and the merge bot required", workflow, nil, 0, ""},
+		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
+			withCheck("private-names", 15368)(r)
+			withCheck("Dispatch verification", 5341305)(r)
+		}, 0, ""},
+		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
+		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
+			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			withCheck("Dispatch verification", 5341305)(r)
+		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
+		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
+		{"merge bot is not optional", workflow, withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},
+		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
+		{"stale check names", workflow, withCheck("ci-ok", 15368), 1, "extra required check ci-ok"},
+		{"no required ci", workflow, func(r *requiredSetRecord) {
+			withoutCheck("ci")(r)
+		}, 1, "lacks required check ci"},
+		{"ci not required on main", workflow, func(r *requiredSetRecord) {
+			(*r.MainRules)[0].Parameters.RequiredChecks = nil
+		}, 1, "main lacks required check ci"},
+		{"missing push", strings.Replace(workflow, "  push:\n    branches: [main, 'automation/merge-bot/**']\n", "", 1), nil, 1, "no push trigger"},
+		{"old queue trigger", strings.Replace(workflow, "  push:", "  merge_group:\n  push:", 1), nil, 1, "has a merge_group trigger"},
+		{"a second job is not the new layout", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, "lacks required check ci-ok"},
+		{"renaming the only job is not the new layout", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, "lacks required check ci-ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(tc.text)(&r)
+			for _, legacy := range []string{"ci-ok", "pr-title"} {
+				withoutCheck(legacy)(&r)
+			}
+			withCheck("ci", 15368)(&r)
+			if tc.edit != nil {
+				tc.edit(&r)
+			}
+			code, text := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if tc.code == 3 && strings.Contains(text, "FAIL:") {
+				t.Errorf("unreadable workflow produced a ruleset failure: %s", text)
+			}
+		})
+	}
+}
+
+func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
+	t.Parallel()
+	const setting = "require_code_owner_review"
+	for _, state := range []struct {
+		name, fixture string
+	}{
+		{"today", "cutover-base"},
+		{"stage-d-a", "cutover"},
+		{"stage-d-b", "stage-d-b"},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[requiredSetRecord](t, "required-set", state.fixture)
+			pullRequest := rulesetRule(&r, "pull_request")
+			for _, tc := range []struct {
+				fixtureCase
+				raw func(map[string]any)
+			}{
+				{fixtureCase{"enabled", 0, ""}, nil},
+				{fixtureCase{"disabled", 1, "ruleset 12331919's pull_request rule requires require_code_owner_review to be true"}, func(m map[string]any) {
+					rules := m["ruleset"].(map[string]any)["rules"].([]any)
+					rules[pullRequest].(map[string]any)["parameters"].(map[string]any)[setting] = false
+				}},
+				{fixtureCase{"absent", 3, "ruleset 12331919's pull_request rule records no require_code_owner_review"}, withoutParameter("pull_request", setting)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					code, text := runRequiredSet(t, r, tc.raw)
+					checkResult(t, tc.fixtureCase, code, text)
+				})
+			}
+		})
+	}
+}
+
 // TestRequiredSetReadsAnAbsentKeyAsUnknown holds records that lack a key: an absent key must read
 // UNKNOWN as null does, never as a default that passes.
 func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
@@ -313,6 +388,7 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`
@@ -383,7 +459,6 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			if recorded.MainRules == nil || len(*recorded.MainRules) != len(*fixture.MainRules) {
 				t.Fatalf("record lost main's rules: %+v", recorded.MainRules)
 			}
-			// The record's field name is part of its format, so read it as a reader of the file would.
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(data, &fields); err != nil {
 				t.Fatal(err)

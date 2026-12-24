@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Catch-up reads each stored-read page of ENVOY_NOTIFICATIONS twice: a first read that returned
+  items is read again from the same cursor through its last item, and the page is the largest
+  prefix of the two reads' union, in sequence order, that the count and encoded-byte bounds take,
+  its `next_seq` stopping before the first eligible item it leaves out. The second read counts only
+  when it returns the first read's last item; one that does not is made once more, and a third
+  that falls short too answers `unavailable`. A page that a later read heals counts
+  `envoy_catchup_read_misses_total{reader="page",outcome="healed"}`, and one that stays short
+  `{reader="page",outcome="persisting"}`. A first read that returns nothing is not read again, and
+  the daemon's trusted read of ENVOY_MAILBOXES reads each page once.
+time: 2026-12-22T20:00:00Z
+custom:
+    Issue: INFRA-8632

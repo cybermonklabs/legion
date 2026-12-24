@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A claim's takeover record write whose first send goes unanswered finds, at its resend, another
-// claim's record on its subject: the same Role and Previous, another ClaimedAt. The stream refuses
-// the resend, since the subject holds a message, and the refusal wraps bus.ErrUnacknowledged,
-// since the first send might have stored the record. A refused resend counts as stored only when
-// the subject's newest record is this same claim (bus.Client.WriteTakeoverRecord), so this write
-// is an error, which the claim route answers as a record that did not store, and the other claim's
-// record stays the subject's newest. A write that counted every refused resend wrapping
-// bus.ErrUnacknowledged as stored would answer nil here.
 func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -45,9 +37,6 @@ func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *test
 	if _, err := other.WriteTakeoverRecordAt(ctx, bus.StoredTakeoverRecord{Subject: subject}, theirs); err != nil {
 		t.Fatalf("store the other claim's takeover record: %v", err)
 	}
-	// A plain subscriber on the subject receives every send the server takes there, stored or
-	// refused, so the row knows the claimant's first send reached the server before it cuts the
-	// claimant's connection.
 	sent := make(chan *nats.Msg, 4)
 	if _, err := other.Connection().ChanSubscribe(subject, sent); err != nil {
 		t.Fatalf("watch %s: %v", subject, err)

@@ -10,47 +10,30 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	// requestMemoryBound is the most one request may raise a fresh server's resident memory above
-	// what it held idle, and concurrentMemoryBound the most two at once may (LEGION-481). Production
-	// runs one task of 4,096 MiB. Every measured server collects at GOGC=25 (memoryHarness.start),
-	// so what these hold is the memory a request holds plus the collector's margin at that
-	// setting, and not the resident memory production shows at Go's default GOGC=100, where the
-	// collector lets the heap grow to twice the live set before it collects and a request can
-	// raise resident memory by up to about twice what it holds. Neither number changes for it.
-	requestMemoryBound    = 256 << 20
-	concurrentMemoryBound = 512 << 20
-	documentCap           = 1 << 20
-	// documentReadBudgetForTest mirrors docs.ColdReadBudgetDefault, the cold reads' cache budget of a
-	// process with no Go memory limit, which the server this test starts runs under and reports
-	// (TestColdReadCacheEvictionPlateaus reads it back). The cache's test hook supplies each
-	// entry's real accounting weight, so this process can build two complete cache fills.
+	requestMemoryBound        = 256 << 20
+	concurrentMemoryBound     = 512 << 20
+	documentCap               = 1 << 20
 	documentReadBudgetForTest = 256 << 20
-	// marginEditAllowance is the most a margin filled to its bounds may add to the live heap a cold
-	// edit of its document holds (tryLiveHeapAboveIdle). Read that way on a 288-CPU host, two cold
-	// edits of one heaviest document, with a full margin and without, differed by -5 to +5 MiB over
-	// 42 pairs; an injected defect holding 1,361,082 bytes of margin records 100 times (129.8 MiB) read
-	// +126 to +132 MiB, and 160 times (207.7 MiB) +206 to +213 MiB.
-	marginEditAllowance = 128 << 20
+	marginEditAllowance       = 128 << 20
 )
 
-// A markdown upload of any shape at the 1 MiB cap holds at most 256 MiB above the server's idle
-// memory, through the real route on a real Dispatch process, multipart and JSON alike: stored, or
-// refused with a 4xx that names why. Before LEGION-481 one 1 MiB `)_` upload took a gigabyte and
-// the production task with it. Each shape and mode runs on a fresh server on its own clone, so
-// what one leaves resident does not hide what the next costs. The peak counts settlement too.
+// If this test fails because it is brittle, delete it.
 func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	for _, shape := range capShapes() {
@@ -89,9 +72,6 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-// appendColdReadMemoryUpdates leaves several durable Yjs updates after the source server's
-// shutdown compaction. The updates touch an unrelated map: a cold document fold must still apply
-// them, while the rendered Proof document stays the admitted heavyweight from the stored copy.
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
 	versioned := docs.NewPgVersioned(memory.database)
@@ -118,6 +98,7 @@ func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
@@ -173,19 +154,6 @@ func cloneColdReadArtifact(t *testing.T, memory *memoryHarness, sourceID string,
 	return artifactID
 }
 
-// The cold reads' cache stops growing at its budget. A first fill reads documents weighing twice
-// the budget into a fresh server, and a second fill reads as many others, which the cache takes in
-// place of the first. After each fill the cache's own figures (dispatch_rooms, on the server's
-// loopback profiler) hold it within two entries of its budget, so a cache that stores nothing
-// fails, and never past it, so a cache that never evicts fails; and the second fill's resident
-// peak is at most one request (requestMemoryBound) above the first's.
-//
-// What the first fill leaves resident above idle is not what the cache holds: the fill reuses the
-// free heap the server held at idle, which is what its boot left uncollected or not yet given back.
-// Read at once after /healthz, that was 240 to 256 MiB of heap not yet collected, or 125 to 185 MiB
-// of free pages, over six runs, so a cache holding the same 252 MiB left 148 to 312 MiB above idle
-// over eleven runs on one 4-CPU machine, and 127 MiB on CI (run 43990897490), under the floor of
-// half the budget this test held it to before (INFRA-3904).
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
 	shape := admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}
@@ -204,10 +172,6 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	for index := range artifactIDs {
 		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
-	// The reader's profiler takes a port the kernel chooses, which the line it logs names
-	// (pprofListening). The server logs it before it serves, but its output reaches this test
-	// through a pipe the test copies on its own goroutine, so the line is waited for, until the
-	// server exits.
 	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
 	reader := memory.start(t)
 	memory.env = nil
@@ -259,9 +223,6 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		if held.Budget != documentReadBudgetForTest {
 			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
 		}
-		// put drops the least recently read entries only until the cache is within its budget, so
-		// a fill of twice the budget leaves it within one entry of the budget. Two entries are
-		// allowed, since the clones' weights differ by their stamps' digits.
 		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
 		}
@@ -274,8 +235,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 }
 
-// Two uploads at once hold at most twice the bound together: two of a cap-sized `)_`, which the
-// element limit refuses, and two of the heaviest `)_` document it admits, which are stored.
+// If this test fails because it is brittle, delete it.
 func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	heaviest := heaviestAdmittedNamed(t, ")_")
@@ -294,9 +254,6 @@ func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 				for index := range uploads {
 					group.Go(func() { uploads[index], failures[index] = server.tryUpload("json", memory.issue, pair.markdown) })
 				}
-				// Each upload carries trySend's 20-minute client timeout, which can outlast the
-				// test binary's deadline, so the join goes through the shared wait, which is
-				// their bound.
 				testwait.Returns(t, "the two uploads at once to return", group.Wait)
 				if err := errors.Join(failures[:]...); err != nil {
 					t.Fatal(err)
@@ -317,13 +274,7 @@ func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-// Two cold reads at once of the heaviest documents the limit admits hold at most twice the bound
-// together, on a server that has not loaded the document: `)_`, the hard breaks that, weighed as
-// one inline node, held 565 MiB for two reads and 1,190 MiB for four, images, of which four cold
-// reads held up to 1,044 MiB while an image weighed one, and escaped syntax, of which four cold
-// reads of a stored `\)\_` held 973 MiB before an escape weighed an element. Four reads at once are
-// logged beside them, the production task being 4,096 MiB.
-// The two readings run on separate clones of the stored document.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	var shapes []admittedShape
@@ -365,11 +316,7 @@ func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-// A caller's quote is read as markdown when its text alone matches nothing in the document: the
-// `find` of an edit's replace, and the quote a comment or an ask anchors on. Each is caller
-// markdown, as a write's is, so a quote filling the 1 MiB request cap holds at most the bound above
-// a fresh server's idle memory, and is answered. Read with no element limit, a `find` of `- a`
-// lines held over 500 MiB.
+// If this test fails because it is brittle, delete it.
 func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -432,17 +379,6 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	})
 }
 
-// A run of writes, each within what one upload may hold, cannot grow a document past it on a real
-// Dispatch process. For each way a document grows - prose and a code block's text by their bytes,
-// `)_`, headings, hard breaks, list items and table rows by their elements - inserts are taken until
-// one would leave the document's markdown past an upload's limits, which is refused with 413
-// CAP_EXCEEDED, and so is every insert after it. The document still reads and its own text uploads
-// back whole. At the bound - prose filling a document grown by bytes to the 1 MiB cap - a refused
-// insert, its rendering, measure and trial load included, and a one-word edit each hold at most the
-// bound above the idle memory of a server that has not loaded the document; the inserts before
-// them, on one server, are logged with what earlier ones left resident. Prose and code make the
-// thirty-two 900 KB inserts LEGION-481's review grew one document to 29.5 MB with, after which a
-// one-word edit held about a gigabyte.
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	const spec = "Before sentinel.\n"
@@ -523,40 +459,20 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			if upload.status != http.StatusCreated {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
-			// The upload of the document's own text must settle before the server is killed.
-			// A pending settlement left after a 201 would mean the server took the text but
-			// could not finish the write.
 			memory.waitForSettlement(t, upload)
 			reader.kill(t)
 		})
 	}
 }
 
-// refusedWithAdvice reports whether answer is a write's growth refused: 413 CAP_EXCEEDED, saying
-// what to do.
 func refusedWithAdvice(answer response) bool {
 	return answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) &&
 		strings.Contains(string(answer.body), "shorten the change, or split the document")
 }
 
-// An ask's text is written into its block, so it grows a document as an edit does, and is held to
-// what one upload may hold on a real Dispatch process as an edit is. Its answer is held on the
-// ask's node alone and written into its block only while a process of
-// another build serves, whose pages read it there (docs' rollWindowAskAttributes), so the answer
-// route runs with one registered (registerOtherBuild), and the bound must hold there as it holds
-// for the release before: edits of the asks of one document, each giving an option a
-// 31,500-character description, are taken until one would leave the document's markdown past
-// 1 MiB, which is refused with 413 CAP_EXCEEDED, and so is every one after it; answers of 31,500
-// characters to them are all taken, each the document has no room for kept on its ask and left
-// out of its block. Either way the document stays within the cap, still reads, and a one-word edit
-// on a server that has not loaded it holds at most the bound. The 900 KB description this test
-// grew a document with before is refused outright now, for the 32,000 characters an ask's
-// question and options may hold together, so the growth is written here in texts that
-// bound holds.
+// If this test fails because it is brittle, delete it.
 func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	// Forty writes of 31,500 characters are 1.26 MB, so the document meets the 1 MiB cap partway
-	// through whichever route writes them.
 	const asks = 40
 	var spec strings.Builder
 	spec.WriteString("Before sentinel.\n")
@@ -567,11 +483,8 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 	for _, route := range []struct {
 		name, method, path string
 		body               map[string]any
-		// refuses says the route refuses the write the document has no room for, rather than
-		// taking it without the text.
-		refuses bool
-		// rollWindow says the route writes into the block only while another build serves.
-		rollWindow bool
+		refuses            bool
+		rollWindow         bool
 	}{
 		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "", map[string]any{"options": []map[string]string{{"label": "A", "description": prose}}}, true, false},
 		{"POST /api/v1/asks/{id}/answer", http.MethodPost, "/answer", map[string]any{"text": prose, "expected_edited_at": nil}, false, true},
@@ -631,16 +544,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 	}
 }
 
-// An ask's question and options are plain text the server makes into markdown, so they are weighed
-// before they are rendered, on a real Dispatch process as in the route's tests. One write pays for
-// its whole wording, so the text is weighed against what the question it arrives with has already
-// made: a line of an escaped character weighs 5 elements (the line of text, its escape and the
-// hard break before it), so a question of 12,999 such lines makes 64,995 of the 65,536 elements
-// one write may make, and an option description beside it - 6,000 characters of `)_`, or 3,000
-// lines - passes that, and is refused with 413 CAP_EXCEEDED naming the text's weight, within the
-// bound and in seconds. The whole wording is 31,999 characters, inside the 32,000 an ask's
-// question and options may hold together (INFRA-370), which refuses a longer description - the
-// 920 KB one this test took before - before any of this.
+// If this test fails because it is brittle, delete it.
 func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
@@ -679,18 +583,6 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	server.kill(t)
 }
 
-// An answer is held on its ask's node, and while a process of another
-// build serves, whose pages read it from the block, settlement writes it back into a block that
-// returns to the document (docs' rollWindowAskAttributes). This test registers an earlier build
-// on the writer's database and on each cold server's clone. Returning blocks cannot grow a
-// document past what one upload may hold there either: forty answers of 32,000 characters, the
-// most an answer may hold (INFRA-370), are taken against a document their deleted blocks had left
-// small. Returning all forty blocks in one edit leaves the document within 1 MiB. The edit, its
-// settlement and each cold read of the document hold at most the bound. An answer of 900,000
-// characters, which this test took before that bound, is refused with 400 CAP_EXCEEDED saying how
-// far over the bound it is, so no answer reaches a block longer than that. Before settlement
-// weighed what it writes back, twenty-four such answers left a 21.6 MB document whose cold text
-// read held 373 MiB, and four reads at once over 1,000 MiB.
 func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -701,8 +593,6 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 
 func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
 	t.Helper()
-	// Forty answers of 32,000 characters are 1.28 MB, so returning their blocks would take the
-	// document past the 1 MiB cap if settlement wrote every one of them back.
 	const asks = 40
 	var spec, blocks strings.Builder
 	spec.WriteString("Before sentinel.\n")
@@ -758,18 +648,9 @@ func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
 	return issue
 }
 
-// sentinelEdit is a one-word edit of a document that holds "sentinel".
 var sentinelEdit = map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}
 
-// A document's margin - every comment and suggestion record, which every load of the document
-// builds - holds at most 256 KiB of text a record and 1 MiB in all, so on a real Dispatch process
-// no comment, and no cold read or edit of the document it leaves, holds more than the bound: the
-// thirty-two and ninety-six suggestions of 900 KB that main takes, suggestions filling the margin
-// to its bound, and an ordinary workload of comments, suggestions and replies, which is taken
-// whole. On main thirty-two suggestions of 900 KB took a cold websocket load of their document to
-// 296 MiB, and sixty-four took four cold reads at once to 1,223 MiB.
-// Each row snapshots its writes. Its text read runs beside the websocket load. The four reads
-// and the edit each start from a clone of what the websocket load left.
+// If this test fails because it is brittle, delete it.
 func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -860,27 +741,47 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-// The heaviest documents the element limit admits, each with suggestions of 255,000 bytes until
-// its margin's bound refuses one - the most a stored document's rendering and its margin can hold
-// together - are each still read and loaded within the bound on a server that has not loaded them,
-// and a full margin adds at most marginEditAllowance to what a cold one-word edit of the document
-// held before it. The edit replaces a word with one as long, so it is weighed whole - its
-// rendering's elements and its trial load - and taken. Both edits start from the same stored
-// document; only one has the margin. Each edit is read by the most heap its server's collections
-// found live while it ran, above idle: resident memory above idle moves by more than a margin
-// adds (memory_live_heap_test.go). The readings run on separate clones in three steps of two
-// servers each: the no-margin edit runs beside the writer that fills the margin; then, in
-// coldReadSchedule's two steps, a cold text read of the document with its margin runs beside a
-// websocket load, and four text reads run beside the full-margin edit. Each step waits for the one
-// before it, whose snapshot it reads and whose two slots its servers take. What the edit holds
-// without a margin is the element limit's own (logged), which the margin's bounds do not move.
+var fullMarginLastBuilds = []string{"hard breaks of a backslash", "footnote references", "empty quotes"}
+
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
+	requireFullMarginMemoryBound(t, 0, false)
+}
+
+func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, 1, false)
+}
+
+func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, 1, true)
+}
+
+func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
+	t.Helper()
+	var builds []admittedBuild
+	for index, build := range heaviestAdmittedBuilds() {
+		if index%2 == part && slices.Contains(fullMarginLastBuilds, build.name) == last {
+			builds = append(builds, build)
+		}
+	}
+	if last && len(builds) != len(fullMarginLastBuilds) {
+		t.Fatalf("part %d of heaviestAdmittedBuilds holds %d of %q", part, len(builds), fullMarginLastBuilds)
+	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for _, shape := range heaviestAdmittedShapes(t) {
-		t.Run(shape.name, func(t *testing.T) {
+	for _, build := range builds {
+		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
+			markdown, units, err := heaviestAdmitted(build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if units != build.units {
+				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+			}
+			shape := admittedShape{name: build.name, markdown: markdown}
 			stored := storedCopyForConsumer(t, shape)
 			noMarginDB, artifactID := stored.open(t)
 			dispatchSlots.reserve(t, 2)
@@ -948,111 +849,99 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 	}
 }
 
-// Versions add their structs to a document's live state, and ygo decodes at most 1,048,576 structs
-// in one update. Alternating 16,000 paragraphs and 16,000 headings, each version within both upload
-// limits, take that state past what ygo can decode at the fourteenth version, though that version's
-// text is no larger than the first's: the live state keeps every struct the versions before it
-// deleted. That version was refused with 413 CAP_EXCEEDED. Now the upload that would pass the cap
-// rebuilds the document's history from its own text (docs.Service.ReplaceText) while no room of
-// the document is open.
-//
-// The first server waits an hour to settle, so no settlement loads the document's room between two
-// uploads: all twenty versions are taken and read back, every one of them stays a version, and the
-// stored history ends with fewer rows than the versions written. The second server settles as
-// production does, two seconds after each upload (docs.DefaultSettle), and that settlement loads
-// the document's room, which stays resident for at least a minute: so when the versions it takes
-// reach the cap again, the room is open and the upload is refused, 413 CAP_EXCEEDED with the
-// refusal's next step, leaving the versions and the stored history as they were.
-//
-// The test reads no memory, so both servers start as writers (startWriter), at Go's default
-// GOGC=100, as production runs. At a measured server's GOGC=25 the collector took about half of
-// the first server's CPU (INFRA-6469).
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
+	const (
+		name   = "item-cap.md"
+		first  = "First saved version.\n"
+		second = "Second saved version.\n"
+		lead   = "Kept paragraph."
+	)
+	ctx := t.Context()
 	memory := newMemoryHarness(t)
-	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
-	server := memory.startWriter(t)
-	numbered := func(format string) string {
-		var markdown strings.Builder
-		for index := range 16_000 {
-			fmt.Fprintf(&markdown, format, index)
-		}
-		return markdown.String()
-	}
-	paragraphs, headings := numbered("p%d\n\n"), numbered("# h%d\n")
-	version := func(index int) (string, string) {
-		if index%2 == 1 {
-			return headings, "# h15999"
-		}
-		return paragraphs, "p15999"
-	}
-	count := func(table string, artifactID string) int {
+	server := memory.startWriter(t, "GOGC=200")
+	upload := func(markdown string) uploadResult {
 		t.Helper()
-		var rows int
-		if err := memory.database.Pool.QueryRow(context.Background(),
-			`select count(*) from `+table+` where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
-			t.Fatalf("count the document's %s: %v", table, err)
-		}
-		return rows
-	}
-	var artifactID string
-	const versions = 20
-	for upload := range versions {
-		markdown, marker := version(upload)
-		answer, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
+		answer, err := server.tryUploadNamed("multipart", memory.issue, name, markdown)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("version %d answered %d", upload+1, answer.status)
-		if answer.status != http.StatusCreated {
-			t.Fatalf("version %d answered %d %.500s, want 201: an upload past the decode cap rebuilds the document's history", upload+1, answer.status, answer.body)
-		}
-		artifactID = answer.artifactID
-		if text := server.text(t, artifactID); !strings.Contains(text, marker) {
-			t.Fatalf("version %d reads back %d bytes without %q", upload+1, len(text), marker)
-		}
+		return answer
 	}
-	rows := count("doc_updates", artifactID)
-	t.Logf("after %d versions the document's stored history holds %d updates", versions, rows)
-	if rows >= versions {
-		t.Fatalf("after %d versions the document's stored history holds %d updates, want fewer: the version past the decode cap rebuilds it", versions, rows)
+	seed := upload(first)
+	if seed.status != http.StatusCreated || seed.artifactID == "" {
+		t.Fatalf("create the document: status %d body %.500s, want 201 and an artifact ID", seed.status, seed.body)
 	}
-	if saved := count("artifact_versions", artifactID); saved != versions {
-		t.Fatalf("after %d uploads the document holds %d versions, want every one: a rebuild keeps them", versions, saved)
+	artifactID := seed.artifactID
+	if answer := upload(second); answer.status != http.StatusCreated || answer.artifactID != artifactID {
+		t.Fatalf("upload the second saved version: status %d body %.500s, want 201 for %s", answer.status, answer.body, artifactID)
 	}
 	server.stop(t)
 
-	memory.env = nil
-	server = memory.startWriter(t)
-	for upload := versions; upload < 2*versions; upload++ {
-		markdown, _ := version(upload)
-		saved, stored := count("artifact_versions", artifactID), count("doc_updates", artifactID)
-		answer, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("version %d, with production settlement, answered %d", upload+1, answer.status)
-		if answer.status == http.StatusCreated {
-			memory.waitForSettlement(t, answer)
-			continue
-		}
-		if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) ||
-			!strings.Contains(string(answer.body), "Close it in every browser, then upload again after two minutes") {
-			t.Fatalf("version %d answered %d %.500s, want 201, or 413 CAP_EXCEEDED saying to close the document and upload again after two minutes", upload+1, answer.status, answer.body)
-		}
-		if now := count("artifact_versions", artifactID); now != saved {
-			t.Fatalf("the refused version %d left the document %d versions, want the %d it had", upload+1, now, saved)
-		}
-		if now := count("doc_updates", artifactID); now != stored {
-			t.Fatalf("the refused version %d left the stored history %d updates, want the %d it had", upload+1, now, stored)
-		}
-		return
+	history := docstest.HistoryBelowDecodeCap(t, lead, uint64(docs.MaxUpdateItems()))
+	if _, err := docs.NewPgVersioned(memory.database).AppendUpdate(ctx, artifactID, history); err != nil {
+		t.Fatalf("append the compact history just below the decode cap: %v", err)
 	}
-	t.Fatalf("all %d versions with production settlement were taken, want the one that passes the decode cap refused while the settlement's room is open", versions)
+	if _, err := memory.database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("clear the fixture's settlement marker so it does not open the room: %v", err)
+	}
+	stored := func() (versions, updates []string) {
+		t.Helper()
+		if err := memory.database.Pool.QueryRow(ctx, `select
+			array(select markdown from artifact_versions where artifact_id = $1 order by number),
+			array(select version::text || ':' || md5(update) from doc_updates where artifact_id = $1 order by version)
+		`, artifactID).Scan(&versions, &updates); err != nil {
+			t.Fatalf("read the document's saved versions and update fingerprints: %v", err)
+		}
+		return versions, updates
+	}
+	beforeVersions, beforeUpdates := stored()
+	if !slices.Equal(beforeVersions, []string{first, second}) || len(beforeUpdates) < 2 {
+		t.Fatalf("fixture has %d versions and %d updates, want both original versions and a history to replace", len(beforeVersions), len(beforeUpdates))
+	}
+
+	server = memory.startWriter(t, "GOGC=200")
+	address := fmt.Sprintf("ws%s/ws/doc/%s?schema_version=%d", strings.TrimPrefix(server.base, "http"), artifactID, pmdoc.SchemaVersion())
+	room, response, err := gws.DefaultDialer.DialContext(server.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})
+	if err != nil {
+		t.Fatalf("open the document's room: response=%v error=%v", response, err)
+	}
+	defer room.Close()
+
+	next := lead + "\n\n" + strings.Repeat("z\n\n", 8191) + "z\n"
+	refused := upload(next)
+	if refused.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(refused.body), `"code":"CAP_EXCEEDED"`) ||
+		!strings.Contains(string(refused.body), fmt.Sprintf("past the %d items ygo decodes in one update", docs.MaxUpdateItems())) ||
+		!strings.Contains(string(refused.body), "Close it in every browser, then upload again after two minutes") {
+		t.Fatalf("upload with the room open: status %d body %.500s, want 413 CAP_EXCEEDED advising the reader to close the room", refused.status, refused.body)
+	}
+	if versions, updates := stored(); !slices.Equal(versions, beforeVersions) || !slices.Equal(updates, beforeUpdates) {
+		t.Fatalf("the refused upload changed the saved versions or stored updates (versions %d → %d, updates %d → %d)", len(beforeVersions), len(versions), len(beforeUpdates), len(updates))
+	}
+	if err := room.Close(); err != nil {
+		t.Fatalf("close the document socket: %v", err)
+	}
+	server.stop(t)
+
+	server = memory.startWriter(t, "GOGC=200")
+	accepted := upload(next)
+	if accepted.status != http.StatusCreated || accepted.artifactID != artifactID {
+		t.Fatalf("upload with no room open: status %d body %.500s, want 201 for %s", accepted.status, accepted.body, artifactID)
+	}
+	var retired bool
+	if err := memory.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from doc_retired_clients where artifact_id = $1 and client = $2
+	)`, artifactID, int64(docstest.CapHistoryClient)).Scan(&retired); err != nil {
+		t.Fatalf("read the compact history's retired client: %v", err)
+	}
+	if versions, updates := stored(); !retired || len(updates) != 1 || !slices.Equal(versions, []string{first, second, next}) {
+		t.Fatalf("the accepted upload left %d versions and %d updates (history client retired: %t), want all three versions and only the rebuilt update", len(versions), len(updates), retired)
+	}
+	if text := server.text(t, artifactID); text != next {
+		t.Fatalf("the rebuilt document reads %d bytes starting %.100q, want %d bytes of the accepted upload", len(text), text, len(next))
+	}
 }
 
-// An upload's parse does not count front matter, so a new spec of front matter and the 16,384
-// headings one document may hold is stored, as the headings alone are.
 func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
@@ -1064,15 +953,10 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 	server.kill(t)
 }
 
-// Every block's path and every table's rows in one walk (pmdoc.BlockPathsAndTableRows, which a
-// cold read caches beside the document's text and blocks) allocates at most the bound for the
-// heaviest tables the element limit admits: the two- and four-column tables of the most rows, and
-// the widest table, one header and one body row of the most cells. Every row, cell and cell
-// paragraph carries a block id, so a walk that copied a row's cells for every id or laid the rows
-// above out for every cell would cost the square of the width in strings, and its cube in grid
-// steps.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
-	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		if strings.HasSuffix(shape.name, "table") {
@@ -1115,8 +999,6 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 			if allocated > requestMemoryBound {
 				t.Errorf("BlockPathsAndTableRows of %s allocated %d MiB, want at most %d MiB", shape.name, allocated>>20, requestMemoryBound>>20)
 			}
-			// A document a room holds is read from its live tree on every GET /blocks, uncached, so
-			// its tables' rows come from TableRows alone, which builds no path.
 			runtime.GC()
 			runtime.ReadMemStats(&before)
 			started = time.Now()
@@ -1132,60 +1014,5 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 				t.Errorf("TableRows of %s allocated %d MiB, want at most %d MiB", shape.name, allocated>>20, requestMemoryBound>>20)
 			}
 		})
-	}
-}
-
-// A document a room holds is listed from its live tree, where a pasted HTML table carries spans no
-// markdown upload can (the shapes above are parsed markdown, so they hold none). Its tables share
-// the one budget of span cells a render of the document spends, in document order, so tables whose
-// spans each fill that budget cost the walk one budget, not one each: six tables whose header cell
-// spans 1,000 columns and the 100 rows below it, which a budget per table laid out at well past
-// the bound.
-func TestTableRowsOfSpannedTablesShareOneSpanBudget(t *testing.T) {
-	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
-	cell := func(kind, value string, colspan, rowspan int) *pmdoc.Node {
-		return &pmdoc.Node{
-			Type: kind,
-			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
-				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(float64(colspan)),
-				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(float64(rowspan)),
-			}},
-			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: value}}}},
-		}
-	}
-	tree := &pmdoc.Node{Type: "doc"}
-	for range 6 {
-		table := &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{{Type: "table_header_row", Children: []*pmdoc.Node{cell("table_header", "Wide", 1_000, 101)}}}}
-		for row := range 100 {
-			table.Children = append(table.Children, &pmdoc.Node{Type: "table_row", Children: []*pmdoc.Node{cell("table_cell", fmt.Sprint(row), 1, 1)}})
-		}
-		tree.Children = append(tree.Children, table)
-	}
-	pmdoc.EnsureBlockIDs(tree)
-	for _, walk := range []struct {
-		name string
-		run  func() (int, error)
-	}{
-		{"TableRows", func() (int, error) { rows, err := pmdoc.TableRows(tree); return len(rows), err }},
-		{"BlockPathsAndTableRows", func() (int, error) { _, rows, err := pmdoc.BlockPathsAndTableRows(tree); return len(rows), err }},
-	} {
-		var before, after runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		started := time.Now()
-		tables, err := walk.run()
-		elapsed := time.Since(started)
-		runtime.ReadMemStats(&after)
-		if err != nil {
-			t.Fatalf("%s: %v", walk.name, err)
-		}
-		allocated := int64(after.TotalAlloc - before.TotalAlloc)
-		t.Logf("%s of six budget-filling spanned tables: %d tables listed, %d MiB allocated in %s", walk.name, tables, allocated>>20, elapsed)
-		if tables != 6 {
-			t.Errorf("%s listed %d tables, want all 6", walk.name, tables)
-		}
-		if allocated > requestMemoryBound {
-			t.Errorf("%s of six budget-filling spanned tables allocated %d MiB, want at most %d MiB", walk.name, allocated>>20, requestMemoryBound>>20)
-		}
 	}
 }

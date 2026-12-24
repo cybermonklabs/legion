@@ -138,8 +138,8 @@ func (c *CatchupCallout) serve(t testing.TB, cluster *CatchupCluster) {
 		o.AllowReconnect, o.MaxReconnect = true, -1
 		return nil
 	}
-	for i, server := range cluster.Servers {
-		conn, err := AwaitConnectSeed(t, server.URL(), cluster.keys.ServiceSeed, reconnect, natsgo.Name("catchup-callout"))
+	for i, url := range cluster.URLs() {
+		conn, err := AwaitConnectSeed(t, url, cluster.keys.ServiceSeed, reconnect, natsgo.Name("catchup-callout"))
 		if err != nil {
 			t.Fatalf("connect the catch-up callout to member %s: %v", cluster.Name(i), err)
 		}
@@ -233,10 +233,10 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 	_ = msg.Respond(out)
 }
 
-// catchupToken is a token in a projected ServiceAccount token's form, a JWT whose payload names
+// CatchupToken is a token in a projected ServiceAccount token's form, a JWT whose payload names
 // catch-up's ServiceAccount and expires at expiry, which natscred reads as a token it presents; its
 // signature is random, since the rig's callout compares the token whole.
-func catchupToken(t testing.TB, expiry time.Time) string {
+func CatchupToken(t testing.TB, expiry time.Time) string {
 	t.Helper()
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
@@ -273,7 +273,14 @@ func writeToken(t testing.TB, path, token string) {
 func (c *CatchupCluster) RenewToken(t testing.TB) {
 	t.Helper()
 	expiry := time.Now().Add(c.tokenLife)
-	token := catchupToken(t, expiry)
+	c.WriteToken(t, CatchupToken(t, expiry), expiry)
+}
+
+// WriteToken writes token into TokenFile in place of the token it held, as RenewToken does, and
+// has the callout admit it alone from then on until expiry, whatever token names: a test writes
+// here a token whose expiry catch-up cannot read, or one that lapses sooner than TokenLife.
+func (c *CatchupCluster) WriteToken(t testing.TB, token string, expiry time.Time) {
+	t.Helper()
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 	writeToken(t, c.tokenFile, token)
@@ -300,7 +307,7 @@ func (c *CatchupCluster) Callout() *CatchupCallout { return c.callout }
 func (c *CatchupCluster) ConnectCatchup(t testing.TB, member int, user string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	token, _ := c.token()
-	conn, err := AwaitConnectSeed(t, c.Servers[member].URL(), "", append([]natsgo.Option{natsgo.UserInfo(user, token)}, opts...)...)
+	conn, err := AwaitConnectSeed(t, c.URLs()[member], "", append([]natsgo.Option{natsgo.UserInfo(user, token)}, opts...)...)
 	if err != nil {
 		t.Fatalf("connect to member %s as %s with the cluster's token: %v", c.Name(member), user, err)
 	}

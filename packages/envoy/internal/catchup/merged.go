@@ -96,7 +96,7 @@ func viewOf(sid, cid, identity string, reg registration, conn *bus.Client) (*mer
 // admits reports whether frame, the frame built of an item of a session mailbox of v's session, is
 // in v's view. An item of N's own mailbox is. An item of another mailbox X is only when it is a
 // data copy above X's floor (floor) that N's scope permits by its origin project, that
-// project's visibility (originVisibility) and its subject (contextScope.permits), and one of three
+// project's visibility and its subject (permitted), and one of three
 // holds: it is direct mail of N's session (directTo), a copy of the daemon's agent-input family
 // addressed to N's session among them; its origin subject matches a topic N's registration in force
 // accepted and its source is before N's cut (beforeCut), for which only such a copy whose source
@@ -123,12 +123,9 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 	if frame.Sequence <= floor {
 		return false, nil
 	}
-	visibility, err := s.originVisibility(ctx, v.conn, &v.visibilities, item.OriginProject)
-	if err != nil {
-		return false, fmt.Errorf("read the visibility of project %s: %w", item.OriginProject, err)
-	}
-	if !v.scope.permits(item.OriginProject, item.OriginSubject, visibility) {
-		return false, nil
+	permitted, err := s.permitted(ctx, v.conn, &v.visibilities, v.scope, item.OriginProject, item.OriginSubject)
+	if err != nil || !permitted {
+		return false, err
 	}
 	switch input := native.ParseAgentInputSubject(item.OriginSubject); input.Class {
 	case native.AgentInputInFamily:

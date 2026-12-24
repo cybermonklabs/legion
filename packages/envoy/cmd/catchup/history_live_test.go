@@ -33,6 +33,7 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 		SessionIDs:        sessions,
 	})
 	catchuptest.CreateStores(t, cluster)
+	catchuptest.FanoutOwned(t, cluster)
 	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Operator), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)

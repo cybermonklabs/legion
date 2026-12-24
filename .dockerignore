@@ -5,14 +5,11 @@
 **/build
 **/.lake
 **/coverage
-# Generated from committed OpenAPI entries; image builds generate their own copies.
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
-# An operator's untracked environment files (.env, .env.local and the like, which .gitignore
-# ignores anywhere), at the root and under every directory a COPY takes whole.
 **/.env
 **/.env.*
 .vscode
@@ -20,51 +17,21 @@ packages/contracts/src/dispatch-api-v2.generated.ts
 **/docker-data
 tmp
 docs
-# The documentation site is a root workspace, so every frozen Bun install needs its manifest
-# (.github/scripts/check-bun-workspace-manifests.sh).
 !docs/site/package.json
-# skills/ ships inside the worker image's two plugin tarballs: scripts/pi-plugin-prepack.sh stages
-# each plugin's own skill directories, and nothing else of skills/, so its AGENTS.md is a checkout
-# document the build never reads and no image trigger owes.
 skills/AGENTS.md
 
-# Every folder named out, which .gitignore ignores anywhere (its `out` line) and no build reads
-# from the context (a build stage's own /out is not the context's). A local run of Dispatch's
-# browser tests leaves the broker it builds and fake-secrets files in
-# packages/envoy/out/dispatch-e2e-broker (packages/dispatch/e2e/run-broker.sh), and Docker, which
-# does not read .gitignore, would otherwise copy them into the worker image with packages/envoy.
 **/out
 
-# No image build reads a Go test file or a testdata directory, and an image target's data leave
-# both out (CONTEXT_EXCLUDED in bazel/go/defs.bzl), so a change to only those files reaches no
-# image.
 **/testdata/**
 
 packages/daemon/**/*_test.go
-# The worker image builds legion-carry from tools/moves/cmd and tools/moves/internal; only tests
-# import testrepo and splittest.
 tools/**/*_test.go
 tools/moves/internal/testrepo/
 tools/moves/internal/splittest/
-# Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The envoy-infra Pulumi plugin's module, which no image built through this file compiles, so the
-# context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
-# in its data, through //packages/envoy:context_tree. No route selects that target by its data: a
-# test-x86_64 leg of ci.yaml builds it in every merge group whatever the change, so this costs no
-# run. On main, release.yaml's push paths match it (packages/envoy/**), and every release.yaml run
-# on main builds the worker image. The Envoy image, which builds envoy-infra from it, reads
-# packages/envoy/docker/Dockerfile.dockerignore in place of this file; change the two together.
 packages/envoy/infra/
 
-# Every package's changelog fragments, which no build reads: a pull request writes its changelog
-# entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release
-# that first ships it renders it into its GitHub release notes. Each published plugin ships only
-# the paths its package.json "files" names, and packages/claude-envoy/scripts/build-inputs.txt
-# already calls these fragments non-inputs, so the context leaves them out. The worker image's
-# target holds them in its data, through the context files of the packages it names; no route
-# selects that target by its data, so a change that only writes a changelog entry costs no run.
 packages/*/.changes/

@@ -24,5 +24,3 @@ Everything else stays byte for byte:
 
 Two queries with the same parameters and values in another order compare equal.
 A value that differs still differs, even when the only difference is a trailing `.` (`?a=1&b=2.` against `?b=2.&a=1`, where the first `.` ends a sentence), and so does a repeated name whose values come in another order.
-
-`url-query.test.ts` holds these cases, among them the three a hand-split query string got wrong: a trailing `]` or `!`, a `:` inside a value, and a value that ends in `.`.

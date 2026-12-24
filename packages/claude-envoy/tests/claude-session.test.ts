@@ -22,6 +22,7 @@ test("uses the project directory rather than the plugin working directory", () =
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("rejects a missing session identity instead of inventing one", () => {
   expect(() => claudeSessionId({})).toThrow(
     "Envoy channel requires ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID; Claude Code did not provide a session identity",

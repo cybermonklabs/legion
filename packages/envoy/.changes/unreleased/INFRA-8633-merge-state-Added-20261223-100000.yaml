@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `native.MergeStateSubject` and `native.ParseMergeStateSubject` build and read back the
+  merge-state copy that names one session,
+  `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`, under the generated
+  `native.GithubMergeStatePrefix`. `contracts.SubjectProject` and `githubevent.SubjectRepository`
+  read a merge-state copy's repository from its owner and name tokens after the session; a GitHub
+  subject whose owner and name tokens are both `_` otherwise names no repository.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-8633

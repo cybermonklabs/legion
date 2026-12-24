@@ -244,9 +244,11 @@ func TestAReadWhoseIdentityChangesDuringItStartsAgain(t *testing.T) {
 // old35, ENVOY_NOTIFICATIONS was restored through 33 and the new epoch landed the head again at new40.
 // O's position then holds a watermark under the current mailbox identity, lower and older than N's
 // captured triple. The first tail check writes the witness new40. Once every record through it has
-// expired, O's among them, a fresh replica's tail check answers the registration in force's change
-// id, new40 under the new identity's stream, N's captured triple and O's watermark as the first
-// watermark: O counts by the registration identity its head key holds, whose records are gone.
+// expired, O's among them, a fresh replica's first tail check meets a wildcard with no record,
+// answers unavailable and puts its replica's sync, and once that sync lands its retry answers the
+// registration in force's change id, new40 under the new identity's stream, N's captured triple and
+// O's watermark as the first watermark: O counts by the registration identity its head key holds,
+// whose records are gone.
 func TestATailCheckAnswersRegisteredWithTheResolvedRegistration(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	o := r.contextOf(1, rigSession, 1)
@@ -279,6 +281,8 @@ func TestATailCheckAnswersRegisteredWithTheResolvedRegistration(t *testing.T) {
 	}
 	r.start("b", 2, replicaConfig{})
 	const what = "the fresh replica's tail check"
+	tailUnavailable(t, what+" before its replica's sync lands", c.tailCheck())
+	awaitSyncLanded(t, r)
 	answersRegistration(t, what, registeredTail(t, what, c.tailCheck()).Registration, registration, new40, earlier.AccountedSeq, earlier.AccountedAt)
 }
 

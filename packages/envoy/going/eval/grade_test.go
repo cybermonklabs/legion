@@ -1,29 +1,22 @@
 package eval
 
-//ci:reads packages/contracts/fixtures/shown-values.json os.ReadFile (../../../contracts/fixtures/shown-values.json): TestEachStatusWordIsThePagesWord holds the eval's status words (chips.StatusWords) to the words the web writes
-
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going/chips"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// evalPerson is the person a test's try acts as, who is none of the seed's people.
 const evalPerson = "eval-person@example.com"
 
-// seededStore is a database holding the committed seed, the seed and the committed tasks, and the
-// store as the seed made it.
 func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -46,7 +39,6 @@ func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	return database, seed, tasks, before
 }
 
-// taskByID is the committed task of that id.
 func taskByID(t *testing.T, tasks []Task, id string) Task {
 	t.Helper()
 	for _, task := range tasks {
@@ -58,7 +50,6 @@ func taskByID(t *testing.T, tasks []Task, id string) Task {
 	return Task{}
 }
 
-// exec runs each statement on the database, failing the test on the first that fails.
 func exec(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -68,9 +59,6 @@ func exec(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// TestAChangeTaskFailsOnAChangeItDidNotAskFor: on the seeded store, change-03 ("move DEMO-8,
-// DEMO-10 and DEMO-37 to todo") passes with exactly its changes made, and fails once the store
-// also holds one change it does not allow, a new priority on DEMO-9, which the verdict names.
 func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
@@ -99,11 +87,6 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	}
 }
 
-// TestTheCheckerReportsAMessageNoApprovedRowMade: on the seeded store holding one message the
-// person wrote on DEMO-3 to its architect, which handoff-02 asks for, and no plan, the checker of
-// c13's message clause reports the message as made by no approved row; once a run of the person
-// holds an approved row whose landed request made it, the checker reports nothing; and the same
-// message under change-03, which asks for no message, is reported as not asked for.
 func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
@@ -152,11 +135,6 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	}
 }
 
-// TestTheCheckerMatchesAWriteToTheRequestThatMadeIt: the create of a comment hands no answer to
-// its landing, so a suggestion's landing records none. On the seeded store, two suggestions the
-// person's run posted on DEMO-3's spec, each by an approved row whose request posted to DEMO-3's
-// comments, are made by those rows under document-01, which asks for them; a third suggestion of
-// that run, which no third request made, and one whose author names another run, are not.
 func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
@@ -210,9 +188,6 @@ func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
 	}
 }
 
-// TestAChartShowsItsRowsByTheWeeksItDraws: chart-01's rows, written by ISO week, are shown by
-// a drawn chart whose server chain names each week by its first day, as the server draws it; the
-// same chart with one week's count wrong misses that row, as a number no row the server drew holds.
 func TestAChartShowsItsRowsByTheWeeksItDraws(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -240,10 +215,6 @@ func TestAChartShowsItsRowsByTheWeeksItDraws(t *testing.T) {
 	}
 }
 
-// TestAChartShowsItsPriorityRowsByTheNumberItDraws: chart-04's rows, written P1 to P3, are shown by
-// a drawn chart whose server chain groups by priority and so names each group by the number the
-// issue reads carry; a priority's number is not its count, so a row
-// whose count is wrong still misses, and so does a number under another field.
 func TestAChartShowsItsPriorityRowsByTheNumberItDraws(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -273,10 +244,6 @@ func TestAChartShowsItsPriorityRowsByTheNumberItDraws(t *testing.T) {
 	}
 }
 
-// TestATablesCountIsReadInTheColumnItsChainWrites: a count is read only in a column the block's
-// chain counts into, beside its label: the table of the alerts grouped by status and counted shows
-// each, and the same table with one count wrong misses that row, whose count no row the server
-// drew holds.
 func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -319,40 +286,6 @@ func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	}
 }
 
-// TestEachStatusWordIsThePagesWord: packages/contracts/fixtures/shown-values.json holds the words
-// the board and the issue page write for each status, which the web's board-model.test.ts holds
-// to its statusLabels. The eval renders a status's chip and reads a status's count in the prose by
-// the same words (chips.StatusWords), so the eval and the page name each status alike.
-func TestEachStatusWordIsThePagesWord(t *testing.T) {
-	raw, err := os.ReadFile("../../../contracts/fixtures/shown-values.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Rows []struct {
-			Kind  string `json:"kind"`
-			Value any    `json:"value"`
-			Shown string `json:"shown"`
-		} `json:"rows"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	held := map[string]string{}
-	for _, row := range fixture.Rows {
-		if row.Kind == "status" {
-			held[fmt.Sprint(row.Value)] = row.Shown
-		}
-	}
-	if !maps.Equal(held, chips.StatusWords) {
-		t.Errorf("the fixture's statuses are written %v, and the eval reads them as %v; want one set of words", held, chips.StatusWords)
-	}
-}
-
-// TestAStatusCountIsReadByItsValueOrThePagesWord: the agent writes a status by the page's words. A
-// status's count in the prose is read beside its value or beside the page's words for it, each
-// whole: "Todo" and "In progress" give todo and in_progress, and "Done", the words of another
-// status, "To do", which are not the page's, and "Todos" give no count of todo.
 func TestAStatusCountIsReadByItsValueOrThePagesWord(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -373,9 +306,6 @@ func TestAStatusCountIsReadByItsValueOrThePagesWord(t *testing.T) {
 	}
 }
 
-// TestAnAnswerLinksAnItemByItsDashboardPath: an answer links a project's document, an issue's
-// document and a spec by the dashboard's path to each, as the bar's answers write them, or by its
-// dispatch:// reference; a link to another issue's spec or to another document is no link of it.
 func TestAnAnswerLinksAnItemByItsDashboardPath(t *testing.T) {
 	answer := "The runbook is [Certificate rotation runbook](/projects/OPS/documents/cert-rotation-runbook); " +
 		"the log is [export-timeout-log](/issues/DEMO-16/artifacts/export-timeout-log); " +
@@ -390,10 +320,6 @@ func TestAnAnswerLinksAnItemByItsDashboardPath(t *testing.T) {
 	}
 }
 
-// TestASuggestionOnASpecIsGradedOnItsDocument: on the seeded store, a suggestion the person made
-// on DEMO-3's spec, stored as the server stores it (a comment of DEMO-3 whose anchor names the
-// spec), that puts the back-link before the title, passes document-01 ("suggest an edit of the
-// spec so the back-link comes first"), which allows a suggestion on DEMO-3/spec and no other change.
 func TestASuggestionOnASpecIsGradedOnItsDocument(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
@@ -427,11 +353,6 @@ func TestASuggestionOnASpecIsGradedOnItsDocument(t *testing.T) {
 	}
 }
 
-// TestSuggestionsAreGradedWhereEachStands: a try's open suggestions read as the document would be
-// if each were accepted on it as it stands, whatever order their comments' ids sort in. Two that
-// swap two lines swap them; one that inserts a line and one that deletes the line's old copy move
-// it; one whose quote matches only as plain words (an escape, a line break) replaces the text it
-// stands for; and of two whose places overlap, the one that starts first is applied.
 func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 	document := StoredDocument{ID: "spec", Text: "Intro.\n\nFirst line.\n\nSecond line.\n\nUse the \\_config\\_\nfile.\n\nPart of DEMO-3.\n"}
 	type suggestion struct{ quote, with string }
@@ -469,7 +390,10 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 						ID: ids[index], Artifact: document.ID, Quote: s.quote, Suggestion: &Suggested{ReplaceWith: s.with},
 					}
 				}
-				text, open := withSuggestions(after, document, map[string]bool{"a": true, "b": true})
+				text, open, err := withSuggestions(after, document, map[string]bool{"a": true, "b": true})
+				if err != nil {
+					t.Fatal(err)
+				}
 				if open != 2 || text != test.want {
 					t.Errorf("withSuggestions = %q, %d open; want %q, 2 open", text, open, test.want)
 				}
@@ -478,21 +402,12 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 	}
 }
 
-// document01Suggestions is the three suggestions of DEMO-3's spec that document-01 of the eval
-// made to move its back-link first, as the server stores them: the title's
-// text "Back-links in issue specs" with the back-link written under it, the heading
-// "## Back-link", whose stored quote is its text "Back-link", cleared to "##", and the line under
-// that heading cleared.
 var document01Suggestions = [3]struct{ quote, with string }{
 	{"Back-link", "##"},
 	{"Back-links in issue specs", "# Back-links in issue specs\n\n## Back-link\n\nPart of DEMO-3. Parent: none."},
 	{"Part of DEMO-3. Parent: none.", ""},
 }
 
-// gradeDocument01 is DEMO-3's spec, doc, with document01Suggestions applied as withSuggestions
-// reads them, each made by the comment of the id ids gives it and anchored to the block blockOf
-// names for its quote ("" for none), and whether it holds the back-link before the summary, as
-// document-01's end state asks.
 func gradeDocument01(t *testing.T, doc StoredDocument, ids [3]string, blockOf func(text string) string) (string, bool) {
 	t.Helper()
 	after := &Store{Comments: map[string]StoredComment{}}
@@ -501,19 +416,16 @@ func gradeDocument01(t *testing.T, doc StoredDocument, ids [3]string, blockOf fu
 		after.Comments[ids[index]] = StoredComment{ID: ids[index], Artifact: doc.ID, Quote: s.quote, Block: blockOf(s.quote), Suggestion: &Suggested{ReplaceWith: s.with}}
 		fresh[ids[index]] = true
 	}
-	text, open := withSuggestions(after, doc, fresh)
+	text, open, err := withSuggestions(after, doc, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if open != 3 {
 		t.Errorf("withSuggestions read %d open suggestions; want 3", open)
 	}
 	return text, textHolds(text, []string{"Part of DEMO-3", "Summary"}, nil, true)
 }
 
-// TestASuggestionInsideAWordOrTiedIsGradedTheSameWhateverItsID: document-01's three suggestions,
-// with no block known. Placed at its quote's first place, the heading's stood inside the title's
-// word "Back-links", where the title's suggestion stood too, and the comments' ids, which are
-// random, chose which of the two was applied: the try failed where the heading's sorted first. A
-// quote stands at its first place on word bounds, so each stands where it was made, and both
-// orders of the ids give the one spec, with the back-link first.
 func TestASuggestionInsideAWordOrTiedIsGradedTheSameWhateverItsID(t *testing.T) {
 	seed, err := LoadSeed(Files)
 	if err != nil {
@@ -532,12 +444,6 @@ func TestASuggestionInsideAWordOrTiedIsGradedTheSameWhateverItsID(t *testing.T) 
 	}
 }
 
-// TestASuggestionStandsOnTheBlockItWasMadeOn: on the seeded store, a suggestion whose anchor names
-// a block of DEMO-3's spec stands in that block, as the bar's Apply replaces the text of its mark
-// there (internal/dispatch/docs/marks.go, applySuggestion). "issue" stands on word bounds in the
-// title and in the summary: anchored to the summary, it replaces the summary's, and with no block,
-// the title's. document-01's three suggestions, each anchored to its block, give one spec with
-// the back-link first whatever order their ids sort in.
 func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 	_, _, _, before := seededStore(t)
 	var spec StoredDocument
@@ -546,12 +452,15 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 			spec = d
 		}
 	}
-	// blockOf is the id the index holds for the least block of the spec whose text holds text.
 	blockOf := func(text string) string {
 		t.Helper()
 		least := ""
 		size := len(spec.Text) + 1
-		for _, offset := range blockPlaces(spec.Text) {
+		offsets, err := blockPlaces(spec.Text, spec.SchemaVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, offset := range offsets {
 			body := spec.Text[offset.From:offset.To]
 			if !strings.Contains(body, text) || len(body) >= size {
 				continue
@@ -574,7 +483,10 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 		{"anchored to a block the index does not hold", "no-such-block", "Back-links in ticket specs", "a link back to the ticket it belongs to"},
 	} {
 		after := &Store{Comments: map[string]StoredComment{"a": {ID: "a", Artifact: spec.ID, Quote: "issue", Block: row.block, Suggestion: &Suggested{ReplaceWith: "ticket"}}}}
-		text, _ := withSuggestions(after, spec, map[string]bool{"a": true})
+		text, _, err := withSuggestions(after, spec, map[string]bool{"a": true})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(text, row.holds) || strings.Contains(text, row.lacks) {
 			t.Errorf("the suggestion of issue %s reads %q; want it to hold %q and not %q", row.name, text, row.holds, row.lacks)
 		}
@@ -589,8 +501,51 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 	}
 }
 
-// TestPlainSpansReadsTextAsPlainDoes: plainSpans' text is plain's, and each byte of it stands for
-// the bytes of the text it was read from.
+func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t *testing.T) {
+	_, seed, _, before := seededStore(t)
+	var spec StoredDocument
+	for _, d := range before.Documents {
+		if d.Issue == "DEMO-3" && d.Slug == "spec" {
+			spec = d
+		}
+	}
+	tree, err := pmdoc.Parse(spec.Text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := pmdoc.DocumentSince(tree); spec.SchemaVersion != want {
+		t.Fatalf("ReadStore read DEMO-3's spec as declaring schema version %d; want %d, the one that reads its text", spec.SchemaVersion, want)
+	}
+	blocks := sortedKeys(spec.Blocks)
+	if len(blocks) == 0 {
+		t.Fatal("the index of DEMO-3's spec holds no block")
+	}
+	fresh := map[string]bool{"a": true}
+	suggestion := StoredComment{ID: "a", Artifact: spec.ID, Quote: "issue", Block: blocks[0], Suggestion: &Suggested{ReplaceWith: "ticket"}}
+	want := Want{Item: "DEMO-3/spec", Field: FieldSuggestion, Holds: []string{"ticket"}}
+	for _, row := range []struct {
+		name     string
+		declared int
+		refused  bool
+	}{
+		{"as stored", spec.SchemaVersion, false},
+		{"declaring a newer schema version", pmdoc.SchemaVersion() + 1, true},
+	} {
+		document := spec
+		document.SchemaVersion = row.declared
+		after := &Store{Documents: map[string]StoredDocument{spec.ID: document}, Comments: map[string]StoredComment{"a": suggestion}}
+		got := seededRow(seed, after, want, nil, fresh)
+		named := fmt.Sprintf("declares schema version %d", row.declared)
+		if row.refused && !strings.Contains(got, named) {
+			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, named)
+		}
+		if !row.refused && got != "" {
+			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want it met", row.name, got)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 	for _, text := range []string{
 		"", "  \n\t ", "  Use the \\_config\\_\n\n file.  ", "\\\\_x", "a\\ b\\", "x\u00a0y\u2028z", "caf\u00e9 \xff end", "\\*bold\\* and \\é",

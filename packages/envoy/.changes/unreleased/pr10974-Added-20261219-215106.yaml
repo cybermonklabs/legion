@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Two public packages publish facts that Dispatch's load tools read, each forwarding to the
+  internal package that defines it. `packages/envoy/webhooksig` forwards the listener's webhook
+  signatures (`internal/verify`'s `Github`, `GithubSignature`, `Slack` and `SlackSignature`), and
+  `packages/envoy/cipheroauth` the broker's OAuth facts (`internal/cipher/oauthwire`'s
+  `LegionDaemonSessionPrefix`, and `internal/oauthrefusal`'s `Refuses`). The webhook
+  corpus, the replay seed and plan, and `dispatch-seed`'s test read them there, so they import no
+  package of Envoy's or Cipher's internal code for these.
+time: 2026-12-19T21:51:06Z
+custom:
+  Issue: pr10974

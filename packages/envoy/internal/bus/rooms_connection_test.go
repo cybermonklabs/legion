@@ -152,6 +152,7 @@ func expectNoRoomLoss(t *testing.T, sub *bus.RoomSubscription) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 	t.Parallel()
 	t.Run("C1", func(t *testing.T) {
@@ -219,7 +220,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		close(handlerRelease)
 		testwait.Until(t, "each held message to be handled or queue-dropped (the last read is how many were)", func() (uint64, bool) {
 			taken := handled.Load() + sub.Dropped().Queue
-			return taken, taken == 5 // P0 and messages 1 through 4.
+			return taken, taken == 5
 		})
 		rig.publish(t, roomRelay, "P1")
 		for value := testwait.Receive(t, "probe P1", got); value != "P1"; value = testwait.Receive(t, "probe P1", got) {
@@ -348,8 +349,6 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		before := settledRoomEvents(t, rig.client)
 		rig.cut(t)
 		rig.proxy.Restore()
-		// The run that covers the reconnect is held at the test's hook, before the room hook, and
-		// the connection reads connected: a subscription made now is made after the event.
 		testwait.Receive(t, "the reconnect run to enter the held hook", entered)
 		require.True(t, rig.rooms.Connected())
 		made := rig.subscribe(t, "dispatch.rooms.doc-1.*", 8, func(msg bus.RoomMessage) { newGot <- string(msg.Data) }, nil)
@@ -364,6 +363,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -378,9 +378,6 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			// The request's bound is the shared wait's (testwait.Context), not a span of the row's
-			// own: the row waits for steps the machine can delay while the request is out, and a
-			// request whose bound ended first would answer that end.
 			ctx := testwait.Context(t)
 			type result struct {
 				replies bus.RoomReplies
@@ -419,11 +416,6 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {
-				// The replacement does not carry the request's reply subscription, so the
-				// named reply sent on it cannot reach the request. The request goes through the
-				// client's confirmed publish and ends with ErrRequestLostWithConnection at the close
-				// of the connection it went out on, the client still running, rather than waiting
-				// out its deadline; the loss does not match nats.ErrConnectionClosed.
 				got = testwait.Receive(t, "the request's loss at the replacement", end)
 				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection)
 				require.NotErrorIs(t, got.err, nats.ErrConnectionClosed)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -292,28 +293,35 @@ func touchedSources(commandOutcomes bool) string {
 // renderStatement renders the touched items the session's list holds, as query renders its
 // window: every row query would read for a touched item, and no other.
 func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows + itemOrder
+	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
 // name that a person wrote, whatever the list renders of it, since the list renders a person's
 // words alone (itemRows). Answers and declines are a person's already (destinationTest); a comment
-// or a message is read by its id through comments_id_text or messages_id_text for its author. A
-// reached item the list does not render is one it no longer holds (Change.Removed).
+// or a message is read by its id through comments_id_text or messages_id_text for its author.
+// A reached item the caller may read, but the list does not render, is one it no longer holds.
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
-	select 'answer', id from answer_ids
+	select x.kind, x.id
+	from (
+		select 'answer' as kind, id from answer_ids
+		union all
+		select 'declined', id from decline_ids
+	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	where ` + readablePost("$9", false) + `
 	union all
-	select 'declined', id from decline_ids
+	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id
-	where c.author->>'kind' = 'user'
-	union all
-	select 'message', x.id from message_ids x join messages m on m.id::text = x.id
-	where m.author->>'kind' = 'user'
-	union all
-	select 'message', s.id from failed_receipt_ids s join messages m on m.id::text = s.id
-	where m.author->>'kind' = 'user'`
+	select 'message', x.id
+	from (
+		select id from message_ids
+		union all
+		select id from failed_receipt_ids
+	) x join messages m on m.id::text = x.id
+	left join issues i on i.key = m.issue_key
+	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
 }
 
 var (
@@ -339,7 +347,7 @@ var (
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled names each publication this read did not see settled.
-func Changes(ctx context.Context, pool *store.Pool, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -357,7 +365,7 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, session, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -460,7 +468,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
 	render, reach := renderQuery, reachQuery
 	if commandOutcomes {
 		render, reach = commandRenderQuery, commandReachQuery
@@ -468,6 +476,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, session string, since time.Ti
 	arguments := []any{
 		session, since, contracts.LegacyAgentSubject(session),
 		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
+		access.VisibilityArgument(viewer),
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)

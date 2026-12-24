@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// removeDocument sends DELETE /api/v1/artifacts/{id} as alice, a person whose own credential names
-// no actor.
 func removeDocument(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+artifactID, nil, "alice")
 }
 
-// removedDocument removes an untouched document that must be removed, and fails the test when the
-// removal does not answer 204 and no body.
 func removedDocument(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
 	response := removeDocument(t, handler, artifactID)
@@ -31,14 +26,6 @@ func removedDocument(t *testing.T, handler http.Handler, artifactID string) {
 	}
 }
 
-// markDeleted marks the document artifactID deleted by alice as a build of the marked delete left
-// it in a database this build then serves: its row of artifact_deletions, deleteCount deletes (one
-// more than it held where it held one), and the artifact.removed event that build appended with
-// the mark, at the same time and by the same actor, under the owner's next sequence number. A read
-// at a past time reads the mark from that event (the artifact_deletions shadow), and the reads of
-// the present from the row. No route of this build writes the mark, and this build appends
-// artifact.removed only for a removal, which leaves no row to mark, so the tests of how this build
-// reads and refuses a marked document write both here.
 func markDeleted(t *testing.T, database *store.Store, artifactID string, deleteCount int) {
 	t.Helper()
 	markHistory(t, database, artifactID, "artifact.removed", `mark as (
@@ -49,9 +36,6 @@ func markDeleted(t *testing.T, database *store.Store, artifactID string, deleteC
 		returning artifact_id)`, deleteCount)
 }
 
-// unmarkDeleted clears the mark of the document artifactID, keeping its count, as a restore of a
-// build of the marked delete left it, with the artifact.restored event that restore appended: the
-// control that shows a refusal comes from the mark alone.
 func unmarkDeleted(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	markHistory(t, database, artifactID, "artifact.restored", `mark as (
@@ -60,12 +44,6 @@ func unmarkDeleted(t *testing.T, database *store.Store, artifactID string) {
 		returning d.artifact_id)`, 0)
 }
 
-// markHistory runs mark, a statement named mark over the document doc that writes its row of
-// artifact_deletions, and appends the eventType event of the document that a build of the marked
-// delete appended with it: by alice, at the database's clock, owned as that build owned it (an
-// issue's document by the issue, a project's by the document) under the owner's next sequence
-// number, its payload the document's row as that build wrote it. It fails the test unless both
-// were written.
 func markHistory(t *testing.T, database *store.Store, artifactID, eventType, mark string, count int) {
 	t.Helper()
 	var marked string
@@ -98,8 +76,6 @@ func markHistory(t *testing.T, database *store.Store, artifactID, eventType, mar
 	}
 }
 
-// emptyDocument makes one of the issue's documents by typing a title: the JSON create with no
-// content.
 func emptyDocument(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts",
@@ -114,8 +90,6 @@ func emptyDocument(t *testing.T, handler http.Handler, issueKey, name string) mo
 	return made.Artifact
 }
 
-// deletedMark is the deleted mark the document's row of artifact_deletions holds: its time and its
-// actor, both nil for a live document, one with no row there among them.
 func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.Time, *model.Actor) {
 	t.Helper()
 	var at *time.Time
@@ -131,7 +105,6 @@ func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.
 	return deletedAt, deletedBy
 }
 
-// requireDeletedBy fails unless the document's row is marked deleted by the actor of kind and id.
 func requireDeletedBy(t *testing.T, database *store.Store, artifactID, kind, id string) {
 	t.Helper()
 	at, by := deletedMark(t, database, artifactID)
@@ -140,21 +113,6 @@ func requireDeletedBy(t *testing.T, database *store.Store, artifactID, kind, id 
 	}
 }
 
-// requireMarkWriteRefused fails unless response is status with code, its message holding each of words.
-func requireMarkWriteRefused(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string, words ...string) {
-	t.Helper()
-	refusal := decodeBody[refusedWrite](t, response)
-	if response.Code != status || refusal.Code != code {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-	for _, word := range words {
-		if !strings.Contains(refusal.Error, word) {
-			t.Fatalf("%s: the refusal %q does not say %q", what, refusal.Error, word)
-		}
-	}
-}
-
-// documentAppendCount is how many stored appends the database holds of a document's room.
 func documentAppendCount(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var appends int
@@ -195,7 +153,6 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	}
 
 	requireCount(live, "0")
-	// A refused removal and a refused restore raise nothing.
 	if response := removeDocument(t, handler, live.ID); response.Code != http.StatusConflict {
 		t.Fatalf("remove the written document: status=%d body=%s, want 409", response.Code, response.Body.String())
 	}
@@ -205,8 +162,6 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	requireCount(live, "0")
 	requireCount(untouched, "0")
 
-	// A count a build of the marked delete left, with its mark cleared by that build's restore: the
-	// row stands with its count and no mark.
 	markDeleted(t, database, live.ID, 2)
 	if _, err := database.Pool.Exec(context.Background(),
 		`update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid`, live.ID); err != nil {

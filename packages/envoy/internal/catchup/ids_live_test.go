@@ -54,11 +54,14 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 // here; it walks only the context record kinds catch-up writes, so the owner's retirement, which
 // fan-out writes and catch-up never does, has none. After each write, before its answer is
 // checked, catch-up has published no context record directly. The dead-letter record, a record
-// type of its own beside that list, is the inventory's next row. Each of catch-up's writes of the
-// context's head key, the creation record, the commits, the registration's confirmation and the
-// collection record among them, is an update on the key's revision with no Nats-Msg-Id, and so is
-// each write of a predecessor-progress key: the inherited read's create and the progress report's
-// update.
+// type of its own beside that list, is the inventory's next row, and its notice lands under
+// catch-up's notice id of the record's nonce although the session first took the notice id built
+// from the copy's publication digest. Each of catch-up's writes of the context's head key, the
+// creation record, the commits, the registration's confirmation and the collection record among
+// them, is an update on the key's revision with no Nats-Msg-Id, and so is each write of a
+// predecessor-progress key: the inherited read's create and the progress report's update. Each
+// index key a follow stores, with a message stored first under each id a derived-id writer would
+// give it, carries no Nats-Msg-Id and is published once, on the replica's pinned connection.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	const successor, predecessor = "ses_ids_successor", "ses_ids_predecessor"
 	r := newRig(t, rigConfig{sessions: []string{successor}})
@@ -83,6 +86,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	}
 	a := r.start("a", 0, replicaConfig{now: clock.now, chain: chains, hooks: catchup.Hooks{BucketWriting: beforeHeadWrite}})
 	c := r.contextOf(1, rigSession, 0)
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
 	writes := map[listenerwire.CatchupContextRecordKind]func(change string) func() uint64{
 		listenerwire.CatchupContextRegistration: func(change string) func() uint64 {
 			request := c.registerRequest(alphaTopic)
@@ -92,8 +96,21 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 			return func() uint64 { return admitted(t, "the registration", answer).Commit.Seq }
 		},
 		listenerwire.CatchupContextFollow: func(change string) func() uint64 {
-			result, refusal := c.followAs(change, betaTopic)
-			return func() uint64 { return stored(t, "the follow", result, refusal) }
+			follower, _ := indexKeysOf(t, c, betaTopic, false)
+			patternFollower, pattern := indexKeysOf(t, c, patternTopic, true)
+			keys := []string{follower, patternFollower, pattern}
+			for _, key := range keys {
+				for _, id := range []string{key, "$KV." + native.ContextRecordsBucket + "." + key, change + "." + key} {
+					c.sendUnderID(direct, id)
+				}
+			}
+			pinnedFrom, otherFrom := len(a.pinnedSubjects(t)), len(a.subjects(t))
+			result, refusal := c.followAs(change, betaTopic, patternTopic)
+			return func() uint64 {
+				seq := stored(t, "the follow", result, refusal)
+				indexKeysStoredOnceWithNoMsgID(t, r, a, c, keys, pinnedFrom, otherFrom)
+				return seq
+			}
 		},
 		listenerwire.CatchupContextUnfollow: func(change string) func() uint64 {
 			result, refusal := c.unfollowAs(change, alphaTopic)
@@ -104,7 +121,6 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 			return func() uint64 { return stored(t, "the retirement", result, refusal) }
 		},
 	}
-	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
 	subject := c.contextSubject()
 	var published, pinned int
 	for _, kind := range listenerwire.AllCatchupContextRecordKinds {
@@ -162,9 +178,11 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the dead letter at %d: %v", letterSeq, err)
 	}
-	if record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data); err != nil || record.PublicationDigest != digest || record.MailboxSeq != seq {
-		t.Errorf("the record at %d is %+v (%v), want the dead letter of the copy %s at %d", letterSeq, record, err, digest, seq)
+	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data)
+	if err != nil || record.PublicationDigest != digest || record.MailboxSeq != seq {
+		t.Fatalf("the record at %d is %+v (%v), want the dead letter of the copy %s at %d", letterSeq, record, err, digest, seq)
 	}
+	letters.oneNotice("the notice of the dead letter whose derived ids the session took first", letterNotice, storedLetter{seq: letterSeq, record: record})
 	if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
 	}
@@ -198,6 +216,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	t.Run("a witness record", witnessRecordStoresWithNoMsgId)
 	t.Run("the generation key", generationKeyStoresWithNoMsgId)
 	t.Run("the sync record and the fallback sync", fallbackSyncStoresWithNoMsgId)
+	t.Run("the read fence", readFenceStoresWithNoMsgId)
 }
 
 // headWritesAreUpdates fails t unless each of writes, the messages of one head key in the order the
@@ -242,6 +261,40 @@ func writtenOn(t *testing.T, what string, msg bus.SubjectMessage, revision uint6
 	}
 	if conditions := msg.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(revision, 10) {
 		t.Errorf("%s was stored on the condition %v, want its key's revision %d", what, conditions, revision)
+	}
+}
+
+// indexKeysStoredOnceWithNoMsgID fails t unless each of keys, an index key of c's context that a
+// follow stored, carries no Nats-Msg-Id, expects c's head key subject, and was published once on
+// replica a's pinned connection since pinnedFrom of its publishes there and never on its other
+// connections since otherFrom: one send with no retry, through no KeyValue handle.
+func indexKeysStoredOnceWithNoMsgID(t *testing.T, r *rig, a *replica, c *contextClient, keys []string, pinnedFrom, otherFrom int) {
+	t.Helper()
+	head, err := native.ContextHeadKeySubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedSent, otherSent := a.pinnedSubjects(t)[pinnedFrom:], a.subjects(t)[otherFrom:]
+	for _, key := range keys {
+		msg := collectionPresent(t, r, key)
+		if ids := msg.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
+			t.Errorf("the index key %s carries the Nats-Msg-Id %v, want none", key, ids)
+		}
+		requireFencedOn(t, "the index key "+key, msg, head, 1)
+		pinnedSends, otherSends := 0, 0
+		for _, sent := range pinnedSent {
+			if sent == msg.Subject {
+				pinnedSends++
+			}
+		}
+		for _, sent := range otherSent {
+			if sent == msg.Subject {
+				otherSends++
+			}
+		}
+		if pinnedSends != 1 || otherSends != 0 {
+			t.Errorf("the follow published the index key %s %d times on its pinned connection and %d on its other connections, want once on the pinned one", key, pinnedSends, otherSends)
+		}
 	}
 }
 
@@ -418,10 +471,40 @@ func fallbackSyncStoresWithNoMsgId(t *testing.T) {
 	storedWithNoMsgID(t, r, "the fallback sync", synced, before.Sequence)
 }
 
+// readFenceStoresWithNoMsgId is the read fence's row of
+// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: with a message stored first under each id a
+// derived-id writer would give the fence, its key, its key's subject and its head key's subject, a
+// read fence stores with no Nats-Msg-Id, on the condition that the head key's subject is at the
+// revision it read, and the same value sent with one is refused before publication.
+func readFenceStoresWithNoMsgId(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	key := fenceKeyOf(t, c.sid)
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
+	for _, id := range []string{key, "$KV." + native.ContextRecordsBucket + "." + key, catchuptest.HeadKey(t, c.sid, c.ctx)} {
+		c.sendUnderID(direct, id)
+	}
+	current := r.writer.Head(c.sid, c.ctx).Revision
+	if _, err := catchup.ReadFenceForTest(testnats.Context(t), a.service, c.sid, c.ctx, "unknown"); err != nil {
+		t.Fatalf("the read fence: %v", err)
+	}
+	fence := requireFenceOver(t, r, c, current)
+	withID := bus.SubjectWrite{Subject: fence.Subject, Header: map[string][]string{jetstream.MsgIDHeader: {newChangeID()}}, Data: fence.Data}
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, withID, "", fence.Sequence); !errors.Is(err, bus.ErrPublishCarriesMsgID) {
+		t.Errorf("the read fence sent with a Nats-Msg-Id was answered %v, want ErrPublishCarriesMsgID", err)
+	}
+	if after := collectionPresent(t, r, key); after.Sequence != fence.Sequence {
+		t.Errorf("the read fence sent with a Nats-Msg-Id moved its key from %d to %d", fence.Sequence, after.Sequence)
+	}
+}
+
 // derivedLetterIDs are the Nats-Msg-Id values a writer that derives a dead letter's id from what
 // it names would set for the dead letter request asks of context c, of the copy whose publication
-// digest is digest: the request's id, the copy's mailbox sequence and digest, and the notice's
-// dedupe key, each of which the session that sends the request knows.
+// digest is digest: the request's id, the copy's mailbox sequence and digest, the notice's dedupe
+// key, and catch-up's notice id built from the digest in place of the record's nonce, each of
+// which the session that sends the request knows.
 func derivedLetterIDs(t *testing.T, c *contextClient, request listenerwire.CatchupDeadLetterRequest, digest string) []string {
 	t.Helper()
 	subject := c.deadLetterSubject()
@@ -437,6 +520,7 @@ func derivedLetterIDs(t *testing.T, c *contextClient, request listenerwire.Catch
 		c.sid + "." + c.ctx + "." + seq,
 		subject + "." + seq,
 		c.letterKey(digest),
+		"notice.catchup." + digest,
 	}
 }
 

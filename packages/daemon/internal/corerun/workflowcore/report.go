@@ -9,16 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// ReportOf is the core's report of fact, the completion the route applies under key, its event key;
-// fact.Issue is the subject the runner applies it to. A fact naming a handoff record is one whose
-// record Dispatch took. The commit is the one the store keeps (storetext.Text), since the core
-// compares it with kept receipts and rows.
 func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
-	r := workflow.Report{Key: key, Claim: string(fact.Claim), Role: string(fact.Role), Task: fact.Task,
+	r := workflow.Report{Key: key, Claim: string(fact.Claim), Role: string(fact.Role), Task: fact.Task, Place: int64(fact.Place),
 		Generation: int64(fact.Generation), Serving: int64(fact.Serving), ClaimHolds: fact.ClaimHolds, Entry: fact.Entry,
 		Commit: storetext.Text(fact.Commit), Verdict: fact.Verdict, Summary: fact.Summary, ReturnTo: int64(fact.ReturnTo),
 		FailedTasks: fact.FailedTasks, Body: fact.Report, Record: fact.HandoffRecord, Version: int64(fact.HandoffVersion),
-		Session: fact.Session, GitHubUnread: fact.GitHubUnread, MustRate: fact.MustRate, OwnClaim: fact.OwnClaim}
+		Session: fact.Session, GitHubUnread: fact.GitHubUnread, OwnClaim: fact.OwnClaim}
 	if fact.PlanRating != nil {
 		r.Rating, r.Reason = int64(fact.PlanRating.Rating), fact.PlanRating.Reason
 	}
@@ -29,7 +25,6 @@ func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
 	return r
 }
 
-// inputsOf is heads, a map of task to head, as the core's list of inputs in key order; nil for none.
 func inputsOf(heads map[string]string) []workflow.Input {
 	var inputs []workflow.Input
 	for key, head := range heads {

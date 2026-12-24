@@ -1,5 +1,6 @@
-// Package envoybus provides Envoy's public bus operations: document rooms, and Dispatch's read of
-// catch-up's `served` key.
+// Package envoybus provides Envoy's public bus operations: the document rooms below (Rooms), the
+// writer of the private-projects bucket (PrivateProjects), and Dispatch's read of catch-up's
+// `served` key (CatchupServedReader).
 //
 // Rooms seals every message under the caller's keys. The first key seals, and
 // any key can open, so callers can rotate keys without stopping room traffic.

@@ -16,6 +16,7 @@ import (
 // negative number, a string, a fraction, an exponent and a number past the maximum are refused
 // naming the field. The zero Profiles, a deployment with no file, has generation zero and no
 // digest.
+// If this test fails because it is brittle, delete it.
 func TestTheProfilesGenerationAndDigestAreRead(t *testing.T) {
 	var none policy.Profiles
 	if none.Generation() != 0 || none.FileDigest() != "" {

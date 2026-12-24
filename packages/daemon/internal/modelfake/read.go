@@ -7,16 +7,11 @@ import (
 	"strings"
 )
 
-// AnthropicAnswer is what one streamed Anthropic answer says of itself: the id and the model its
-// message_start names, and the index of each content block it opened, in the order it opened them.
 type AnthropicAnswer struct {
 	ID, Model string
 	Blocks    []int
 }
 
-// ReadAnthropicStream reads back one streamed Anthropic answer, as a host reads it off the wire. It
-// is an error for the stream to hold an event that is no JSON object, no message_start, or more
-// than one.
 func ReadAnthropicStream(stream string) (AnthropicAnswer, error) {
 	var answer AnthropicAnswer
 	started := false

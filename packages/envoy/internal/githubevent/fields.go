@@ -61,10 +61,10 @@ func ExactPayload(data []byte) (json.RawMessage, bool, error) {
 }
 
 // ExactString is the string value of the top-level field key of the JSON object doc, read by
-// its exact key as JSON.parse reads one (exactJSONField), and whether doc names it: false for a doc
+// its exact key as JSON.parse reads one (ExactJSONField), and whether doc names it: false for a doc
 // that is no JSON object, that has no key, or whose value under it is null, empty or no string.
 func ExactString(doc []byte, key string) (string, bool, error) {
-	value, found, err := exactJSONField(doc, key)
+	value, found, err := ExactJSONField(doc, key)
 	if err != nil || !found {
 		return "", false, err
 	}
@@ -75,7 +75,7 @@ func ExactString(doc []byte, key string) (string, bool, error) {
 	return text, true, nil
 }
 
-// exactJSONField is the raw value of the top-level field key of the JSON object doc, read by its
+// ExactJSONField is the raw value of the top-level field key of the JSON object doc, read by its
 // exact key as JSON.parse reads one, and whether doc names it: false for a doc that is no JSON
 // object (TopLevelFields, the reader cmd/listener's readRoleFrame reads through too) or that has
 // no key. It reads the fields of an object with text after it, which IsJSON judges. A doc
@@ -85,7 +85,7 @@ func ExactString(doc []byte, key string) (string, bool, error) {
 // of any case, and another reader the first, so no read of such a field is the one every reader
 // of the frame makes. A doc with a top-level "__proto__" key is ErrPrototypeKey, whichever
 // field is asked for.
-func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
+func ExactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	var value json.RawMessage
 	found, ambiguous, prototype := false, false, false
 	_, err := TopLevelFields(doc, func(token, raw []byte) {

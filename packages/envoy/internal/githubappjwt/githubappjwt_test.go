@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-// keySigner signs a digest with key, as Cloud KMS signs one with a key version it holds, and
-// records each digest it was asked to sign.
 type keySigner struct {
 	key     *rsa.PrivateKey
 	digests [][32]byte
@@ -32,11 +30,6 @@ type refusingSigner struct{ err error }
 
 func (s refusingSigner) SignRS256(context.Context, [32]byte) ([]byte, error) { return nil, s.err }
 
-// TestSignWithSignsTheJWTSignOfTheSameKeySigns: a Signer is handed the SHA-256 digest of the
-// signing input and nothing else, and the JSON Web Token SignWith makes of its signature is the one
-// Sign makes with the key itself (RSASSA-PKCS1-v1_5 is deterministic), so GitHub reads the two
-// alike. Named revert: sign the signing input's bytes rather than their digest, or hash it twice,
-// and the token's signature no longer verifies against the key's public half.
 func TestSignWithSignsTheJWTSignOfTheSameKeySigns(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -88,9 +81,6 @@ func TestSignWithSignsTheJWTSignOfTheSameKeySigns(t *testing.T) {
 	}
 }
 
-// TestSignWithAnswersTheSignersFailureAndNoToken: a signer that fails makes no token, and its
-// error is wrapped, so the caller can tell the class of the failure. Named revert: answer a token
-// with an empty signature on a failure, and the token row fails.
 func TestSignWithAnswersTheSignersFailureAndNoToken(t *testing.T) {
 	t.Parallel()
 	refusal := errors.New("refused")

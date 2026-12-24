@@ -9,12 +9,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -110,6 +112,95 @@ func TestASecondRequestOfAContextIsRefusedWhileOneIsOutstanding(t *testing.T) {
 	}
 	if ran := runs.startedBy(second); len(ran) != 0 {
 		t.Errorf("the refused second request ran on %v", ran)
+	}
+}
+
+// The endpoint finds a held request that the queue's leader cannot read. A context's first request
+// runs held by Hooks, so its subject holds it, and the context sends a second, in three runs:
+//   - both of the leader's last-by-subject reads of the subject miss while the request stays
+//     stored: the second answers unavailable and counts reader queue, outcome persisting;
+//   - only the first read misses: the second answers the ordinary refusal of a held subject and
+//     counts outcome healed;
+//   - the first request's run, held until the refusal, is released before the reads and its
+//     acknowledgement removes the request between them: the subject is no longer listed, and
+//     nothing counts.
+func TestALeaderThatCannotReadAHeldRequestIsFoundAndCounted(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	firsts := []string{newRequestID(), newRequestID(), newRequestID()}
+	runs := newHeldRuns(heldOnly(firsts))
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
+	queueMisses := func() (healed, persisting int64) {
+		return readMisses(t, a.service, catchup.ReadMissQueue, catchup.ReadMissHealed), readMisses(t, a.service, catchup.ReadMissQueue, catchup.ReadMissPersisting)
+	}
+	var released sync.Map
+	release := func(id string) {
+		if _, done := released.LoadOrStore(id, true); !done {
+			runs.releaseRun(id)
+		}
+	}
+	type seamAnswer = func(int64, func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error)
+	// refused holds the first request of a context of its own, its run held, then sends a second
+	// with the subject's reads answered by answer, given the subject; it fails t unless the second
+	// is refused unavailable with its one-second retry, and answers how many of the subject's reads
+	// the seam met and how far each queue count moved.
+	refused := func(what, first string, answer func(subject string) seamAnswer) (reads, healed, persisting int64) {
+		t.Helper()
+		c := r.client(1, newContext())
+		c.send(own(first, 0))
+		runs.waitUntil(t, "the first request of "+what+" to run", func(_, _ map[string]int, started map[string][]string) bool {
+			return slices.Contains(started["a"], first)
+		})
+		subject := queueSubjectOf(c.ctx)
+		healedBefore, persistingBefore := queueMisses()
+		met, restore := keySeam(t, a, topology.CatchupRequestsStream, subject, nil, answer(subject))
+		second := newRequestID()
+		c.send(own(second, 0))
+		got, _ := c.answerOf(second)
+		restore()
+		refusedUnavailable(t, "the second request of "+what, second, got)
+		release(first)
+		firstAnswer, _ := c.answerOf(first)
+		resultOf(t, "the first request of "+what, first, firstAnswer)
+		healedAfter, persistingAfter := queueMisses()
+		return met.Load(), healedAfter - healedBefore, persistingAfter - persistingBefore
+	}
+
+	reads, healed, persisting := refused("the run whose reads both miss", firsts[0], func(string) seamAnswer { return missEvery })
+	if persisting != 1 || healed != 0 || reads != 2 {
+		t.Errorf("a held request both reads missed counted %d persisting and %d healed after %d reads, want 1 persisting after two reads", persisting, healed, reads)
+	}
+
+	reads, healed, persisting = refused("the run whose first read misses", firsts[1], func(string) seamAnswer { return missFirst })
+	if healed != 1 || persisting != 0 || reads != 2 {
+		t.Errorf("a held request the second read found counted %d healed and %d persisting after %d reads, want 1 healed after two reads", healed, persisting, reads)
+	}
+
+	var failed atomic.Pointer[error]
+	reads, healed, persisting = refused("the run acknowledged between the refusal and the reads", firsts[2], func(subject string) seamAnswer {
+		return removedAtFirst(func() error {
+			release(firsts[2])
+			ctx := testwait.Context(t)
+			for {
+				status, err := (&bus.Client{Conn: r.operator}).StreamStatus(ctx, topology.CatchupRequestsStream, subject)
+				if err != nil {
+					return err
+				}
+				if len(status.Subjects) == 0 {
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}, &failed)
+	})
+	if err := failed.Load(); err != nil {
+		t.Fatalf("wait for the first request's acknowledgement to remove it: %v", *err)
+	}
+	if healed != 0 || persisting != 0 || reads != 2 {
+		t.Errorf("a held request acknowledged before the reads counted %d healed and %d persisting after %d reads, want nothing counted after two reads", healed, persisting, reads)
 	}
 }
 
@@ -881,9 +972,9 @@ func TestARequestWhoseStoreIsDelayedPastQAnswersUnavailableWithNoRead(t *testing
 // A request whose reply mapping expires before its answer, under a response threshold R the test
 // shortens to 3 seconds, still has its answer published on the reply subject it was stored with,
 // and on no other subject: from the moment the run holds its answer, the replica publishes on no
-// subject but that one and JetStream's API, whose subjects no subscriber receives. The session
-// receives nothing, neither an answer nor a message on its live subject, since its mailbox holds no
-// copy to frame.
+// subject but that one, JetStream's API, whose subjects no subscriber receives, and the ping of its
+// rate slots' shares with the answers to it (slotPing). The session receives nothing, neither an
+// answer nor a message on its live subject, since its mailbox holds no copy to frame.
 func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *testing.T) {
 	const threshold = 3 * time.Second
 	r := newRig(t, rigConfig{responseThreshold: threshold})
@@ -924,15 +1015,22 @@ func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *t
 		t.Errorf("the session received %d messages after its reply mapping expired, the first on %s, want none", len(log), log[0].msg.Subject)
 	}
 	for _, subject := range slices.Concat(a.subjects(t)[held:], a.pinnedSubjects(t)[heldPinned:]) {
-		if subject != stored && !strings.HasPrefix(subject, "$JS.") {
+		if subject != stored && !strings.HasPrefix(subject, "$JS.") && !slotPing(subject) {
 			t.Errorf("once the run held its answer, the replica published on %s, which is neither the request's stored reply subject %s nor a JetStream API subject", subject, stored)
 		}
 	}
 	for _, subject := range a.subjects(t) {
-		if (strings.HasPrefix(subject, "_R_.") || strings.HasPrefix(subject, "_INBOX")) && subject != stored {
+		if (strings.HasPrefix(subject, "_R_.") || strings.HasPrefix(subject, "_INBOX")) && subject != stored && !slotPing(subject) {
 			t.Errorf("the replica published on the reply subject %s, not the request's stored %s", subject, stored)
 		}
 	}
+}
+
+// slotPing reports whether subject is the ping a replica sends every 30 seconds to count the
+// replicas sharing the rate slots, or a replica's answer to it, which goes to an inbox under the
+// catch-up identity's reply prefix: no answer to a session's request is published there.
+func slotPing(subject string) bool {
+	return subject == "$SRV.PING."+catchup.ServiceName || strings.HasPrefix(subject, testnats.CatchupReplyPrefix+".")
 }
 
 // A run whose answer the test holds for more than one minute after its reads end gives the answer
@@ -1154,7 +1252,7 @@ func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *tes
 		t.Fatalf("read the default settings: %v", err)
 	}
 	values.ResponseThreshold = values.MaxQueueAge + 2*contracts.ClockSkewBound + values.ReadBound + time.Minute
-	if _, err := catchup.New(catchup.Config{Settings: values}); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
+	if _, err := catchup.New(catchup.Config{Settings: values, HubGate: catchuptest.HubGate(t)}); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
 		t.Errorf("making the service with R at Q + 2S + D + 1 minute returned %v, want a refusal naming %s", err, catchup.ResponseThresholdSetting)
 	}
 

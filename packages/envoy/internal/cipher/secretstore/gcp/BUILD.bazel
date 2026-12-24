@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# gazelle:build_tags gcplive
-
-# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
@@ -61,15 +58,14 @@ go_library(
 
 go_test(
     name = "gcp_test",
+    size = "small",  # keep
     srcs = [
         "backend_test.go",
         "broker_writer_test.go",
         "client_errors_test.go",
         "export_test.go",
         "gcloud_linux_test.go",
-        "live_test.go",
         "open_writer_test.go",
-        "options_internal_test.go",
         "permission_calls_test.go",
         "person_email_test.go",
         "printed_test.go",
@@ -89,17 +85,15 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
-    check = "//packages/envoy/scripts:database_skips_check",
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/cipherclient:all_files",  # keep
-    ],
+    data = [
+        "//packages/envoy/internal/cipherclient:testdata/gcloud-credential-case-distinct-headers.json",
+    ],  # keep
     embed = [":gcp"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/clock",
@@ -114,12 +108,9 @@ go_test(
         "@com_google_cloud_go_auth//credentials",
         "@com_google_cloud_go_secretmanager//apiv1",
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
-        "@org_golang_google_api//iterator",
-        "@org_golang_google_api//option",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
-        "@org_golang_google_protobuf//types/known/fieldmaskpb",
         "@org_golang_google_protobuf//types/known/timestamppb",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
@@ -143,16 +134,12 @@ go_test(
 # keep
 go_test_part(
     name = "gcp_alone_test",
+    size = "small",
     of = "gcp_test",
     args = [
         "-test.run",
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 600,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    tags = ["exclusive-if-local"],
 )

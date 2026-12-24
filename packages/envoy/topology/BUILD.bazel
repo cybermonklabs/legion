@@ -2,6 +2,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
+# gazelle:exclude testdata
+
 go_library(
     name = "topology",
     srcs = [
@@ -24,6 +26,7 @@ go_library(
 
 go_test(
     name = "topology_test",
+    size = "small",
     srcs = [
         "fixed_infra-8632_test.go",
         "fixed_infra-8633_live_test.go",
@@ -31,7 +34,6 @@ go_test(
         "stored_size_live_test.go",
         "topology_test.go",
     ],
-    data = glob(["testdata/**"]),
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
@@ -39,7 +41,6 @@ go_test(
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/topology",
-        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",

@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The row a role's next entry on a task builds on is that task's own: where task a's implementer
-// raised the role's highest entry, the row now on task b is b's step's row, never a's, so b's step
-// takes neither the record a's agent named last nor a's count of passes.
 func TestTheRowNowOfARoleOnATaskIsThatTasksOwnRow(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -34,9 +31,6 @@ func TestTheRowNowOfARoleOnATaskIsThatTasksOwnRow(t *testing.T) {
 	}
 }
 
-// The open step a request names is read on the task it names: b's run, which started before a's,
-// stands for b however late a's start came, and with no task named the issue's latest open run
-// stands, as before several tasks ran. A run of another generation is never read.
 func TestTheOpenStepOfATaskIsThatTasksRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)

@@ -1,0 +1,233 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/chips"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	goingReplyFrame = "reply"
+	goingBlockFrame = "block"
+)
+
+func goingKeepLinkWords(ctx context.Context, q queryer, run string, caller model.Actor, frames []goingrun.Frame) error {
+	results := &goingRunResults{ctx: ctx, q: q, run: run}
+	items := &goingAnswerItems{ctx: ctx, q: q, run: run, reader: refs.VisibilityArg(caller)}
+	for at, frame := range frames {
+		var reply struct {
+			Text  string   `json:"text"`
+			Tools []string `json:"tools"`
+		}
+		if frame.Name != goingReplyFrame || json.Unmarshal(frame.Data, &reply) != nil || reply.Text == "" || len(reply.Tools) > 0 {
+			continue
+		}
+		kept, err := goingStoredAnswer(reply.Text, results, items)
+		if err != nil {
+			return err
+		}
+		if kept == reply.Text {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(frame.Data, &fields); err != nil {
+			return fmt.Errorf("read the reply frame of run %s: %w", run, err)
+		}
+		fields["text"], _ = json.Marshal(kept)
+		frames[at].Data, _ = json.Marshal(fields)
+	}
+	return nil
+}
+
+func goingStoredAnswer(text string, results *goingRunResults, items *goingAnswerItems) (string, error) {
+	dropped := chips.DropCodeBlocks(text, results.drawnFence)
+	if results.err != nil {
+		return "", results.err
+	}
+	linked := chips.LinkBareKeys(dropped, func(key string) bool {
+		if !results.returned(key) {
+			return false
+		}
+		_, _, issue := items.IssueChip(key)
+		return issue
+	})
+	if results.err != nil {
+		return "", results.err
+	}
+	if items.err != nil {
+		return "", items.err
+	}
+	kept := chips.KeepLinkWords(linked, items)
+	if items.err != nil {
+		return "", items.err
+	}
+	return kept, nil
+}
+
+type goingRunResults struct {
+	ctx         context.Context
+	q           queryer
+	run         string
+	results     []string
+	blocks      []any
+	read, drawn bool
+	err         error
+}
+
+func (r *goingRunResults) returned(key string) bool {
+	if !r.read && r.err == nil {
+		r.read = true
+		rows, err := r.q.Query(r.ctx, `
+			select body->>'result' from going_run_steps
+			where run_id = $1::uuid and kind = $2 and body->>'result' is not null
+			order by step
+		`, r.run, agentwire.StepTool)
+		if err == nil {
+			r.results, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
+			r.err = fmt.Errorf("read the tool results of run %s: %w", r.run, err)
+		}
+	}
+	return r.err == nil && slices.ContainsFunc(r.results, func(result string) bool { return chips.HoldsKey(result, key) })
+}
+
+func (r *goingRunResults) loadBlocks() bool {
+	if r.drawn || r.err != nil {
+		return r.err == nil
+	}
+	r.drawn = true
+	rows, err := r.q.Query(r.ctx, `select data from going_run_events where run_id = $1::uuid and name = $2`, r.run, goingBlockFrame)
+	var frames [][]byte
+	if err == nil {
+		frames, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	}
+	if err != nil {
+		r.err = fmt.Errorf("read the blocks run %s drew: %w", r.run, err)
+		return false
+	}
+	for _, data := range frames {
+		var block any
+		if json.Unmarshal(data, &block) == nil {
+			r.blocks = append(r.blocks, block)
+		}
+	}
+	return true
+}
+
+const goingDrawFence = "draw"
+
+func (r *goingRunResults) drawnFence(info, body string) bool {
+	if words := strings.Fields(info); len(words) > 0 && strings.EqualFold(words[0], goingDrawFence) {
+		return true
+	}
+	var written any
+	if json.Unmarshal([]byte(body), &written) != nil || !r.loadBlocks() {
+		return false
+	}
+	return slices.ContainsFunc(r.blocks, func(block any) bool { return reflect.DeepEqual(block, written) })
+}
+
+var (
+	goingAnswerIssueQuery = `select i.status, i.title from issues i where i.key = $1 and ` +
+		refs.VisibleKind("issue", "i.key", "$2")
+	goingAnswerDocumentQuery = `select a.name from artifacts a where a.ref_key = $1 and ` +
+		refs.VisibleKind("artifact", "a.ref_key", "$2")
+	goingAnswerAskQuery = `select k.question from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
+		refs.VisibleKind("ask", "k.id::text", "$2")
+	goingAnswerCommentQuery = `select c.body from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
+		refs.VisibleKind("comment", "c.id::text", "$2")
+	goingAnswerMessageQuery = `select m.body from messages m where m.id = ` + store.CastableUUID("$1::text") +
+		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3")
+)
+
+type goingAnswerItems struct {
+	ctx    context.Context
+	q      queryer
+	run    string
+	reader any
+	rows   map[goingItemRead][]string
+	err    error
+}
+
+type goingItemRead struct {
+	query, args string
+}
+
+// IssueChip is the issue's status and title.
+func (r *goingAnswerItems) IssueChip(key string) (string, string, bool) {
+	var status, title string
+	found := r.read(goingAnswerIssueQuery, []*string{&status, &title}, key)
+	return status, title, found
+}
+
+// DocumentName is the name of the document or file of owner with slug.
+func (r *goingAnswerItems) DocumentName(owner, slug string) (string, bool) {
+	var name string
+	found := r.read(goingAnswerDocumentQuery, []*string{&name}, owner+"/"+slug)
+	return name, found
+}
+
+// ItemText is the question of the ask, or the body of the comment or of the message on issue,
+// stored under id.
+func (r *goingAnswerItems) ItemText(kind, issue, id string) (string, bool) {
+	var written string
+	var found bool
+	switch kind {
+	case "ask":
+		found = r.read(goingAnswerAskQuery, []*string{&written}, id)
+	case "comment":
+		found = r.read(goingAnswerCommentQuery, []*string{&written}, id)
+	case "message":
+		found = r.read(goingAnswerMessageQuery, []*string{&written}, id, issue)
+	}
+	return written, found
+}
+
+func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool {
+	if r.err != nil {
+		return false
+	}
+	key := goingItemRead{query: query, args: fmt.Sprintf("%q", args)}
+	if row, held := r.rows[key]; held {
+		for at, value := range row {
+			*into[at] = value
+		}
+		return row != nil
+	}
+	scanned := make([]any, len(into))
+	for at, value := range into {
+		scanned[at] = value
+	}
+	err := r.q.QueryRow(r.ctx, query, append(args, r.reader)...).Scan(scanned...)
+	var row []string
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		r.err = fmt.Errorf("read an item the answer of run %s links: %w", r.run, err)
+		return false
+	default:
+		row = make([]string, len(into))
+		for at, value := range into {
+			row[at] = *value
+		}
+	}
+	if r.rows == nil {
+		r.rows = map[goingItemRead][]string{}
+	}
+	r.rows[key] = row
+	return row != nil
+}

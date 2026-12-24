@@ -209,6 +209,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	logs := &logLines{}
 	a := r.start("a", 0, replicaConfig{chain: chains, logger: slog.New(slog.NewJSONHandler(logs, nil)),
 		env: []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"}})
+	r.cover(a)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	refused := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx})
@@ -372,6 +373,7 @@ func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 	r := newRig(t, rigConfig{daemonTokens: []string{infraToken, opsToken}})
 	logs := &logLines{}
 	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	r.cover(a)
 	x := newContext()
 	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: x, OriginSubject: contracts.AgentSubject(catchuptest.CopyProject, rigSession)})
 	zero := uint64(0)

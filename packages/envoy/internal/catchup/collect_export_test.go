@@ -18,10 +18,12 @@ func RefusalOf(err error) (*listenerwire.CatchupRefusal, bool) {
 	return refused.refusal, true
 }
 
-// CollectionAgesForTest are the ages a test collector judges keys by, each zero for R7's.
+// CollectionAgesForTest are the ages a test collector judges keys by, each zero for R7's: SkipWindow
+// takes the place of the fallback sync's skip window of an hour, to which S is added, and PassHour of
+// the hour a pass runs within.
 type CollectionAgesForTest struct {
-	Refresh, Delete, Every time.Duration
-	MarkerTTL              string
+	Refresh, Delete, Every, SkipWindow, PassHour time.Duration
+	MarkerTTL                                    string
 }
 
 // CollectorForTest is a replica's collection at a test's ages.
@@ -46,6 +48,12 @@ func NewCollectorForTest(s *Service, ages CollectionAgesForTest) *CollectorForTe
 	}
 	if ages.MarkerTTL != "" {
 		c.markerTTL = ages.MarkerTTL
+	}
+	if ages.SkipWindow > 0 {
+		c.skipWindow = ages.SkipWindow
+	}
+	if ages.PassHour > 0 {
+		c.passHour = ages.PassHour
 	}
 	return &CollectorForTest{collector: c}
 }
@@ -98,9 +106,3 @@ func CollectionFollowForTest(ctx context.Context, s *Service, sid, cid, change s
 }
 
 func CollectionLandingWaitForTest(err error) bool { return errors.Is(err, errLandingWait) }
-
-// MarkerChargeForTest is the charge the collector admits the head key deletion marker of context
-// cid of session sid at, as a settling write of ENVOY_NOTIFICATIONS.
-func MarkerChargeForTest(s *Service, sid, cid string) (uint64, error) {
-	return s.collector().markerCharge(sid, cid)
-}

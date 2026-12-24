@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# go-module-pinned.sh <sums> <zips>: exits 0 when every module zip <zips> lists (one download-cache
-# path a line, ./<module>/@v/<version>.zip) has an h1: line of its module and version in <sums>
-# (the checked-in go.sum and go.work.sum files, concatenated), and 1 otherwise, naming each zip
-# that has none on stderr and printing its path, as <zips> gave it, on stdout: a caller that may
-# keep some of them (bazel/go/module-proxy.sh over a released commit) drops exactly those paths.
-# A <sums> with no h1: line at all refuses too, naming itself and printing no path: an empty list
-# of pins pins nothing, and must not read as every zip pinned.
-# bazel/go/module_proxy.bzl's action runs it over the tree it keeps; go-module-pinned.test.sh is
-# its test.
 set -euo pipefail
 
 sums=${1:?usage: go-module-pinned.sh <sums> <zips>}
@@ -16,8 +7,6 @@ if ! awk 'substr($3, 1, 3) == "h1:" { found = 1; exit } END { exit !found }' "$s
   echo "go-module-pinned: $sums holds no h1: line, so it pins no module; refusing rather than call every zip pinned" >&2
   exit 1
 fi
-# A path of the download cache writes each upper-case letter of a module path or version as ! and
-# the letter in lower case.
 awk '
   function decode(s,   out, i, c) {
     out = ""

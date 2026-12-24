@@ -2,10 +2,6 @@ import type { Agent } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import type { NeedsYouBySession } from "../ask-tally";
 
-/**
- * Pinned sessions first, in pin order; then whoever needs the viewer, then the most open asks,
- * then the newest Dispatch activity (sessions Dispatch never heard from last), then the title.
- */
 export function orderAgents(
   agents: readonly Agent[],
   pinned: readonly string[],

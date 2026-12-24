@@ -1,63 +1,5 @@
 //go:build e2e
 
-// The live proof that a completion the `legion` tool sends after the issue moved on is answered
-// for the phase the role left (dispatch://INFRA-3146): a finished implementer that completes
-// again with its report while the issue is in testing, with the tester's commit as the commit the
-// shared workspace stands on, is answered by the daemon and not by the tool's push checks, which a
-// phase the role left runs none of: `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of
-// a completion taken (contract 20261218082832), in one request, at the head its report names,
-// with no second record written; a finished tester that completes again is answered the same in
-// one request; and a reviewer whose own approval moved the issue to accepting before it
-// completed has its completion taken, and the daemon writes its review record.
-// scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
-// runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
-// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
-// step-models chain runs the Claude Code test on the target's own NATS and PostgreSQL, with
-// LEGION_E2E_NATS_URL unset.
-//
-// The unit tests already hold each half: pi-shared's handoff-record.test.ts the commit the tool
-// sends for a phase its claim has left, and internal/api's handoff_test.go and
-// internal/workflow's handoff_test.go what the route and the engine answer such a completion.
-// None of them runs the tool a pane loads against the daemon a pane talks to, so none says that
-// the call a real agent makes is answered so. This driver makes that call. Each pane is a real
-// `omp --mode rpc` under the real `legion worker-shim`, started by localruntime_live_test.go's
-// runtime with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi
-// profile of the run's own, and the model stand-in that pane talks to (completionStandin)
-// answers the turn a step arms with a `tool_use` block calling `legion` with
-// `{op: "handoff_complete", ..., report}`, in the events the plugins' own pane harness scripts for
-// one (packages/pi-shared/test/omp-harness.ts, messageStream). So the request the daemon answers
-// is the one the shipped plugin builds: its grant and its post. The tool's answer comes back to
-// the stand-in as the next request's tool_result, which is what the step records, and the
-// stand-in answers that with a line of prose; the completion owes the claim nothing more, so the
-// phase-stall reminder adds no turn.
-//
-// The Claude Code proof uses the shipped launcher, `legion claude-bridge` and the selected
-// tree's claude-envoy MCP plugin. Only model endpoints are stood in for: the plugin must redeem
-// the daemon's actual boot credentials.
-// Claude Code may list its MCP tools as deferred, to be loaded through its ToolSearch tool; the
-// stand-in then searches for `mcp__legion__legion` and calls it once a request offers it, as a
-// model must.
-//
-// Dispatch is the real server this checkout builds, on a database of its own, as
-// handoff_records_live_test.go runs it (startHandoffDispatch), and the daemon and every pane are
-// pointed at it: the daemon through dispatch_url, each pane through DISPATCH_URL and
-// DISPATCH_TOKEN_FILE, which the local runtime tells a pane as the tmux runtime does. Each
-// completion carries its report, a body naming the pull request's head under `head`, and the
-// daemon writes it to Dispatch as the handoff record under the session the claim registered;
-// the proof reads that record back through Dispatch's `/handoffs/<word>/latest`.
-//
-// The daemon is the whole daemon (run, through startDaemonLogging). What the proof reads is the
-// tool's answer, the daemon's own line for each completion it answers (api's handoffComplete,
-// `api: handoff completion answered`, which names the record and the commit the call carried,
-// the status and code it was answered with, its took and its started role), and GET /legion/v1/state.
-// GitHub is the harness's REST stand-in for the one pull request (liveGitHub, in live_issue_proof_test.go),
-// which this driver starts itself (serveGitHub): the pull request at its head, mergeable and clean, with no
-// reviews, and listed open on the issue's branch, which the implementer's completion reads. The
-// review that moves reviewing on is the reviewer's own: its turn calls the `legion` tool's
-// submit_review, and the daemon posts it as the review App at the head its record holds, on the
-// stand-in's reviews route (githubReviews), and records it as the reviewer's. The two Apps' tokens
-// are workflowTokenRecorder's placeholders, and Envoy's listener is the package's noticeListener,
-// with each pane registering at a listener of its own (newPaneListener).
 package daemon
 
 import (
@@ -90,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -100,13 +41,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The panes, by the provider name each one's stand-in is given in the run's models.yml. The spare
-// is the model of any claim this proof drives no pane for, so a launch the proof did not foresee
-// talks to a stand-in that only ever answers text, never to a driven pane's.
 const (
 	lateImplementerProvider = "implementerpane"
 	lateTesterProvider      = "testerpane"
@@ -116,24 +55,15 @@ const (
 	lateArchitectProvider   = "architectpane"
 )
 
-// lateCompletionAnswered is the completion route's one line per answer (api's handoffComplete).
-// Its took is integer nanoseconds; started names only the next step's worker this completion
-// queued, never another start such as a child architect's revival.
 const lateCompletionAnswered = "api: handoff completion answered"
 
-// lateReply is the text a stand-in answers every turn it makes no call in, the tool's result
-// among them.
 const lateReply = "Standing by for the daemon's next task: the legion tool has answered."
 
-// The words of the operator's task that starts a finished role's second turn (lateRepeatTask),
-// which that turn's call is armed on: the implementer's and the tester's.
 const (
 	lateImplementerRepeat = "report the implementing completion again"
 	lateTesterRepeat      = "report the testing completion again"
 )
 
-// lateRepeatTask is the operator's task that starts a finished role's second turn, carrying
-// marker.
 func lateRepeatTask(marker string) string {
 	return "LATE-COMPLETION: " + marker + " with the legion tool."
 }
@@ -143,78 +73,55 @@ type lateCompletionLive struct {
 	twoTreeInputs   *twoTreeInputs
 	oldSubcase      oldSubcase
 	rollbackSubcase string
-	// retainedTurns is the plugin contract of each pane still in the turn it began under an earlier
-	// daemon, which heldTurn expects in place of the current launch helpers' contract.
-	retainedTurns map[claim.Token]int
-	mergerCall    *paneCall
-	unrelatedKey  string
+	retainedTurns   map[claim.Token]int
+	mergerCall      *paneCall
+	unrelatedKey    string
 	liveAgentProof
-	dispatch *handoffDispatch
-	tokens   *workflowTokenRecorder
-	// key is the proof's one issue, as Dispatch keyed it; title its title; number its pull
-	// request's; and head that pull request's head, the implementer's pushed commit, which every
-	// record names.
-	key, title, head string
-	number           int
-	// github is GitHub's stand-in (serveGitHub).
-	github *liveGitHub
-	// panes is each driven claim's model stand-in, and spare the one every other claim talks to.
-	panes map[claim.Token]*completionStandin
-	spare *paneStandin
-	// home and profile are the Oh My Pi home and profile the panes run under; overlays is each
-	// driven claim's PI_CONFIG_FILES, and spareOverlays every other claim's.
-	home, profile string
-	overlays      map[claim.Token][]string
-	spareOverlays []string
-	// workspace is the panes' shared working directory, a jj repository (initWorkspace), and
-	// testerCommit the tester's commit step 2 makes its `@-`.
-	workspace, testerCommit string
-	// run is the runner of every git and jj command the driver makes (initWorkspace).
-	run fixturegit.Runner
-	// implementerCall, testerCall and reviewerApproval are the calls armed before the boot, on the
-	// task each pane's first turn is started with; reviewerCall is the completion the reviewer's
-	// turn makes once its approval's result is back (then).
+	dispatch                                                    *handoffDispatch
+	tokens                                                      *workflowTokenRecorder
+	key, title, head                                            string
+	number                                                      int
+	github                                                      *liveGitHub
+	panes                                                       map[claim.Token]*completionStandin
+	spare                                                       *paneStandin
+	home, profile                                               string
+	overlays                                                    map[claim.Token][]string
+	spareOverlays                                               []string
+	workspace, testerCommit                                     string
+	run                                                         fixturegit.Runner
 	implementerCall, testerCall, reviewerApproval, reviewerCall *paneCall
-	// implementRecord, testRecord and reviewRecord are the records the daemon wrote from the
-	// reports of steps 1, 3 and 5, under each pane's own session.
-	implementRecord, testRecord, reviewRecord handoffRecord
-	// implementerRepeat, testerRepeat and late are what the finished implementer's repeat (step
-	// 2), the finished tester's (step 4) and the reviewer's late completion (step 5) were
-	// answered, which step 6 judges.
-	implementerRepeat, testerRepeat, late lateAnswer
+	implementRecord, testRecord, reviewRecord                   handoffRecord
+	implementerRepeat, testerRepeat, late                       lateAnswer
 }
 
-// lateAnswer is one completion as a step records it: what the tool answered the agent, and the
-// daemon's own line for each request that call made, one when the call reached the daemon once.
 type lateAnswer struct {
 	result toolResult
 	lines  []loggedRecord
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
-	proveLateCompletionPairing(t, runtime.BackendOmp)
+	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+//nolint:paralleltest // Only the Bazel parent can run in parallel; the subprocess and non-Bazel proof own their process environment.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
-	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
-	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
-	// restoring the runner's.
+	if os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE") != "" && os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		t.Parallel()
+	}
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
-	proveLateCompletionPairing(t, runtime.BackendClaude)
+	runOwnedOmpProof(t, func(homeRoot string) {
+		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
+	})
 }
 
-// proveLateCompletionPairing runs the proof once, or, with OLD plugins, once for each OLD turn the
-// swap to the selected server keeps (oldSubcase), each on a store, issue and evidence directory of
-// its own, and writes the row's one receipt once every run passed.
-func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
+func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
 	inputs := loadTwoTreeInputs(t)
 	if inputs == nil || inputs.Old == nil {
-		r := newLateCompletionLive(t, backend, inputs, "")
+		r := newLateCompletionLive(t, backend, inputs, "", homeRoot)
 		r.proveLateCompletions()
 		r.recordTwoTreePairing()
 		return
@@ -233,17 +140,15 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 				}
 				t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 			}
-			// The runs share the proof's one broker, and each creates its stream empty.
 			if i > 0 {
 				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
 			}
 			fmt.Printf("== subcase %s\n", subcase)
-			r := newLateCompletionLive(t, backend, inputs, string(subcase))
+			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
 	}
-	// A skipped run neither fails the row nor observes it.
 	if len(runs) != len(subcases) {
 		t.Skipf("%d of the %d OLD runs ran, so the row writes no receipt", len(runs), len(subcases))
 	}
@@ -260,7 +165,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
-func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase string) *lateCompletionLive {
+func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
@@ -273,7 +178,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		claude.Binary = testbin.Claude(t)
 	}
-	// The Claude Code panes run this bun.
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatal(err)
@@ -288,11 +192,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if inputs != nil {
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
 	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
-		// CI runs this test through Bazel, in daemon_step_models_chain_test, before
-		// TestStepModelsLive. The target's runner, step-models-chain-run.sh, makes that test's
-		// evidence directory and names daemon.log in it as LEGION_E2E_DAEMON_LOG. This proof's
-		// daemon, Dispatch and pane logs, which go beside the daemon log, get a directory of their
-		// own inside it, made before any of them opens a file.
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
 			if err := os.MkdirAll(evidence, 0o700); err != nil {
@@ -300,12 +199,10 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			}
 			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 		}
-		proof = newLiveProofOn(t, workflowNATS(t))
+		proof = newLiveProofOn(t, testnats.InProcessURL(t))
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
-	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "LC" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	if backend == runtime.BackendClaude {
@@ -363,9 +260,14 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	} else {
 		r.legion = buildProofLegion(t, root, work)
 	}
-	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	if homeRoot == "" {
+		r.home = filepath.Join(work, "omp-home")
+		installProofPlugins(t, root, work, r.home, r.profile, omp)
+	} else {
+		r.home = filepath.Join(homeRoot, r.profile)
+		packProofPlugins(t, root, work, r.home, r.profile, omp)
+	}
 	if backend == runtime.BackendClaude {
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
@@ -379,8 +281,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.writeOmpProfile()
 	r.writeOverlays(work)
 
-	// Register these cleanups before the runtime's, so the panes stop before their socket
-	// directories are removed. Budget the bridge's full inbox suffix, even under a long TMPDIR.
 	var claudeEnvironments map[claim.Token][]string
 	if backend == runtime.BackendClaude {
 		claudeEnvironments = make(map[claim.Token][]string, len(r.panes))
@@ -419,10 +319,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.serveGitHub()
 
-	// Each pane's first turn is armed before the boot, since the task that starts it is sent the
-	// moment the pane reports ready. The implementer's is held until step 1 releases it; the
-	// tester's until step 3 does; the reviewer's turn holds its approval until step 5 releases it,
-	// and then its completion until step 5 has seen that approval move the issue to accepting.
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
 		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement report names, pushed to the branch.",
 			"report": r.report("implement")}, true)
@@ -448,8 +344,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	return r
 }
 
-// setUpDispatch creates the run's project on Dispatch, sets liveRepo as its default repository, and
-// creates the issue, in progress and carrying the legion label, as a running daemon leaves it.
 func (r *lateCompletionLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
@@ -466,7 +360,6 @@ func (r *lateCompletionLive) setUpDispatch() {
 	r.key = created.Key
 }
 
-// token is the claim token of role on the proof's issue, as the daemon spells it.
 func (r *lateCompletionLive) token(role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, r.key, role)
@@ -476,17 +369,6 @@ func (r *lateCompletionLive) token(role claim.Role) claim.Token {
 	return token
 }
 
-// initWorkspace makes the panes' working directory the issue's jj workspace as its implementer
-// leaves a pushed round: a repository made with jj's own `git init`, colocated as jj makes one by
-// default, whose `@-` is the implementer's commit, on `legion/<issue>` of an origin of the run's
-// own (a bare git repository under work), with `legion/<issue>@origin` at that commit, so the jj a
-// pane's tool runs there finds `@-` on the branch at origin. That commit is the pull request's
-// head, which every record names. The origin takes the branch with a fetch of its own from the
-// workspace, and the workspace then fetches the origin: the two fetches leave both where a push
-// leaves them, and run no pre-push hook. Every command runs under fixturegit.Isolated of the
-// panes' HOME: the panes are told that HOME and no XDG_CONFIG_HOME (localRuntime's
-// paneEnvironment), so their jj reads the repository configuration under the same home as the
-// driver's, and opens the same repository in the same working directory.
 func (r *lateCompletionLive) initWorkspace(work string) {
 	t := r.t
 	t.Helper()
@@ -513,25 +395,16 @@ func (r *lateCompletionLive) initWorkspace(work string) {
 	r.note("the panes' workspace %s stands on the implementer's commit %s, which %s@origin is (%s)", r.workspace, r.head, branch, origin)
 }
 
-// workspaceJJ runs jj in the panes' workspace under the driver's runner and answers its trimmed
-// stdout; a failure ends the step with its stderr.
 func (r *lateCompletionLive) workspaceJJ(args ...string) string {
 	r.t.Helper()
 	return strings.TrimSpace(r.run.Out(r.workspace, append([]string{"jj"}, args...)...))
 }
 
-// pushedHead is `legion/<issue>@origin` as the workspace's jj records it, the revset the tool's
-// push check reads.
 func (r *lateCompletionLive) pushedHead() string {
 	r.t.Helper()
 	return r.workspaceJJ("log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", "legion/"+r.key), "--no-graph", "-T", "commit_id")
 }
 
-// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
-// workflow's App tokens stood in for, and GitHub's stand-in. Claude Code's paths also reach the
-// daemon's own environment, so its boot resolves the same launch the local runtime uses: the
-// process's environment, then tmuxBootEnviron's launcher-first PATH and gh, which the boot
-// requires and which outrank it (envValue), then Claude Code's paths.
 func (r *lateCompletionLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.github.url
@@ -548,7 +421,7 @@ func (r *lateCompletionLive) seed() {
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
 	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.st.Pool(), "the late completion's seed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: listed.Title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -557,9 +430,6 @@ func (r *lateCompletionLive) seed() {
 		if err != nil {
 			return err
 		}
-		// The move out of admitted writes the run's row of run_retros (workflow's markRunStarted),
-		// and a seed at implementing makes no move: with no row the run walks the release before's
-		// line, retro then merge, where a run of this release walks the retro beside the merge.
 		if err := r.records.MarkRunStarted(ctx, tx, r.key, issue.Generation, r.key, time.Now().UTC(), true); err != nil {
 			return err
 		}
@@ -587,14 +457,6 @@ func (r *lateCompletionLive) seed() {
 		r.key, phase.Implementing, r.number, r.head)
 }
 
-// ---- the steps -----------------------------------------------------------------------------------
-
-// Step 1. The implementer's pane takes its implementing task, its turn held at the stand-in; then
-// the turn calls handoff_complete with its report, which names the workspace's `@-` that
-// `legion/<issue>@origin` carries; the completion is taken at that head, the daemon writes the
-// report as the implement record under the pane's own session, and the issue moves to testing.
-// The tool and the daemon answer it alike on this tree and the negative control's: the
-// implementer works the issue's phase, and its round is pushed and named.
 func (r *lateCompletionLive) implementerCompletes() {
 	t := r.t
 	implementer := r.token(claim.RoleImplementer)
@@ -614,27 +476,17 @@ func (r *lateCompletionLive) implementerCompletes() {
 	r.note("read back: %s is in %s; the implementer's phases row holds record %s", r.key, got.Phase, heldRecord(got, claim.RoleImplementer))
 }
 
-// Step 2. The finished implementer, whose implementing phase already holds the completion of
-// step 1, while the issue is in testing. The driver first makes the tester's commit in the shared
-// workspace (commitAsTester), so the commit the workspace stands on is one `legion/<issue>@origin`
-// does not carry; then the operator's own task (`legion claims deliver`) gives the implementer a
-// second turn, and the stand-in's turn calls handoff_complete again with the same report. The
-// step records the tool's answer and every line the daemon wrote for the implementer's claim from
-// the delivery until a settle after the tool answered, and holds that the issue is still in
-// testing and that Dispatch still holds the one implement record. Step 6 judges the answers, the
-// number of requests among them: the negative control's tool refuses this call itself, naming the
-// push of the tester's commit, so its run reaches step 6 with no line for the call.
 func (r *lateCompletionLive) finishedImplementerRepeats() {
 	t := r.t
 	r.testerCommit = r.commitAsTester()
 	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
 	implementer := r.token(claim.RoleImplementer)
-	lines := r.settledAnswers(mark, implementer)
+	lines := r.answersAfterTurn(mark, implementer)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
 	}
-	r.note("read back: requests the daemon answered for the implementer's claim between the delivery and %s after the tool's answer: %d", liveSettle, len(lines))
+	r.note("read back: requests the daemon answered for the implementer's claim in that turn: %d", len(lines))
 	if after := r.issue(r.key); after.Phase != phase.Testing {
 		t.Fatalf("%s is in %s after the finished implementer's repeat, want testing: a completion of a phase the issue left moves nothing", r.key, after.Phase)
 	}
@@ -643,11 +495,6 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 	r.implementerRepeat = lateAnswer{result: result, lines: lines}
 }
 
-// Step 3. The tester the implementer's completion started takes its testing task, its turn held
-// at the stand-in; then the turn calls handoff_complete with verdict pass and its report; the
-// completion is taken, the daemon writes the report as the test record under the pane's own
-// session, and the issue moves to reviewing. The tool and the daemon answer it alike on this tree
-// and the negative control's: the tester works the issue's phase.
 func (r *lateCompletionLive) testerCompletes() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
@@ -667,30 +514,16 @@ func (r *lateCompletionLive) testerCompletes() {
 	r.note("read back: %s is in %s; the tester's phases row holds record %s", r.key, got.Phase, heldRecord(got, claim.RoleTester))
 }
 
-// Step 4. The finished tester, whose testing phase already holds the completion of step 3, is
-// given a second turn by the operator's own task (`legion claims deliver`), and the stand-in's
-// turn calls handoff_complete again with verdict pass and the same report. The step records the
-// tool's answer and the daemon's line for it, and holds that the call made one request: the daemon
-// wrote exactly one line for the tester's claim from the delivery until a settle after the tool
-// answered, so the plugin's retry, which runs only while the daemon gives no answer, sent nothing
-// more; and that Dispatch still holds the one test record. Step 6 judges the answer.
 func (r *lateCompletionLive) finishedTesterRepeats() {
 	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")})
 	line := r.settledAnswer("the finished tester's repeat", mark, r.token(claim.RoleTester))
 	r.note("daemon: %s", answeredLine(line))
-	r.note("read back: the daemon answered the tester's claim once between the delivery and %s after the tool's answer", liveSettle)
+	r.note("read back: the daemon answered the tester's claim once in that turn")
 	r.oneRecord("test", r.testRecord)
 	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
-// Step 5. The reviewer the tester's pass started takes its reviewing task, and its turn is held
-// at the stand-in. The driver releases it: the turn calls the `legion` tool's submit_review with
-// an approval, which the daemon posts as the review App at the head its record holds and records
-// as the reviewer's, and the daemon moves the issue to accepting. Then the same turn goes on and
-// calls handoff_complete with its report. The step records the tool's answer and the daemon's one
-// line for it, holds that the issue stays in accepting, and reads back the review record the
-// daemon wrote. Step 6 judges the answer.
 func (r *lateCompletionLive) reviewerCompletesLate() {
 	t := r.t
 	reviewer := r.token(claim.RoleReviewer)
@@ -719,14 +552,6 @@ func (r *lateCompletionLive) reviewerCompletesLate() {
 	r.late = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
-// Step 6. The three late answers are this branch's. Each finished role's repeat made one request
-// at the head its report names and was answered `409 HANDOFF_ALREADY_RECORDED`, the answer of
-// every retry of a completion taken, which the tool passes to the agent, naming no record since
-// the daemon wrote none for it: the implementer's carried the implementer's head and not the
-// tester's commit its workspace stands on, so the tool ran none of its push checks and the daemon
-// answered it. The reviewer's late completion is taken and names the review record the daemon
-// wrote, which GET /legion/v1/state shows on the reviewer's phases row. Every mismatch is named in
-// one failure, so a negative control's run reads every answer.
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
@@ -759,9 +584,6 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
 }
 
-// answeredAsTaken says how what, a finished role's repeat, was answered other than this branch
-// answers it: one request at head, answered 409 HANDOFF_ALREADY_RECORDED with no record written,
-// with that code in the tool's answer. It is "" for a repeat answered so.
 func answeredAsTaken(what string, answer lateAnswer, head string) string {
 	if len(answer.lines) != 1 {
 		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, answered 409 HANDOFF_ALREADY_RECORDED at commit %s",
@@ -777,16 +599,10 @@ func answeredAsTaken(what string, answer lateAnswer, head string) string {
 	return ""
 }
 
-// ---- what a step drives and reads ----------------------------------------------------------------
-
-// report is the report a completion of word carries: a body naming the pull request's head.
 func (r *lateCompletionLive) report(word string) string {
 	return string(headBody(r.key, word, r.head))
 }
 
-// recorded is the newest record of word on the issue, which the daemon wrote from the report the
-// completion line answers carried: it fails unless that record is the session's, its body is the
-// report, and the line names it.
 func (r *lateCompletionLive) recorded(session, word string, line loggedRecord) handoffRecord {
 	t := r.t
 	t.Helper()
@@ -804,8 +620,6 @@ func (r *lateCompletionLive) recorded(session, word string, line loggedRecord) h
 	return written
 }
 
-// oneRecord fails unless the newest record of word on the issue is still want: a refused
-// completion writes none.
 func (r *lateCompletionLive) oneRecord(word string, want handoffRecord) {
 	r.t.Helper()
 	if got := r.dispatch.latest(r.key, word); got.ID != want.ID || got.Version != want.Version {
@@ -814,7 +628,6 @@ func (r *lateCompletionLive) oneRecord(word string, want handoffRecord) {
 	}
 }
 
-// recordHeadOf is the `head` a record's body names, "" when it names none.
 func recordHeadOf(body string) string {
 	var named struct {
 		Head string `json:"head"`
@@ -823,7 +636,6 @@ func recordHeadOf(body string) string {
 	return named.Head
 }
 
-// waitPhase waits for the issue to reach want.
 func (r *lateCompletionLive) waitPhase(want phase.Phase) api.Issue {
 	r.t.Helper()
 	var got api.Issue
@@ -834,12 +646,6 @@ func (r *lateCompletionLive) waitPhase(want phase.Phase) api.Issue {
 	return got
 }
 
-// heldTurn waits for the daemon to hold role's claim and for the turn call is armed on to reach
-// role's stand-in, prints the claim and the task that turn began with, and answers the claim,
-// whose session is the one its pane registered. The task of p is sent the moment the pane reports
-// ready and the turn is held at the stand-in, so the claim goes from registered to working with
-// no ready state a poll could read: the held turn reaching the stand-in is what says the pane
-// registered and took its task.
 func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *paneCall) api.OperatorClaim {
 	r.t.Helper()
 	token := r.token(role)
@@ -874,10 +680,6 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 	return held
 }
 
-// repeatCompletion waits for the finished role's last turn to end, gives it a second turn by the
-// operator's own task (`legion claims deliver`, lateRepeatTask), and has the stand-in's turn call
-// the `legion` tool with input. It answers the tool's answer, and the moment before the delivery,
-// after which every line of the daemon's for the role's claim is of that call.
 func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, input map[string]any) (toolResult, time.Time) {
 	t := r.t
 	t.Helper()
@@ -897,15 +699,9 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	return result, mark
 }
 
-// commitAsTester makes the tester's commit in the panes' shared workspace, as a tester that
-// commits its notes in the issue's one checkout does: on top of the implementer's head, and
-// pushed nowhere, so the workspace's `@-` is a commit `legion/<issue>@origin` does not carry. It
-// reads that back and answers the commit.
 func (r *lateCompletionLive) commitAsTester() string {
 	t := r.t
 	t.Helper()
-	// The tester's testing task adopts the shared working copy, moving it to the branch head, before
-	// its turn starts; a commit made before that adoption is left off the working copy it moves.
 	r.testerCall.awaitReached(t, paneReady)
 	writeProofFile(t, filepath.Join(r.workspace, "test-notes.txt"), "The tester's notes on "+r.head+".\n")
 	r.workspaceJJ("commit", "-m", "test "+r.key+": notes on the head under test", "test-notes.txt")
@@ -921,7 +717,6 @@ func (r *lateCompletionLive) commitAsTester() string {
 	return commit
 }
 
-// answersSince is every line the daemon wrote for token's claim after mark, oldest first.
 func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []loggedRecord {
 	if r.twoTree != nil {
 		return r.twoTree.completionLogs(func(l loggedRecord) bool {
@@ -933,21 +728,18 @@ func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []l
 	})
 }
 
-// settledAnswers is every line the daemon wrote for token's claim after mark, read liveSettle
-// after the tool answered the call a step made, so the line of each request that call made has
-// been written: none when the tool refused the call itself.
-func (r *lateCompletionLive) settledAnswers(mark time.Time, token claim.Token) []loggedRecord {
-	time.Sleep(liveSettle)
+func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
+	r.await(fmt.Sprintf("the turn of %s to end after the tool answered", token), time.Minute, func() bool {
+		state := r.claim(token).State
+		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+	})
 	return r.answersSince(mark, token)
 }
 
-// settledAnswer is the daemon's one line for the completion a step's call made: it waits for the
-// first line for token's claim written after mark, then reads settledAnswers, and fails unless
-// exactly one such line was written, which is one request for the call.
 func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token claim.Token) loggedRecord {
 	r.t.Helper()
 	r.await("the daemon's line for "+what, time.Minute, func() bool { return len(r.answersSince(mark, token)) > 0 })
-	lines := r.settledAnswers(mark, token)
+	lines := r.answersAfterTurn(mark, token)
 	if len(lines) != 1 {
 		described := make([]string, 0, len(lines))
 		for _, line := range lines {
@@ -958,14 +750,12 @@ func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token cl
 	return lines[0]
 }
 
-// answeredLine is one of the completion route's lines as a step prints it.
 func answeredLine(l loggedRecord) string {
 	return fmt.Sprintf("%s issue=%v role=%v handoffId=%q handoffVersion=%v commit=%q status=%v code=%q took=%v started=%q",
 		l.Message, l.Attrs["issue"], l.Attrs["role"], l.Attrs["handoffId"], l.Attrs["handoffVersion"], l.Attrs["commit"],
 		l.Attrs["status"], l.Attrs["code"], l.Attrs["took"], l.Attrs["started"])
 }
 
-// heldRecord is the handoff record role's phases row holds in issue, as a note prints it.
 func heldRecord(issue api.Issue, role claim.Role) string {
 	held := issue.Workers[role].HandoffRecord
 	if held == nil {
@@ -974,23 +764,11 @@ func heldRecord(issue api.Issue, role claim.Role) string {
 	return fmt.Sprintf("%s (version %d)", held.ID, held.Version)
 }
 
-// inputOf is the input a call carried, as a note prints it.
 func inputOf(call *paneCall) string {
 	encoded, _ := json.Marshal(call.input)
 	return string(encoded)
 }
 
-// serveGitHub starts the harness's GitHub stand-in (liveGitHub) for this proof's pull request as
-// its daemon reads it, and holds it as the proof's github: the pull request at the implementer's
-// pushed head, open on base main, mergeable and clean (its merge state, which the harness's
-// stand-in answers only where a proof sets one); its reviews as none, since the one review the
-// proof reads is the envelope step 5 publishes; and, beyond the stand-in's own answers (its
-// also), two reads. One is the same pull request listed open on the issue's branch, which is the
-// read the implementer's completion in implementing makes of GitHub (api's
-// implementationPullRequest). The other is main's head, at a commit of its own, which each launch
-// reads before it reads the repository's role file at that commit (repositoryRoles.fetch). The
-// stand-in answers that file 404, so each launch carries none, as a repository with no
-// `.legion/roles/` composes.
 func (r *lateCompletionLive) serveGitHub() {
 	branch := "legion/" + r.key
 	r.github = &liveGitHub{
@@ -1006,8 +784,6 @@ func (r *lateCompletionLive) serveGitHub() {
 	}
 	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.serveLateGitHub})
 }
-
-// ---- the Oh My Pi profile and the overlays -----------------------------------------------------------
 
 func (r *lateCompletionLive) writeOmpProfile() {
 	t := r.t
@@ -1032,7 +808,6 @@ func (r *lateCompletionLive) writeOmpProfile() {
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/late_completion_live_test.go.\n"+
 			"enabledModels:\n"+enabled.String()+
-			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
 			"startup:\n  setupWizard: false\n")
 }
 
@@ -1061,61 +836,31 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 	r.spareOverlays = []string{operator, spare}
 }
 
-// ---- the stand-in that calls the tool ----------------------------------------------------------------
-
-// completionStandin is the model endpoint of one pane that a step can have call the `legion` tool:
-// it answers the turn whose task carries the marker a step armed (arm) with one tool_use block
-// calling `legion` with that call's input, held first while the call is held; it answers the
-// next request, which carries the tool's result, with the call the step chained to it (then), or
-// else with lateReply, handing that result to the call; and it answers every other turn, and the
-// plugin's own side question, with text alone, as paneStandin does. Where Claude Code offers the
-// tool only as deferred, the armed turn's answer is
-// a ToolSearch call selecting it, and the `legion` call is the answer to the search's result once
-// that request offers the tool. A turn is matched on what starts it rather than on its count,
-// because Oh My Pi's own requests and the reminders a settle earns are turns too. What starts it
-// is what the request carries after its last assistant message (turnOf), since the host and the
-// plugins may put messages of their own beside the task or the tool's result.
 type completionStandin struct {
 	*modelStandin
 	harness runtime.Backend
 
-	mu sync.Mutex
-	// armed is the calls no turn has made yet, in the order they were armed; made the ones a turn
-	// has, which a tool_result names by id; calls counts every call, which names each one's id.
+	mu          sync.Mutex
 	armed, made []*paneCall
 	calls       int
 }
 
-// paneCall is one call of the `legion` tool a stand-in makes: the marker of the task whose turn
-// makes it, the input it carries, its tool_use id, the name the turn's request offered the tool
-// under, the ToolSearch call a Claude Code turn makes first where the tool is deferred, the hold
-// it waits on, and what the turn and the tool's result tell the step.
 type paneCall struct {
-	pane   *completionStandin
-	marker string
-	input  map[string]any
-	id     string
-	tool   string
-	// search is the id of the ToolSearch tool_use a Claude Code turn made to load the deferred
-	// tool before the call, "" where the request offered the tool at once; tool stays "" until a
-	// request offers it. refused receives once why the search left no tool to call.
+	pane    *completionStandin
+	marker  string
+	input   map[string]any
+	id      string
+	tool    string
 	search  string
 	refused chan string
-	// held, when not nil, holds the turn's answer until release closes it.
 	held    chan struct{}
 	release func()
-	// reached is closed when the turn that makes the call has asked for its answer, with task the
-	// text of the message that started it.
 	reached chan struct{}
 	task    string
-	// result receives the tool's answer once.
-	result chan toolResult
-	// next is the call the same turn makes once this call's result is back, nil for none.
-	next *paneCall
+	result  chan toolResult
+	next    *paneCall
 }
 
-// toolResult is the tool's answer as the pane sent it back: its text and whether the host marked
-// it an error, which a refusal the tool throws is.
 type toolResult struct {
 	text    string
 	isError bool
@@ -1128,8 +873,6 @@ func newCompletionStandin(t *testing.T, name string, harness runtime.Backend) *c
 	return s
 }
 
-// arm has the next turn whose starting message carries marker, and that offers the `legion`
-// tool, call it with input; held holds that turn's answer until the call's release.
 func (s *completionStandin) arm(marker string, input map[string]any, held bool) *paneCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1138,8 +881,6 @@ func (s *completionStandin) arm(marker string, input map[string]any, held bool) 
 	return call
 }
 
-// then has the turn that makes c go on, once c's result is back, to call the `legion` tool with
-// input, held until the returned call's release where held: one turn that makes two calls.
 func (c *paneCall) then(input map[string]any, held bool) *paneCall {
 	s := c.pane
 	s.mu.Lock()
@@ -1148,8 +889,6 @@ func (c *paneCall) then(input map[string]any, held bool) *paneCall {
 	return c.next
 }
 
-// newCall is one call of the stand-in's, its id the next of the stand-in's count. The caller
-// holds s.mu.
 func (s *completionStandin) newCall(marker string, input map[string]any, held bool) *paneCall {
 	s.calls++
 	call := &paneCall{
@@ -1164,7 +903,6 @@ func (s *completionStandin) newCall(marker string, input map[string]any, held bo
 	return call
 }
 
-// goOn is the call the turn that made call makes next (then), now made, or nil for none.
 func (s *completionStandin) goOn(call *paneCall) *paneCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1178,10 +916,6 @@ func (s *completionStandin) goOn(call *paneCall) *paneCall {
 	return next
 }
 
-// awaitReached waits for the turn that makes the call, and answers the line of that turn's text
-// that carries the marker: the task, among what the host and the plugins put beside it. A wait
-// that runs out names the last request the stand-in was asked, which is what says why no turn
-// matched.
 func (c *paneCall) awaitReached(t *testing.T, within time.Duration) string {
 	t.Helper()
 	select {
@@ -1198,8 +932,6 @@ func (c *paneCall) awaitReached(t *testing.T, within time.Duration) string {
 	}
 }
 
-// lastRequest says what the stand-in was last asked: how many requests it has answered, and of
-// the last, the tools it offered and the text and block types of its turn (turnOf).
 func (s *completionStandin) lastRequest() string {
 	s.modelStandin.mu.Lock()
 	defer s.modelStandin.mu.Unlock()
@@ -1220,8 +952,6 @@ func (s *completionStandin) lastRequest() string {
 		len(s.requests), tools, len(request.Messages), types, blocksText(turn))
 }
 
-// awaitResult waits for the tool's answer to the call, and fails at once, naming why, where the
-// stand-in found that the call could not be made.
 func (c *paneCall) awaitResult(t *testing.T, within time.Duration) toolResult {
 	t.Helper()
 	select {
@@ -1241,8 +971,6 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if !ok {
 		return
 	}
-	// Only a Messages request is a turn. Oh My Pi asks the same base for a token count of its own,
-	// which is answered a count.
 	if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
@@ -1286,8 +1014,6 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if call, deferred := s.callFor(request, turn); call != nil {
 		close(call.reached)
 		if deferred != "" {
-			// Claude Code's turn text says a deferred tool called before ToolSearch loads its
-			// schema fails with InputValidationError.
 			streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + deferred})
 			return
 		}
@@ -1297,8 +1023,6 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	streamAnthropicText(w, s.name, lateReply)
 }
 
-// makeCall answers with the call's tool_use of the `legion` tool under the name the request
-// offered, once the call's hold, if any, is released.
 func (s *completionStandin) makeCall(w http.ResponseWriter, req *http.Request, call *paneCall) {
 	if call.held != nil {
 		select {
@@ -1310,7 +1034,6 @@ func (s *completionStandin) makeCall(w http.ResponseWriter, req *http.Request, c
 	streamAnthropicToolUse(w, s.name, call.id, call.tool, call.input)
 }
 
-// resultIn is the result of a call this stand-in made, when the turn's blocks carry one.
 func (s *completionStandin) resultIn(turn []requestBlock) (*paneCall, toolResult, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1327,9 +1050,6 @@ func (s *completionStandin) resultIn(turn []requestBlock) (*paneCall, toolResult
 	return nil, toolResult{}, false
 }
 
-// searchedIn is the call whose ToolSearch result the turn's blocks carry, and that result. It
-// records the name the request now offers the `legion` tool under as the call's tool, which stays
-// "" where the search loaded none.
 func (s *completionStandin) searchedIn(request messagesRequest, turn []requestBlock) (*paneCall, requestBlock, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1349,21 +1069,11 @@ func (s *completionStandin) searchedIn(request messagesRequest, turn []requestBl
 	return nil, requestBlock{}, false
 }
 
-// claudeToolSearch is the tool Claude Code loads a deferred tool's schema through, and
-// claudeDeferredTools the sentence that opens its list of deferred tools in a turn's text, one
-// name per line after it.
 const (
 	claudeToolSearch    = "ToolSearch"
 	claudeDeferredTools = "The following deferred tools are now available via ToolSearch."
 )
 
-// callFor takes the first armed call whose marker the turn's text carries, when the turn carries no
-// tool's result and the request offers the harness's `legion` tool (legionAt), or, on Claude Code
-// alone, offers ToolSearch and lists that tool as deferred (deferredLegion), which it reads only
-// once a marker matched. It records that text as the call's task, and either the name the tool is
-// offered under or the id of the ToolSearch call the turn makes first; it also answers the deferred
-// name that search selects, "" for a direct call. The armed input carries only phase-operation
-// fields, so Claude Code is sent no Oh My Pi intent field.
 func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock) (*paneCall, string) {
 	if slices.ContainsFunc(turn, func(block requestBlock) bool { return block.Type == "tool_result" }) {
 		return nil, ""
@@ -1398,9 +1108,6 @@ func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock
 	return nil, ""
 }
 
-// legionAt is the index among the request's tools of the harness's `legion` tool, -1 for none:
-// `_legion` or `legion` on Oh My Pi, which offers each tool under a spelling of its own and maps a
-// call back by it, and `mcp__legion__legion` on Claude Code.
 func (s *completionStandin) legionAt(request messagesRequest) int {
 	names := ompTools[2]
 	if s.harness == runtime.BackendClaude {
@@ -1411,10 +1118,6 @@ func (s *completionStandin) legionAt(request messagesRequest) int {
 	})
 }
 
-// deferredLegion is the Claude Code name of the `legion` tool where the request offers ToolSearch
-// and its conversation lists that tool among the deferred tools ToolSearch loads, and "" otherwise.
-// The list is read from the whole conversation, as a model reads it, so a later turn whose request
-// does not offer the tool searches for it too.
 func deferredLegion(request messagesRequest) string {
 	if !slices.ContainsFunc(request.Tools, func(tool offeredTool) bool { return tool.Name == claudeToolSearch }) {
 		return ""
@@ -1427,7 +1130,6 @@ func deferredLegion(request messagesRequest) string {
 	if !found {
 		return ""
 	}
-	// The names start on the line after the announcement and end at the first blank line.
 	_, listed, _ = strings.Cut(listed, "\n")
 	for line := range strings.SplitSeq(listed, "\n") {
 		name := strings.TrimSpace(line)
@@ -1441,8 +1143,6 @@ func deferredLegion(request messagesRequest) string {
 	return ""
 }
 
-// messagesRequest is the part of an Anthropic Messages request the stand-in reads: the tools it
-// offers and its messages.
 type messagesRequest struct {
 	Tools    []offeredTool `json:"tools"`
 	Messages []struct {
@@ -1451,12 +1151,10 @@ type messagesRequest struct {
 	} `json:"messages"`
 }
 
-// offeredTool is one tool a Messages request offers the model, by name.
 type offeredTool struct {
 	Name string `json:"name"`
 }
 
-// offeredNames is the name of each tool a request offers, in its order.
 func offeredNames(tools []offeredTool) []string {
 	names := make([]string, 0, len(tools))
 	for _, tool := range tools {
@@ -1465,8 +1163,6 @@ func offeredNames(tools []offeredTool) []string {
 	return names
 }
 
-// turnOf is the blocks of every message after the request's last assistant message: the task, or
-// the tool's result, that asks for this answer, with whatever the host or a plugin put beside it.
 func turnOf(request messagesRequest) []requestBlock {
 	start := 0
 	for i, message := range request.Messages {
@@ -1481,7 +1177,6 @@ func turnOf(request messagesRequest) []requestBlock {
 	return turn
 }
 
-// requestBlock is one content block of a message: text, or the result of a tool call.
 type requestBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
@@ -1490,7 +1185,6 @@ type requestBlock struct {
 	IsError   bool            `json:"is_error"`
 }
 
-// contentBlocks is a message's content as blocks: content that is a string is one text block.
 func contentBlocks(raw json.RawMessage) []requestBlock {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
@@ -1501,7 +1195,6 @@ func contentBlocks(raw json.RawMessage) []requestBlock {
 	return blocks
 }
 
-// blocksText is the text of a message's text blocks, one per line.
 func blocksText(blocks []requestBlock) string {
 	var texts []string
 	for _, block := range blocks {

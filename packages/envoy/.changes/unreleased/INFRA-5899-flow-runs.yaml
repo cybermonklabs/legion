@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Run membership tests verify the GitHub pull request envelopes against Envoy's webhook normalizer, including outside authors and forks.
+time: 2026-12-23T07:41:00Z
+custom:
+    Issue: INFRA-5899

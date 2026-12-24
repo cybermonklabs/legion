@@ -130,17 +130,11 @@ func TestRenderTableCellParagraph(t *testing.T) {
 	}
 }
 
-// typedFenceRun is a typed block's fence, whose length is syntax: the engine writes three colons
-// around a callout whose code holds a `:::` line, which its own parser then reads as the callout's
-// end, where the renderer writes the longer fence both parsers read.
 var typedFenceRun = regexp.MustCompile(`(?m)^(\s*):{3,}`)
 
 func plain(markdown string) string {
 	markdown = typedFenceRun.ReplaceAllString(markdown, "$1:::")
-	// An attribute holding the empty string reads the same written bare, as the engine writes
-	// it (`title`), or quoted, as the renderer does (`title=""`).
 	markdown = emptyAttribute.ReplaceAllString(markdown, "$1")
-	// A setext underline's length is syntax: the engine writes one `=`, the renderer three.
 	markdown = setextEquals.ReplaceAllString(markdown, "$1=")
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
@@ -221,7 +215,6 @@ func TestRenderEscapesOrderedListLookingParagraphs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The line feed inside the text node is written as the hard break the browser editor draws.
 	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "1. not a list"},
 		{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
@@ -533,7 +526,6 @@ func TestRenderParseRoundTripPreservesTableCellPipes(t *testing.T) {
 			htmlValue: "<span data-label=\"one&#124;two\">",
 		},
 		{
-			// The browser editor's parser decodes the label's escaped pipe, in the cell and out.
 			name:          "footnote label",
 			markdown:      "| header |\n| :--- |\n| [^one\\|two] |\n\n[^one\\|two]: note\n",
 			footnoteLabel: "one|two",
@@ -727,9 +719,6 @@ func TestRenderTableAutolinkPreservesHref(t *testing.T) {
 	}
 }
 
-// Every mark the schema allows that the rendering does not write is an anchor, and no anchor may
-// change the markdown, whichever one a later schema adds: the loop reads active.Load().marks, so a new
-// invisible mark is covered here the day it exists.
 func TestNoUnrenderedSchemaMarkChangesTheMarkdown(t *testing.T) {
 	t.Parallel()
 	const head, marked, tail = "Use snake_", "case here. see [x]", "(y)"
@@ -762,9 +751,6 @@ func TestNoUnrenderedSchemaMarkChangesTheMarkdown(t *testing.T) {
 	}
 }
 
-// An anchor mark renders nothing, but one that starts or ends inside a word splits the word's
-// text into two runs. The rendering is the same as if the mark were not there: an escape is
-// decided over the whole run, so `snake_case` is never written `snake\_case`.
 func TestRenderIsTheSameWhereverAnAnchorMarkSplitsText(t *testing.T) {
 	t.Parallel()
 	comment := []Mark{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}}
@@ -803,10 +789,6 @@ func TestRenderIsTheSameWhereverAnAnchorMarkSplitsText(t *testing.T) {
 	}
 }
 
-// A tight list item writes its blocks on consecutive lines, but a paragraph followed by another
-// paragraph, or by a rule written `---`, would read back as one paragraph or a setext heading. The
-// browser editor's writer puts a blank line between two paragraphs, which the item then reads back
-// as spread, and writes a rule `***`; so does this renderer, and every block reads back.
 func TestRenderKeepsTheBlocksOfATightListItem(t *testing.T) {
 	t.Parallel()
 	paragraph := func(value string) *Node {
@@ -847,21 +829,11 @@ func TestRenderKeepsTheBlocksOfATightListItem(t *testing.T) {
 	}
 }
 
-// A loose list is written with one blank line between two of its items, as Markdown writes it,
-// wherever the list stands, and each blank line carries its containers' prefix without the space
-// after it. In a quote the browser editor's parser reads a list an item ends in, or an item ending
-// in a footnote definition, spread only after two blank lines, so two are written where they
-// spread it and none where nothing needs them; none are written after an empty item either, where
-// goldmark would end the item around the list at a blank line. Each rendering reads back in Go and
-// in the browser editor's engine as the tree it was rendered from, every list and item with the
-// spread it had, and a write of it is not refused.
 func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 	const callout = `:::callout{#c1 kind="note" title="T"}`
 	rows := []struct {
 		name, markdown, want string
-		// lists and items are every list's and every list item's spread, in document order, as
-		// the rendering reads back (readCodeAndSpread).
-		lists, items []bool
+		lists, items         []bool
 	}{
 		{name: "a bullet list", markdown: "- a\n\n- b\n\n- c\n", want: "- a\n\n- b\n\n- c\n",
 			lists: []bool{true}, items: []bool{false, false, false}},
@@ -877,36 +849,25 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 			lists: []bool{true}, items: []bool{false, false}},
 		{name: "a list in a typed block in a quote", markdown: "> " + callout + "\n> - a\n>\n> - b\n> :::\n", want: "> " + callout + "\n> - a\n>\n> - b\n> :::\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		// In a footnote definition the blank line spreads the item before it, and the list stays
-		// tight, as the browser editor reads it.
 		{name: "a list in a footnote definition", markdown: "Text[^f].\n\n[^f]: - a\n\n    - b\n", want: "Text[^f].\n\n[^f]: - a\n\n    - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
 		{name: "a list in a footnote definition in a quote", markdown: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
-		// In a quote the blank lines after an item ending in a list are that list's, and the
-		// browser editor's parser reads it spread only after two.
 		{name: "in a quote, after an item ending in a list two blank lines spread", markdown: "> - a\n>   - n\n>\n>\n> - b\n", want: "> - a\n>   - n\n>\n>\n> - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
 		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		// A list its own blank line spreads needs none after the item it ends.
 		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> - a\n>   - b\n>\n>   - c\n> - z\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false}},
-		// In a quote the blank lines after an item ending in a footnote definition are the
-		// definition's: two spread an item none of its own lines spreads, and one spreads nothing
-		// and is not written.
 		{name: "in a quote, after an item holding only a footnote definition that two blank lines spread", markdown: "> - [^d]: d\n>\n>\n> - b\n", want: "> - [^d]: d\n>\n>\n> - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
 		{name: "in a quote, after an item ending in a footnote definition that one blank line does not spread", markdown: "> - a\n>   [^d]: d\n>\n> - b\n", want: "> - a\n>   [^d]: d\n> - b\n",
 			lists: []bool{false}, items: []bool{false, false}},
-		// Goldmark ends the item around the list at a blank line after an empty item, so none is
-		// written there, and one after another item spreads the list.
 		{name: "after an empty item in a nested list", markdown: "- x\n  - a\n\n  - \n  - b\n\n  - c\n", want: "- x\n  - a\n\n  - \n  - b\n\n  - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 	}
-	// An empty item is written as its marker alone, whose space ends the line.
 	emptyItem := regexp.MustCompile(`^[> ]*(?:[-*+]|[0-9]+[.)]) $`)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -962,10 +923,6 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 	})
 }
 
-// A footnote reference reads as one only when its label is defined, so text shaped like one - `[^1]`
-// where the document defines `1` - is written with its bracket escaped, and a run beside a
-// reference is read back with its definition, so delimiters that pair around the reference are
-// escaped as they are anywhere else.
 func TestRenderKeepsTextAroundFootnoteReferences(t *testing.T) {
 	t.Parallel()
 	definition := func(label string) *Node {
@@ -1002,9 +959,6 @@ func TestRenderKeepsTextAroundFootnoteReferences(t *testing.T) {
 	}
 }
 
-// Both parsers keep the whitespace of a blank line in code inside a footnote definition, whose
-// indentation a blank line does not take, so a blank code line there is written without the
-// definition's indentation; elsewhere it keeps the prefix it has always been written with.
 func TestRenderKeepsBlankCodeLinesInFootnoteDefinitions(t *testing.T) {
 	t.Parallel()
 	paragraph := func(value string) *Node {
@@ -1038,8 +992,6 @@ func TestRenderKeepsBlankCodeLinesInFootnoteDefinitions(t *testing.T) {
 	}
 }
 
-// An empty task item is written as an empty item, as the browser editor writes it: no form of
-// its marker alone reads back as a task, and `- [ ]` reads back as an item holding the text `[ ]`.
 func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
@@ -1062,14 +1014,6 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	}
 }
 
-// A task item whose first paragraph is empty and that holds a block after it - the item Tab,
-// Backspace over a task's words or a paste leaves in the browser editor - is written as the plain
-// item, checked or not: the same list with the emptied item's box removed, its empty paragraph
-// written as nothing and the next block on its marker's line, since no markdown reads a box before
-// anything but words as a task. Its blocks and its sibling keep their text and their own boxes
-// when the markdown is read back. The rule changes no other shape: a task with words keeps its box
-// over any block, an empty task with nothing after it is written as an empty item, and a plain or
-// a mixed list writes no box on an item that has none.
 func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	t.Parallel()
 	sublist := func() *Node {
@@ -1079,7 +1023,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "x = 1"}}}
 	}
 	quote := func() *Node { return &Node{Type: "blockquote", Children: []*Node{paragraph("Q")}} }
-	// list is a list whose first item holds first and blocks, with a sibling S after it.
 	list := func(checked any, first string, blocks []*Node, sibling any) *Node {
 		return &Node{Type: "doc", Children: []*Node{bulletList(false,
 			taskItem(checked, append([]*Node{paragraph(first)}, blocks...)...),
@@ -1104,7 +1047,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Render() = %v, want the plain item %q", err, test.want)
 				}
-				// The plain item: the same list with the emptied item's box removed.
 				plain := list(nil, "", test.blocks(), false)
 				if markdown != test.want || markdown != mustRender(t, plain) {
 					t.Fatalf("Render() = %q, want the plain item's bytes %q", markdown, test.want)
@@ -1119,8 +1061,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 			})
 		}
 	}
-	// A task with words keeps its box over any block, an empty task with nothing after it is written
-	// as an empty item, and a plain or a mixed list writes no box on an item that has none.
 	for _, test := range []struct {
 		name string
 		doc  *Node
@@ -1150,14 +1090,6 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	}
 }
 
-// A code span's later line is written without its containers' prefix wherever those containers
-// would eat the line's own indentation (takesCodeLineIndent), which keeps the code's text as it
-// is. A line holding one complete HTML tag and nothing else cannot be written so: without the
-// prefix it is a lazy continuation line, and a CommonMark reader opens a block of HTML of kind 7
-// on it, ending the paragraph, the quote, item or definition around it and the code with them.
-// Written behind the prefix the line continues the paragraph, which that kind of block
-// interrupts nowhere, and the containers take the prefix off the code's text again
-// (codeLineOpensHTML).
 func TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{
@@ -1199,10 +1131,6 @@ func TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag(t *testing.T) {
 	}
 }
 
-// An email link is one the writer can write as its address (isBareEmailLink) only where the
-// transform's email matcher (findEmails) links its text whole, so the two cannot disagree: an
-// address with no local part (`@b.test`), whose `@` the matcher never starts at, is not one, nor is
-// one ending in a digit or one whose href or title differs.
 func TestABareEmailLinkIsWhatTheTransformLinksWhole(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1226,20 +1154,11 @@ func TestABareEmailLinkIsWhatTheTransformLinksWhole(t *testing.T) {
 	}
 }
 
-// A whole text's reader drops the U+FEFF it starts with as a byte order mark
-// (text.WithoutLeadingMark), so a paragraph whose text starts with U+FEFF where the rendering
-// starts has that character written as the reference `&#xFEFF;`, which reads back as the
-// character: a U+FEFF written `&#65279;` or `&#xFEFF;`, the second of two marks the whole text
-// behind them keeps, and one before a tilde the run is written again for, whose every spelling
-// writes the reference. The rendering reads back as the paragraph, and a write of the markdown
-// stores that rendering rather than refusing it as a misread. A U+FEFF after the first character
-// is written as it is.
 func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
-		// text is the paragraph's text the markdown reads as, and want its rendering.
-		text, want string
+		text, want     string
 	}{
 		{"a decimal reference", "&#65279;x", "\ufeffx", "&#xFEFF;x\n"},
 		{"a hexadecimal reference", "&#xFEFF;x", "\ufeffx", "&#xFEFF;x\n"},
@@ -1280,10 +1199,6 @@ func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 	}
 }
 
-// A U+FEFF that is not the rendering's first character is written as it is, which no reader drops:
-// one inside a paragraph's text, at the start of a second paragraph's text, whose run is read back
-// for its tilde, and at the start of the text of a document's first block where that block opens
-// with front matter, a heading's marker or a list's marker. A write of each stores that rendering.
 func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{

@@ -8,16 +8,12 @@ import (
 	"time"
 )
 
-// claims are the claims of a platform identity token this package reads, unverified: the client
-// holds the token it presents and reads only when it lapses and whom it names, which the auth
-// service decides for itself when the token is presented.
 type claims struct {
 	Subject string `json:"sub"`
 	Email   string `json:"email"`
 	Expiry  int64  `json:"exp"`
 }
 
-// errNotAJWT is a token whose payload this package cannot read.
 var errNotAJWT = errors.New("natscred: the token is not a JWT whose claims can be read")
 
 func claimsOf(raw string) (claims, error) {
@@ -36,8 +32,6 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-// Expiry is when raw, a platform identity token, lapses, read from its 'exp' unverified, as a
-// service's Keeper reads the token its connection presented.
 func Expiry(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
@@ -49,10 +43,6 @@ func Expiry(raw string) (time.Time, error) {
 	return time.Unix(read.Expiry, 0), nil
 }
 
-// Identity is the account raw, a platform identity token, names, read unverified: a Google
-// identity token's email, and otherwise its subject, which for a projected Kubernetes token is
-// system:serviceaccount:<namespace>:<name>. It is what a service says it connects as; the auth
-// service verifies the token and decides for itself.
 func Identity(raw string) (string, error) {
 	read, err := claimsOf(raw)
 	if err != nil {

@@ -7,13 +7,6 @@ import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// Escape belongs to the layer the reader is in. Every popover in Dispatch hangs off one
-// `AnchoredPanel`, which listens for Escape at the document's capture phase: without a check on
-// where the press came from, a popover left open behind the command bar swallows the bar's own
-// Escape, and the second press lands focus on nothing. A popover's layer stands over every
-// dialog's, so the command bar that a key opens over an open popover closes the popover first,
-// as a press outside it does (`closeUnderDialogs`): the bar's Escape then closes
-// the bar alone, and the focus goes back to the popover's trigger.
 test("the command bar's key over an open popover closes the popover first, and the bar's Escape then closes the bar alone with the focus on the popover's trigger", async ({
   browser,
 }) => {
@@ -34,8 +27,6 @@ test("the command bar's key over an open popover closes the popover first, and t
     await expect(bar).toBeVisible();
     await expect(options, "the bar opened and left the popover open under it").toHaveCount(0);
 
-    // The bar is the one layer open, so Escape closes it, and the focus goes back to the
-    // trigger of the popover it closed as it opened, not to the body.
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
     await expect(options, "the bar's Escape opened the popover again").toHaveCount(0);
@@ -46,16 +37,11 @@ test("the command bar's key over an open popover closes the popover first, and t
   }
 });
 
-// A list opened from inside a filter panel is part of that panel, which counts it. The command
-// bar's key, pressed in the list, closes both, and the focus the list had goes to the filter
-// panel's trigger, so the bar's Escape gives it back there, not to the list's own trigger, which
-// went with the panel.
 test("the command bar's key over a list opened inside an open filter panel closes both, and the bar's Escape gives the focus to the filter panel's trigger", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Nested filter row" });
-  // The Inbox draws its filters only once it has a row to filter.
   await createAsk(
     issue.key,
     { options: [{ label: "Yes" }, { label: "No" }], question: "Ship the filters?" },
@@ -84,14 +70,11 @@ test("the command bar's key over a list opened inside an open filter panel close
   }
 });
 
-// A panel inside a dialog closes itself and leaves the dialog open: the inbox peek is a dialog
-// over the page, and its filters are the same popover.
 test("Escape in a filter inside the inbox peek closes the filter, not the peek", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Peek dialog row" });
-  // The peek draws its filters only once it has a row to filter.
   await createAsk(
     issue.key,
     { options: [{ label: "Yes" }, { label: "No" }], question: "Ship the peek?" },
@@ -107,8 +90,6 @@ test("Escape in a filter inside the inbox peek closes the filter, not the peek",
       .click();
     const peek = page.getByRole("dialog", { name: "Inbox" });
     await expect(peek).toBeVisible();
-    // The row keeps its five fields in the panel its one **Filter** trigger opens, and that
-    // panel is portalled to the body rather than drawn inside the peek.
     await openFilterPanel(page, peek);
     const trigger = page.getByRole("button", { name: "Filter by assignee" });
     await trigger.click();

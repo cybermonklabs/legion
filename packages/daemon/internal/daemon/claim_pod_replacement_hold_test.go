@@ -113,6 +113,50 @@ func TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowle
 	}
 }
 
+func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
+	t.Parallel()
+	t.Run("no machine", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleTester))
+		missing := roundMember(t, claim.RoleImplementer, podUpdatePod)
+		err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", []supervise.Claim{missing})
+		want := string(missing.Role) + " " + string(missing.Token)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want claim %s", err, want)
+		}
+	})
+	t.Run("hold refused", func(t *testing.T) {
+		fault := &preparationAckStore{prepare: true}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+			fault.Store = st
+			return fault
+		}}, readyWorker(claim.RoleTester))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(claim.RoleTester, podUpdateRound)
+		current := rig.claimOf(claim.RoleTester)
+		err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", []supervise.Claim{current})
+		want := string(current.Role) + " " + string(current.Token)
+		if !errors.Is(err, errPreparationAck) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want claim %s and the failed hold", err, want)
+		}
+	})
+	t.Run("machine deciding", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleTester))
+		current := rig.claimOf(claim.RoleTester)
+		release := rig.holdInDecision(claim.RoleTester)
+		defer release()
+		clock, err := rig.s.clockWithHoldsNow(rig.ctx, current.Issue, []supervise.Claim{current})
+		if err != nil {
+			t.Fatalf("read the round's clock: %v", err)
+		}
+		err = issuePodKept([]supervise.Claim{current}, podUpdateRound, clock)
+		want := string(current.Role) + " " + string(current.Token)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want claim %s", err, want)
+		}
+	})
+}
+
 func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered(t *testing.T) {
 	t.Parallel()
 	for _, committed := range []bool{false, true} {

@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A recorded issue of no experiment's group that stands before its first step has no plan rows
-// at its generation yet: the first step settles the plan it walks (planFirstStep), the plan its
-// owner gave, which may wait at generation 0, or the project's default steps — and for a next
-// change, only a plan given for that change or the default steps. stop_task stops every task of
-// such an issue that is not done, so the stop settles that plan as the first step would, under
-// the fact lock, and then stops its task, which stands stopped before its first step: held from
-// admitted, at no act, with plan rows at the issue's generation. A stop of a task that plan does
-// not hold names the plan's tasks and writes nothing. The control is a task that is done, refused
-// TASK_DONE. A person's todo on such a root then takes the stopped task back to its first step's
-// gate and line (waitForFirstStep).
 func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a child whose owner's plan waits at generation 0", func(t *testing.T) {
@@ -65,8 +55,6 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 		}
 		assertStoppedBeforeItsFirstStep(t, pool, engine, root.Key)
 
-		// A person's todo on the root ends the stop: the task waits at no act again, and the
-		// root stands at admitted, where its gate and the line start its first step.
 		if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
 			t.Fatalf("the person's todo = %+v, want it taken", result.Refusal)
 		}
@@ -116,8 +104,6 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	})
 }
 
-// assertStoppedBeforeItsFirstStep fails unless key is held from admitted for its stopped task,
-// which stands stopped at no act in plan rows of key's generation.
 func assertStoppedBeforeItsFirstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)

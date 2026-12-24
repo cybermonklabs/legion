@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound delivers one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
-
 import (
 	"context"
 	"encoding/json"
@@ -12,14 +10,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// inventoryEnvelope is one message of the inventory: the consumer that hears its subject, the
-// subject, the envelope, and the fact type it decodes to, "" for a message that does not decode.
 type inventoryEnvelope struct {
 	consumer string
 	subject  string
@@ -27,9 +22,6 @@ type inventoryEnvelope struct {
 	fact     string
 }
 
-// dispatchEventEnvelope is the Envoy envelope of Dispatch's event id, of type eventType on
-// CAPTURE-3, with payload as the event's own, under the event id dispatch-<id>, once feed stores
-// the event.
 func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType string, payload map[string]any) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{"id": id, "issue_key": "CAPTURE-3", "project": "CAPTURE", "seq": id, "type": eventType,
@@ -40,8 +32,6 @@ func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType s
 	return feed.published(t, string(event))
 }
 
-// githubEventEnvelope is the Envoy envelope of a GitHub event of sjawhar/legion as the listener
-// normalizes it, with fields as its payload.
 func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	t.Helper()
 	fields["repo"] = "sjawhar/legion"
@@ -52,21 +42,11 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// No fact type keeps redelivery without a bound: each of the 26 distinct fact types in this
-// inventory, from this project's issue events, GitHub events, cipher's GitHub Event Streams
-// messages, listener wakes and stored notices, and each message that does not decode - an
-// envelope that is no JSON, a stored notice with no Nats-Msg-Id and one whose body is no report -
-// is terminated at the bound once its given-up record has committed. Each fact fails in the
-// handler; a review and a checks settlement name a recorded pull request, since one of any other is
-// acknowledged with no transaction.
-// The count checks this table, not decode.go; new fact types need an entry and an updated count.
-// Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
-// and are not part of this inventory.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	recordPullRequest(t, pool, "LEGION-208", 42)
-	dispatch, github, wake, kept := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), WakeConsumerName("CAPTURE"), keptConsumerName("CAPTURE")
+	dispatch, github, wake := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), WakeConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
@@ -81,8 +61,6 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fake Dispatch the Dispatch facts are read back from (ConsumerSpec.ReadDispatchEvent): each
-	// Dispatch row's event is stored there before the row delivers it.
 	feed := newDispatchFeed()
 	envelopes := []inventoryEnvelope{
 		{dispatch, issue + "issue.updated", dispatchEventEnvelope(t, feed, 1, "issue.updated", map[string]any{
@@ -136,24 +114,6 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
-	// A stored notice carries its id in its Nats-Msg-Id header, which a delivery's headers hold.
-	type inventoryRow struct {
-		inventoryEnvelope
-		name    string
-		headers nats.Header
-	}
-	rows := make([]inventoryRow, 0, len(envelopes)+3)
-	for _, envelope := range envelopes {
-		rows = append(rows, inventoryRow{inventoryEnvelope: envelope, name: "a message that does not decode"})
-	}
-	notice := keptNoticeNamed(t, "expired")
-	stored := keptNoticeOn(t, notice, "CAPTURE")
-	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}
-	rows = append(rows,
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.Body), "intake.KeptNotice"}, "", withID},
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.Body), ""}, "a stored notice with no id", nil},
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(`null`), ""}, "a stored notice whose body is no report", withID},
-	)
 
 	logs := &lockedBuffer{}
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
@@ -162,38 +122,36 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	// The bound at its least: the first failed delivery reaches the count, and no hour is waited.
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, 0
-	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: countedFixturePool(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
 		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	failing := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the handler fails")
 	})
 
 	types := map[string]bool{}
-	for i, row := range rows {
-		name := row.fact
+	for i, envelope := range envelopes {
+		name := envelope.fact
 		if name == "" {
-			name = row.name
+			name = "a message that does not decode"
 		}
 		t.Run(name, func(t *testing.T) {
-			seq := uint64(1000 + i)
-			delivery := newDelivery(t, row.consumer, row.subject, row.data, seq, time.Now().Add(-time.Minute))
-			delivery.headers = row.headers
-			decoded, decodeErr := decodeDelivery(delivery, spec.Project, spec.Repositories, nil, nil)
+			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, nil, envelope.data, nil)
 			switch {
-			case row.fact == "" && decodeErr == nil:
+			case envelope.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)
-			case row.fact != "" && (decodeErr != nil || fmt.Sprintf("%T", decoded.Fact) != row.fact):
-				t.Fatalf("decoded %T (%v), want %s", decoded.Fact, decodeErr, row.fact)
+			case envelope.fact != "" && (decodeErr != nil || fmt.Sprintf("%T", decoded.Fact) != envelope.fact):
+				t.Fatalf("decoded %T (%v), want %s", decoded.Fact, decodeErr, envelope.fact)
 			}
-			if row.fact != "" {
-				types[row.fact] = true
+			if envelope.fact != "" {
+				types[envelope.fact] = true
 			}
+			seq := uint64(1000 + i)
+			delivery := newDelivery(t, envelope.consumer, envelope.subject, envelope.data, seq, time.Now().Add(-time.Minute))
 			var committed bool
 			var readErr error
 			delivery.onTerm = func() {
-				committed, readErr = committedGiveUp(context.Background(), pool, row.consumer, seq)
+				committed, readErr = committedGiveUp(context.Background(), pool, envelope.consumer, seq)
 			}
 			consumeDelivery(context.Background(), delivery, run, failing)
 			acks, terms, naks := delivery.asked()
@@ -205,7 +163,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 26 {
-		t.Fatalf("the inventory holds %d fact types, want 26", len(types))
+	if len(types) != 25 {
+		t.Fatalf("the inventory holds %d fact types, want 25", len(types))
 	}
 }

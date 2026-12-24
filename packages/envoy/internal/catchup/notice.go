@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -24,20 +25,22 @@ type noticeSenders struct {
 }
 
 // sendNotice sends record's notice under the nonce record holds (publishNotice) until the stream
-// holds it, and answers the channel its outcome comes on. The sender runs on a goroutine of its own
-// until the replica stops, not for the request that asked, so a request whose wait ends first
+// holds it, and answers the channel its outcome comes on and forget, which a caller whose wait ends
+// first calls to take that channel from the sender's waiters. The sender runs on a goroutine of its
+// own until the replica stops, not for the request that asked, so a request whose wait ends first
 // answers unavailable and the notice still lands: the notice's write answers no caller. A caller
 // of a nonce whose sender runs waits for that sender. Stop waits for each sender as it waits for
 // the request handlers (goTracked); once Stop has begun no sender starts, and the outcome is
 // unavailable.
-func (s *Service) sendNotice(record listenerwire.CatchupDeadLetterRecord, eventID string) <-chan noticeOutcome {
+func (s *Service) sendNotice(record listenerwire.CatchupDeadLetterRecord, eventID string) (<-chan noticeOutcome, func()) {
 	out := make(chan noticeOutcome, 1)
 	nonce := record.NoticeNonce
+	forget := func() { s.notices.forget(nonce, out) }
 	s.notices.mu.Lock()
 	defer s.notices.mu.Unlock()
 	if waiting, running := s.notices.waiting[nonce]; running {
 		s.notices.waiting[nonce] = append(waiting, out)
-		return out
+		return out, forget
 	}
 	started := s.goTracked(func() {
 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
@@ -56,11 +59,23 @@ func (s *Service) sendNotice(record listenerwire.CatchupDeadLetterRecord, eventI
 	})
 	if !started {
 		out <- noticeOutcome{err: refusedWith(listenerwire.CatchupRefusalUnavailable)}
-		return out
+		return out, forget
 	}
 	if s.notices.waiting == nil {
 		s.notices.waiting = make(map[string][]chan noticeOutcome)
 	}
 	s.notices.waiting[nonce] = []chan noticeOutcome{out}
-	return out
+	return out, forget
+}
+
+// forget takes out from the waiters of nonce's sender, if it still runs, and keeps the sender's
+// entry while it runs, so a later caller of nonce still waits for it.
+func (n *noticeSenders) forget(nonce string, out chan noticeOutcome) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	waiting, running := n.waiting[nonce]
+	if !running {
+		return
+	}
+	n.waiting[nonce] = slices.DeleteFunc(waiting, func(w chan noticeOutcome) bool { return w == out })
 }

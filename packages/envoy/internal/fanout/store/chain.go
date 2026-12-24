@@ -80,11 +80,11 @@ func checkClaim(ctx context.Context, reads claimReads, unreadable *metrics.Count
 // subject only by the stream's age: deletes, purges and per-message TTLs denied. Otherwise it is
 // ErrClaimUnavailable for the validation record at x on subject.
 func frontOnly(status bus.StreamStatus, subject string, x uint64) error {
-	if status.DenyDelete && status.DenyPurge && !status.AllowsMessageTTL {
+	if status.DeniesDeletes && status.DeniesPurges && !status.AllowsMessageTTL {
 		return nil
 	}
 	return fmt.Errorf("store: %w: %s allows deletes (%t), purges (%t) or per-message TTLs (%t), under which neither the server's check of the validation record at %d on %s nor a scan's front holds",
-		ErrClaimUnavailable, bus.Stream, !status.DenyDelete, !status.DenyPurge, status.AllowsMessageTTL, x, subject)
+		ErrClaimUnavailable, bus.Stream, !status.DeniesDeletes, !status.DeniesPurges, status.AllowsMessageTTL, x, subject)
 }
 
 // checkZeroClaim is subject's last real message before the validation record at x, which expects

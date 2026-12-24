@@ -37,9 +37,6 @@ func Local(t testing.TB) string {
 	return serve(t, []byte{0x15, 0x03, 0x03, 0x00, 0x03, 0x02, 0x28, 0x00})
 }
 
-// serve listens on loopback until t ends, and answers each connection's first TLS record, read
-// whole, with answer, then reads until the client closes, so the client reads the answer rather
-// than a reset.
 func serve(t testing.TB, answer []byte) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -54,7 +51,7 @@ func serve(t testing.TB, answer []byte) string {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				header := make([]byte, 5)
 				if _, err := io.ReadFull(conn, header); err != nil {
 					return

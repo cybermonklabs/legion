@@ -116,7 +116,6 @@ for (const input of [{ isComposing: true }, { keyCode: 229 }]) {
   });
 }
 
-// Caps Lock reports Control+M as "M". Each other modifier makes the press another key's.
 for (const [press, arms] of [
   [{ altKey: false, ctrlKey: true, key: "m", metaKey: false, shiftKey: false }, true],
   [{ altKey: false, ctrlKey: true, key: "M", metaKey: false, shiftKey: false }, true],

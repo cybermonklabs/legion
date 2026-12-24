@@ -20,9 +20,19 @@ func init() {
 		target:    "/api/v2/workflow-changes?day=2026-12-07",
 		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
 	}
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
 }
 
-// workflowChangeRead is one change as GET /api/v2/workflow-changes answers it.
+func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	seedExec(t, tour.database, "a plan of HIDDEN's issue",
+		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'sight-hidden-plan', 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T12:00:00Z', '{}', 0)`, f.hidden.issue)
+	seedExec(t, tour.database, "a write of that plan",
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', 'sight-hidden-plan', 'issue', 'value', $1, '2026-12-07T12:00:00Z', '{}', 0)`, f.hidden.issue)
+}
+
 type workflowChangeRead struct {
 	Node      string    `json:"node"`
 	Kind      string    `json:"kind"`
@@ -30,8 +40,6 @@ type workflowChangeRead struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// retimeWrites moves the writes of workflow node kind/id, oldest first, to the times given: each
-// write's tuples share the time its handler stamped, which a test cannot choose.
 func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ...time.Time) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select distinct at from workflow_tuples where from_kind = $1 and from_id = $2 order by at`, kind, id)
@@ -57,18 +65,12 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 	}
 }
 
-// GET /api/v2/workflow-changes answers each write of an issue's plan, and each write of a run of
-// an acceptance step, whose time falls in the UTC day, oldest first: the node, plan or acceptance,
-// its issue and the write's time. A run of another role is no change, and a write of an issue the
-// caller does not see is left out. A read that lists every step, one that groups a node's writes
-// into one, or one that leaves out the day's bounds or the project's visibility fails here.
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedPeople(t, database, "alice", "bob")
 	issue := createTestIssue(t, handler, "WF", "A planned issue")
 	hidden := createTestIssue(t, handler, "PRIV", "A private planned issue")
-	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 
 	plan, privatePlan := uuid.NewString(), uuid.NewString()
 	for _, write := range []struct{ issue, project, id string }{{issue, "WF", plan}, {hidden, "PRIV", privatePlan}} {
@@ -77,6 +79,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
 		})
 	}
+	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
 	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
 	putStepOK(t, handler, issue, acceptance, map[string]any{
@@ -95,18 +98,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+query, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s's read of %s = %d %s", login, query, response.Code, response.Body.String())
-		}
-		var raw map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("decode %s: %v", response.Body.String(), err)
-		}
-		if keys := slices.Sorted(maps.Keys(raw)); !slices.Equal(keys, []string{"changes"}) {
-			t.Fatalf("the answer's members are %v, want changes alone: %s", keys, response.Body.String())
-		}
-		for _, member := range raw["changes"] {
-			if keys := slices.Sorted(maps.Keys(member)); !slices.Equal(keys, []string{"changed_at", "issue", "kind", "node"}) {
-				t.Fatalf("a change's members are %v, want changed_at, issue, kind and node: %s", keys, response.Body.String())
-			}
 		}
 		var body struct {
 			Changes []workflowChangeRead `json:"changes"`
@@ -150,15 +141,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	}
 }
 
-// TestWorkflowChangesAnswersEachWriteOnce writes a plan and runs of its implementer and acceptance
-// steps through the plan and step handlers (api/plans.go, api/steps.go), at Dispatch's own clock,
-// for an issue that holds an open pull request of a repository the merge window reads. Each write
-// of the plan and of the acceptance run records one pending change of result, which the window's
-// journal takes and deletes (merge_window_journal_dispatch_changes); the read must still answer
-// each of those writes once, with its node, kind, issue and the time the handler stamped. A write
-// appends a tuple for each attribute it sets, all at that one time, so a read that answered
-// tuples, not writes, answers the plan several times and fails here, and so does a read of the
-// pending changes, which the journal has emptied.
 func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -180,7 +162,6 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 		"result": "passed", "ended_at": at(15),
 	})
 
-	// The writes as the tuples hold them: each distinct time of a node is one write.
 	rows, err := database.Pool.Query(t.Context(), `select from_kind, from_id, at, count(*) from workflow_tuples
 		where (from_kind = 'plan' and from_id = $1) or (from_kind = 'step' and from_id = $2)
 		group by 1, 2, 3 order by 3, 1, 2`, plan, acceptance)

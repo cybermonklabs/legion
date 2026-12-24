@@ -1,62 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
-#
-# Runs the forced-order tests of each package on the hooked nats-server: every test named
-# TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
-# carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script's
-# preparation, scripts/forced-order-prepare.sh, which it sources and which also runs alone,
-# copies nats-server's module at that version out of the module cache, applies
-# packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
-# shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
-# package, and points the build at the copy through a replace directive (go refuses an -overlay
-# of a file in the module cache); the script builds the tests there. A module of the
-# workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
-# replace added, so every other module version is the one CI's own build of it links, except
-# where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
-# changes no other version. A workspace that does not use the module, or that replaces a
-# module with a directory, is refused. Replacements whose targets are module versions remain in
-# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
-# copy would take the replacement's place.
-# A module with no workspace builds on a copy of its go.mod with the replace added (go test
-# -modfile, which go refuses in a workspace).
-# The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
-# nats-server changes, and no
-# build without this script sees a hook.
-#
-#   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
-#                    directory); packages/envoy by default. The packages are relative to it.
-#   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.4 today, the clustered hub's), and 2.10.29 is the other hooked
-#                    version. A version testdata/hooked
-#                    has no directory for is refused, so a module that moves to a new
-#                    nats-server fails here until its hooks are ported, and so is an empty one,
-#                    so a step written `-server "$V"` with V unset does not test the default.
-#   -drop <point>    removes the hook calls naming that point, exactly, from the patched copy
-#                    before the build, so the point is never reached: the control that a test
-#                    holding there fails without it. A name no hook call of that version's hooks
-#                    passes is refused before the build, so a mistyped point cannot "fail" a test
-#                    on a compile error instead. Repeatable.
-#   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
-#                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
-#                    not take the default.
-#
-# It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
-# runs none (every one it declares skipped), so a step that names a package whose tests were
-# renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
-# line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
-# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
-# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
-# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
-# directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
-# shellcheck source-path=SCRIPTDIR source=forced-order-prepare.sh
-. "$here/forced-order-prepare.sh"
+hooked="$envoy/internal/testnats/testdata/hooked"
+nats_server='github.com/nats-io/nats-server/v2'
 
 die() {
   echo "forced-order.sh: $*" >&2
@@ -64,13 +12,17 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-compile <dir>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+output=""
 drops=()
+preparing=""
+prepare=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -96,6 +48,18 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -prepare)
+      [ $# -ge 2 ] || usage
+      preparing=1
+      prepare="$2"
+      shift 2
+      ;;
+    -compile)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-compile names no output directory"
+      output="$(realpath -m -- "$2")"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -104,16 +68,87 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$preparing" ]; then
+  [ $# -eq 0 ] || usage
+  [ -z "$output" ] || usage
+  [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
+  prepare="$(cd "$prepare" && pwd)"
+else
+  [ $# -ge 1 ] || usage
+fi
+command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
+command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-prepare_resolve "$work"
+[ -f go.mod ] || die "$module holds no go.mod"
+workfile=""
+cleanup() {
+  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
+  rm -rf -- "$work"
+}
+if [ -n "$preparing" ]; then
+  work="$prepare"
+else
+  work="$(mktemp -d)"
+  trap cleanup EXIT
+fi
 
-# The points this version's hooks report: the "<area>.<event>" string each hook call passes, in
-# the lines the patch adds and in the version's own state writer. -drop takes these names alone,
-# and a name that is none is refused here, before anything is fetched, cut or built.
+workspace="$(go env GOWORK)"
+uses=()
+in_workspace=""
+if [ -n "$workspace" ] && [ "$workspace" != off ]; then
+  workspace_dir="$(dirname "$workspace")"
+  go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
+  jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/uses" ||
+    die "jq could not read the use paths of $workspace"
+  while IFS= read -r -d '' use; do
+    uses+=("$use")
+    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
+  done <"$work/uses"
+  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
+  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
+    die "jq could not read the replaces of $workspace"
+  [ "$path_replaces" = 0 ] ||
+    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
+fi
+[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
+  die "-prepare prints a workspace file, and $module builds with no workspace"
+
+if [ -n "$in_workspace" ]; then
+  if [ -n "$output" ]; then
+    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
+  else
+    workfile="$work/go.work"
+  fi
+  cp "$workspace" "$workfile"
+  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+  if [ -z "$output" ]; then
+    for use in "${uses[@]}"; do
+      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+    done
+  fi
+  go_cmd=(env "GOWORK=$workfile" go)
+  modflags=()
+  build="a copy of $workspace"
+else
+  cp go.mod "$work/go.mod"
+  [ ! -f go.sum ] || cp go.sum "$work/go.sum"
+  go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
+  modflags=(-modfile="$work/go.mod")
+  build="a copy of $module/go.mod, with no workspace"
+fi
+flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
+  -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
+  die "go list could not read the nats-server version $build links"
+linked="${listed%% *}"
+[ "$listed" = "$linked" ] ||
+  die "$module's build replaces $nats_server with ${listed#* }: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused"
+[ -n "$server" ] || server="${linked#v}"
+patch_dir="$hooked/v$server"
+[ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
+  die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
+
 points="$({
   sed -n 's/^+\([^+].*\)$/\1/p' "$patch_dir/server.patch"
   cat "$patch_dir/zz_measure_write.go"
@@ -124,10 +159,24 @@ for point in ${drops[@]+"${drops[@]}"}; do
     die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
 
-prepare_tree "$work"
+source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
+  source_dir=""
+if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
+  (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
+    die "go mod download could not fetch $nats_server@v$server"
+  source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
+fi
+[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
+copy="$work/nats-server"
+cp -R "$source_dir" "$copy"
+chmod -R u+w "$copy"
+grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
+  die "$source_dir is not nats-server $server: its server/const.go declares another VERSION"
+patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
+  die "$patch_dir/server.patch does not apply to nats-server v$server's own files"
+cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
+cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
-# -drop: the hook calls of the patched files that pass the point, exactly. nats-server's own lines
-# call no measure function, so no line of its own is ever cut.
 hooked_files=()
 while IFS= read -r file; do
   hooked_files+=("$copy/server/$file")
@@ -146,12 +195,23 @@ for point in ${drops[@]+"${drops[@]}"}; do
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
 
+if [ -n "$in_workspace" ]; then
+  go work edit -replace="$nats_server=$copy" "$workfile"
+else
+  go mod edit -replace="$nats_server=$copy" "$work/go.mod"
+fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
-go_cmd=(env "${go_env[@]}" go)
-flags=(${go_flags[@]+"${go_flags[@]}"} -tags odatrace -race)
+if [ -n "$preparing" ]; then
+  echo "GOWORK=$workfile"
+  exit 0
+fi
 
-# Every package named must declare a forced-order test: go test -list prints each matching name,
-# then the package's own `ok` line, or a `?` line for a package with no test files.
+if [ -n "$output" ]; then
+  mkdir -p "$output"
+  "${go_cmd[@]}" test "${flags[@]}" -c -trimpath -buildvcs=false -o "$output/" "$@"
+  exit
+fi
+
 "${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
 empty="$(awk '
@@ -162,8 +222,6 @@ empty="$(awk '
 ' "$work/list")"
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
-# Every package named must also run one. A package whose forced-order tests all skip would end
-# in `ok`: the script prints a FAIL line instead and fails the run.
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
@@ -174,8 +232,6 @@ run_forced_order_tests() {
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
-# Follow each package's events independently: another package's output may interrupt a line.
-# Merge stderr into the log outside the pipeline so it never enters the events file.
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
@@ -221,7 +277,6 @@ run_forced_order_tests() {
       )
     ' || {
     statuses=("${PIPESTATUS[@]}")
-    # Keep the first failure, in pipeline order: Go, tee, then jq.
     for status in "${statuses[@]}"; do
       if [ "$status" -ne 0 ]; then
         exit "$status"

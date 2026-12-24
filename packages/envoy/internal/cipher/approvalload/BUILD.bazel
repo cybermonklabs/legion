@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "approvalload_test",
+    size = "small",
     srcs = ["classify_test.go"],
     data = glob(["testdata/**"]),
     embed = [":approvalload"],

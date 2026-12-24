@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  In a virtual-mode issue pod, every mount namespace built from the pod's cover has an empty read-only filesystem over `/vws/run/admin`: each role's, and each launcher child's that runs a tool over role-written files (the workspace read, the git lock sweep's pack, the trimmer's deleter). So neither a role nor a program a role's jj or git configuration names reaches vwsd's admin socket (`mount`, `unmount`, `move_base`), also after vwsd restarts and makes the socket again; each still reaches `/vws/run/record.sock`. The cover is the launcher's `--admin-dir`, which every one of its hidden subcommands takes with the rest of the cover; role-init's `--virtual-pod` is gone. `workspace-init` dials the admin socket at `/vws/run/admin/admin.sock`.
+  The worker shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID` (from `--session-id`, `--resume`, or the name of the resumed session file); in a virtual-mode pod, a launch that names no session gets one the shim chooses and passes with `--session-id`.
+  Where vwsd could not mount and `workspace-init` checked the issue out instead, the launcher's read of unpushed work and its git lock sweep follow the virtual workspace's link to that checkout for the workspace guards; the read still runs jj on the virtual workspace's path, so it finds the tasks' working copies beside it. Any other link there is still refused.
+  A virtual-mode pod runs no watchman: `workspace-init provision --virtual` skips step `jj-fsmonitor`, its fallback checkout included, and a launcher whose workspace is under `/vws/workspaces` writes `launcher: watchman: off reason=the workspace "<dir>" is a virtual workspace, …` and tells no role `WATCHMAN_SOCK`.
+  `legion probe-image --virtual-workspace` refuses an image whose `jj workspace add` takes no `--working-copy`, or whose Oh My Pi takes no `--session-id`; the daemon's boot probe passes it for a deployment that sets `runtime.kubernetes.sandbox.virtual`.
+  `docs/kubernetes/a-virtual-workspace.md` describes a virtual workspace.
+time: 2026-12-19T19:47:48Z
+custom:
+    Issue: INFRA-759

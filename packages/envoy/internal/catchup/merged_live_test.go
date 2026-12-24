@@ -581,6 +581,9 @@ type visibilityCase struct {
 	r        *rig
 	identity string
 	n, x     string
+	// index is the sequence of the empty authority index that each copy stored alone names, 0
+	// until the first message notification stores.
+	index uint64
 }
 
 func newVisibilityCase(t *testing.T) *visibilityCase {
@@ -628,133 +631,232 @@ func passLine(project string, outcome listenerwire.CatchupPassOutcome, visibilit
 	return listenerwire.CatchupPassProject{Project: project, Outcome: outcome, Visibility: visibility}
 }
 
+// notification stores a message on a topic of ENVOY_NOTIFICATIONS that no context reads, and
+// returns its sequence and when the stream stored it. The first stores before it the empty
+// authority index that each copy stored alone names (copyAlone), so that no copy stores one after
+// the message that it is judged against.
+func (v *visibilityCase) notification(n int) (uint64, time.Time) {
+	v.t.Helper()
+	if v.index == 0 {
+		v.index = v.r.writer.AuthorityIndex(listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}})
+	}
+	seq := v.r.writer.Notification("notifications.team.visibility", fmt.Appendf(nil, `{"newest":%d}`, n))
+	return seq, v.storedAt(seq)
+}
+
+// copyAlone stores a copy alone in ENVOY_CONTROL, as fan-out stores one while its pass record
+// waits, naming the authority index that notification stored and lines, whose covered stored time
+// is coveredAt, or that of ENVOY_NOTIFICATIONS' newest message where coveredAt is zero, and returns
+// its sequence.
+func (v *visibilityCase) copyAlone(coveredAt time.Time, lines ...listenerwire.CatchupPassProject) uint64 {
+	v.t.Helper()
+	record := listenerwire.CatchupPassRecord{AuthorityIndexSeq: v.index, Projects: lines}
+	if !coveredAt.IsZero() {
+		record.CoveredSeq, record.CoveredAt = 1, coveredAt
+	}
+	return v.r.writer.PassCopy(record)
+}
+
+// view is N's merged view read through c, the mailbox sequence of each copy it handled, failing the
+// test unless the message at newest is still the newest that ENVOY_NOTIFICATIONS holds after the
+// read: the message each copy here is judged against.
+func (v *visibilityCase) view(c *client, newest uint64) []uint64 {
+	v.t.Helper()
+	v.r.idle(v.n)
+	handled := c.catchUpMerged(v.identity, 0).handled
+	msg, err := (&bus.Client{Conn: v.r.operator}).LastBySubject(testwait.Context(v.t), bus.Stream, bus.NotificationTopicPrefix+">")
+	if err != nil || msg.Sequence != newest {
+		v.t.Fatalf("after N's read the newest message of %s is %d (%v), want %d", bus.Stream, msg.Sequence, err, newest)
+	}
+	return handled
+}
+
+// cVisible is a visibility case whose replica tells each copy it applies, with the direct copies of
+// A and C in x's mailbox, after a pass that names C read and public, its copy covering
+// ENVOY_NOTIFICATIONS' newest message and its pass record the newest message since: the C copy is
+// in N's view.
+type cVisible struct {
+	*visibilityCase
+	c             *client
+	passes        *passesApplied
+	listed, fresh uint64
+	// pass is the sequence of the pass record, ENVOY_NOTIFICATIONS' newest message.
+	pass uint64
+}
+
+func newCVisible(t *testing.T) *cVisible {
+	t.Helper()
+	v := newVisibilityCase(t)
+	cv := &cVisible{visibilityCase: v, passes: &passesApplied{}, listed: v.direct(visibilityListed), fresh: v.direct(visibilityFresh)}
+	cv.pass = v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+	}})
+	v.r.start("a", 0, cv.passes.config("a", &logLines{}))
+	cv.passes.await(t, "a", v.r.writer.ControlIdentity(), v.r.writer.LastCopy())
+	cv.c = v.r.client(1, v.n)
+	if got, want := v.view(cv.c, cv.pass), []uint64{cv.listed, cv.fresh}; !slices.Equal(got, want) {
+		t.Fatalf("under a fresh pass naming C public, N's merged view handled %v, want the copies of A and C %v", got, want)
+	}
+	return cv
+}
+
 // A public-scope context N listing project A sees, in a sibling mailbox of its session, the direct
 // copies of A and of the public projects whose visibility is fresh, and the project-less copy. A
-// project's visibility is the one the newest pass record's line for it names, fresh when that
-// record was stored at most the window before the newest message of ENVOY_NOTIFICATIONS, both the
-// stream's own stored times; the replica's window is set to what the test-written records hold,
-// since only waiting moves a stored time. In the first run the newest pass, stored exactly the
-// window before the newest message, names C read and public, D read and private, and E read with no
-// visibility, as when the writer's Dispatch read of E's visibility fails, and names neither G nor
-// H: N's view holds the A, C and project-less copies, and none of the D, E, G and H copies. In a
-// second run the newest pass names F read and public and is stored more than the window before the
-// newest message: the F copy is not in the view. In a third run C's pass record is the newest
-// message of ENVOY_NOTIFICATIONS, and the read runs 61 seconds of the service's clock after it,
-// past the window and the 60 seconds alike: the C copy stays in the view.
+// project's visibility is the one the newest copy's line for it names, fresh while both identities
+// the copy names are current and its covered stored time is at most 60 seconds before the newest
+// message of ENVOY_NOTIFICATIONS; when the copy landed decides nothing. A copy stored alone, as
+// fan-out stores one while its pass record waits, lands after the newest message, and names the
+// covered stored time the test gives it.
+//
+// In the first run the newest copy covers a message 60 seconds before the newest one and names C
+// read and public, D read and private, and E read with no visibility, as when the writer's Dispatch
+// read of E's visibility fails, and names neither G nor H: N's view holds the A, C and project-less
+// copies, and none of the D, E, G and H copies. In the second run the newest copy names F read and
+// public and covers a message 61 seconds before the newest one, while it lands within 60 seconds of
+// it: the F copy is not in the view (Verification's "stored 61 seconds before the newest message" is
+// this covered stored time). In the third run a pass that names C read and public covers the newest
+// message, its pass record the newest message since, and the read runs 61 seconds of the service's
+// clock after that record: the C copy stays in the view.
+//
+// Each further subtest runs on a rig of its own. The newest copy names an identity of ENVOY_CONTROL
+// that is not current, after ENVOY_CONTROL takes another, and C is hidden (stale_control_identity);
+// the same for ENVOY_NOTIFICATIONS, restored in place under another identity
+// (stale_notifications_identity); a pass record stored alone in ENVOY_NOTIFICATIONS that names C
+// public, with no copy in ENVOY_CONTROL, hides C (no_copy); and a newest copy that names no
+// visibility for C hides it, though the copy before it names C public (older_copy_not_taken).
 func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
-	v := newVisibilityCase(t)
-	listed := v.direct(visibilityListed)
-	fresh := v.direct(visibilityFresh)
-	private := v.direct(visibilityPrivate)
-	unread := v.direct(visibilityUnread)
-	stale := v.direct(visibilityStale)
-	failed := v.direct(visibilityFailed)
-	cipherFailed := v.direct(visibilityCipherFailed)
-	projectless := v.direct(contracts.NoProject)
+	t.Run("covered stored time", func(t *testing.T) {
+		v := newVisibilityCase(t)
+		listed := v.direct(visibilityListed)
+		fresh := v.direct(visibilityFresh)
+		private := v.direct(visibilityPrivate)
+		unread := v.direct(visibilityUnread)
+		stale := v.direct(visibilityStale)
+		failed := v.direct(visibilityFailed)
+		cipherFailed := v.direct(visibilityCipherFailed)
+		projectless := v.direct(contracts.NoProject)
 
-	newestPass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
-		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
-		passLine(visibilityPrivate, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
-		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown),
-	}})
-	newest := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`)))
-	window := newest.Sub(v.storedAt(newestPass))
-	if window <= 0 {
-		t.Fatalf("the newest message was stored %s after the newest pass, want a later time, which the window is", window)
-	}
+		newest, newestAt := v.notification(1)
+		v.copyAlone(newestAt.Add(-60*time.Second),
+			passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+			passLine(visibilityPrivate, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
+			passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown))
+		if landed := lastCopyAt(v.r); !landed.After(newestAt) {
+			t.Fatalf("the copy landed at %s, want after the newest message's %s", landed.Format(time.RFC3339Nano), newestAt.Format(time.RFC3339Nano))
+		}
+		clock := &testClock{}
+		v.r.start("a", 0, replicaConfig{now: clock.now})
+		c := v.r.client(1, v.n)
+		want := []uint64{listed, fresh, projectless}
+		if got := v.view(c, newest); !slices.Equal(got, want) {
+			t.Errorf("with the newest copy covering a message 60 seconds before the newest, N's merged view handled %v, want the copies of A, of fresh public C and of no project %v; not the copies of private D %d, of E with no visibility %d, of unnamed G %d nor of unnamed H %d",
+				got, want, private, unread, failed, cipherFailed)
+		}
 
-	clock := &testClock{}
-	v.r.start("a", 0, replicaConfig{hooks: catchup.Hooks{VisibilityFreshness: window}, now: clock.now})
-	c := v.r.client(1, v.n)
-	want := []uint64{listed, fresh, projectless}
-	v.r.idle(v.n)
-	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, want) {
-		t.Errorf("N's merged view handled %v, want the copies of A, of fresh public C and of no project %v; not the copies of private D %d, of E with no visibility %d, of unnamed G %d nor of unnamed H %d",
-			got, want, private, unread, failed, cipherFailed)
-	}
+		newest, newestAt = v.notification(2)
+		v.copyAlone(newestAt.Add(-61*time.Second), passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+		if landed := lastCopyAt(v.r).Sub(newestAt); landed <= 0 || landed > 60*time.Second {
+			t.Fatalf("F's copy landed %s after the newest message, want within 60 seconds after it", landed)
+		}
+		if got := v.view(c, newest); !slices.Equal(got, []uint64{listed, projectless}) {
+			t.Errorf("with F's copy covering a message 61 seconds before the newest, N's merged view handled %v, want the copies of A and of no project %v, not the copy of F %d", got, []uint64{listed, projectless}, stale)
+		}
 
-	stalePass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
-		passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
-	}})
-	testwait.Span(t, window+time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: F's pass must be stored more than the window before the newest message")
-	if staleBy := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":2}`))).Sub(v.storedAt(stalePass)); staleBy <= window {
-		t.Fatalf("F's pass was stored %s before the newest message, want more than the window %s", staleBy, window)
-	}
-	v.r.idle(v.n)
-	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, []uint64{listed, projectless}) {
-		t.Errorf("with F's pass stored more than the window before the newest message, N's merged view handled %v, want the copies of A and of no project %v, not the copy of F %d", got, []uint64{listed, projectless}, stale)
-	}
+		again := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+			passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		}})
+		clock.set(v.storedAt(again).Add(61 * time.Second))
+		if got := v.view(c, again); !slices.Equal(got, want) {
+			t.Errorf("with C's pass record the newest message and the read 61 seconds of the service's clock after it, N's merged view handled %v, want still %v", got, want)
+		}
+	})
 
-	again := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
-		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
-	}})
-	clock.set(v.storedAt(again).Add(61 * time.Second))
-	v.r.idle(v.n)
-	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, want) {
-		t.Errorf("with C's pass record the newest message and the read 61 seconds of the service's clock after it, N's merged view handled %v, want still %v", got, want)
-	}
+	t.Run("stale control identity", func(t *testing.T) {
+		cv := newCVisible(t)
+		cv.r.writer.SetControlIdentity(id.New())
+		cv.passes.await(t, "a", cv.r.writer.ControlIdentity(), cv.r.writer.LastCopy())
+		if got := cv.view(cv.c, cv.pass); !slices.Equal(got, []uint64{cv.listed}) {
+			t.Errorf("with the newest copy naming an identity of %s that is not current, N's merged view handled %v, want the copy of A %d alone, not the copy of C %d", native.ControlStream, got, cv.listed, cv.fresh)
+		}
+	})
+
+	t.Run("stale notifications identity", func(t *testing.T) {
+		cv := newCVisible(t)
+		cv.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+			RecoveryID: "test-written-restore-after-the-pass", PreviousStreamID: cv.r.writer.NotificationsIdentity(),
+			StreamID: "notifications-after-the-pass", RestoredThrough: cv.r.streamInfo(bus.Stream).State.LastSeq,
+		})
+		if got := cv.view(cv.c, cv.pass); !slices.Equal(got, []uint64{cv.listed}) {
+			t.Errorf("with the newest copy naming an identity of %s that is not current, N's merged view handled %v, want the copy of A %d alone, not the copy of C %d", bus.Stream, got, cv.listed, cv.fresh)
+		}
+	})
+
+	t.Run("no copy", func(t *testing.T) {
+		v := newVisibilityCase(t)
+		listed := v.direct(visibilityListed)
+		fresh := v.direct(visibilityFresh)
+		revision := uint64(1)
+		state := v.r.streamInfo(bus.Stream).State
+		record, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+			AuthorityIndexSeq: v.r.writer.AuthorityIndex(listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}),
+			Projects: []listenerwire.CatchupPassProject{
+				{Project: visibilityFresh, Outcome: listenerwire.CatchupPassSucceeded, Visibility: native.ProjectVisibilityPublic, VisibilityRevision: &revision},
+			},
+			ControlStreamID: v.r.writer.ControlIdentity(), NotificationsStreamID: v.r.writer.NotificationsIdentity(),
+			CoveredSeq: state.LastSeq, CoveredAt: state.LastTime,
+		})
+		if err != nil {
+			t.Fatalf("encode a pass record: %v", err)
+		}
+		pass := v.r.writer.Notification(native.AuthorityPassSubject, record)
+		if copied := v.r.writer.LastCopy(); copied != 0 {
+			t.Fatalf("%s holds the copy %d on %s, want none", native.ControlStream, copied, native.ControlPassSubject)
+		}
+		v.r.start("a", 0, replicaConfig{})
+		if got := v.view(v.r.client(1, v.n), pass); !slices.Equal(got, []uint64{listed}) {
+			t.Errorf("with a pass record naming C public stored alone in %s, N's merged view handled %v, want the copy of A %d alone, not the copy of C %d", bus.Stream, got, listed, fresh)
+		}
+	})
+
+	t.Run("older copy not taken", func(t *testing.T) {
+		cv := newCVisible(t)
+		pass := cv.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+			passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown),
+		}})
+		if got := cv.view(cv.c, pass); !slices.Equal(got, []uint64{cv.listed}) {
+			t.Errorf("with the newest copy naming no visibility for C after one naming C public, N's merged view handled %v, want the copy of A %d alone, not the copy of C %d", got, cv.listed, cv.fresh)
+		}
+	})
 }
 
-// At the default freshness, with no test window, the newest pass record decides a project's
-// visibility only while it was stored at most 60 seconds before the newest message of
-// ENVOY_NOTIFICATIONS, both the stream's own stored times. The newest pass names F read and public:
-// with the newest message stored more than 60 seconds after it, and at most 61, F's copy is not in
-// N's view, and with the newest stored at most 60 seconds after it, the copy is in the view. Only
-// waiting moves a stored time, so the test waits once, beside the package's other tests: from just
-// under 60 seconds after the pass it writes a message every tenth of a second until one lands more
-// than 60 seconds after it; it reads N's view with that message the newest, then deletes it, so the
-// message before it is the newest the stream holds, and reads again. The replica starts once the
-// messages are written, so nothing it writes lands among them.
+// At the default freshness, with no test window, the newest copy decides a project's visibility only
+// while its covered stored time is at most 60 seconds before the newest message of
+// ENVOY_NOTIFICATIONS. A copy stored alone after the newest message names F read and public and
+// covers a message 61 seconds before the newest one: F's copy is not in N's view. The next copy,
+// stored the same way, covers a message 60 seconds before it: F's copy is in the view. Each copy
+// lands after the newest message, so when it landed would make both fresh.
 func TestOriginVisibilityAtTheDefaultFreshnessHoldsFor60SecondsAndNot61(t *testing.T) {
-	t.Parallel()
 	v := newVisibilityCase(t)
 	listed := v.direct(visibilityListed)
 	stale := v.direct(visibilityStale)
-	pass := v.storedAt(v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
-		passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
-	}}))
-	testwait.Span(t, time.Until(pass.Add(59500*time.Millisecond)), "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: the newest messages come just under and just over 60 seconds after F's pass")
-	var late uint64
-	var freshAge, lateAge time.Duration
-	for late == 0 {
-		seq := v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`))
-		switch age := v.storedAt(seq).Sub(pass); {
-		case age <= 60*time.Second:
-			freshAge = age
-			testwait.Span(t, 100*time.Millisecond, "the next message's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves")
-		case age <= 61*time.Second:
-			late, lateAge = seq, age
-		default:
-			t.Fatalf("the message %d was stored %s after F's pass, past 61 seconds, and none came more than 60 seconds after it before", seq, age)
-		}
-	}
-	if freshAge < 59*time.Second {
-		t.Fatalf("the last message stored at most 60 seconds after F's pass came %s after it (0s for none), want at least 59 seconds", freshAge)
-	}
-	t.Logf("F's pass was stored %s before the last message stored at most 60 seconds after it, and %s before the next", freshAge, lateAge)
+	newest, newestAt := v.notification(1)
+	public := passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic)
+	v.copyAlone(newestAt.Add(-61*time.Second), public)
 	v.r.start("a", 0, replicaConfig{})
 	c := v.r.client(1, v.n)
-	v.r.idle(v.n)
-	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, []uint64{listed}) {
-		t.Errorf("with F's pass stored %s before the newest message, N's merged view handled %v, want the copy of A %d alone, not the copy of F %d", lateAge, got, listed, stale)
+	if got := v.view(c, newest); !slices.Equal(got, []uint64{listed}) {
+		t.Errorf("with F's copy covering a message 61 seconds before the newest, N's merged view handled %v, want the copy of A %d alone, not the copy of F %d", got, listed, stale)
 	}
-	stream, err := v.r.js.Stream(testwait.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := stream.DeleteMsg(testwait.Context(t), late); err != nil {
-		t.Fatalf("delete the message %d of %s: %v", late, bus.Stream, err)
-	}
-	v.r.idle(v.n)
-	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, []uint64{listed, stale}) {
-		t.Errorf("with F's pass stored %s before the newest message, N's merged view handled %v, want the copies of A and F %v", freshAge, got, []uint64{listed, stale})
+	v.copyAlone(newestAt.Add(-60*time.Second), public)
+	if got := v.view(c, newest); !slices.Equal(got, []uint64{listed, stale}) {
+		t.Errorf("with F's copy covering a message 60 seconds before the newest, N's merged view handled %v, want the copies of A and F %v", got, []uint64{listed, stale})
 	}
 }
 
-// A pass record's line that names no visibility leaves the project's visibility unknown, whatever an
-// older pass record names: the newest pass names G's read failed, with no visibility for G, and an
-// earlier pass as G's last success, which names G public and was stored well within the 60 seconds
-// before the newest message. G stays hidden because its newest line names no visibility: a
+// A copy's line that names no visibility leaves the project's visibility unknown, whatever an older
+// pass names: the newest pass names G's read failed, with no visibility for G, and an earlier pass
+// as G's last success, which names G public and whose copy covers a message well within the 60
+// seconds before the newest message. G stays hidden because its newest line names no visibility: a
 // public-scope context N that does not list G sees no copy of G. In a second run a newer pass names
 // G public, and the same copy enters N's view.
 func TestAFailedVisibilityReadTakesNoOlderPassRecord(t *testing.T) {
@@ -800,15 +902,15 @@ func TestAFailedVisibilityReadTakesNoOlderPassRecord(t *testing.T) {
 	}
 }
 
-// A failed Cipher read of a project keeps the visibility that the same pass record's line gives it,
-// a separate read of Dispatch, and only the newest pass record decides, at the default 60 seconds
-// of freshness. The earlier pass names C, E and G read and public, and H read and private; ten
-// seconds later the newest pass names E read with no visibility, G's Cipher read failed with G
-// private and H's Cipher read failed with H public, and no line for C; ten seconds later still comes
-// the newest message, so both passes are fresh. A public-scope context N that lists A alone sees, in
-// a sibling mailbox of its session, the copies of A and of H alone, in stream order: an older pass
-// never stands in for the newest one, for a line with no visibility, a failed Cipher read or a
-// project the newest names no line for.
+// A failed Cipher read of a project keeps the visibility that the same pass's line gives it, a
+// separate read of Dispatch, and only the newest copy decides, at the default 60 seconds of
+// freshness. The earlier pass names C, E and G read and public, and H read and private, and covers a
+// message 20 seconds before the newest; the newest pass names E read with no visibility, G's Cipher
+// read failed with G private and H's Cipher read failed with H public, and no line for C, and covers
+// a message 10 seconds before the newest, so both passes are fresh. A public-scope context N that
+// lists A alone sees, in a sibling mailbox of its session, the copies of A and of H alone, in stream
+// order: an older pass never stands in for the newest one, for a line with no visibility, a failed
+// Cipher read or a project the newest names no line for.
 func TestAFailedCipherReadKeepsThePassRecordsVisibility(t *testing.T) {
 	v := newVisibilityCase(t)
 	listed := v.direct(visibilityListed)
@@ -816,31 +918,29 @@ func TestAFailedCipherReadKeepsThePassRecordsVisibility(t *testing.T) {
 	unread := v.direct(visibilityUnread)
 	failed := v.direct(visibilityFailed)
 	cipherFailed := v.direct(visibilityCipherFailed)
-	earlier := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+	_, anchor := v.notification(1)
+	earlier := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{CoveredSeq: 1, CoveredAt: anchor.Add(-20 * time.Second), Projects: []listenerwire.CatchupPassProject{
 		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 		passLine(visibilityFailed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 		passLine(visibilityCipherFailed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
 	}})
-	testwait.Span(t, 10*time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: the newest pass comes ten seconds after the earlier one")
-	newestPass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+	newestPass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{CoveredSeq: 1, CoveredAt: anchor.Add(-10 * time.Second), Projects: []listenerwire.CatchupPassProject{
 		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown),
 		{Project: visibilityFailed, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier, Visibility: native.ProjectVisibilityPrivate},
 		{Project: visibilityCipherFailed, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier, Visibility: native.ProjectVisibilityPublic},
 	}})
-	testwait.Span(t, 10*time.Second, "the newest message comes ten seconds after the newest pass")
-	newest := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`)))
+	newest := v.storedAt(newestPass)
 	for what, seq := range map[string]uint64{"the earlier pass": earlier, "the newest pass": newestPass} {
-		if age := newest.Sub(v.storedAt(seq)); age <= 0 || age >= 60*time.Second {
-			t.Fatalf("%s was stored %s before the newest message, want within the 60 seconds of freshness", what, age)
+		if age := newest.Sub(passCoveredAt(v.r, seq)); age <= 0 || age >= 60*time.Second {
+			t.Fatalf("%s covers a message %s before the newest message, want within the 60 seconds of freshness", what, age)
 		}
 	}
 
 	v.r.start("a", 0, replicaConfig{})
 	c := v.r.client(1, v.n)
-	v.r.idle(v.n)
 	want := []uint64{listed, cipherFailed}
-	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, want) {
+	if got := v.view(c, newestPass); !slices.Equal(got, want) {
 		t.Errorf("N's merged view handled %v, want the copies of A and of H %v, not the copies of unnamed C %d, of E with no visibility %d nor of private G %d: the newest pass decides, whatever its Cipher reads gave",
 			got, want, fresh, unread, failed)
 	}
