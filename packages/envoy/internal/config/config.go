@@ -39,13 +39,6 @@ func (s Service) ListenAddress() string {
 	return net.JoinHostPort(s.ListenHost, strconv.Itoa(s.Port))
 }
 
-// Load reads the listener's configuration from its environment, with defaultPort the port when
-// PORT is unset. With ENVOY_LISTEN_FD it inspects the inherited socket that names, and
-// ENVOY_LISTEN_HOST and PORT, each only when set, must name the socket's address: no default stands
-// in for one that is unset, and PORT=0 names no socket. It only inspects the socket; main adopts
-// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses, by the
-// rule of the naming mode ENVOY_CONSUMER_NAMES sets (bus.CheckListenerMachineIDInMode), so it reads
-// ENVOY_CONSUMER_NAMES before it checks the id.
 func Load(defaultPort int) (Service, error) {
 	return LoadFrom(defaultPort, os.LookupEnv)
 }
@@ -200,10 +193,6 @@ func parseAllowedHosts(raw string) ([]string, error) {
 	return hosts, nil
 }
 
-// HostName is a Host header's or a host entry's name as the listener compares it: the port
-// stripped, the brackets taken off an IPv6 address, ASCII letters lower-cased (fold.ASCII), and one
-// trailing dot dropped, since DNS reads "name." as "name". Only ASCII is folded, as DNS folds it,
-// so no non-ASCII letter (U+0130 lower-cases to "i") can spell an allowed name.
 func HostName(host string) string {
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
@@ -242,7 +231,6 @@ func parseRelayLog(raw string) (bool, error) {
 	return false, fmt.Errorf("invalid %s %q: want 1 to write the relay log records, or 0 or unset for none", RelayLogEnvVar, raw)
 }
 
-// EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).
 const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
 
 func parseEdgeProjects(raw string) ([]string, error) {
