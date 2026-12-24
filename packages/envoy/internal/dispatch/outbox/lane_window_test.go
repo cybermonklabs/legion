@@ -613,10 +613,10 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			run := scene.scan(t)
 			testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
 			call := scene.firstBatch(t, run)
+			scene.assertStored(t, written[:4], "")
 			if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
 				t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 8 covered", call.outcome)
 			}
-			scene.assertStored(t, written[:4], "")
 			held.Drop()
 			scene.publisher.releaseFirst()
 			run.await(t)

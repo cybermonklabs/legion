@@ -815,7 +815,7 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 			}
 			base := startBaseProcess(t, scene.database)
 			publishMessageIDToday(t, scene, written)
-			if end == "the earlier build's hold lapses" {
+			if end == "the earlier build's hold lapses" || end == "the earlier build takes a head's lapsed hold" {
 				base.die(t)
 				base.prune(t)
 			} else {
@@ -829,11 +829,11 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 				next = New(scene.outbox.deps)
 			}
 			runMessageIDSuccessor(t, next, scene, written)
+			scene.assertStored(t, written, "")
 			last := written[len(written)-1].ID
 			if cutoff := readMessageIDCutoff(t, scene.database); cutoff == nil || *cutoff != last {
 				t.Fatalf("the head's revert once the base's process had left recorded the cutoff %s, want %d", cutoffText(cutoff), last)
 			}
-			scene.assertStored(t, written, "")
 			assertMessageIDHeaders(t, scene, written, idFormToday)
 		})
 	}
