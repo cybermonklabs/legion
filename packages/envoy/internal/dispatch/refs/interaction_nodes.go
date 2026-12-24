@@ -104,7 +104,7 @@ var runSources = `select data->>'kind', data->>'id' from going_events
 // each item's read route's own test (access.SeesItems) for who as access.Resolve resolves them. A
 // run that used no item is seen. The answer's text can quote or name any of them, and its
 // citations name them, so a reader who cannot read one reads none of the answer.
-func RunSourcesSeen(ctx context.Context, q store.Queryer, id string, who model.Actor) (bool, error) {
+func runSourcesSeen(ctx context.Context, q store.Queryer, id string, who model.Actor) (bool, error) {
 	rows, err := q.Query(ctx, runSources, id, contracts.GoingEventItem)
 	if err != nil {
 		return false, err
@@ -161,7 +161,7 @@ var betweenInteractionReads func()
 // stored, which may quote a deleted post, is answered. Its node stays live until this build's
 // sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
-	seen, err := RunSourcesSeen(ctx, q, id, who)
+	seen, err := runSourcesSeen(ctx, q, id, who)
 	if err != nil {
 		return nil, fmt.Errorf("check the sources of interaction %s: %w", id, err)
 	}
