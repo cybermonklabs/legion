@@ -414,12 +414,20 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         **kwargs
     )
 
-def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], **kwargs):
+def _label_set(labels):
+    """labels, each written whole and sorted, so two ways of writing one label compare equal."""
+    return sorted([str(native.package_relative_label(label)) for label in labels])
+
+def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], inner = None, **kwargs):
     """The shell script runner, with args, under a rules_itest service_test that starts services
     (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
+    inner names it instead: owners of this package that run one runner over the same data, each
+    with its own args, env, services and run attributes, name one inner, which the first of them
+    declares and the rest run. An owner whose runner, data or inner tags differ from the declared
+    inner's is refused.
     The service runner passes the arguments and server URLs. With a deadline it is a
     `<name>_service` executable; the timed test is the only test target. The owner runs
     under block-network unless service_test_tags says otherwise.
@@ -434,14 +442,20 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     env_inherit = kwargs.pop("env_inherit", [])
     run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     runner_attrs = {key: value for key, value in kwargs.items() if key not in _RUN_ATTRS}
-    sh_binary(
-        name = name + "_inner",
-        srcs = [runner],
-        data = data,
-        tags = ["ci-service-inner"] + inner_tags,
-        testonly = True,
-        **runner_attrs
-    )
+    holder = inner or name + "_inner"
+    holder_tags = ["ci-service-inner"] + inner_tags
+    declared = native.existing_rule(inner) if inner else None
+    if declared == None:
+        sh_binary(
+            name = holder,
+            srcs = [runner],
+            data = data,
+            tags = holder_tags,
+            testonly = True,
+            **runner_attrs
+        )
+    elif [_label_set(declared["srcs"]), _label_set(declared["data"]), sorted(declared["tags"])] != [_label_set([runner]), _label_set(data), sorted(holder_tags)]:
+        fail("%s: inner %s, declared earlier in this package, holds another runner, data or tags than this owner gives it" % (caller, inner))
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
     service_name = name + "_service" if deadline != None else name
     service_rule = service_test if deadline == None else service_test_binary
@@ -451,7 +465,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     )
     service_rule(
         name = service_name,
-        test = ":" + name + "_inner",
+        test = ":" + holder,
         services = [SERVICES[service].label for service in services],
         env = env | given,
         data = data,

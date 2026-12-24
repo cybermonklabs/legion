@@ -38,7 +38,8 @@ A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
-runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
+runs in the sandbox under block-network. Runs of one test file that differ in their args name one
+`inner`, which holds the runner and data for all of them. A Bun target's Postgres is postgres_bun
 (//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
 client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
 
@@ -156,7 +157,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, inner = None, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -211,6 +212,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     for service in services:
         if service not in SERVICES:
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
+    if inner and not services:
+        fail("%s: inner names the runner's holder that service owners share, and a target with no services has no owner" % name)
     if checkout and (tools or services):
         fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
     for service in ["postgres", "postgres_pg_stat"]:
@@ -280,6 +283,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             services = services,
             caller = "bun_test //%s:%s" % (native.package_name(), name),
             inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install")],
+            inner = inner,
             **kwargs
         )
         return
@@ -320,6 +324,7 @@ def bun_test(
         tools = [],
         images = [],
         overlay = None,
+        inner = None,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -366,10 +371,14 @@ def bun_test(
       overlay: the label of a directory whose files are each at their path from the root (a test
         group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
         root in place of the directory itself; it joins data.
+      inner: with services, the name of the executable that holds the runner and data,
+        `<name>_inner` by default: runs of one test file that differ only in bun_args, env, size or
+        tags name one, which the first declares and the rest run (bazel/sh/defs.bzl,
+        service_runner_test).
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, inner = inner, **kwargs)
 
 def bun_script_test(
         name,

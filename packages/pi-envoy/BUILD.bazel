@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -151,11 +151,12 @@ bun_test(
 )
 
 [bun_test(
-    name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
+    name = "bun_test_" + stem + part + "_omp",
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
     data = _TEST_DATA,
+    inner = "bun_test_%s_omp_inner" % stem if src in _OMP_NATS else None,
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
@@ -164,7 +165,7 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
-) for src in _OMP for part, rows in ([
+) for src in _OMP for stem in [src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_")] for part, rows in ([
     (
         "_" + name,
         [
@@ -181,12 +182,39 @@ bun_test(
     ],
 )] if src in _OMP_PARTS else [("", [])])]
 
+bun_output(
+    name = "packed",
+    testonly = True,
+    srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
+    command = [
+        "bash",
+        "-ec",
+        """
+find packages/pi-envoy packages/pi-envoy/bin -maxdepth 1 -type f -exec chmod g+w {} +
+(cd packages/pi-envoy && stat -c '%a %n' package.json README.md bin/dispatch) >"$1/planted-modes"
+umask 0002
+bash scripts/e2e/lib/pack-plugin.sh pi-envoy "$1" >/dev/null
+""",
+        "pack",
+    ],
+    tools = ["//bazel/tools:jq"],
+)
+
 bun_test(
     name = "bun_test_pack",
     size = "small",
     srcs = ["scripts/prepack.test.ts"],
     bun_args = _TIMEOUT,
-    data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    data = [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+        ":packed",
+        "//packages/pi-shared:test_support",
+        "//scripts:pi-plugin-prepack.sh",
+        "//skills:tree",
+    ],
+    env = {"BUN_RUNNER_RUNFILE_ONLY_PI_ENVOY_PACKED": "$(rlocationpath :packed)"},
     script = None,
     tools = ["tar"],
 )
