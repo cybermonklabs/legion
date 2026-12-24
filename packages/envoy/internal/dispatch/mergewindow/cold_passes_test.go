@@ -289,37 +289,32 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		go func() {
 			done <- h.Pass()
 		}()
+		bound := testwait.Context(t)
 
 		if expectedBlocked > 0 {
-			testwait.Until(t, fmt.Sprintf("pass %d to answer %d batches and block %d batches", pass, batchesPerPass, expectedBlocked), func() (string, bool) {
-				select {
-				case <-ready:
-					return "ready", true
-				case <-done:
-					t.Fatalf("pass %d finished before %d batches answered and %d blocked", pass, batchesPerPass, expectedBlocked)
-				default:
-				}
-				return "waiting for answered and blocked batches", false
-			})
+			select {
+			case <-ready:
+			case <-done:
+				t.Fatalf("pass %d finished before %d batches answered and %d blocked", pass, batchesPerPass, expectedBlocked)
+			case <-bound.Done():
+				t.Fatalf("pass %d did not answer %d batches and block %d batches: %v", pass, batchesPerPass, expectedBlocked, bound.Err())
+			}
 			h.Clock.Advance(5 * time.Minute)
 			testwait.Receive(t, fmt.Sprintf("pass %d to end at askTimeout", pass), done)
 		} else {
-			testwait.Until(t, fmt.Sprintf("pass %d to finish", pass), func() (string, bool) {
+			select {
+			case <-done:
+			case <-blockedAny:
+				h.Clock.Advance(5 * time.Minute)
 				select {
 				case <-done:
-					return "finished", true
-				case <-blockedAny:
-					h.Clock.Advance(5 * time.Minute)
-					select {
-					case <-done:
-					case <-time.After(10 * time.Second):
-						t.Fatalf("pass %d did not end after blocking unexpectedly", pass)
-					}
-					t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
-				default:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("pass %d did not end after blocking unexpectedly", pass)
 				}
-				return "waiting for the final pass", false
-			})
+				t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
+			case <-bound.Done():
+				t.Fatalf("pass %d did not finish: %v", pass, bound.Err())
+			}
 		}
 
 		_, _, passAnswered, distinctAsked, distinctAnswered, repeatedAnswered, repeatedInPass := cw.stats(base1)

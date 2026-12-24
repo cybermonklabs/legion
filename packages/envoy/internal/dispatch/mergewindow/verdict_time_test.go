@@ -122,9 +122,25 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	r.h.Reconcile()
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
+	const decisionsChanged = "mergewindow_test_decisions_changed"
+	r.h.Exec(`
+		create function signal_mergewindow_test_decision() returns trigger language plpgsql as $$
+		begin
+			perform pg_notify('mergewindow_test_decisions_changed', '');
+			return null;
+		end;
+		$$;
+		create trigger signal_mergewindow_test_decision
+			after insert or update on merge_window_decisions
+			for each statement execute function signal_mergewindow_test_decision();
+		create trigger signal_mergewindow_test_journal
+			after update of decided_at on merge_window_events
+			for each statement execute function signal_mergewindow_test_decision();
+	`)
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
+	changed := hub.Wake(decisionsChanged)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 	hubDone, runDone := make(chan struct{}), make(chan struct{})
@@ -133,13 +149,16 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
 	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
-	testwait.Until(t, "the window's first decision of every open pull request", func() (int, bool) {
+	for {
 		var decided int
 		if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {
 			t.Fatal(err)
 		}
-		return decided, decided == open
-	})
+		if decided == open {
+			break
+		}
+		testwait.Receive(t, fmt.Sprintf("the window's first decision of every pull request (%d/%d decided)", decided, open), changed)
+	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
 	worker.paced(perQuestion)
 
@@ -154,7 +173,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	}, nil, ""); err != nil {
 		t.Fatalf("journal the push of #350: %v", err)
 	}
-	requireDecidedWithin(t, r, "the push of #350", since, bound)
+	requireDecidedWithin(t, r, "the push of #350", since, bound, changed)
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != "50,100,150,200,250,300" {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want it held at %s by #50 to #300", verdict, head, holders, pushed)
 	}
@@ -165,7 +184,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	since = journalLastID(t, r)
 	r.results.fail("ACME-1")
 	appendIssueEvent(t, r, "ACME-1", "result.recorded")
-	requireDecidedWithin(t, r, "the failed result of #1's issue", since, bound)
+	requireDecidedWithin(t, r, "the failed result of #1's issue", since, bound, changed)
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
@@ -180,7 +199,7 @@ func journalLastID(t *testing.T, r *verdictRig) int64 {
 	return id
 }
 
-func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64, bound time.Duration) {
+func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64, bound time.Duration, changed <-chan struct{}) {
 	t.Helper()
 	type row struct {
 		id              int64
@@ -208,15 +227,11 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64,
 		}
 		return read
 	}
-	journal := testwait.Until(t, "a pass to decide each journal row of "+what, func() ([]row, bool) {
-		journal := read()
-		for _, x := range journal {
-			if x.decision == nil {
-				return journal, false
-			}
-		}
-		return journal, len(journal) > 0
-	})
+	journal := read()
+	for len(journal) == 0 || slices.ContainsFunc(journal, func(x row) bool { return x.decision == nil }) {
+		testwait.Receive(t, "a pass to decide each journal row of "+what, changed)
+		journal = read()
+	}
 	for _, x := range journal {
 		took := x.decision.Sub(*x.event)
 		t.Logf("%s: row %d (#%d %s) decided %s after its event", what, x.id, x.number, x.kind, took)
