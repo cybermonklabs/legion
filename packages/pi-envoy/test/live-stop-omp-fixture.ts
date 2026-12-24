@@ -250,6 +250,15 @@ async function openSession<H>(
   await writeStandinProfile(home, base, launch.profile);
 
   const closed: { error?: unknown } = {};
+  const diagStart = performance.now();
+  let diagSeen = 0;
+  const diagTimer = setInterval(() => {
+    for (; diagSeen < requests.length; diagSeen++) {
+      const request = requests[diagSeen];
+      console.error(`[diag] +${Math.round(performance.now() - diagStart)}ms ${request?.path}`);
+    }
+  }, 25);
+  cleanup.push(() => clearInterval(diagTimer));
   const host = launch.start(
     binary,
     {
@@ -278,7 +287,14 @@ async function openSession<H>(
     const id = requests.find((request) => request.path === "/v1/interests/subscribe")?.body
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
+  }).catch((error: unknown) => {
+    console.error(`[diag] gave up at +${Math.round(performance.now() - diagStart)}ms; paths: ${JSON.stringify(requests.map((request) => request.path))}`);
+    if (typeof host === "object" && host !== null && "screen" in host && typeof host.screen === "function") {
+      console.error(`[diag] screen:\n${String(host.screen())}`);
+    }
+    throw error;
   });
+  console.error(`[diag] registered at +${Math.round(performance.now() - diagStart)}ms`);
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
