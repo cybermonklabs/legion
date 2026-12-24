@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const sweepSlowReadLine = "listener kept role sweep read a lane slowly, so it spaces the rest of this pass's stretch reads further apart"
+const sweepSlowReadLine = "listener kept role sweep ended this pass's stretch reads at a slow read"
 
 // laneReadStarts records when the server receives each read by role's lane subject.
 func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
@@ -48,19 +48,20 @@ func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
 	}
 }
 
-// TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd holds a pass's first read of a
-// lane by subject at a proxy for 1.2 s, with the listener's own read pacer. The server must
-// receive the pass's next read of the lane at least twice the base spacing after the slow read
-// ended, the pass must log the lane, the read's duration and the new spacing, and each of the
-// lane's copies must still end. The control row, with no read held, shows the server receives
-// the two reads closer together than that.
-func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T) {
+// TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd keeps three copies on a lane
+// and holds a pass's first read of the lane by subject at a proxy for 1.2 s, with the listener's
+// own read pacer. That pass must name only the copy the slow read found and keep the rest of the
+// lane open, log the lane and the read's duration, and the server must receive the listener's
+// next read of the lane by subject no sooner than the pacer's hold after the slow one; later
+// passes must still end every copy. The control row, with no read held, names all three copies
+// in one pass and reads them closer together than the hold.
+func TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		slow bool
 	}{
-		{name: "control: no read held, the two reads arrive close together"},
+		{name: "control: no read held, the pass names every copy"},
 		{name: "the first read held 1.2 s", slow: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -69,6 +70,7 @@ func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T
 			proxy := testnats.StartProxy(t, url)
 			rig := newHourRigOn(t, proxy.URL())
 			const role, sender = "sweep-slow-read", "ses_sweep_slow_read_sender"
+			lane := keptLane{role: role}
 			stuck := []laneCopy{
 				rig.keep(role, listenerCopy(role, sender, "the first copy no drain ended")),
 				rig.keep(role, listenerCopy(role, sender, "the second copy no drain ended")),
@@ -82,42 +84,64 @@ func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T
 			}
 			cfg := rig.listeners[0].cfg
 			cfg.keptReads = newKeptReadPacer(roleKeepReadSpacing)
+			sweep := newKeptRoleSweep()
 			if row.slow {
 				read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subject))
 				t.Cleanup(read.Release)
 				ended := make(chan struct{})
 				go func() {
 					defer close(ended)
-					sweepPassEnded(rig.ctx, cfg, newKeptRoleSweep())
+					sweepPassEnded(rig.ctx, cfg, sweep)
 				}()
 				testwait.Receive(t, "the pass's first read of role "+role+"'s lane by subject", read.Held())
 				time.Sleep(roleKeepSlowRead + 200*time.Millisecond)
 				read.Release()
 				testwait.Receive(t, "the pass to end", ended)
 			} else {
-				sweepAgain(t, cfg, newKeptRoleSweep())
+				sweepAgain(t, cfg, sweep)
 			}
-			got := starts()
-			if len(got) < 2 {
-				t.Fatalf("the server received %d reads of role %s's lane by subject, want two, one for each copy", len(got), role)
+			var named []uint64
+			for _, walked := range sweep.held.lanes[role][0] {
+				named = append(named, walked.seq)
 			}
-			gap := got[1].Sub(got[0])
-			t.Logf("the server received the lane's second read %v after its first", gap)
+			open, stillOpen := sweep.held.open[lane]
+			t.Logf("after the first pass the sweep names %v of role %s's copies and holds the stretch %+v (open %v)", named, role, open, stillOpen)
 			lines := linesIn(rig.listeners[0].harness.logs.String(), sweepSlowReadLine, map[string]any{"role": role})
 			if !row.slow {
-				if gap >= 2*roleKeepReadSpacing || len(lines) != 0 {
-					t.Fatalf("with no read held the second read came %v after the first and the pass logged %v, want under %v and no line", gap, lines, 2*roleKeepReadSpacing)
+				if len(named) != len(stuck) || stillOpen || len(lines) != 0 {
+					t.Fatalf("with no read held the pass names %v and holds the stretch %+v (open %v) and logged %v, want all %d copies named, no stretch and no line", named, open, stillOpen, lines, len(stuck))
+				}
+				if got := starts(); len(got) < 2 || got[1].Sub(got[0]) >= roleKeepReadSpacingMax {
+					t.Fatalf("with no read held the server received the lane's reads by subject at %v, want the second sooner than %v after the first", got, roleKeepReadSpacingMax)
 				}
 				return
 			}
-			if gap < 2*roleKeepReadSpacing {
-				t.Errorf("after a read that took over %v the pass's next read reached the server %v later, want at least %v", roleKeepSlowRead, gap, 2*roleKeepReadSpacing)
+			if !slices.Equal(named, []uint64{stuck[0].sequence}) || !stillOpen || open.from != stuck[0].sequence+1 {
+				t.Errorf("after the slow read the pass names %v and holds the stretch %+v (open %v), want only the copy at %d named and the stretch open from %d: the pass ends its stretch reads at a slow read", named, open, stillOpen, stuck[0].sequence, stuck[0].sequence+1)
 			}
 			if len(lines) == 0 {
-				t.Fatalf("the pass whose read of role %s's lane took over %v logged no line that it spaces its reads further apart", role, roleKeepSlowRead)
+				t.Errorf("the pass whose read of role %s's lane took over %v logged no line that it ends its stretch reads", role, roleKeepSlowRead)
+			}
+			ended := func() bool {
+				for _, held := range stuck {
+					if len(rig.deadLetters(held.item.SourceSession, held.item.EventID)) == 0 {
+						return false
+					}
+				}
+				return true
+			}
+			for pass := 2; pass <= 2*len(stuck) && !ended(); pass++ {
+				sweepAgain(t, cfg, sweep)
 			}
 			for _, held := range stuck {
 				rig.waitDeadLetter(held)
+			}
+			got := starts()
+			if len(got) < 2 {
+				t.Fatalf("the server received %d reads of role %s's lane by subject, want the slow one and a later one", len(got), role)
+			}
+			if gap := got[1].Sub(got[0]); gap < roleKeepReadSpacingMax {
+				t.Errorf("the server received the listener's next read of role %s's lane by subject %v after the slow one, want at least %v", role, gap, roleKeepReadSpacingMax)
 			}
 		})
 	}
