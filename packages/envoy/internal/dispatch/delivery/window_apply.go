@@ -279,8 +279,11 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	completed := windowCheckRunsCompleted(ctx, in.windowCI, in.windowLog(), source.p)
-	err = applyWindowSource(ctx, in.pool, completed, in.attributor.approvalCheck, source, queueAt)
+	runs, err := windowLegacyCheckRuns(ctx, in.pool, in.windowCI, in.windowLog(), source.p)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+	}
+	err = applyWindowSource(ctx, in.pool, runs, in.attributor.approvalCheck, source, queueAt)
 	if errors.Is(err, errWindowMalformed) {
 		return in.parkWindowSource(ctx, source, windowRepairMalformed, err)
 	}
@@ -307,8 +310,8 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 	return &at
 }
 
-func applyWindowSource(ctx context.Context, pool *store.Pool, completed map[uint64]*time.Time, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
-	err := applyWindowSourceTx(ctx, pool, completed, check, source, queueAt)
+func applyWindowSource(ctx context.Context, pool *store.Pool, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
+	err := applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
 		return &windowBaseMoveOwed{ref: branch, err: err}
 	}
@@ -324,7 +327,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
-func applyWindowSourceTx(ctx context.Context, pool *store.Pool, completed map[uint64]*time.Time, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
+func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -337,7 +340,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, completed map[ui
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, completed, check, source, queueAt); err != nil {
+	if err := writeWindowSource(ctx, tx, runs, check, source, queueAt); err != nil {
 		if errors.Is(err, errWindowMalformed) {
 			return err
 		}
@@ -352,7 +355,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, completed map[ui
 	return nil
 }
 
-func writeWindowSource(ctx context.Context, tx pgx.Tx, completed map[uint64]*time.Time, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
+func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" {
 		return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
 	}
@@ -365,7 +368,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, completed map[uint64]*tim
 		return err
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
-	journal, err := windowJournal(ctx, tx, completed, e, formerBase, queueAt)
+	journal, err := windowJournal(ctx, tx, runs, e, formerBase, queueAt)
 	if err != nil {
 		return err
 	}
