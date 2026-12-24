@@ -2260,8 +2260,9 @@ On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in p
 `PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
 `dispatch_twobuild_previous_test` also declares the version pass floor (`VERSION_PASS_FLOOR_COMMIT`,
 the lowest build a rollback can go to once the pass has written a delta row) as
-`DISPATCH_VERSION_PASS_FLOOR_BUILD`. The version pass's two tests (the reading build beside this
-one while the pass writes delta rows, and the reading build alone after a rollback) read with that
+`DISPATCH_VERSION_PASS_FLOOR_BUILD`. The version pass's two-build tests, each on one document and
+each on a shard of its own (the reading build beside this one while the pass writes delta rows, and
+the reading build alone after a rollback), read with that
 build where it is set, and with the previous build where it is not, as in
 `dispatch_twobuild_same_test`, where that is this tree's own build.
 `dispatch_twobuild_previous_test` also sets `DISPATCH_TWOBUILD_READ_BACK_RESTORE=off`, so beside the

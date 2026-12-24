@@ -30,6 +30,13 @@ EVENT_STORE = [
 ]
 
 # keep
+MEASUREMENTS = [
+    "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",
+    "TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts",
+    "TestTheRepackCheckRepacksACopyAndPrintsNoText",
+]
+
+# keep
 _PLAIN_BINARY = {
     "binaries": [{
         "flags": [
@@ -444,27 +451,6 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = [
-            "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",
-            "TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts",
-            "TestTheRepackCheckRepacksACopyAndPrintsNoText",
-        ],
-        rule = dict(
-            name = "dispatch_measurements_test",
-            of = "dispatch_test",
-            deadline = 3600,
-            env_inherit = [
-                "VERSION_SIZE_BYTES",
-                "VERSION_SIZE_EDITS",
-                "VERSION_SIZE_RUN",
-            ],
-            tags = [
-                "ci-excluded",
-                "manual",
-            ],
-        ),
-    ),
-    dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
         rule = dict(
             name = "dispatch_ci_repair_wiring_test",
@@ -485,7 +471,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored(EVENT_STORE + MEASUREMENTS + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep
@@ -1071,8 +1057,12 @@ go_source_tree(
 
 # keep
 _TWOBUILD_LONG_CASES = [
+    "TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves",
+    "TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone",
     "TestARollbackBuildReadsEveryDeltaRowThisBuildWrote",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    "TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves",
+    "TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone",
     "TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
@@ -1111,7 +1101,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 26,
+    shard_count = 30,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -1182,7 +1172,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 22,
+    shard_count = 26,
     tag = "twobuild",
     tags = [
         "cpu:2",

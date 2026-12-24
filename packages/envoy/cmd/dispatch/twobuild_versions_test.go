@@ -1576,16 +1576,20 @@ type passVersion struct {
 type passDocument struct {
 	name, title, id string
 	saves           func(number int) bool
-	writer          int
+	turn, writer    int
 	versions        []passVersion
 }
 
-func passDocuments() []*passDocument {
-	return []*passDocument{
-		{name: "uploads.md", title: "Uploads", saves: func(int) bool { return false }},
-		{name: "run.md", title: "Run", saves: func(number int) bool { return 2 <= number && number <= 20 }},
-		{name: "saves.md", title: "Saves", saves: func(number int) bool { return number%5 == 3 || number%5 == 4 }},
-	}
+func passUploads() *passDocument {
+	return &passDocument{name: "uploads.md", title: "Uploads", saves: func(int) bool { return false }}
+}
+
+func passRun() *passDocument {
+	return &passDocument{name: "run.md", title: "Run", turn: 1, saves: func(number int) bool { return 2 <= number && number <= 20 }}
+}
+
+func passSaves() *passDocument {
+	return &passDocument{name: "saves.md", title: "Saves", turn: 2, saves: func(number int) bool { return number%5 == 3 || number%5 == 4 }}
 }
 
 func passUploadLine(title string, number int) string {
@@ -1601,44 +1605,42 @@ func passText(title string, number int) string {
 	return text.String()
 }
 
-func writePassVersions(t *testing.T, issue string, builds []passBuild, documents []*passDocument, from, to int) {
+func writePassVersions(t *testing.T, issue string, builds []passBuild, document *passDocument, from, to int) {
 	t.Helper()
 	owner := "/api/v1/issues/" + issue + "/artifacts"
-	for k, document := range documents {
-		for number := from; number <= to; number++ {
-			at, how := (number+k)%len(builds), "an upload"
-			var written int
-			switch {
-			case number > 1 && document.saves(number):
-				at, how = document.writer, "an unchanged named save"
-				written = nameVersion(t, builds[at].process, document.id, fmt.Sprintf("Version %d, unchanged", number))
-			case number == 1:
-				document.id, written = uploadText(t, builds[at].process, owner, document.name, passText(document.title, number), nil)
-			default:
-				p := builds[at].process
-				_, written = uploadText(t, p, owner, document.name, passText(document.title, number), p.uploadBase(t, owner, document.name))
-			}
-			writer := builds[at]
-			if written != number {
-				t.Fatalf("the %s's %s of %s wrote version %d, want %d", writer.name, how, document.name, written, number)
-			}
-			text := versionMarkdownThrough(t, writer.process, document.id, number)
-			if document.saves(number) && number > 1 {
-				if before := document.versions[len(document.versions)-1]; text != before.text {
-					t.Fatalf("the %s's unchanged named save of %s wrote version %d as\n%s\nwant the text of version %d,\n%s", writer.name, document.name, number, text, before.number, before.text)
-				}
-			} else if !strings.Contains(text, passUploadLine(document.title, number)) {
-				t.Fatalf("the %s's upload of %s wrote version %d as\n%s\nwant it to hold %q", writer.name, document.name, number, text, passUploadLine(document.title, number))
-			}
-			document.writer = at
-			document.versions = append(document.versions, passVersion{number: number, how: how, writer: writer.name, text: text})
+	for number := from; number <= to; number++ {
+		at, how := (number+document.turn)%len(builds), "an upload"
+		var written int
+		switch {
+		case number > 1 && document.saves(number):
+			at, how = document.writer, "an unchanged named save"
+			written = nameVersion(t, builds[at].process, document.id, fmt.Sprintf("Version %d, unchanged", number))
+		case number == 1:
+			document.id, written = uploadText(t, builds[at].process, owner, document.name, passText(document.title, number), nil)
+		default:
+			p := builds[at].process
+			_, written = uploadText(t, p, owner, document.name, passText(document.title, number), p.uploadBase(t, owner, document.name))
 		}
+		writer := builds[at]
+		if written != number {
+			t.Fatalf("the %s's %s of %s wrote version %d, want %d", writer.name, how, document.name, written, number)
+		}
+		text := versionMarkdownThrough(t, writer.process, document.id, number)
+		if document.saves(number) && number > 1 {
+			if before := document.versions[len(document.versions)-1]; text != before.text {
+				t.Fatalf("the %s's unchanged named save of %s wrote version %d as\n%s\nwant the text of version %d,\n%s", writer.name, document.name, number, text, before.number, before.text)
+			}
+		} else if !strings.Contains(text, passUploadLine(document.title, number)) {
+			t.Fatalf("the %s's upload of %s wrote version %d as\n%s\nwant it to hold %q", writer.name, document.name, number, text, passUploadLine(document.title, number))
+		}
+		document.writer = at
+		document.versions = append(document.versions, passVersion{number: number, how: how, writer: writer.name, text: text})
 	}
 }
 
 const cliReadsAtOnce = 4
 
-func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []passBuild, documents []*passDocument) time.Duration {
+func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []passBuild, document *passDocument) time.Duration {
 	t.Helper()
 	var problems []string
 	var cliReads time.Duration
@@ -1646,23 +1648,21 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 	for _, reader := range readers {
 		var reads []cliRead
 		var calls [][]string
-		for _, document := range documents {
-			for _, version := range document.versions {
-				n := strconv.Itoa(version.number)
-				subject := fmt.Sprintf("the %s reads %s version %d, written by the %s through %s,", reader.name, document.name, version.number, version.writer, version.how)
-				path := "/api/v1/artifacts/" + document.id + "/versions/" + n
-				answer := reader.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-				if markdown, isDocument := versionMarkdownIn(versionAnswer{status: answer.status, header: answer.header, body: answer.body}); !isDocument || markdown != version.text {
-					problems = append(problems, fmt.Sprintf("%s through GET %s as %d %s; want its JSON, with the markdown written", subject, path, answer.status, abbreviatedBody(answer.body)))
-				}
-				download := reader.process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
-				if got, want := sha256.Sum256(download.body), sha256.Sum256([]byte(version.text)); download.status != http.StatusOK || got != want {
-					problems = append(problems, fmt.Sprintf("%s through GET %s?download=true as %d, %d bytes of SHA-256 %x; want 200 and the %d bytes written, of SHA-256 %x",
-						subject, path, download.status, len(download.body), got, len(version.text), want))
-				}
-				reads = append(reads, cliRead{subject: subject, number: n, text: version.text})
-				calls = append(calls, []string{"doc-read", "--issue", issue, "--artifact", document.id, "--version", n})
+		for _, version := range document.versions {
+			n := strconv.Itoa(version.number)
+			subject := fmt.Sprintf("the %s reads %s version %d, written by the %s through %s,", reader.name, document.name, version.number, version.writer, version.how)
+			path := "/api/v1/artifacts/" + document.id + "/versions/" + n
+			answer := reader.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+			if markdown, isDocument := versionMarkdownIn(versionAnswer{status: answer.status, header: answer.header, body: answer.body}); !isDocument || markdown != version.text {
+				problems = append(problems, fmt.Sprintf("%s through GET %s as %d %s; want its JSON, with the markdown written", subject, path, answer.status, abbreviatedBody(answer.body)))
 			}
+			download := reader.process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
+			if got, want := sha256.Sum256(download.body), sha256.Sum256([]byte(version.text)); download.status != http.StatusOK || got != want {
+				problems = append(problems, fmt.Sprintf("%s through GET %s?download=true as %d, %d bytes of SHA-256 %x; want 200 and the %d bytes written, of SHA-256 %x",
+					subject, path, download.status, len(download.body), got, len(version.text), want))
+			}
+			reads = append(reads, cliRead{subject: subject, number: n, text: version.text})
+			calls = append(calls, []string{"doc-read", "--issue", issue, "--artifact", document.id, "--version", n})
 		}
 		homes := make([]string, cliReadsAtOnce)
 		for index := range homes {
@@ -1677,13 +1677,11 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 			}
 		}
 	}
-	for _, document := range documents {
-		for _, version := range document.versions {
-			sum := sha256.Sum256([]byte(version.text))
-			want := hex.EncodeToString(sum[:])
-			if found := queryRows(t, builds, "read a version's SHA-256", `select coalesce(artifact_version_text_sha256($1::uuid, $2), '')`, document.id, version.number); len(found) != 1 || found[0] != want {
-				problems = append(problems, fmt.Sprintf("%s version %d: artifact_version_text_sha256 gives %q, where its text's SHA-256 is %s", document.name, version.number, found, want))
-			}
+	for _, version := range document.versions {
+		sum := sha256.Sum256([]byte(version.text))
+		want := hex.EncodeToString(sum[:])
+		if found := queryRows(t, builds, "read a version's SHA-256", `select coalesce(artifact_version_text_sha256($1::uuid, $2), '')`, document.id, version.number); len(found) != 1 || found[0] != want {
+			problems = append(problems, fmt.Sprintf("%s version %d: artifact_version_text_sha256 gives %q, where its text's SHA-256 is %s", document.name, version.number, found, want))
 		}
 	}
 	if len(problems) > 0 {
@@ -1763,27 +1761,8 @@ func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 	}
 }
 
-// The previous build, the reading build, and this tree's server serve the lane's database, which
-// they migrated in production's order, each with its version pass calling each 200 ms. The
-// reading build registered version forms registeredVersionForms, so the pass writes delta rows
-// beside it (requireReadingBuildReadsDeltas). The two builds in turn write the three documents of
-// passDocuments, passDocumentVersions versions each, uploads and unchanged named saves
-// (writePassVersions): half before the pass has nothing left (waitForVersionPass), and half into
-// documents its sweep has passed, which the insert trigger marks owed again, the reading build's
-// writes among them. Once the pass has nothing left, every version is stored in the form the
-// storage rule gives it (assertVersionForms), and every version reads through both builds as its
-// writer read it once written: its version JSON, its download=true body and each build's own CLI,
-// by text and SHA-256, none as a file (readPassVersions). Versions 1 to 19 of run.md, whose
-// versions 1 to 20 hold one text, are members whose delta_base names version 20, the run's top
-// (requireRunMembers), and the reading build reads its version 1 as written. The control installs
-// the reading build's own artifact_version_text (readingBuildTextFunction), which refuses a delta
-// whose base is not the version after it: the reading build's read of version 1 then fails, and
-// the function refuses it with SQLSTATE XX001 naming malformed delta metadata; this build's
-// function then goes back in place. The test takes at most passTestDeadline once its two server
-// slots are reserved, and logs its time.
-func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
+func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument) (*twoBuilds, passBuild, time.Time, time.Duration) {
+	t.Helper()
 	builds := newVersionPassBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	began := time.Now()
@@ -1791,19 +1770,42 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 	requireReadingBuildReadsDeltas(t, builds)
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms()), cli: builds.currentCLI(t)}
 
-	project := uniqueProjectKey(t, "VPR")
+	project := uniqueProjectKey(t, key)
 	reading.process.createProject(t, project, "Delta rows the reading build reads")
 	issue, _ := createDocument(t, reading.process, project, "The reading build reads every delta row", "# Delta rows\n\nThe spec of the reading build's reads.\n")
 	builders := []passBuild{reading, current}
-	documents := passDocuments()
-	writePassVersions(t, issue, builders, documents, 1, passDocumentVersions/2)
+	writePassVersions(t, issue, builders, document, 1, passDocumentVersions/2)
 	waitForVersionPass(t, builds.database)
-	writePassVersions(t, issue, builders, documents, passDocumentVersions/2+1, passDocumentVersions)
+	writePassVersions(t, issue, builders, document, passDocumentVersions/2+1, passDocumentVersions)
 	waitForVersionPass(t, builds.database)
 	assertVersionForms(t, builds.database)
-	cliReads := readPassVersions(t, builds, issue, builders, documents)
+	return builds, reading, began, readPassVersions(t, builds, issue, builders, document)
+}
 
-	run := documents[1]
+// The previous build, the reading build, and this tree's server serve the lane's database, which
+// they migrated in production's order, each with its version pass calling each 200 ms. The
+// reading build registered version forms registeredVersionForms, so the pass writes delta rows
+// beside it (requireReadingBuildReadsDeltas). The two builds in turn write run.md,
+// passDocumentVersions versions whose versions 1 to 20 hold one text, through uploads and
+// unchanged named saves (writePassVersions): half before the pass has nothing left
+// (waitForVersionPass), and half into a document its sweep has passed, which the insert trigger
+// marks owed again, the reading build's writes among them. Once the pass has nothing left, every
+// version is stored in the form the storage rule gives it (assertVersionForms), and every version
+// reads through both builds as its writer read it once written: its version JSON, its
+// download=true body and each build's own CLI, by text and SHA-256, none as a file
+// (readPassVersions). Versions 1 to 19 are members whose delta_base names version 20, the run's top
+// (requireRunMembers), and the reading build reads version 1 as written. The control installs the
+// reading build's own artifact_version_text (readingBuildTextFunction), which refuses a delta whose
+// base is not the version after it: the reading build's read of version 1 then fails, and the
+// function refuses it with SQLSTATE XX001 naming malformed delta metadata; this build's function
+// then goes back in place. The test takes at most passTestDeadline once its two server slots are
+// reserved, and logs its time.
+func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run := passRun()
+	builds, reading, began, cliReads := readingBuildWritesAndReads(t, "VPR", run)
+
 	requireRunMembers(t, builds, run, 20)
 	if text := versionMarkdownThrough(t, reading.process, run.id, 1); text != run.versions[0].text {
 		t.Errorf("the %s reads %s version 1, a member of the run whose top is version 20, as\n%s\nwant\n%s", reading.name, run.name, text, run.versions[0].text)
@@ -1836,30 +1838,64 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 	passTestTook(t, began, cliReads)
 }
 
-// This tree's server alone, its version pass calling each 200 ms, writes the three documents of
-// passDocuments, passDocumentVersions versions each, on the lane's database (writePassVersions);
-// once the pass has nothing left (waitForVersionPass), every version is stored in the form the
-// storage rule gives it (assertVersionForms), and the server stops. The previous build, the
-// rollback build, then boots alone on the same database and reads every version through its
-// routes and its CLI as this build read it once written (readPassVersions): a build that reads a
-// delta row as a file version fails here, naming each such read. The test takes at most
-// passTestDeadline once its server slot is reserved, and logs its time.
-func TestARollbackBuildReadsEveryDeltaRowThisBuildWrote(t *testing.T) {
+// As TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites, for uploads.md, whose
+// passDocumentVersions versions are each an upload of a text of its own.
+func TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone(t *testing.T) {
 	t.Parallel()
+	_, _, began, cliReads := readingBuildWritesAndReads(t, "VPU", passUploads())
+	passTestTook(t, began, cliReads)
+}
+
+// As TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites, for saves.md, where each version whose
+// number is 3 or 4 modulo 5 is an unchanged named save of the version before it.
+func TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves(t *testing.T) {
+	t.Parallel()
+	_, _, began, cliReads := readingBuildWritesAndReads(t, "VPS", passSaves())
+	passTestTook(t, began, cliReads)
+}
+
+func rollbackBuildReads(t *testing.T, key string, document *passDocument) {
+	t.Helper()
 	builds := newVersionPassBuilds(t)
 	dispatchSlots.reserve(t, 1)
 	began := time.Now()
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms())}
-	project := uniqueProjectKey(t, "VPB")
+	project := uniqueProjectKey(t, key)
 	current.process.createProject(t, project, "Delta rows a rollback build reads")
 	issue, _ := createDocument(t, current.process, project, "A rollback build reads every delta row", "# Rollback\n\nThe spec of the rollback build's reads.\n")
-	documents := passDocuments()
-	writePassVersions(t, issue, []passBuild{current}, documents, 1, passDocumentVersions)
+	writePassVersions(t, issue, []passBuild{current}, document, 1, passDocumentVersions)
 	waitForVersionPass(t, builds.database)
 	assertVersionForms(t, builds.database)
 	stop(t, current.process)
 
 	rollback := passBuild{name: builds.previousName(), process: builds.startPrevious(t, nil), cli: builds.previousCLI()}
-	cliReads := readPassVersions(t, builds, issue, []passBuild{rollback}, documents)
+	cliReads := readPassVersions(t, builds, issue, []passBuild{rollback}, document)
 	passTestTook(t, began, cliReads)
+}
+
+// This tree's server alone, its version pass calling each 200 ms, writes run.md,
+// passDocumentVersions versions whose versions 1 to 20 hold one text, on the lane's database
+// (writePassVersions); once the pass has nothing left (waitForVersionPass), every version is
+// stored in the form the storage rule gives it (assertVersionForms), and the server stops. The
+// previous build, the rollback build, then boots alone on the same database and reads every
+// version through its routes and its CLI as this build read it once written (readPassVersions): a
+// build that reads a delta row as a file version fails here, naming each such read. The test takes
+// at most passTestDeadline once its server slot is reserved, and logs its time.
+func TestARollbackBuildReadsEveryDeltaRowThisBuildWrote(t *testing.T) {
+	t.Parallel()
+	rollbackBuildReads(t, "VPB", passRun())
+}
+
+// As TestARollbackBuildReadsEveryDeltaRowThisBuildWrote, for uploads.md, whose
+// passDocumentVersions versions are each an upload of a text of its own.
+func TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone(t *testing.T) {
+	t.Parallel()
+	rollbackBuildReads(t, "VPC", passUploads())
+}
+
+// As TestARollbackBuildReadsEveryDeltaRowThisBuildWrote, for saves.md, where each version whose
+// number is 3 or 4 modulo 5 is an unchanged named save of the version before it.
+func TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves(t *testing.T) {
+	t.Parallel()
+	rollbackBuildReads(t, "VPD", passSaves())
 }
