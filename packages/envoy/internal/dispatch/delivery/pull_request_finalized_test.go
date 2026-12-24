@@ -11,10 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func seedFinalizationDefaultBranch(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into repository_protected_bases (repo,base_ref,source)
+		values ($1,'main','github_default')`, deliveryRepo); err != nil {
+		t.Fatalf("seed the repository's confirmed default branch: %v", err)
+	}
+}
+
 func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 623)
+	seedFinalizationDefaultBranch(t, pool)
 	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key=$1`, issue); err != nil {
 		t.Fatal(err)
 	}
@@ -439,6 +448,7 @@ func TestFinalizedReceiptMovesItsOpenObligation(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	a, b := seedHeadIssue(t, ctx, pool, 631), seedHeadIssue(t, ctx, pool, 632)
+	seedFinalizationDefaultBranch(t, pool)
 	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, a, b); err != nil {
 		t.Fatal(err)
 	}
@@ -500,6 +510,7 @@ func TestDroppingABindingMovesTheReceiptObligationToItsCarrier(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	owner, carrier := seedHeadIssue(t, ctx, pool, 633), seedHeadIssue(t, ctx, pool, 634)
+	seedFinalizationDefaultBranch(t, pool)
 	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, owner, carrier); err != nil {
 		t.Fatal(err)
 	}
