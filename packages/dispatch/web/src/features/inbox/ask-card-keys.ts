@@ -3,6 +3,7 @@ import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
 export interface AskCardActions {
   rewrite?: () => void;
+  rewriteWithInstructions?: () => void;
   askBack?: () => void;
   decline?: () => void;
   handOn?: () => void;
@@ -85,6 +86,14 @@ export function useAskCardKeys(
       label: "Rewrite",
       run: () => actions()?.rewrite?.(),
       when: () => actions()?.rewrite !== undefined,
+    },
+    {
+      effect: "moves the reader",
+      id: "rewrite-with-instructions",
+      keys: "Shift+R",
+      label: "Rewrite with instructions…",
+      run: () => actions()?.rewriteWithInstructions?.(),
+      when: () => actions()?.rewriteWithInstructions !== undefined,
     },
     {
       effect: "moves nothing",

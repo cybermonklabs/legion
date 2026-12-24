@@ -160,6 +160,10 @@ export function useAskCardMenu({
           hasSelection: () => wordsInCard() !== null,
           rewrite:
             isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
+          rewriteWithInstructions:
+            isApproval || !isOpen
+              ? undefined
+              : () => rewriting.startWithInstructions(document.activeElement),
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },
@@ -178,6 +182,13 @@ export function useAskCardMenu({
                   label: ASK_MENU_WORDS.rewrite,
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
                   run: rewriting.start,
+                },
+                {
+                  hotkey: "R",
+                  id: "rewrite-with-instructions",
+                  label: ASK_MENU_WORDS.rewrite_with_instructions,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  run: rewriting.startWithInstructions,
                 },
               ]),
           ...(asksBack
