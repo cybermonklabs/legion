@@ -295,6 +295,7 @@ type Server struct {
 	keepMonitorHost    bool
 	keepShortFirstPing bool
 	name               string
+	stopAllowance      time.Duration
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
@@ -340,11 +341,14 @@ func (s *Server) cleanup(t testing.TB) {
 		s.stop(t)
 		return
 	}
-	end, cutoff := time.Now().Add(testwait.CleanupShare()), "when its cleanup allowance ended"
+	end := time.Now().Add(max(testwait.CleanupShare(), s.stopAllowance))
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		end, cutoff = testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare()), "a cleanup share before its test binary's deadline"
+		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
+		if latest.Before(end) {
+			end = latest
+		}
 	}
-	s.stopBy(t, end, true, cutoff)
+	s.stopBy(t, end, true, "when its cleanup allowance ended")
 }
 
 func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {

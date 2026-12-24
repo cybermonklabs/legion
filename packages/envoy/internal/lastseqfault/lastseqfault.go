@@ -165,6 +165,7 @@ func start(t *testing.T) *Rig {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
 	cluster := testnats.StartCluster(t, 3)
+	cluster.SetStopAllowance(stopAllowance)
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
@@ -209,8 +210,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		case LeaderCopy:
 			rig.breakBlock(t, c, leaderMember)
 		case EveryCopy:
-			// A write is acknowledged once a quorum stores it, so a copy can still lack the record
-			// whose block every copy's fault breaks.
 			rig.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(rig.Cluster.Servers), last)
 			for i := range rig.Cluster.Servers {
 				rig.breakBlock(t, c, i)
@@ -269,6 +268,20 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
 	}
+	release := func() {
+		if wroteNothing {
+			hold.Release()
+			return
+		}
+		select {
+		case <-done:
+			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
+		default:
+		}
+		released := rig.Hooks.Mark()
+		hold.Release()
+		rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+	}
 	switch {
 	case run.Placement == BeforeReads:
 		land()
@@ -280,12 +293,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		startSecond()
 		breakFor()
-		hold.Release()
+		release()
 	default:
 		startSecond()
 		land()
 		breakFor()
-		hold.Release()
+		release()
 	}
 	testwait.Receive(t, "the second writer's answer", done)
 	if wroteNothing && failure != nil {
@@ -319,17 +332,15 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	return out
 }
 
-// writeWait bounds each contender's write: a write the leader takes and cannot store draws no
-// answer, and nats.go's own wait for an acknowledgement is 5 s.
-// Under an every-copy fault no member serves JetStream until the run clears it, so the second
-// write gets everyCopyWriteWait, which lets Envoy's own cycle of one write answer: bus resends a
-// key-value write that draws no stream response until bus.RequestTimeout after its first send, and
-// a role claim's tries end up to a second before their caller's deadline, which the registry keeps
-// for its cleanup.
+// writeWait bounds each contender's write but the second under the every-copy fault, which
+// everyCopyWriteWait bounds: a write the leader takes and cannot store draws no answer, and
+// nats.go's own wait for an acknowledgement is 5 s.
 const (
 	writeWait          = 15 * time.Second
 	everyCopyWriteWait = bus.RequestTimeout + time.Second
 )
+
+const stopAllowance = 10 * time.Second
 
 // errTransient is the error the transient fault puts in place of the load of the block.
 var errTransient = errors.New("lastseqfault: the block could not be loaded this once")
