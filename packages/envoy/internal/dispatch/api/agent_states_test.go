@@ -347,6 +347,8 @@ func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
 	})
 	createTestProject(t, rig.handler, "PRIV")
 	key := routedIssueKey(t, rig.handler, "role:private-reviewer")
+	// The claimed issue is never takeable, so the Board's takeable list reads this unclaimed one.
+	unclaimed := routedIssueKey(t, rig.handler, "role:private-reviewer")
 	seedExec(t, rig.served.deps.Store, "the session acted in TEST, but PRIV is private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'PRIV';
 		insert into session_projects_filled default values;
@@ -394,6 +396,24 @@ func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
 			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "bob")
 			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"key":"`+key+`"`) != (filter == "unknown") {
 				t.Errorf("Bob's %s filter: %d %s; only unknown should include the issue", filter, response.Code, response.Body.String())
+			}
+		}
+		takeable := "/api/v2/issues?project=TEST&claim=takeable"
+		inside := dispatchRequest(t, rig.handler, http.MethodGet, takeable, nil, "alice")
+		outside := dispatchRequest(t, rig.handler, http.MethodGet, takeable, nil, "bob")
+		a, b := inside.Body.String(), outside.Body.String()
+		if inside.Code != http.StatusOK || outside.Code != http.StatusOK ||
+			!strings.Contains(a, `"key":"`+unclaimed+`"`) || !strings.Contains(b, `"key":"`+unclaimed+`"`) {
+			t.Errorf("%s (%s): Alice %d %s; Bob %d %s; expected the unclaimed issue for both", takeable, current.state, inside.Code, a, outside.Code, b)
+		} else if !strings.Contains(a, `"route_status":"`+current.reach+`"`) || !strings.Contains(a, `"route_holder":"`+id+`"`) ||
+			!strings.Contains(b, `"route_status":"unknown"`) || strings.Contains(b, `"route_holder":"`+id+`"`) ||
+			strings.Contains(b, `"route_status":"`+current.reach+`"`) {
+			t.Errorf("%s (%s): Alice %s; Bob %s; expected route details only for Alice", takeable, current.state, a, b)
+		}
+		for _, filter := range []string{current.reach, "unknown"} {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, takeable+"&sort=rank&route_status="+filter, nil, "bob")
+			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"key":"`+unclaimed+`"`) != (filter == "unknown") {
+				t.Errorf("Bob's takeable %s filter: %d %s; only unknown should include the issue", filter, response.Code, response.Body.String())
 			}
 		}
 	}
