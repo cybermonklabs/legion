@@ -642,13 +642,36 @@ window_owed_count() {
   esac
 }
 
+# document_index_owed FORM: the document index's owed rows that the block-index loop can drain, as
+# store_block_index_counts' statement reads them (FORM count, or any: 1 where any is owed, read with
+# exists), or the count of the rest (FORM unversioned). A row is owed while its version is null or
+# its store mark stands. The loop reads each owed document's newest document version, 0 where it
+# has none (docs.Service.owedDocuments, versions.IsDocument), and leaves a document at 0 owed
+# (indexOwedDocument): the seed writes documents with blocks and no version, and a migration of
+# main owes a block index to each document with a block of no position, those included, so no
+# build drains them. An unknown FORM returns 1.
+document_index_owed() {
+  local owed="public.document_block_versions b where (b.version is null or b.store_owed_at is not null)
+        and coalesce((select max(v.number) from public.artifact_versions v where v.artifact_id = b.artifact_id
+          and (v.markdown is not null or exists (select from public.artifact_version_forms version_form
+            where version_form.version_id = v.id and version_form.text_form is not null))), 0)"
+  case $1 in
+    count) printf '(select count(*) from %s <> 0)' "$owed" ;;
+    any) printf '(select exists (select 1 from %s <> 0))::int' "$owed" ;;
+    unversioned) printf '(select count(*) from %s = 0)' "$owed" ;;
+    *) return 1 ;;
+  esac
+}
+
 # store_block_index_counts BUILD [FORM]: one snapshot of index work and actionable window/text work,
 # read inside what remains of BUILD's budget (readiness_budget): its six counts in
 # BLOCK_INDEX_COUNTS (FORM count, the default), or in BLOCK_INDEX_ANY whether each of the six is
 # owed at all, 1 or 0 (FORM any). The any form reads the same rows with exists, which stops at the
 # first owed row: on a copy of production's size the counts take seconds a read and the any form a
-# fraction of one, so a long wait polls with it (wait_store_block_index).
-# The four window counts are window_owed_count's, each kind's predicate window_kind's.
+# fraction of one, so a long wait polls with it (wait_store_block_index). FORM unversioned reads
+# document_index_owed unversioned alone, into BLOCK_INDEX_UNVERSIONED.
+# The document index count is document_index_owed's; the four window counts are window_owed_count's,
+# each kind's predicate window_kind's.
 # Vectors are deliberately absent: embedder-off still writes windows.
 # timeout cannot run a shell function, so the read is this shell's own q and pg_port (declare -f)
 # in a bash of its own. timeout moves itself, that bash and its psql into a new process group and
@@ -665,7 +688,7 @@ store_block_index_counts() {
   case $form in
     count) statement="
     select
-      (select count(*) from public.document_block_versions where version is null or store_owed_at is not null),
+      $(document_index_owed count),
       $(window_owed_count documents),
       $(window_owed_count comments),
       $(window_owed_count messages),
@@ -673,12 +696,13 @@ store_block_index_counts() {
       (select count(*) from public.refs_grammar_owed)" ;;
     any) statement="
     select
-      (select exists (select 1 from public.document_block_versions where version is null or store_owed_at is not null))::int,
+      $(document_index_owed any),
       $(window_owed_count documents any),
       $(window_owed_count comments any),
       $(window_owed_count messages any),
       $(window_owed_count asks any),
       (select exists (select 1 from public.refs_grammar_owed))::int" ;;
+    unversioned) statement="select $(document_index_owed unversioned)" ;;
     *) fail "READINESS build=$build: no read of the form '$form'" ;;
   esac
   got=$(PGBIN=$PGBIN LOADTEST_ROOT=$LOADTEST_ROOT timeout --signal=INT --kill-after=1 "$((left - 1))" \
@@ -688,9 +712,15 @@ store_block_index_counts() {
     124 | 137) fail "READINESS build=$build: block/window/text debt read cancelled: it did not finish in the $left seconds left of its $READINESS_LIMIT-second setup budget" ;;
     *) fail "READINESS build=$build: read block/window/text debt" ;;
   esac
-  [[ $got =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]] ||
-    fail "READINESS build=$build: block/window/text debt is not six counts"
-  if [ "$form" = count ]; then BLOCK_INDEX_COUNTS=$got; else BLOCK_INDEX_ANY=$got; fi
+  case $form in
+    unversioned) [[ $got =~ ^[0-9]+$ ]] || fail "READINESS build=$build: the block index owed to documents with no version is not a count" ;;
+    *) [[ $got =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]] || fail "READINESS build=$build: block/window/text debt is not six counts" ;;
+  esac
+  case $form in
+    count) BLOCK_INDEX_COUNTS=$got ;;
+    any) BLOCK_INDEX_ANY=$got ;;
+    unversioned) BLOCK_INDEX_UNVERSIONED=$got ;;
+  esac
 }
 
 # store_block_index_record BUILD STAGE ELAPSED EVIDENCE: keep the same named counts in the
@@ -712,15 +742,30 @@ store_block_index_record() {
 READINESS_POLL_SECONDS=30
 READINESS_COUNT_SECONDS=300
 
+# block_index_unversioned BUILD STAGE EVIDENCE [START]: store_block_index_counts' unversioned form,
+# which the wait leaves out, as the line OWED-UNVERSIONED in the log and EVIDENCE. The seed's
+# documents with no version are a fixed set, so a count other than START, the wait's count at its
+# start, stops the run.
+block_index_unversioned() {
+  local build=$1 evidence=$3 line
+  store_block_index_counts "$build" unversioned
+  line="OWED-UNVERSIONED dispatch document_index=$BLOCK_INDEX_UNVERSIONED at=$2 build=$build"
+  say "$line"
+  printf '%s-%s\n' "$P" "$line" >> "$evidence" || fail "READINESS build=$build: save evidence $evidence"
+  [ -z "${4:-}" ] || [ "$BLOCK_INDEX_UNVERSIONED" = "$4" ] ||
+    fail "READINESS build=$build: the block index owed to documents with no version moved while the wait read it: document_index=$4 at its start, $BLOCK_INDEX_UNVERSIONED at its end"
+}
+
 # wait_store_block_index BUILD EVIDENCE [SECONDS]: seed-finish's existing index wait plus the work
 # it misses. Each invocation starts this build's one budget, SECONDS (7200, two hours, unless the
 # caller names another), which every poll's read and the build's pre-capture check spend; it keeps
-# initial/final observations, and the counts of every READINESS_COUNT_SECONDS between. It ends only
+# initial/final observations, and the counts of every READINESS_COUNT_SECONDS between, with
+# block_index_unversioned at its start and, once the six counts read zero, at its end. It ends only
 # on six counts read as zero. Only the template's wait names another bound (run.sh,
 # TEMPLATE_READINESS_SECONDS).
 # Call explicitly in setup, not in reset_on, HEAD-BOOT, a timed window or v1same_capture.
 wait_store_block_index() {
-  local build=$1 evidence=$2 limit=${3:-7200} elapsed left counted next_stats=0
+  local build=$1 evidence=$2 limit=${3:-7200} elapsed left counted next_stats=0 unversioned
   [[ $limit =~ ^[1-9][0-9]*$ ]] || fail "READINESS build=$build: the wait's bound '$limit' is not a whole number of seconds"
   readiness_budget "$build" "$limit"
   : > "$evidence" || fail "READINESS build=$build: create evidence $evidence"
@@ -728,6 +773,8 @@ wait_store_block_index() {
     q postgres 'select pg_stat_statements_reset()' > /dev/null || say "DRAIN-STATS-FAILED reset pg_stat_statements"
     next_stats=900
   fi
+  block_index_unversioned "$build" start "$evidence"
+  unversioned=$BLOCK_INDEX_UNVERSIONED
   store_block_index_counts "$build"
   elapsed=$((SECONDS - READINESS_STARTED)) counted=$((SECONDS - READINESS_STARTED))
   store_block_index_record "$build" initial "$elapsed" "$evidence"
@@ -753,6 +800,7 @@ wait_store_block_index() {
       next_stats=$((next_stats + 900))
     fi
   done
+  block_index_unversioned "$build" end "$evidence" "$unversioned"
   store_block_index_record "$build" final "$elapsed" "$evidence"
 }
 

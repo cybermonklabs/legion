@@ -28,9 +28,14 @@ Its exit and output are retained in the template phase's backfill-graph-store.lo
 Any missing command, command error, skipped kind or remaining row stops before reads and clocks.
 The command installs the store schema. No SQL replacement writes its graph or answer facts.
 All later clones inherit the resulting facts.
-seed-finish remains unchanged. wait_store_block_index preserves its document-index requirement:
-version is null or store_owed_at is non-null. It also drains actionable document, comment, message
-and ask windows, plus refs_grammar_owed. The existing block-index duty does that work.
+seed-finish remains unchanged. wait_store_block_index counts the document index the block-index
+loop can drain (lib.sh, document_index_owed): a row whose version is null or whose store_owed_at is
+non-null, of a document whose newest document version (versions.IsDocument, 0 where it has none) is
+not 0. The loop leaves a document at 0 owed, so the seed's documents with blocks and no version,
+which a migration of main owes, are left out; the wait prints their count (OWED-UNVERSIONED) at its
+start and, once the six counts read zero, at its end, and stops where the two differ. Both reads
+spend the build's budget like every other. It also drains actionable document, comment,
+message and ask windows, plus refs_grammar_owed. The existing block-index duty does that work.
 The live/indexed requirement-ID check still runs before either clock.
 
 The earlier nine-issue frozen-corpus proof is recorded at dispatch://INFRA-7290/artifact/infra-7290-frozen-corpus-proof-tar-gz.
@@ -247,8 +252,7 @@ ask_block_state for the items. The one statement that writes an owner's windows 
 (refs.WriteDocumentWindows, refs.clearItemWindowsOwed). An owed row is the worker's work only if
 it is also eligible: an indexed version (documents) or body sum (items), or a held block. lib.sh's
 window_kind is the one home of each kind's table, owner column, held join and eligibility
-condition. store_block_index_counts builds its statement from it, and the text that statement
-sends is byte for byte the text it sent before.
+condition. store_block_index_counts builds its window counts from it.
 
 The rule for each kind. The step owes the target less the rows already owed. It chooses these
 rows among the eligible rows that are not owed, in the fixed order
