@@ -21,7 +21,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
 
-# The migration gate checks that it can read the exact auth.conf that Render writes.
 # keep
 exports_files(
     ["testdata/authorization-callout.golden"],
@@ -118,10 +117,10 @@ go_test(
     deadline = 60,  # keep
     embed = [":core"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",

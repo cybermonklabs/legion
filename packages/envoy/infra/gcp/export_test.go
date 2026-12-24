@@ -7,13 +7,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
 
-// ShellCommand starts a shell under its test's deadline, ShellCommandUntilTheTestDeadline one that
-// ends on an event of its own under the test's deadline alone, and ScriptContext and
-// UntilTheTestDeadline are the deadlines a test gives any other command it starts (shell_test.go),
-// for the tests outside the package.
 var (
 	ShellCommand                     = shellCommand
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
@@ -59,8 +54,6 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
 var AuthorizationRefusal = authorizationRefusal
 
-// ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests
-// assert. Tailnet is nil without tailnet, and Listener without a session listener.
 type ClusteredNatsHubSettings struct {
 	Name, Namespace, ServiceName, ServiceURL string
 	NatsImage, ReloaderImage, ExporterImage  string
@@ -80,7 +73,6 @@ type ClusteredNatsHubSettings struct {
 	RouteSecretName, RouteSecretKey, RouteStage string
 }
 
-// ClusteredHubTailnetSettings is the resolved tailnet entry.
 type ClusteredHubTailnetSettings struct {
 	ServiceName, TailnetDNSName     string
 	Tags                            []string
@@ -89,8 +81,6 @@ type ClusteredHubTailnetSettings struct {
 	TailnetNatsURL, TailnetEnvoyURL string
 }
 
-// ClusteredHubListenerSettings is the resolved session listener, its environment included,
-// wherever it was declared.
 type ClusteredHubListenerSettings struct {
 	Image, MachineID              string
 	SeedSecretName, SeedSecretKey string
@@ -134,7 +124,6 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 	return settings, nil
 }
 
-// ClusteredHubRouteStages are routeAuthorization.stage's names, in their order.
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
 
 func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []string, issuer, audience string, accounts []string, err error) {
@@ -156,11 +145,8 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 	return listener.env, "", "", nil, nil
 }
 
-// RefuseClusteredHubSecret is gcp:ClusteredNatsHub's check of a secret Input once it resolves.
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
-// ProtectClusteredHubStatefulSet is gcp:ClusteredNatsHub's chart transform, for the test that
-// calls it directly: chart children are not registered under the mocks.
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
 // RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
@@ -176,10 +162,6 @@ func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, 
 	return newClusteredHubChart(ctx, s, values)
 }
 
-// The shutdown budget of each gcp:ClusteredNatsHub workload that stops on a SIGTERM, for the
-// tests that hold each within its own pod's grace period: the tailnet host's tailscale container,
-// whose preStop hook and containerboot's shutdown run inside that pod's grace, and the session
-// listener's own shutdown, which runs inside the listener pod's grace, after its preStop wait.
 const (
 	TailnetShutdownSeconds              = tailnetShutdownSeconds
 	ClusteredHubListenerShutdownSeconds = clusteredHubListenerShutdownSeconds
@@ -190,8 +172,6 @@ const (
 // for the connection budget's tests outside the package, which count every pod at it.
 const DispatchConnectionsPerPod = dispatchConnectionsPerPod
 
-// DispatchSettings is the resolved Dispatch configuration the external tests assert without
-// exporting the component's internal representation.
 type DispatchSettings struct {
 	DatabaseVersion        string
 	DatabaseName           string

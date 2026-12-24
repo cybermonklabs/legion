@@ -3,9 +3,9 @@
 # must fail: TestNoClientPublishesACatchupSessionButItsOwnSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -752,7 +752,9 @@
- // subject carries * and one session can read another's relay frames and answer them. A session the
- // auth service admits holds Session instead, which names its own id alone.
+@@ -625,7 +625,9 @@
+ }
+ 
  func SessionPattern() Permissions {
 -	return session("*", inboxes)
 +	grant := session("*", inboxes)
@@ -13,4 +13,4 @@
 +	return grant
  }
  
- // Session is the grant of one session, sessionID: SessionPattern's entries with that id in place
+ func Session(sessionID string) (Permissions, error) {
