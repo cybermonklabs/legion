@@ -978,12 +978,33 @@ func servedShape(want map[string]any, contract int) {
 				delete(view, "launchProfile")
 			}
 		}
+		if contract < entryNumber(a2AttemptsContract) {
+			stripA2Attempts(issue)
+		}
 		if contract >= stateMachineContract {
 			continue
 		}
 		workers, _ := issue["workers"].(map[string]any)
 		for _, worker := range workers {
 			delete(worker.(map[string]any), "pass")
+		}
+	}
+}
+
+func stripA2Attempts(issue map[string]any) {
+	for _, key := range []string{"mode", "runEpoch", "modeEpoch"} {
+		delete(issue, key)
+	}
+	views := decodedClaimViews(issue)
+	claims, _ := issue["claims"].(map[string]any)
+	for _, held := range claims {
+		if view, carries := held.(map[string]any)["claim"].(map[string]any); carries {
+			views = append(views, view)
+		}
+	}
+	for _, view := range views {
+		for _, key := range []string{"requestId", "runEpoch", "modeEpoch", "attempt", "attemptState"} {
+			delete(view, key)
 		}
 	}
 }
