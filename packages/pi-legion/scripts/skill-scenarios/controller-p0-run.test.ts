@@ -81,7 +81,7 @@ function profilePacks(): Record<string, string> {
   return Object.fromEntries(
     ["PI_ENVOY", "PI_LEGION"].map((plugin) => {
       const key = `SKILL_SCENARIOS_PROFILE_${plugin}_PACK`;
-      const relative = process.env[`BUN_RUNNER_RUNFILE_ONLY_${key}`];
+      const relative = process.env.BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_PROFILE_PI_LEGION_PACK;
       if (!relative) throw new Error(`Bazel did not declare the ${plugin} profile pack`);
       const directory = path.join(runfiles, relative);
       const packs = readdirSync(directory).filter((file) => file.endsWith(".tgz"));
