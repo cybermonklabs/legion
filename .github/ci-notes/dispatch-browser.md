@@ -185,10 +185,12 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 Each leg of the shard job runs one suite, `//packages/dispatch:e2e_full_leg_<n>`: the full-lane
 groups `packages/dispatch/browser-legs.bzl` places on that leg by the seconds the BUILD file
 passes it (`browser-groups.bzl`'s packing estimates, each group's measured spec seconds summed),
-longest first onto the least loaded leg, which the leg runs one after another. Each alone leg runs
-its project's target. The nightly selects nothing: every job runs every leg. ci.yaml's test legs
-run the same group targets as the graph places them, each `exclusive-if-local`, so Bazel runs each alone in
-its leg.
+longest first onto the least loaded leg. Each alone leg runs its project's target with one
+Playwright worker. The nightly selects nothing: every job runs every leg. The test legs of
+`ci.yaml` run the same group targets. Each target owns its browser and services, so Bazel can
+run targets together up to the leg's CPU budget. The Chromium, Firefox and WebKit clock projects
+still run alone: their assertions measure elapsed time, including time another test could take
+from the browser.
 
 ## Why GOPROXY falls through to direct
 

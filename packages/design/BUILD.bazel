@@ -153,10 +153,9 @@ _CONSUMER_SHARDS = 4
         ],
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:3" if shard <= 2 else "cpu:10",
             "e2e-lane:design-consumer",
             "e2e-shard:%d" % shard,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = [
