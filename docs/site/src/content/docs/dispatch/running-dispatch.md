@@ -189,11 +189,14 @@ While Dispatch can still answer the broker, a broker or listener can serve a cac
 If Dispatch itself is unreachable, the broker can continue to serve its last saved not-held answer beyond that window, subject to any deadline in that answer.
 See [`Standing`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/identity/standing.go) and [`Gate.unasked`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/hold/hold.go).
 
-If a stored refresh token cannot be opened under domain sign-in, Dispatch also holds the person's credentials once the last confirmation is 24 hours old.
+Under domain sign-in, if Dispatch has a recorded Google account for the person but cannot open their stored refresh token, it holds their credentials once the last confirmation is 24 hours old.
 This can happen if `DISPATCH_SIGNING_KEY` no longer includes the key used to seal the token.
 Keep the previous key during rotation.
 If it was removed by mistake and is safe to use, restore it on every replica and let Dispatch confirm the person again.
 If the key cannot be restored, ask the person to sign in again.
+
+This rule does not hold a person with no recorded Google account.
+Ask that person to sign in so Dispatch can check them.
 
 Signing out ends browser sessions but does not revoke personal tokens or broker credentials.
 Dispatch keeps the refresh token only for membership checks while the person has an unrevoked personal token, a live broker credential, an exchange entry or a pod-account mapping, or when it cannot check whether the access is gone.
