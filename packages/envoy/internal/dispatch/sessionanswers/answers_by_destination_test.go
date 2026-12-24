@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -232,6 +233,72 @@ func TestAnItemBothReadsListKeepsTheRowOfTheReadOfTheSessionsTopic(t *testing.T)
 	if !reflect.DeepEqual(relations, want) {
 		t.Errorf("the list holds the two comments on Dispatch's form with relations %v, want %v: the mention keeps its relation", relations, want)
 	}
+}
+
+// TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers holds each read to a person's event on
+// Dispatch's form of the session's copy whose payload names no id, a comment.created of payload
+// {}: the full read, at the present and at a cut, and the after read each list the comment beside
+// it.
+func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
+	t.Parallel()
+	form, err := native.DispatchAgentSubject(contracts.NoProject, answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const namesNoItem = `
+		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+		values (0, 'comment.created', '{"kind": "user", "id": "alice"}', '{}', false, $1, $1, $2)`
+	t.Run("the full read", func(t *testing.T) {
+		t.Parallel()
+		f := newCommandAnswersFixture(t)
+		at := f.now.Add(-time.Hour)
+		f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+		f.issue("AN-1", 1, "The queue's database", nil, nil)
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
+		f.commentCreated(comment, form)
+		f.exec(namesNoItem, at.Add(time.Second), []string{form})
+		f.send()
+		for _, read := range []struct {
+			name string
+			ctx  context.Context
+		}{
+			{"at the present", t.Context()},
+			{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute)))},
+		} {
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false)
+			if err != nil {
+				t.Fatalf("list the reader's answers %s: %v", read.name, err)
+			}
+			if len(items) != 1 || items[0].Kind != model.SessionAnswerKindComment || items[0].ID != comment.ID {
+				t.Errorf("the reader's list %s holds %+v, want the comment %s alone", read.name, items, comment.ID)
+			}
+		}
+	})
+	t.Run("the after read", func(t *testing.T) {
+		t.Parallel()
+		f := afterReadFixture(t)
+		at := time.Now()
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
+		f.commentCreated(comment)
+		f.exec(`
+			update events set published_at = null, published_destinations = '{}'
+			where type = 'comment.created' and payload->>'id' = $1
+		`, comment.ID)
+		f.exec(namesNoItem, at, []string{form})
+		f.send()
+		cursor := f.position(t)
+		if cursor.Unsettled.IsZero() {
+			t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
+		}
+		f.exec(`
+			update events set published_at = now(), published_destinations = array[$2, $3]
+			where type = 'comment.created' and payload->>'id' = $1
+		`, comment.ID, comment.owner.topicStem+"comment.created", form)
+		f.send()
+
+		change := f.changesSince(t, answersReader, cursor)
+		f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	})
 }
 
 func recordOnDispatchsForm(f *answersFixture) {

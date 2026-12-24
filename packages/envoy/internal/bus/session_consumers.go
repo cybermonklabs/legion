@@ -866,6 +866,13 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 	return name, filters, nil
 }
 
+// SessionConsumerFilters is the filter subjects of a consumer of subjects: the forms of each subject
+// (contracts.TopicForms), reduced to filters that do not overlap (ReduceFilterSubjects). A form whose
+// family token under DispatchTopicPrefix is a wildcard, and which overlaps the lane of Dispatch's
+// per-session forms without containing it, becomes one filter for each other Dispatch family, since
+// the reduction would merge the whole form with a session's own Dispatch form into a filter over all
+// of Dispatch's lane. The split is of each form of a subject, and a filter it makes takes no other
+// form, so the filters of a subject cover only what its forms cover.
 func SessionConsumerFilters(subjects []string) []string {
 	forms, _ := sessionConsumerForms(subjects, false)
 	return ReduceFilterSubjects(forms)
@@ -919,13 +926,38 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 			continue
 		}
 		for _, form := range contracts.TopicForms(subject) {
-			forms = append(forms, form)
-			if track {
-				fedBy = append(fedBy, index)
-			}
+			forms = appendFollowForms(forms, form)
+		}
+		for track && len(fedBy) < len(forms) {
+			fedBy = append(fedBy, index)
 		}
 	}
 	return forms, fedBy
+}
+
+const dispatchFormLane = native.DispatchAgentPrefix + ">"
+
+var dispatchFamilies = func() []string {
+	var families []string
+	for _, family := range contracts.SubjectProjectFamilies() {
+		token, under := strings.CutPrefix(family, DispatchTopicPrefix)
+		token, wildcard := strings.CutSuffix(token, ".>")
+		if under && wildcard && family != dispatchFormLane && !strings.Contains(token, ".") {
+			families = append(families, token)
+		}
+	}
+	return families
+}()
+
+func appendFollowForms(forms []string, form string) []string {
+	rest, wildcardFamily := strings.CutPrefix(form, DispatchTopicPrefix+"*.")
+	if !wildcardFamily || !SubjectsOverlap(form, dispatchFormLane) || SubjectContains(form, dispatchFormLane) {
+		return append(forms, form)
+	}
+	for _, family := range dispatchFamilies {
+		forms = append(forms, DispatchTopicPrefix+family+"."+rest)
+	}
+	return forms
 }
 
 func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filters []string) {
@@ -1326,13 +1358,22 @@ func SessionOwnSubjects(sessionID string) []string {
 }
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
+	return FirstOwnStored(sessionID, none, func(subject string) (StoredMessage, error) {
+		return s.client.NextStoredMessage(ctx, subject, 1)
+	})
+}
+
+// FirstOwnStored is the lowest of none and the sequences of the messages read answers for
+// sessionID's own subjects (SessionOwnSubjects), each read once. A read that answers
+// nats.ErrMsgNotFound adds no sequence; any other error ends it, wrapped with the subject read.
+func FirstOwnStored(sessionID string, none uint64, read func(subject string) (StoredMessage, error)) (uint64, error) {
 	first := none
 	for _, subject := range SessionOwnSubjects(sessionID) {
-		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
+		switch stored, err := read(subject); {
 		case err == nil:
 			first = min(first, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):
-			return 0, err
+			return 0, fmt.Errorf("read %s: %w", subject, err)
 		}
 	}
 	return first, nil

@@ -59,4 +59,13 @@ func TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader(t *testing.T) {
 			}
 		}
 	}
+	session := "ses_header_bound"
+	agent := contracts.LegacyAgentSubject(session)
+	for _, stored := range []string{"notifications.dispatch.agent.ACME." + session, "notifications.github._._.merge_state." + session + ".acme.pub.1"} {
+		header := bus.RelayFrameHeader(agent, most, streamID, most, storedAt, true, longest)
+		header.Set(bus.RelayHeaderStoredSubject, stored)
+		if got, reserved := bus.MessageBytes(&natsgo.Msg{Header: header}), bus.RelayFrameHeaderBytes(stored); got != reserved {
+			t.Errorf("the relay's largest header for the form copy on %s, shown under %s, takes %d bytes and the listener reserves %d: want them equal", stored, agent, got, reserved)
+		}
+	}
 }

@@ -66,23 +66,43 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 	return p.frame, bus.ForwardMsgID(bus.MsgIDKey(p.frame).String(), subject)
 }
 
-func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
+type frameStanding uint8
+
+const (
+	frameStands frameStanding = iota
+	frameWithdrawn
+	frameCopyTooLarge
+	frameAnswered
+)
+
+func (s *roleSend) standing(ctx context.Context, seq uint64) (contracts.Envelope, bus.StoredMessage, frameStanding) {
 	held, stored, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
-		return held, stored, false, true
+		return held, stored, frameAnswered
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
-	if errors.Is(err, errLateFrameKeyConflict) {
+	var tooLarge *bus.MessageTooLargeError
+	switch {
+	case errors.Is(err, errLateFrameKeyConflict):
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
 		s.settle(sendDeliveryFailed)
-		return held, stored, false, true
-	}
-	if err != nil {
+		return held, stored, frameAnswered
+	case errors.As(err, &tooLarge):
+		s.d.delivery.logger.Warn("listener role send forwards past an earlier frame whose kept-lane copy is too large to tell whether the frame was withdrawn",
+			slog.String("role", s.role),
+			slog.String("event_id", s.item.EventID),
+			slog.String("frame_event_id", held.EventID),
+			slog.Uint64("forward_sequence", seq),
+			slog.String("error", err.Error()))
+		return held, stored, frameCopyTooLarge
+	case err != nil:
 		s.maybeStored(err)
-		return held, stored, false, true
+		return held, stored, frameAnswered
+	case withdrawn:
+		return held, stored, frameWithdrawn
 	}
-	return held, stored, withdrawn, false
+	return held, stored, frameStands
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"

@@ -431,11 +431,11 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if !recorded {
 			return false
 		}
-		held, _, withdrawn, answered := s.standing(ctx, seq)
-		if answered {
+		held, _, standing := s.standing(ctx, seq)
+		switch standing {
+		case frameAnswered:
 			return true
-		}
-		if withdrawn {
+		case frameWithdrawn, frameCopyTooLarge:
 			return false
 		}
 		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
@@ -559,15 +559,18 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				}
 				held := attempt
 				if ack.Duplicate {
-					var stored bus.StoredMessage
-					var withdrawn, answered bool
-					if held, stored, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
+					frame, stored, standing := send.standing(ctx, ack.Sequence)
+					switch standing {
+					case frameAnswered:
 						return
-					}
-					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
+					case frameWithdrawn:
+						past = pastWithdrawn{frame: frame, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
+						continue
+					case frameCopyTooLarge:
+						past = pastWithdrawn{frame: attempt, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keep}
 						continue
 					}
+					held = frame
 				}
 				d.confirm(item, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {

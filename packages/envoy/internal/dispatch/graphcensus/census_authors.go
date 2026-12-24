@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // answerer is the person node an asks row's answer names, written as asks.AnswererOf names it:
@@ -320,11 +318,6 @@ func storedOwners(authors string) string {
 	where owner.asserted`
 }
 
-func dispatchFormSession(destination string) string {
-	session := `substring(` + destination + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')`
-	return `case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end`
-}
-
 // recordedSessions are the sessions a row of the store names or an event of the log has named,
 // each once, with the first event that named it (null for a session only a row names) and the
 // earliest time a row or an event names it. They are every write R14 records a session from: a
@@ -332,8 +325,8 @@ func dispatchFormSession(destination string) string {
 // session a delivery reached - a comment mention's and a targeted message's attempt alike,
 // whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
 // (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic or
-// on Dispatch's form of its copy (outbox.fallbackDelivered, dispatchFormSession); an ask a session
-// opened, every session that follows an ask now, and every session an ask.follower_added event
+// on Dispatch's form of its copy (outbox.fallbackDelivered, model.DispatchFormSessionSQL); an ask
+// a session opened, every session that follows an ask now, and every session an ask.follower_added event
 // ever named (asks.Follow), so a follower added and removed before the store existed is held to a
 // node as well. A node is history and never goes, so a session that once followed still owes it.
 // The same holds of a session that asked: every session an ask.opened event named as the ask's
@@ -386,7 +379,7 @@ func recordedSessions(authors string) string {
 		union all
 		select case when f.destination like '` + contracts.AgentTopicPrefix + `%'
 		            then substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `)
-		            else ` + dispatchFormSession("f.destination") + ` end, null, f.created_at
+		            else ` + model.DispatchFormSessionSQL("f.destination") + ` end, null, f.created_at
 		from comment_fallback_copies f
 		where f.published
 		union all

@@ -24,7 +24,7 @@ const relayLaneReReadWait = 2 * time.Second
 
 func newLaneRefusedCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_lane_messages_refused_total",
-		"Messages stored on the broker's lane or the notice lane refused by reason and path. Reasons: lane_header_block for non-CRLF lines, repeated message IDs, or bytes after the header end; lane_direct_get for direct-get reply headers; lane_message_id for a missing ID or one outside the lane's writer forms. Paths: relay and durable for acknowledged refusals, handover for each pass that skips a refused message, and socket_notice for a notice answered done.")
+		"Messages stored on the broker's lane or the notice lane refused by reason and path. Reasons: lane_header_block for a header block not in the form JetStream reads (a line not ended by CRLF or holding a bare CR, a status line other than NATS/1.0, a header line with no colon, no empty line or bytes after it, or the bytes of Nats-Msg-Id anywhere but as the name of one line); lane_direct_get for direct-get reply headers; lane_message_id for a missing ID or one outside the lane's writer forms. Paths: relay and durable for acknowledged refusals, handover for each pass that skips a refused message, and socket_notice for a notice answered done.")
 }
 
 func laneRefusal(reason string) bool {

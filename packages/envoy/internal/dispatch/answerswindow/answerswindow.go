@@ -3,7 +3,6 @@ package answerswindow
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,16 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
 func sessionOf(topic string) string {
-	session := `substring(` + topic + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')`
 	return `case
 	            when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, length('` + contracts.AgentTopicPrefix + `') + 1)
-	            when octet_length(` + session + `) <= ` + fmt.Sprint(native.NativeSessionIDMaxBytes) + ` then ` + session + `
+	            else ` + model.DispatchFormSessionSQL(topic) + `
 	        end`
 }
 

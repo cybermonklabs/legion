@@ -106,10 +106,11 @@ A target's subject is the subject the outbox's `addRoute` uses for it: `session:
 `notifications.agent.<id>`, and `role:<token>` is `notifications.role.<token>`. A delivery a
 release records on Dispatch's form, `notifications.dispatch.agent.<project>.<id>`, addresses the
 same `session:<id>` target.
-Dispatch's form names a session only when its project is `_` or an uppercase project key
-of 2–10 ASCII letters and digits, starting with a letter.
-Its session is 1–1905 ASCII letters, digits, `-`, `/`, `_` or `=` characters.
-A malformed Dispatch form addresses no session.
+Which subjects are Dispatch's form, and the session each names, is the Go grammar of
+`native.ParseDispatchAgentSubject` (`packages/envoy/listenerwire/native/subjects.go`), which
+`comments.sql` reads through the text of `model.DispatchFormSessionSQL`
+(`packages/envoy/internal/dispatch/model/model.go`).
+A subject outside that grammar addresses no session.
 
 ## `comments.csv` columns
 

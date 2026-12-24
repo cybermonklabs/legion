@@ -116,37 +116,6 @@ func destinationKey(subject string) string {
 	return subject
 }
 
-func dispatchFormSession(subject string) (string, bool) {
-	form, ok := contracts.PerSessionFormOf(subject)
-	if !ok || form.Kind != contracts.PerSessionFormDispatch {
-		return "", false
-	}
-	return form.Session, true
-}
-
-func sessionOfSubject(subject string) (string, bool) {
-	if session, ok := dispatchFormSession(subject); ok {
-		return session, true
-	}
-	session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	return session, ok && session != ""
-}
-
-func recordedKey(subject string) string {
-	if key, ok := dispatchFormKey(subject); ok {
-		return key
-	}
-	return subject
-}
-
-func dispatchFormKey(subject string) (string, bool) {
-	session, ok := dispatchFormSession(subject)
-	if !ok {
-		return "", false
-	}
-	return contracts.LegacyAgentSubject(session), true
-}
-
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
 // subject, so its key is that subject, the key of every other route to the same session: a role
 // forward and a session, author or follower route to one session share one chain, and an earlier

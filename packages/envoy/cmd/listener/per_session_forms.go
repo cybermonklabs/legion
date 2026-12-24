@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func formSession(subject string) (session string, underForm bool) {
@@ -29,33 +28,6 @@ func formDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, it
 	agentSubjectDelivery(cfg, message, item, session)
 }
 
-var dispatchFamilies = func() []string {
-	var families []string
-	for _, family := range contracts.SubjectProjectFamilies() {
-		token, under := strings.CutPrefix(family, bus.DispatchTopicPrefix)
-		token, wildcard := strings.CutSuffix(token, ".>")
-		if under && wildcard && family != native.DispatchAgentPrefix+">" && !strings.Contains(token, ".") {
-			families = append(families, token)
-		}
-	}
-	return families
-}()
-
-func appendFollowFilters(filters []string, topic string) []string {
-	rest, wildcardFamily := strings.CutPrefix(topic, bus.DispatchTopicPrefix+"*.")
-	if !wildcardFamily {
-		return append(filters, topic)
-	}
-	lane := native.DispatchAgentPrefix + ">"
-	if !bus.SubjectsOverlap(topic, lane) || bus.SubjectContains(topic, lane) {
-		return append(filters, topic)
-	}
-	for _, family := range dispatchFamilies {
-		filters = append(filters, bus.DispatchTopicPrefix+family+"."+rest)
-	}
-	return filters
-}
-
 func lastOwnSequence(ctx context.Context, client *bus.Client, session string) (uint64, error) {
 	var last uint64
 	for _, subject := range bus.SessionOwnSubjects(session) {
@@ -66,21 +38,6 @@ func lastOwnSequence(ctx context.Context, client *bus.Client, session string) (u
 		last = max(last, seq)
 	}
 	return last, nil
-}
-
-func firstOwnStored(session string, none uint64, read func(subject string) (bus.StoredMessage, error)) (uint64, error) {
-	first := none
-	for _, subject := range bus.SessionOwnSubjects(session) {
-		stored, err := read(subject)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return 0, fmt.Errorf("read %s: %w", subject, err)
-		}
-		first = min(first, stored.Sequence)
-	}
-	return first, nil
 }
 
 type ownSubjectScan struct {

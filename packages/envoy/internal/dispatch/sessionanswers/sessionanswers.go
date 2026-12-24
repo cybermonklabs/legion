@@ -94,13 +94,17 @@ func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]
 	return dispatchForms(session, projects), nil
 }
 
+func onForms(forms string) string {
+	return personWords + `
+			  and e.published_destinations && ` + forms + `::text[]`
+}
+
 func formsDestination(columns, since, forms, extra string) string {
 	return `select ` + columns + ` from (
 			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 			       e.created_at, e.published_at
 			from events e
-			where ` + personWords + `
-			  and e.published_destinations && ` + forms + `::text[]
+			where ` + onForms(forms) + `
 			offset 0
 		) f
 		where f.created_at >= ` + since + extra
@@ -109,11 +113,11 @@ func formsDestination(columns, since, forms, extra string) string {
 const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
 		when 'comment.created' then 'comment' else 'message' end, f.id`
 
-const formsProbeDeclines = ` and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
+const formsProbeItems = ` and f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
 
-var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeDeclines)
+var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems)
 
-var formsCutProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeDeclines+` and f.published_at <= $3::timestamptz`)
+var formsCutProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems+` and f.published_at <= $3::timestamptz`)
 
 var formsSources = sourceFilter{mentions: ` and false`, deliveries: ` and false`}
 

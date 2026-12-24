@@ -1563,7 +1563,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 		t.Fatal("the copy has no sender: want an end with an operator-visible failure, not a silent drop")
 	}
 	verdict.report()
-	lines := linesIn(logs.String(), "listener dropped a conflicting kept role message with no sender", nil)
+	lines := linesIn(logs.String(), roleKeptEndedLine, nil)
 	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["role"] != role ||
 		lines[0]["event_id"] != event || lines[0]["dedupe_key"] != key ||
 		lines[0]["sequence"] != float64(stored.Sequence) || lines[0]["reason"] != "key_conflict" {

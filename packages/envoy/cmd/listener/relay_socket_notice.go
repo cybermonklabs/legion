@@ -20,6 +20,8 @@ const withheldNoticeUnread = "notice_unread"
 
 const withheldNoticeNotCanonical = "notice_not_canonical"
 
+const withheldStoredSubject = "stored_subject"
+
 func noticeHold(reason string) frameVerdict {
 	return frameVerdict{action: frameHold, reason: reason}
 }
@@ -28,13 +30,30 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 	if contracts.UnderPerSessionFormPrefix(subject) {
 		return frameDrops(withheldShownFormSubject), nil
 	}
-	if !relayNoticeClaimed(msg.Data) {
-		verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data)
-		if verdict.action != framePass || subject != contracts.LegacyAgentSubject(socket.session) {
-			return verdict, nil
+	if relayNoticeClaimed(msg.Data) {
+		return socket.noticeVerdict(msg)
+	}
+	stored, ok := relayStoredSubject(socket.session, subject, msg.Header)
+	if !ok {
+		return frameDrops(withheldStoredSubject), nil
+	}
+	return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, stored, msg.Data), nil
+}
+
+func relayStoredSubject(sessionID, shown string, header nats.Header) (string, bool) {
+	for key := range header {
+		if key != bus.RelayHeaderStoredSubject && strings.EqualFold(key, bus.RelayHeaderStoredSubject) {
+			return "", false
 		}
 	}
-	return socket.noticeVerdict(msg)
+	values, named := header[bus.RelayHeaderStoredSubject]
+	switch {
+	case !named:
+		return shown, true
+	case len(values) != 1 || values[0] == shown || relayShownSubject(sessionID, values[0]) != shown:
+		return "", false
+	}
+	return values[0], true
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
@@ -69,9 +88,6 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if bytes.Equal(msg.Data, original.Data) {
 		socket.endNoticeHolds()
 		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, msg.Data), nil
-	}
-	if !relayNoticeClaimed(msg.Data) {
-		return noticeHold(withheldNoticeNotCanonical), fmt.Errorf("the frame's bytes differ from the message the stream holds at sequence %d", seq)
 	}
 	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, original.Data)
 	if verdict.action != framePass {

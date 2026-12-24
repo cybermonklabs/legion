@@ -479,6 +479,113 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	}
 }
 
+func TestAKeptCopyMeetingAFrameWhoseTakeoverCopyIsTooLargeIsForwardedPastItAndTheDrainGoesOn(t *testing.T) {
+	t.Parallel()
+	rig, listenerURL := newLateForwardRig(t)
+	const a, first, second = "ses_lateretry_kept_limit", "lateretry-limit-first", "lateretry-limit-second"
+	const message = "a withdrawn forward on the first role, whose takeover copy a lowered limit refuses"
+	withdrawn := withdrawLateForwardTo(t, rig, a, "", first, message)
+	comeBack(t, rig, a, first, message, withdrawn.seq, false)
+
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["topic"] = contracts.RoleTopicPrefix + second
+	fields["message"] = "a small copy under the same key"
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	var current listenerwire.PublishResponse
+	if err := json.Unmarshal(kept.Body.Bytes(), &current); err != nil || kept.Code != http.StatusAccepted || !current.Kept {
+		t.Fatalf("send with no holder: got %d %s, want 202 kept", kept.Code, kept.Body.String())
+	}
+	next := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", keyedRoleMessage(t, second, crashSender, "the next kept message"))
+	var queued listenerwire.PublishResponse
+	if err := json.Unmarshal(next.Body.Bytes(), &queued); err != nil || next.Code != http.StatusAccepted || !queued.Kept {
+		t.Fatalf("send behind the current copy: got %d %s, want 202 kept", next.Code, next.Body.String())
+	}
+	rig.idle(rig.cfg(), second)
+	cfg := rig.cfg()
+	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(role string) bool { return role == second }})
+	rig.claim(rig.mux, a, second)
+	frame, err := rig.harness.client.JS().GetMsg(bus.Stream, withdrawn.seq)
+	if err != nil {
+		t.Fatalf("read the withdrawn frame at %d: %v", withdrawn.seq, err)
+	}
+	limit := len(frame.Data)
+	capped := setupPublishTestClientOn(t, listenerURL, bus.WithMaxPayloadCap(int64(limit)))
+	cfg.keepPublish = capped.PublishStoredAckKeptFor
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	lane := keptLane{role: second}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
+	if err != nil || !head.left {
+		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
+	}
+	result, err := walkKeptRole(ctx, cfg, lane, a, liveRoleActEntry, head, rig.clock.Now, reportsInline)
+	if err != nil || result.end != roleKeepLaneDrained {
+		t.Fatalf("the drain past a frame whose takeover copy is past the limit of %d bytes = %+v, %v; want its lane drained", limit, result, err)
+	}
+	held := rig.stored(contracts.LegacyAgentSubject(a))
+	if n := copiesOf(held, current.EventID); n != 1 {
+		t.Fatalf("the holder's subject has %d copies of the current copy, want it forwarded once", n)
+	}
+	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 1 {
+		t.Fatalf("the holder's subject holds %d forwards past the earlier frame, want the current copy's one", n)
+	}
+	if n := copiesOf(held, queued.EventID); n != 1 {
+		t.Fatalf("the holder's subject has %d copies of the next message, want one", n)
+	}
+	for _, stored := range held {
+		if stored.item.Source == "envoy" {
+			t.Fatalf("the holder's subject holds a notice from Envoy, %+v, want none: no copy of this lane was too large", stored.item)
+		}
+	}
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(crashSender)) {
+		if stored.item.Source == "envoy" && stored.item.SourceEventID == current.EventID {
+			t.Fatalf("the sender's subject holds a dead letter for the current copy, %+v, want none: it was forwarded", stored.item)
+		}
+	}
+}
+
+func TestARetryMeetingAFrameWhoseTakeoverCopyIsTooLargeIsForwardedPastItRatherThanAnsweredMaybeStored(t *testing.T) {
+	t.Parallel()
+	rig, listenerURL := newLateForwardRig(t)
+	var capped atomic.Pointer[bus.Client]
+	keep := rig.harness.config.keepPublish
+	rig.harness.config.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+		if client := capped.Load(); client != nil {
+			return client.PublishStoredAckKeptFor(ctx, subject, item, msgID, kept)
+		}
+		return keep(ctx, subject, item, msgID, kept)
+	}
+	const a, b, role = "ses_lateretry_limit_route_a", "ses_lateretry_limit_route_b", "lateretry-limit-route"
+	const message = "a withdrawn forward whose takeover copy a lowered limit refuses, met by a retry"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	frame, err := rig.harness.client.JS().GetMsg(bus.Stream, withdrawn.seq)
+	if err != nil {
+		t.Fatalf("read the withdrawn frame at %d: %v", withdrawn.seq, err)
+	}
+	capped.Store(setupPublishTestClientOn(t, listenerURL, bus.WithMaxPayloadCap(int64(len(frame.Data)))))
+
+	var first listenerwire.PublishResponse
+	for retry := 1; retry <= 2; retry++ {
+		answer := requireAnswered(t, fmt.Sprintf("retry %d, whose forward meets the frame its takeover copy cannot store", retry),
+			rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+		if retry == 1 {
+			first = answer
+		}
+	}
+	crashAwaitEvents(t, back, []string{first.EventID}, nil, a+", from the retry forwarded past the frame")
+	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n == 0 {
+		t.Fatalf("%s's subject holds no forward past the frame, want the retry's", a)
+	}
+}
+
 func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -627,7 +734,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
 		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
 	send.hold(roles.Resolution{State: roles.Live, Holder: a})
-	if _, _, _, answered := send.standing(t.Context(), frame.seq); !answered {
+	if _, _, standing := send.standing(t.Context(), frame.seq); standing != frameAnswered {
 		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
 	}
 	var refusal listenerwire.APIError

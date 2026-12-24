@@ -75,7 +75,7 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 		var parsed *string
 		var reaches bool
 		if err := writes.database.Pool.QueryRow(ctx,
-			`select `+dispatchFormSession("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
+			`select `+model.DispatchFormSessionSQL("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
 			t.Fatalf("read the stored destination %q: %v", held.destination, err)
 		}
 		if held.node == "" && (parsed != nil || reaches) {

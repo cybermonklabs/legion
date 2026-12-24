@@ -880,55 +880,78 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 }
 
+// TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions holds comments.sql's reading of a
+// recorded subject to model.DispatchFormSessionSQL's, and that to the Go grammar
+// (native.ParseDispatchAgentSubject): each comment's delivery to its claimant is recorded on one
+// subject, Dispatch's form or a malformed one, a session at the byte bound and one past it among
+// them, and the comment is addressed to the session the builder reads from that subject alone.
 func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 	issue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
 	claim(t, r, issue, "s-claimant")
-	forms := map[string]string{}
-	valid := map[string]bool{}
-	for _, project := range []string{contracts.NoProject, "ACME"} {
-		form, err := native.DispatchAgentSubject(project, "s-claimant")
+	form := func(project, session string) string {
+		t.Helper()
+		subject, err := native.DispatchAgentSubject(project, session)
 		if err != nil {
-			t.Fatalf("build Dispatch's form under %s: %v", project, err)
+			t.Fatalf("build Dispatch's form of %s under %s: %v", session, project, err)
 		}
-		forms[r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Under " + project + "."})] = form
-		valid[form] = true
+		return subject
 	}
-	for _, malformed := range []string{
-		"notifications.dispatch.agent.acme.s-claimant",
-		"notifications.dispatch.agent.A.s-claimant",
-		"notifications.dispatch.agent.ABCDEFGHIJK.s-claimant",
-		"notifications.dispatch.agent.ACME.bad~session",
-		"notifications.dispatch.agent.ACME.*",
-		"notifications.dispatch.agent.ACME." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1),
+	atTheBound := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	type delivery struct{ subject, session string }
+	deliveries := map[string]delivery{}
+	for i, d := range []delivery{
+		{form(contracts.NoProject, "s-claimant"), "s-claimant"},
+		{form("ACME", "s-claimant"), "s-claimant"},
+		{form("ACME", atTheBound), atTheBound},
+		{"notifications.dispatch.agent.acme.s-claimant", ""},
+		{"notifications.dispatch.agent.A.s-claimant", ""},
+		{"notifications.dispatch.agent.ABCDEFGHIJK.s-claimant", ""},
+		{"notifications.dispatch.agent.ACME.bad~session", ""},
+		{"notifications.dispatch.agent.ACME.s.claimant", ""},
+		{"notifications.dispatch.agent.ACME.*", ""},
+		{"notifications.dispatch.agent.ACME." + atTheBound + "s", ""},
 	} {
-		if _, _, ok := native.ParseDispatchAgentSubject(malformed); ok {
-			t.Fatalf("the Go parser accepts malformed subject %q", malformed)
-		}
-		forms[r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Malformed destination."})] = malformed
+		deliveries[r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": fmt.Sprintf("Delivery %d.", i)})] = d
 	}
 	r.publishAll(t)
-	for comment, form := range forms {
+	for comment, d := range deliveries {
 		recorded, err := r.database.Pool.Exec(context.Background(), `
 			update events set published_destinations = array_replace(published_destinations, $2, $3)
 			where type = 'comment.created' and payload ->> 'id' = $1 and $2 = any(published_destinations)
-		`, comment, contracts.LegacyAgentSubject("s-claimant"), form)
+		`, comment, contracts.LegacyAgentSubject("s-claimant"), d.subject)
 		if err != nil || recorded.RowsAffected() != 1 {
-			t.Fatalf("record comment %s's delivery to its claimant on %s: %d event(s), %v", comment, form, recorded.RowsAffected(), err)
+			t.Fatalf("record comment %s's delivery to its claimant on %s: %d event(s), %v", comment, d.subject, recorded.RowsAffected(), err)
 		}
 	}
 	rows := r.audit(t, from, time.Now().Add(time.Minute))
-	for comment, form := range forms {
-		if got := rowsFor(rows, comment); len(got) != 1 {
-			t.Fatalf("rows of the comment delivered on %s = %v, want one: the claimant", form, got)
+	for comment, d := range deliveries {
+		if _, parsed, _ := native.ParseDispatchAgentSubject(d.subject); parsed != d.session {
+			t.Errorf("the Go grammar reads %s as session %q, want %q", d.subject, parsed, d.session)
 		}
-		addressed := "false"
-		if valid[form] {
-			addressed = "true"
+		var named string
+		if err := r.database.Pool.QueryRow(context.Background(), `select coalesce(`+model.DispatchFormSessionSQL("$1::text")+`, '')`, d.subject).Scan(&named); err != nil {
+			t.Fatalf("read the session %s names: %v", d.subject, err)
 		}
-		expect(t, targetRow(t, rows, comment, agent("s-claimant")), map[string]string{"owed_reasons": "claimant", "addressed": addressed})
+		if named != d.session {
+			t.Errorf("model.DispatchFormSessionSQL reads %s as session %q, want %q", d.subject, named, d.session)
+		}
+		want := []string{}
+		if d.session != "" {
+			want = append(want, agent(d.session))
+		}
+		addressed := []string{}
+		for _, row := range rowsFor(rows, comment) {
+			if row["addressed"] == "true" {
+				addressed = append(addressed, row["target"])
+			}
+		}
+		if !slices.Equal(addressed, want) {
+			t.Errorf("comments.sql reads the delivery on %s as addressed to %v, want %v", d.subject, addressed, want)
+		}
+		expect(t, targetRow(t, rows, comment, agent("s-claimant")), map[string]string{"owed_reasons": "claimant"})
 	}
 }
 

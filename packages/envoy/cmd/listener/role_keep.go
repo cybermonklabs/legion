@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +86,7 @@ const unconfirmedClaimSuffix = "_unconfirmed"
 
 const (
 	roleKeptDroppedLine       = "listener dropped a kept role message older than the keep window"
+	roleKeptEndedLine         = "listener ended a kept role message it cannot forward"
 	roleDeadLetterStoredLine  = "listener stored a dead letter for a kept role message"
 	roleDeadLetterRefusedLine = "listener could not send a kept role message's dead letter"
 	roleExpiryNoticeLine      = "listener told Dispatch a kept role message ended"
@@ -576,6 +579,10 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
 	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, keep)
+	var tooLarge *bus.MessageTooLargeError
+	if errors.As(err, &tooLarge) {
+		kept, err = keepTooLargeRoleMessage(ctx, cfg, role, item, keep, tooLarge)
+	}
 	if err != nil {
 		cfg.logger.Error(roleKeepFailedLine,
 			slog.String("role", role),
@@ -583,6 +590,35 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 			slog.String("error", err.Error()))
 		return keptRoleCopy{}, err
 	}
+	return kept, nil
+}
+
+func keepTooLargeRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, refusal *bus.MessageTooLargeError) (keptRoleCopy, error) {
+	item.HolderEpoch = nil
+	data, err := json.Marshal(item)
+	if err != nil {
+		return keptRoleCopy{}, fmt.Errorf("encode role %s's message %s for its too-large notice: %w", role, item.EventID, err)
+	}
+	msgID := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
+	notice, err := tooLargeNotice(keyedEventID("kept-too-large\x00"+msgID), tooLargeCopy{item: item, subject: item.Topic, data: data,
+		origin: keep.Origin, role: role}, refusal)
+	if err != nil {
+		return keptRoleCopy{}, err
+	}
+	kept, err := storeKeptRoleCopy(ctx, cfg, role, notice, cfg.keepPublish, keep)
+	if err != nil {
+		return keptRoleCopy{}, fmt.Errorf("keep the notice of role %s's message %s, which is too large to keep: %w", role, item.EventID, err)
+	}
+	at := cfg.now()
+	stored := bus.StoredMessage{Subject: (keptLane{role: role, keepFor: keep.For}).subject(), Data: data, Sequence: kept.sequence,
+		MsgID: msgID, Time: at, Keep: keep}
+	if err := endUnkeptCopy(ctx, cfg, role, stored, keptEndVerdict(&cfg, role, stored, item, at, false, deadLetterTooLarge)); err != nil {
+		return keptRoleCopy{}, err
+	}
+	cfg.logger.Warn("listener kept a notice in place of a role message too large to keep",
+		slog.String("role", role), slog.String("event_id", item.EventID), slog.String("notice_event_id", notice.EventID),
+		slog.Uint64("sequence", kept.sequence), slog.String("error", refusal.Error()))
+	kept.item = item
 	return kept, nil
 }
 
@@ -976,11 +1012,11 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
+			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, keep, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(key, holder)
-			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
+			if err := endCopy(stored, keptEndVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed(), deadLetterKeyConflict)); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
 			}
@@ -994,7 +1030,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				result.forwarded++
 			}
 			if noticeErr == nil || forwardRefused(noticeErr) {
-				terminal := keptTooLargeVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())
+				terminal := keptEndVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed(), deadLetterTooLarge)
 				report := terminal.report
 				terminal.report = func() { owe(report) }
 				if err := endCopy(stored, terminal); err != nil {
@@ -1039,19 +1075,30 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 }
 
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, keep bus.Keep, seq uint64) error {
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
 			return err
 		}
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
-		if err != nil || !withdrawn {
+		var tooLarge *bus.MessageTooLargeError
+		switch {
+		case errors.As(err, &tooLarge):
+			cfg.logger.Warn("listener forwarded a kept role copy past an earlier frame whose kept-lane copy is too large to tell whether the frame was withdrawn",
+				slog.String("role", role),
+				slog.String("event_id", forward.EventID),
+				slog.String("frame_event_id", frame.EventID),
+				slog.Uint64("forward_sequence", seq),
+				slog.String("error", err.Error()))
+		case err != nil || !withdrawn:
 			return err
+		default:
+			frame.HolderEpoch = forward.HolderEpoch
+			forward, keep = frame, bus.ForwardKeep(stored.Keep.Origin, stored.Keep)
 		}
-		frame.HolderEpoch = forward.HolderEpoch
-		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), bus.ForwardKeep(stored.Keep.Origin, stored.Keep))
+		msgID = withdrawnForwardMsgID(msgID, seq)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		if err != nil || !ack.Duplicate {
 			return err
 		}
@@ -1180,10 +1227,10 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		}}
 	}
 	if claim.kind == keptCopyKeyConflictClaimed {
-		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
+		return keptEndVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed(), deadLetterKeyConflict)
 	}
 	if claim.kind == keptCopyTooLargeClaimed {
-		return keptTooLargeVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
+		return keptEndVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed(), deadLetterTooLarge)
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
@@ -1235,96 +1282,138 @@ func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	}
 }
 
-func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
-	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
-	verdict := keptCopyVerdict{
-		step: keptDropStep(kind),
-		item: item, at: at,
-		drop: keptRoleDrop{reason: deadLetterKeyConflict, forwarded: forwarded},
-	}
-	if verdict.step == keptCopyEnd {
-		logger, count := cfg.logger, cfg.messagesDelivered
-		topic, event, key := item.Topic, item.EventID, item.DedupeKey
-		untold := unaccountedKeptCopy(kind, forwarded)
-		verdict.report = func() {
-			count.Inc([2]string{"delivery_status", "failed"})
-			untold.count(*cfg)
-			attrs := append([]slog.Attr{
-				slog.String("role", role),
-				slog.String("dedupe_key", key),
-				slog.Uint64("sequence", stored.Sequence),
-				slog.String("reason", string(deadLetterKeyConflict)),
-			}, untold.attrs()...)
-			logger.DeliveryLog(slog.LevelError, "listener dropped a conflicting kept role message with no sender",
-				"", topic, event, "failed", attrs...)
-		}
-	}
-	return verdict
-}
-
-func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+func keptEndVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, reason deadLetterReason) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, forwarded)
 	return keptCopyVerdict{
 		step: keptDropStep(kind),
 		item: item,
 		at:   at,
-		drop: keptRoleDrop{reason: deadLetterTooLarge, forwarded: forwarded},
+		drop: keptRoleDrop{reason: reason, forwarded: forwarded},
 		report: func() {
 			cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
 			untold.count(*cfg)
-			cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), "listener ended a kept role message too large to forward",
-				"", item.Topic, item.EventID, "failed",
-				append([]slog.Attr{slog.String("role", role), slog.Uint64("sequence", stored.Sequence)}, untold.attrs()...)...)
+			cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), roleKeptEndedLine, "", item.Topic, item.EventID, "failed",
+				append([]slog.Attr{
+					slog.String("role", role),
+					slog.String("dedupe_key", item.DedupeKey),
+					slog.Uint64("sequence", stored.Sequence),
+					slog.String("reason", string(reason)),
+				}, untold.attrs()...)...)
 		},
 	}
 }
 
-func publishKeptTooLargeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, forward contracts.Envelope, refusal *bus.MessageTooLargeError) error {
-	streamID, err := cfg.client.StreamID(ctx)
+type tooLargeCopy struct {
+	item      contracts.Envelope
+	subject   string
+	data      []byte
+	sequence  uint64
+	recipient string
+	origin    string
+	role      string
+}
+
+func keptTooLargeNoticeID(ctx context.Context, client *bus.Client, seq uint64) (string, error) {
+	streamID, err := client.StreamID(ctx)
 	if err != nil {
-		return fmt.Errorf("read the stream identity for a kept message's too-large notice: %w", err)
+		return "", fmt.Errorf("read the stream identity for a kept message's too-large notice: %w", err)
 	}
-	eventID := keyedEventID("kept-too-large\x00" + streamID + "\x00" + strconv.FormatUint(stored.Sequence, 10))
-	key := "envoy.kept-too-large." + eventID
-	text := heldNoticeTexts(forward, stored.Subject, stored.Data).carried(forward.Topic)
-	payload := relayTooLargePayload{
+	return keyedEventID("kept-too-large\x00" + streamID + "\x00" + strconv.FormatUint(seq, 10)), nil
+}
+
+func tooLargeNotice(eventID string, c tooLargeCopy, refusal *bus.MessageTooLargeError) (contracts.Envelope, error) {
+	held := heldNoticeTexts(c.item, c.subject, c.data)
+	carried := held.carried(c.item.Topic)
+	notice, err := c.notice(eventID, held, carried, refusal)
+	if err != nil {
+		return contracts.Envelope{}, err
+	}
+	kept, err := c.scopeKept(notice)
+	if err != nil || kept {
+		return notice, err
+	}
+	return c.notice(eventID, held, noticeTexts{originalTopic: carried.originalTopic}, refusal)
+}
+
+func (c tooLargeCopy) notice(eventID string, held, carried noticeTexts, refusal *bus.MessageTooLargeError) (contracts.Envelope, error) {
+	data, err := json.Marshal(relayTooLargePayload{
 		Reason:         relayTooLargeReason,
-		EventID:        text.eventID,
-		OriginalTopic:  text.originalTopic,
-		StreamSeq:      stored.Sequence,
-		Size:           len(stored.Data),
+		EventID:        carried.eventID,
+		OriginalTopic:  carried.originalTopic,
+		StreamSeq:      c.sequence,
+		Size:           len(c.data),
 		FrameSize:      refusal.Size,
 		MaxPayload:     refusal.MaxPayload,
-		Source:         text.source,
-		SourceSession:  text.sourceSession,
-		PayloadSummary: text.payloadSummary,
-		Repo:           text.repo,
-	}
-	data, err := json.Marshal(payload)
+		Source:         carried.source,
+		SourceSession:  carried.sourceSession,
+		PayloadSummary: carried.payloadSummary,
+		Repo:           carried.repo,
+		Cut:            held.cut(carried),
+	})
 	if err != nil {
-		return fmt.Errorf("encode a kept message's too-large notice: %w", err)
+		return contracts.Envelope{}, fmt.Errorf("encode a too-large notice: %w", err)
 	}
-	notice := contracts.Envelope{
+	named := cmp.Or(carried.eventID, "the message")
+	if carried.eventID == "" && c.sequence != 0 {
+		named = "the message at stream sequence " + strconv.FormatUint(c.sequence, 10)
+	}
+	return contracts.Envelope{
 		EventID:        eventID,
 		Source:         "envoy",
-		SourceEventID:  text.eventID,
-		Topic:          text.originalTopic,
-		DedupeKey:      key,
-		IssuedAt:       forward.IssuedAt,
-		KeptAt:         forward.KeptAt,
-		HolderEpoch:    forward.HolderEpoch,
-		Role:           role,
-		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", text.eventID, noticeField(text.originalTopic), len(stored.Data)),
+		SourceEventID:  cmp.Or(carried.eventID, eventID),
+		Topic:          carried.originalTopic,
+		DedupeKey:      "envoy.kept-too-large." + eventID,
+		IssuedAt:       c.item.IssuedAt,
+		KeptAt:         c.item.KeptAt,
+		HolderEpoch:    c.item.HolderEpoch,
+		Role:           c.role,
+		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(carried.originalTopic), len(c.data)),
 		Payload:        string(data),
 		TraceID:        eventID,
+	}, nil
+}
+
+func (c tooLargeCopy) scopeKept(notice contracts.Envelope) (bool, error) {
+	subject := contracts.LegacyAgentSubject(c.recipient)
+	header := nats.Header{native.HeaderOriginSubject: {c.origin}}
+	original, unread, _ := privateFrameProjects(c.recipient, bus.SessionMessage{Subject: subject, Header: header, Data: c.data})
+	if unread != "" {
+		return false, nil
+	}
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return false, fmt.Errorf("encode a too-large notice: %w", err)
+	}
+	named, unread, _ := privateFrameProjects(c.recipient, bus.SessionMessage{Subject: subject, Header: header, Data: data})
+	if unread != "" {
+		return false, nil
+	}
+	for _, project := range original {
+		if !slices.Contains(named, project) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func publishKeptTooLargeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, forward contracts.Envelope, refusal *bus.MessageTooLargeError) error {
+	eventID, err := keptTooLargeNoticeID(ctx, cfg.client, stored.Sequence)
+	if err != nil {
+		return err
+	}
+	origin := stored.Keep.Origin
+	notice, err := tooLargeNotice(eventID, tooLargeCopy{item: forward, subject: stored.Subject, data: stored.Data, sequence: stored.Sequence,
+		recipient: holder, origin: origin, role: role}, refusal)
+	if err != nil {
+		return err
 	}
 	subject := contracts.LegacyAgentSubject(holder)
-	_, err = cfg.forwardAndWait(ctx, subject, notice, bus.ForwardMsgID(key, subject), roleForwardBound(), bus.ForwardKeep(subject, bus.Keep{}))
+	_, err = cfg.forwardAndWait(ctx, subject, notice, bus.ForwardMsgID(notice.DedupeKey, subject), roleForwardBound(), bus.ForwardKeep(origin, bus.Keep{}))
 	if err == nil || forwardRefused(err) {
 		cfg.logger.Warn("listener ended an oversized kept role forward with its holder notice",
-			slog.String("role", role), slog.String("session_id", holder), slog.String("event_id", text.eventID),
-			slog.String("notice_event_id", eventID), slog.Uint64("sequence", stored.Sequence), slog.Any("error", err))
+			slog.String("role", role), slog.String("session_id", holder), slog.String("event_id", forward.EventID),
+			slog.String("notice_event_id", notice.EventID), slog.Uint64("sequence", stored.Sequence), slog.Any("error", err))
 	}
 	return err
 }
@@ -1612,40 +1701,70 @@ func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 }
 
 func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
-	cfg, role, item := lane.cfg, lane.role, judged.item
-	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
-	report := keptCopyEndReport{
-		counter:     cfg.roleDeadLetters,
-		deadLetter:  true,
-		storedLine:  roleDeadLetterStoredLine,
-		refusedLine: roleDeadLetterRefusedLine,
-		attrs: []slog.Attr{
-			slog.String("role", role),
-			slog.String("event_id", item.EventID),
-			slog.String("source_session", item.SourceSession),
-			slog.String("reason", string(judged.drop.reason)),
-			slog.String("dead_letter_event_id", letter.EventID),
-			slog.Uint64("sequence", stored.Sequence),
-		},
-	}
-	if refusal := deadLetterRefusal(item.SourceSession, letter); refusal != nil {
+	cfg := lane.cfg
+	end, refusal := keptCopyDeadLetterEnd(cfg, lane.role, stored, judged)
+	if refusal != nil {
 		if err := lane.end(ctx, stored.Sequence); err != nil {
 			var unsettled *unsettledConfirm
 			if errors.As(err, &unsettled) {
-				unsettled.report = func() { reportKeptCopyEnd(cfg, judged, report, refusal) }
+				unsettled.report = func() { reportKeptCopyEnd(cfg, judged, end.report, refusal) }
 			}
 			return false, false, err
 		}
-		reportKeptCopyEnd(cfg, judged, report, refusal)
+		reportKeptCopyEnd(cfg, judged, end.report, refusal)
 		return true, false, nil
 	}
-	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
+	return endKeptCopyWithPublish(ctx, lane, kept, stored, end)
+}
+
+func keptCopyDeadLetterEnd(cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, judged keptCopyVerdict) (keptCopyPublish, error) {
+	item := judged.item
+	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
+	return keptCopyPublish{
 		judged:  judged,
 		claim:   judged.drop.claimReason(),
 		publish: func(ctx context.Context) error { return cfg.publishDeadLetter(ctx, letter.Topic, letter, msgID) },
 		what:    fmt.Sprintf("send the dead letter of role %s's kept message %s to %s", role, item.EventID, item.SourceSession),
-		report:  report,
-	})
+		report: keptCopyEndReport{
+			counter:     cfg.roleDeadLetters,
+			deadLetter:  true,
+			storedLine:  roleDeadLetterStoredLine,
+			refusedLine: roleDeadLetterRefusedLine,
+			attrs: []slog.Attr{
+				slog.String("role", role),
+				slog.String("event_id", item.EventID),
+				slog.String("source_session", item.SourceSession),
+				slog.String("reason", string(judged.drop.reason)),
+				slog.String("dead_letter_event_id", letter.EventID),
+				slog.Uint64("sequence", stored.Sequence),
+			},
+		},
+	}, deadLetterRefusal(item.SourceSession, letter)
+}
+
+func endUnkeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, judged keptCopyVerdict) error {
+	var end keptCopyPublish
+	switch judged.step {
+	case keptCopyDeadLetter:
+		var refusal error
+		if end, refusal = keptCopyDeadLetterEnd(cfg, role, stored, judged); refusal != nil {
+			reportKeptCopyEnd(cfg, judged, end.report, refusal)
+			return nil
+		}
+	case keptCopyExpiryNotice:
+		end = keptCopyExpiryEnd(cfg, role, stored, judged)
+	default:
+		if judged.report != nil {
+			judged.report()
+		}
+		return nil
+	}
+	published := end.publish(ctx)
+	if published != nil && !forwardRefused(published) {
+		return fmt.Errorf("%s: %w", end.what, published)
+	}
+	reportKeptCopyEnd(cfg, judged, end.report, published)
+	return nil
 }
 
 type keptCopyPublish struct {
@@ -1727,9 +1846,12 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 }
 
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
-	cfg, role := lane.cfg, lane.role
+	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyExpiryEnd(lane.cfg, lane.role, stored, judged))
+}
+
+func keptCopyExpiryEnd(cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, judged keptCopyVerdict) keptCopyPublish {
 	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.forwarded)
-	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
+	return keptCopyPublish{
 		judged:  judged,
 		claim:   judged.drop.claimReason(),
 		publish: func(ctx context.Context) error { return cfg.publishExpiryNotice(ctx, notice) },
@@ -1747,7 +1869,7 @@ func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, 
 				slog.Uint64("sequence", stored.Sequence),
 			},
 		},
-	})
+	}
 }
 
 var keptRoleRefusalLines = roleForwardRefusalLines{

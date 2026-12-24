@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,34 +25,53 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestAnOrdinaryAgentFrameMustMatchItsStoredIdentity(t *testing.T) {
+func TestAnOrdinaryFrameIsJudgedByTheStoredSubjectItsRelayNames(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeIsolationRig(t, testnats.URL(t), 16<<10, false)
-	const session = "ses_ordinary_stored_identity"
+	const session, other = "ses_ordinary_stored_subject", "ses_ordinary_stored_subject_other"
 	own := contracts.LegacyAgentSubject(session)
-	item := listenerTestEnvelope(own, "ordinary-stored-identity")
-	data := marshalListenerEnvelope(t, item)
-	ack, err := rig.owner.harness.client.JS().Publish(own, data)
-	if err != nil {
-		t.Fatal(err)
+	socket := &relaySocket{sockets: &relaySockets{}, repositories: &edgeRepositories{withheld: newEdgeWithheldCounter(metrics.New())},
+		session: session, admitted: ciphertoken.Caller{Projects: []string{relaySocketProject}}}
+	notice := func() []byte {
+		item := listenerTestEnvelope(own, "ordinary-stored-subject-"+id.New())
+		item.Source = "envoy"
+		return marshalListenerEnvelope(t, item)
 	}
-	header := bus.RelayFrameHeader(own, ack.Sequence, rig.owner.streamID(t), 1, time.Now(), false, bus.RelayGapRetention)
-	socket := &relaySocket{sockets: rig.socket.sockets, repositories: rig.socket.sockets.repositories, session: session,
-		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}}
+	hidden := relaySocketOtherProject + "-2"
+	event := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
+		Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
+	}}), own, "")
+	projected := edgeFrameVerdict(nil, session, []string{relaySocketProject}, own, event).data(event)
+	if bytes.Equal(projected, event) || bytes.Contains(projected, []byte(hidden)) {
+		t.Fatalf("UNKNOWN: the relay's projection of the event left it naming %s: %s", hidden, projected)
+	}
+	stored := func(values ...string) natsgo.Header {
+		header := bus.RelayFrameHeader(own, 7, strings.Repeat("f", bus.StreamIDBytes), 1, time.Now(), false, bus.RelayGapRetention)
+		if len(values) > 0 {
+			header[bus.RelayHeaderStoredSubject] = values
+		}
+		return header
+	}
+	respelt := stored()
+	respelt["Envoy-Stored-subject"] = []string{native.NoticePrefix + relaySocketProject + "." + session}
 	for _, row := range []struct {
 		name   string
 		header natsgo.Header
 		data   []byte
-		want   frameAction
+		want   frameVerdict
 	}{
-		{"stored frame", header, data, framePass},
-		{"no stored identity", natsgo.Header{bus.RelayHeaderSubject: {own}}, data, frameHold},
-		{"different bytes under a real sequence", header, marshalListenerEnvelope(t, listenerTestEnvelope(own, "not-stored")), frameHold},
+		{"a frame of the session's agent subject", stored(), marshalListenerEnvelope(t, listenerTestEnvelope(own, "ordinary-stored-subject")), framePasses()},
+		{"the owning relay's projection of a Dispatch event, read nowhere", stored(), projected, framePasses()},
+		{"a copy on the session's own notice lane of a project it holds", stored(native.NoticePrefix + relaySocketProject + "." + session), notice(), framePasses()},
+		{"a copy on the session's own notice lane of a project it does not hold", stored(native.NoticePrefix + relaySocketOtherProject + "." + session), notice(), frameDrops(withheldProjectNotHeld)},
+		{"a stored subject on another session's form", stored(native.NoticePrefix + relaySocketProject + "." + other), notice(), frameDrops(withheldStoredSubject)},
+		{"a stored subject the relay shows as itself", stored(own), notice(), frameDrops(withheldStoredSubject)},
+		{"a stored subject named twice", stored(native.NoticePrefix+relaySocketProject+"."+session, native.NoticePrefix+relaySocketProject+"."+session), notice(), frameDrops(withheldStoredSubject)},
+		{"a stored subject named in another case", respelt, notice(), frameDrops(withheldStoredSubject)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			verdict, cause := socket.frameVerdict(own, &natsgo.Msg{Header: row.header, Data: row.data})
-			if verdict.action != row.want {
-				t.Errorf("the socket judged action %v (%v), want %v", verdict.action, cause, row.want)
+			if verdict.action != row.want.action || verdict.reason != row.want.reason {
+				t.Errorf("the socket judged action %v reason %q (%v), want action %v reason %q", verdict.action, verdict.reason, cause, row.want.action, row.want.reason)
 			}
 		})
 	}
@@ -260,6 +281,9 @@ func TestAnOrdinaryOwnFormFrameKeepsTheSocketsProjectScope(t *testing.T) {
 					}
 					if shown := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(shown, []string{own}) {
 						t.Errorf("the frame shows %v, want [%s]", shown, own)
+					}
+					if named, ok := frame.Headers[bus.RelayHeaderStoredSubject]; ok {
+						t.Errorf("the host's frame carries %s %v, want the socket to strip the relay's header", bus.RelayHeaderStoredSubject, named)
 					}
 					client.pub(frame.Reply, bus.RelayReplyDone)
 				}

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -29,8 +30,13 @@ func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply strin
 
 func storedAnswerOn(t *testing.T, client *Client, subject string) StoredMessage {
 	t.Helper()
-	return testwait.Until(t, "the stream to hold a message on "+subject, func() (StoredMessage, bool) {
-		stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
+	return storedOnFrom(t, client, subject, 1)
+}
+
+func storedOnFrom(t *testing.T, client *Client, subject string, seq uint64) StoredMessage {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the stream to hold a message on %s from sequence %d", subject, seq), func() (StoredMessage, bool) {
+		stored, err := client.NextStoredMessage(testwait.Context(t), subject, seq)
 		return stored, err == nil
 	})
 }
@@ -187,5 +193,71 @@ func TestALaneWriterIDMustAgreeWithTheServersHeaderSyntax(t *testing.T) {
 				t.Fatalf("LaneMessageRefusal of raw HPUB %q = %q, want %q", stored.HeaderBlock, got, LaneRefusedHeaderBlock)
 			}
 		})
+	}
+}
+
+func TestALaneIDTheServersSearchMissesIsRefusedOnEveryStoredCopy(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	captureEnvoyLanes(t, client)
+	data := []byte(`{"topic":"notifications.agent.ses_hidden"}`)
+	for i, hiding := range []struct{ name, line string }{
+		{"the id's name twice at the start of another header's value", "X: Nats-Msg-IdNats-Msg-Id"},
+		{"the id's name twice as another header's name", "Nats-Msg-IdNats-Msg-Id: x"},
+	} {
+		for j, copies := range [][]string{{"hidden", "hidden"}, {"hidden", "clean"}, {"clean", "hidden"}} {
+			t.Run(hiding.name+", "+strings.Join(copies, " then "), func(t *testing.T) {
+				writerID, err := native.BrokerWakeMessageID(id.New())
+				if err != nil {
+					t.Fatal(err)
+				}
+				lane := fmt.Sprintf("notifications.envoy.brokerwake.ses_hidden_%d_%d", i, j)
+				hidden := []byte("NATS/1.0\r\n" + hiding.line + "\r\nNats-Msg-Id: " + writerID + "\r\n\r\n")
+				clean := func() *nats.PubAck {
+					msg := nats.NewMsg(lane)
+					msg.Header.Set(nats.MsgIdHdr, writerID)
+					msg.Data = data
+					ack, err := client.JS().PublishMsg(msg)
+					if err != nil {
+						t.Fatalf("publish the clean copy under %s: %v", writerID, err)
+					}
+					return ack
+				}
+				next, cleanSent := uint64(1), false
+				for _, kind := range copies {
+					if kind == "clean" {
+						ack := clean()
+						if ack.Duplicate {
+							t.Fatalf("the server took the clean copy under %s for a duplicate: %+v", writerID, ack)
+						}
+						stored := storedOnFrom(t, client, lane, ack.Sequence)
+						if got := LaneMessageRefusal(stored); got != "" {
+							t.Fatalf("LaneMessageRefusal of the clean copy %q = %q, want it applied", stored.HeaderBlock, got)
+						}
+						next, cleanSent = ack.Sequence+1, true
+						continue
+					}
+					rawHeaderPublish(t, uri, lane, hidden, data)
+					stored := storedOnFrom(t, client, lane, next)
+					if !bytes.Equal(stored.HeaderBlock, hidden) {
+						t.Fatalf("UNKNOWN: the stream holds %q at %d on %s, want the hidden copy %q", stored.HeaderBlock, stored.Sequence, lane, hidden)
+					}
+					if got := LaneMessageRefusal(stored); got != LaneRefusedHeaderBlock {
+						t.Fatalf("LaneMessageRefusal of the hidden copy %q stored at %d = %q, want %q", stored.HeaderBlock, stored.Sequence, got, LaneRefusedHeaderBlock)
+					}
+					next = stored.Sequence + 1
+				}
+				if cleanSent {
+					if ack := clean(); !ack.Duplicate {
+						t.Fatalf("UNKNOWN: the server stored a second clean copy under %s: %+v; it does not deduplicate the clean id", writerID, ack)
+					}
+				}
+			})
+		}
 	}
 }

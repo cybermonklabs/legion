@@ -359,6 +359,8 @@ func githubSegment(part string) (string, error) {
 	return token, nil
 }
 
+// MergeStateSubject is the subject of the merge-state copy for session sid of pull request
+// pullRequest of owner/repo.
 func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	ownerToken, err := githubSegment(owner)
 	if err != nil {

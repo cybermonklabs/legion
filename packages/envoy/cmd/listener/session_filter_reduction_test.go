@@ -275,6 +275,34 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 			),
 		},
 		{
+			name:   "one issue's every family beside its project's issue comments",
+			topics: []string{"notifications.dispatch.*.INFRA-1.*.>", "notifications.dispatch.issue.INFRA.*.comment.>"},
+			followed: []string{
+				"notifications.dispatch.*.INFRA-1.*.>",
+				"notifications.dispatch.issue.INFRA.*.comment.>",
+			},
+			want: ownWith(
+				"notifications.dispatch.document.INFRA-1.*.>",
+				"notifications.dispatch.issue.INFRA-1.*.>",
+				"notifications.dispatch.issue.INFRA.*.comment.>",
+				"notifications.dispatch.project.INFRA-1.*.>",
+				"notifications.dispatch.record.INFRA-1.*.>",
+				"notifications.dispatch.server.INFRA-1.*.>",
+			),
+		},
+		{
+			name:     "one issue's every family alone",
+			topics:   []string{"notifications.dispatch.*.INFRA-1.*.>"},
+			followed: []string{"notifications.dispatch.*.INFRA-1.*.>"},
+			want: ownWith(
+				"notifications.dispatch.document.INFRA-1.*.>",
+				"notifications.dispatch.issue.INFRA-1.*.>",
+				"notifications.dispatch.project.INFRA-1.*.>",
+				"notifications.dispatch.record.INFRA-1.*.>",
+				"notifications.dispatch.server.INFRA-1.*.>",
+			),
+		},
+		{
 			name:     "another session's form under every project",
 			topics:   []string{otherWildcard},
 			followed: []string{otherWildcard},
@@ -301,38 +329,89 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 
 func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 	t.Parallel()
-	const session = "ses_disjoint_dispatch_follows"
-	follows := []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"}
-	filters := bus.SessionConsumerFilters(sessionConsumerFilter(session, follows))
-	for _, row := range []struct {
-		subject string
-		want    bool
+	for _, tc := range []struct {
+		name      string
+		session   string
+		follows   []string
+		delivered []string
+		withheld  []string
 	}{
-		{"notifications.dispatch.issue.OTHER.OTHER-1.comment.created", true},
-		{"notifications.dispatch.document.OTHER.guide.updated", true},
-		{"notifications.dispatch.project.OTHER.members.changed", true},
-		{"notifications.dispatch.record.OTHER.item.updated", true},
-		{"notifications.dispatch.server.OTHER.instance.changed", true},
-		{"notifications.dispatch.issue.INFRA.INFRA-1.comment.created", false},
-		{"notifications.dispatch.issue.PUBLIC.PUBLIC-1.comment.created", false},
-		{"notifications.dispatch.document.PUBLIC.guide.updated", false},
-		{"notifications.dispatch.issue.OTHER.OTHER-1", false},
+		{
+			name:    "the own form's project lane beside every family of another project",
+			session: "ses_disjoint_dispatch_follows",
+			follows: []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"},
+			delivered: []string{
+				"notifications.dispatch.issue.OTHER.OTHER-1.comment.created",
+				"notifications.dispatch.document.OTHER.guide.updated",
+				"notifications.dispatch.project.OTHER.members.changed",
+				"notifications.dispatch.record.OTHER.item.updated",
+				"notifications.dispatch.server.OTHER.instance.changed",
+			},
+			withheld: []string{
+				"notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+				"notifications.dispatch.issue.PUBLIC.PUBLIC-1.comment.created",
+				"notifications.dispatch.document.PUBLIC.guide.updated",
+				"notifications.dispatch.issue.OTHER.OTHER-1",
+			},
+		},
+		{
+			name:    "one issue's every family beside its project's issue comments",
+			session: "ses_disjoint_issue_follows",
+			follows: []string{"notifications.dispatch.*.INFRA-1.*.>", "notifications.dispatch.issue.INFRA.*.comment.>"},
+			delivered: []string{
+				"notifications.dispatch.issue.INFRA-1.issue.updated",
+				"notifications.dispatch.issue.INFRA-1.comment.created",
+				"notifications.dispatch.record.INFRA-1.item.updated",
+				"notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+				"notifications.dispatch.issue.INFRA.INFRA-2.comment.created",
+			},
+			withheld: []string{
+				"notifications.dispatch.issue.INFRA.INFRA-2.issue.updated",
+				"notifications.dispatch.issue.INFRA.INFRA-2.updated",
+				"notifications.dispatch.issue.INFRA-2.issue.updated",
+				"notifications.dispatch.issue.INFRA.INFRA-1.issue.updated",
+				"notifications.dispatch.issue.INFRA.INFRA-1",
+			},
+		},
+		{
+			name:    "one issue's every family alone",
+			session: "ses_lone_issue_follow",
+			follows: []string{"notifications.dispatch.*.INFRA-1.*.>"},
+			delivered: []string{
+				"notifications.dispatch.issue.INFRA-1.issue.updated",
+				"notifications.dispatch.issue.INFRA-1.comment.created",
+				"notifications.dispatch.document.INFRA-1.guide.updated",
+				"notifications.dispatch.record.INFRA-1.item.updated",
+			},
+			withheld: []string{
+				"notifications.dispatch.issue.INFRA.INFRA-1.issue.updated",
+				"notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+				"notifications.dispatch.issue.INFRA.INFRA-2.issue.updated",
+				"notifications.dispatch.issue.INFRA-2.issue.updated",
+				"notifications.dispatch.issue.INFRA-1.updated",
+			},
+		},
 	} {
-		got := slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, row.subject) })
-		if got != row.want {
-			t.Errorf("consumer filters %q cover %s: %v, want %v", filters, row.subject, got, row.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			filters := bus.SessionConsumerFilters(sessionConsumerFilter(tc.session, tc.follows))
+			for _, subject := range slices.Concat(tc.delivered, tc.withheld) {
+				want := slices.Contains(tc.delivered, subject)
+				got := slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, subject) })
+				if got != want {
+					t.Errorf("consumer filters %q cover %s: %v, want %v", filters, subject, got, want)
+				}
+			}
+			rig := newRelayRigPatient(t)
+			standIn := startSessionStandIn(t, rig.url, tc.session, answerDone)
+			rig.subscribe(t, consumerRegistration(tc.session, "epoch-1", tc.follows...))
+			for _, subject := range tc.delivered {
+				item, _ := rig.storeEvent(t, subject)
+				requireFrames(t, standIn.receive(t, 1), item)
+			}
+			for _, subject := range tc.withheld {
+				rig.storeEvent(t, subject)
+			}
+			rig.noneThroughMarker(t, standIn, tc.session)
+		})
 	}
-	rig := newRelayRigPatient(t)
-	standIn := startSessionStandIn(t, rig.url, session, answerDone)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1", follows...))
-	for _, subject := range []string{
-		"notifications.dispatch.issue.OTHER.OTHER-1.comment.created",
-		"notifications.dispatch.document.OTHER.guide.updated",
-	} {
-		item, _ := rig.storeEvent(t, subject)
-		requireFrames(t, standIn.receive(t, 1), item)
-	}
-	rig.storeEvent(t, "notifications.dispatch.issue.PUBLIC.PUBLIC-1.comment.created")
-	rig.noneThroughMarker(t, standIn, session)
 }
