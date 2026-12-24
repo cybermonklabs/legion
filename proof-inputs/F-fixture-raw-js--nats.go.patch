@@ -1,0 +1,23 @@
+ROUTESTART: testnats.URL and testnats.Start hand the address through holdDial, which a kind's
+hold_dial.go (or the probe's) defines: the held test's connections, to the shared server and to a
+server of its own, reach the server through one gate. Every other test gets the address unchanged.
+--- a/internal/testnats/nats.go
++++ b/internal/testnats/nats.go
+@@ -145,7 +145,7 @@
+ 	if !mainRuns {
+ 		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
+ 	}
+-	return sharedServer(t).url(t)
++	return holdDial(t, sharedServer(t).url(t))
+ }
+ 
+ func sharedServer(t testing.TB) *accountServer {
+@@ -1243,7 +1243,7 @@
+ func Start(t testing.TB) (*Server, string) {
+ 	t.Helper()
+ 	server := start(t, "", []string{"-js"})
+-	return server, server.URL()
++	return server, holdDial(t, server.URL())
+ }
+ 
+ // StartUnbound runs a NATS server with JetStream as Start does, whose life is not t's: t's end

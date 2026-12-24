@@ -1,0 +1,3 @@
+{
+  "internal/session/delete.go": "G3-deleteif-halfdecoded--delete.go.patch"
+}

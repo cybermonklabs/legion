@@ -1,0 +1,38 @@
+registry-request-wait: holds the answer to request 7 on $JS.API.STREAM.INFO.KV_envoy_sessions for 11s in TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne.
+the pass reads the bucket's maximum age (applyMaxAge, bus.KeyValue.Status) through the registry's legacy handle, whose MaxWait is the registry's request wait (WithSessionRequestWait), 10 s without it; a read cut there makes the pass log that it could not settle the age.
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 7
++// on $JS.API.STREAM.INFO.KV_envoy_sessions for 11s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Ordinal: 7}, 11*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

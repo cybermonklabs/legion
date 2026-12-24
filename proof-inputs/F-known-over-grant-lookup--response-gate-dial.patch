@@ -1,0 +1,8 @@
+--- a/internal/session/known_test.go
++++ b/internal/session/known_test.go
+@@ -370 +370 @@
+-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
++	conn, err := testnats.ConnectSeed(t, testnats.ResponseGateURL(t, grant.URL, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_known_sessions", Key: "KV_envoy_known_sessions", Ordinal: 1}, 3*time.Second), seed)
+@@ -385 +385 @@
+-	known, err := OpenKnownSessions(t.Context(), conn, options...)
++	targetStart := time.Now(); known, err := OpenKnownSessions(t.Context(), conn, options...); t.Logf("FORCING TARGET: %s took %s", "knownOverGrant's open", time.Since(targetStart))

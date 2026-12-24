@@ -1,0 +1,5524 @@
+[
+ {
+  "id": "C-4947-read-353-clock",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "base_class": "OVR-C-4947-read-353-clock",
+  "args": [
+   "--timeout",
+   "20m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:414: listed = [], want the new bucket's sessions [ses_a ses_b]",
+   "C-4947-read-353-clock.forcing.json"
+  ],
+  "forcing_files": [
+   "C-4947-read-353-clock.forcing.json",
+   "C-4947-read-353-clock--registry.go.patch"
+  ],
+  "members": [
+   "M085"
+  ],
+  "note": "Forcing unchanged from inputs commit 27ecf905 (it applies at 201c2004 and lands on the same code). Its base, ISO-C-4947-read-353-clock at c7716bcd, is re-made as the one-test override of the registry clock: WithSessionClock(held.Now) of givenUpRegistryOptions; the row's registry is opened with the fixture's other options, its timer clock still a fake nothing moves (read_test.go:405). Head forced C-4947-read-353-clock-head-forced-20261222T194721Z, base forced C-4947-read-353-clock-override-base-forced-20261222T195821Z."
+ },
+ {
+  "id": "C-4947-read-118-clock",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "20m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+   "read_test.go:234: listed right after the sweep = [], want [ses_before ses_during]",
+   "C-4947-read-118-clock.forcing.json"
+  ],
+  "members": [
+   "M078"
+  ]
+ },
+ {
+  "id": "C-4947-read-625",
+  "base_class": "ISO-C-4947-read-625",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "15m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+   "read_test.go:865: read ses_long's record: nats: key not found",
+   "C-4947-read-625.forcing.json"
+  ],
+  "members": [
+   "M107",
+   "M110"
+  ],
+  "original_recorded_text": "read_test.go:998: read ses_long's record: nats: key not found"
+ },
+ {
+  "id": "C-4947-change-52",
+  "base_class": "OVR-C-4947-change-52",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+   "change_test.go:62: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote ",
+   "C-4947-change-52.forcing.json"
+  ],
+  "members": [
+   "M029"
+  ],
+  "original_recorded_text": "change_test.go:66: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote "
+ },
+ {
+  "id": "C-4947-change-48",
+  "base_class": "OVR-C-4947-change-48",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+   "change_test.go:62: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote ",
+   "C-4947-change-48.forcing.json"
+  ],
+  "members": [
+   "M028"
+  ],
+  "original_recorded_text": "change_test.go:66: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote "
+ },
+ {
+  "id": "C-4947-awaitknown",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:674: the store did not open the bucket within 1m0s",
+   "C-4947-awaitknown.forcing.json"
+  ],
+  "members": [
+   "M051",
+   "M052",
+   "M053",
+   "M054",
+   "M055",
+   "M056",
+   "M061",
+   "M064",
+   "M065",
+   "M066",
+   "M067",
+   "M068",
+   "M069",
+   "M070",
+   "M071"
+  ],
+  "original_recorded_text": "known_test.go:1151: the store did not open the bucket within 1m0s"
+ },
+ {
+  "id": "C-4947-known-908",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:604: the store did not open the bucket within ",
+   "C-4947-known-908.forcing.json"
+  ],
+  "members": [
+   "M063"
+  ],
+  "original_recorded_text": "known_test.go:1070: the store did not open the bucket within "
+ },
+ {
+  "id": "C-4947-known_move_run_over-82",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveWhoseRunIsOverArmsNoRetry",
+   "known_move_run_over_test.go:77: the store's watcher is not open (WaitForCacheReady context deadline exceeded, Opened false); the case needs one open",
+   "C-4947-known_move_run_over-82.forcing.json"
+  ],
+  "members": [
+   "M037"
+  ],
+  "original_recorded_text": "known_move_run_over_test.go:87: the store's watcher is not open (WaitForCacheReady context deadline exceeded, Opened false); the case needs one open"
+ },
+ {
+  "id": "C-4947-expiry-473",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSetTTLMovesEveryCachedRowsDeadline",
+   "expiry_test.go:460: LastSeen after the cut took the row = 0, want its last heartbeat ",
+   "C-4947-expiry-473.forcing.json"
+  ],
+  "members": [
+   "M033"
+  ],
+  "original_recorded_text": "expiry_test.go:519: LastSeen after the cut took the row = 0, want its last heartbeat "
+ },
+ {
+  "id": "C-4947-known-164",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestKnownSessionsAnswerNoRecordPastTheRetention",
+   "known_test.go:220: testwait: TestKnownSessionsAnswerNoRecordPastTheRetention: gave up waiting for the watcher to deliver ses_old's write back to the copy after Eventually's one minute",
+   "C-4947-known-164.forcing.json"
+  ],
+  "members": [
+   "M039"
+  ],
+  "original_recorded_text": "known_test.go:262: testwait: TestKnownSessionsAnswerNoRecordPastTheRetention: gave up waiting for the watcher to deliver ses_old's write back to the copy after Eventually's one minute"
+ },
+ {
+  "id": "C-4947-change-111",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsALapseOncePruneLapsedFindsIt",
+   "change_test.go:121: no change reported: the lapse of ses_lapsed",
+   "C-4947-change-111.forcing.json"
+  ],
+  "members": [
+   "M031"
+  ],
+  "original_recorded_text": "change_test.go:128: no change reported: the lapse of ses_lapsed"
+ },
+ {
+  "id": "C-4947-read-437",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:456: before the refresh answers: Get(ses_a) = <nil> in epoch 1, want not found yet in epoch 1",
+   "C-4947-read-437.forcing.json"
+  ],
+  "members": [
+   "M093"
+  ]
+ },
+ {
+  "id": "C-4947-change-56",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+   "change_test.go:63: follower cache ready: context deadline exceeded",
+   "C-4947-change-56.forcing.json"
+  ],
+  "members": [
+   "M030"
+  ],
+  "original_recorded_text": "change_test.go:60: follower cache ready: context deadline exceeded"
+ },
+ {
+  "id": "G3-reread-unfollowed-delete",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionDeletedDuringTheReadStaysGone",
+   "read_test.go:281: wait for the session cache's read to complete: context deadline exceeded",
+   "G3-reread-unfollowed-delete.forcing.json"
+  ],
+  "members": [
+   "M083"
+  ],
+  "original_recorded_text": "read_test.go:313: testwait: TestASessionDeletedDuringTheReadStaysGone: gave up waiting for the session cache's read to complete "
+ },
+ {
+  "id": "G3-stop-request",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchMakesNoRequestOfTheServer",
+   "stopwatch_test.go:80: testwait: TestStopWatchMakesNoRequestOfTheServer: gave up waiting for StopWatch to return while the connection's lock is held ",
+   "G3-stop-request.forcing.json"
+  ],
+  "members": [
+   "M206",
+   "M208"
+  ],
+  "original_recorded_text": "stopwatch_test.go:67: testwait: TestStopWatchMakesNoRequestOfTheServer: gave up waiting for StopWatch to return while the connection's lock is held "
+ },
+ {
+  "id": "P-prune-not-timer",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsALapseOncePruneLapsedFindsIt",
+   "change_test.go:115: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed ",
+   "P-prune-not-timer.forcing.json"
+  ],
+  "members": [
+   "A13"
+  ],
+  "original_recorded_text": "change_test.go:129: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed "
+ },
+ {
+  "id": "G3-onchange-delivered-silent",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+   "change_test.go:62: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote ",
+   "G3-onchange-delivered-silent.forcing.json"
+  ],
+  "members": [
+   "M027",
+   "M028",
+   "M029",
+   "M030"
+  ],
+  "original_recorded_text": "change_test.go:66: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote "
+ },
+ {
+  "id": "C-4947-registry-evict-ttl",
+  "base_class": "OVR-C-4947-registry-evict-ttl",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryWatcherEvictsMalformedValue",
+   "registry_test.go:704: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed ",
+   "C-4947-registry-evict-ttl.forcing.json"
+  ],
+  "members": [
+   "M188"
+  ],
+  "original_recorded_text": "registry_test.go:783: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed "
+ },
+ {
+  "id": "G3-prune-silent",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsALapseOncePruneLapsedFindsIt",
+   "change_test.go:115: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed ",
+   "G3-prune-silent.forcing.json"
+  ],
+  "members": [
+   "M031"
+  ],
+  "original_recorded_text": "change_test.go:129: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed "
+ },
+ {
+  "id": "G3-known-await-noarm",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:678: testwait: TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair the watch that ended before its first read ",
+   "G3-known-await-noarm.forcing.json"
+  ],
+  "members": [
+   "M051",
+   "M052",
+   "M053",
+   "M054",
+   "M055",
+   "M056",
+   "M061",
+   "M064",
+   "M065",
+   "M066",
+   "M067",
+   "M068",
+   "M069",
+   "M070",
+   "M071"
+  ],
+  "original_recorded_text": "known_test.go:1338: testwait: TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair the watch that ended before its first read "
+ },
+ {
+  "id": "G3-reread-unfollowed-register",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+   "read_test.go:252: wait for the session cache's read to complete: context deadline exceeded",
+   "G3-reread-unfollowed-register.forcing.json"
+  ],
+  "members": [
+   "M076",
+   "M077",
+   "M078",
+   "M080",
+   "M082"
+  ],
+  "original_recorded_text": "read_test.go:282: testwait: TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep: gave up waiting for the session cache's read to complete "
+ },
+ {
+  "id": "G3-decode-notitle",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+   "read_test.go:202: testwait: TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept: gave up waiting for the first watcher to apply ses_beat ",
+   "G3-decode-notitle.forcing.json"
+  ],
+  "members": [
+   "M001",
+   "M079",
+   "M081",
+   "M087",
+   "M089",
+   "M111",
+   "M180",
+   "M185",
+   "M186",
+   "M190",
+   "M193",
+   "M196"
+  ],
+  "original_recorded_text": "read_test.go:230: testwait: TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept: gave up waiting for the first watcher to apply ses_beat "
+ },
+ {
+  "id": "G3-known-await-inline",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:615: testwait: TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair itself after the move that failed during its first read ",
+   "G3-known-await-inline.forcing.json"
+  ],
+  "members": [
+   "M063"
+  ],
+  "original_recorded_text": "known_test.go:1267: testwait: TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair itself after the move that failed during its first read "
+ },
+ {
+  "id": "G3-malformed-kept",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryWatcherEvictsMalformedValue",
+   "registry_test.go:704: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed ",
+   "G3-malformed-kept.forcing.json"
+  ],
+  "members": [
+   "M004",
+   "M187",
+   "M188",
+   "M189",
+   "M197"
+  ],
+  "original_recorded_text": "registry_test.go:783: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed "
+ },
+ {
+  "id": "G3-known-retry-unstoppable",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStopEndsTheStoresRetry",
+   "known_test.go:510: testwait: TestAStopEndsTheStoresRetry: gave up waiting for the retry to end at the stop ",
+   "G3-known-retry-unstoppable.forcing.json"
+  ],
+  "members": [
+   "A03",
+   "M061"
+  ],
+  "original_recorded_text": "known_test.go:1139: testwait: TestAStopEndsTheStoresRetry: gave up waiting for the retry to end at the stop "
+ },
+ {
+  "id": "G3-overtaken-waits",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:467: testwait: TestARefreshOvertakenByAWatchAnswersTheBucketsEntry: gave up waiting for the overtaken Refresh to answer once its gate opened ",
+   "G3-overtaken-waits.forcing.json"
+  ],
+  "members": [
+   "M090",
+   "M091",
+   "M092",
+   "M093",
+   "M094"
+  ],
+  "original_recorded_text": "read_test.go:537: testwait: TestARefreshOvertakenByAWatchAnswersTheBucketsEntry: gave up waiting for the overtaken Refresh to answer once its gate opened "
+ },
+ {
+  "id": "G3-known-retry-nomove",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore",
+   "known_test.go:434: testwait: TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore: gave up waiting for the store's own repair to move the watcher ",
+   "G3-known-retry-nomove.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "known_test.go:903: testwait: TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore: gave up waiting for the store's own repair to move the watcher "
+ },
+ {
+  "id": "G3-known-retry-noretire",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveThatSucceedsEndsTheStoresRetry",
+   "known_test.go:480: testwait: TestAMoveThatSucceedsEndsTheStoresRetry: gave up waiting for the retry to end after a move that succeeded ",
+   "G3-known-retry-noretire.forcing.json"
+  ],
+  "members": [
+   "A08",
+   "M055"
+  ],
+  "original_recorded_text": "known_test.go:955: testwait: TestAMoveThatSucceedsEndsTheStoresRetry: gave up waiting for the retry to end after a move that succeeded "
+ },
+ {
+  "id": "C-4947-known-289",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:108: the cache gate waited ",
+   "C-4947-known-289.forcing.json"
+  ],
+  "members": [
+   "M044"
+  ],
+  "original_recorded_text": "known_test.go:427: the cache gate waited "
+ },
+ {
+  "id": "C-4947-known_move_run_over-34",
+  "base_class": "main",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "--extra-forcing",
+   "C-4947-known_move_run_over-34.forcing.json",
+   "C-4947-known_move_run_over-34--nats.go.patch",
+   "--timeout",
+   "2m",
+   ".",
+   "internal/session",
+   "TestAMoveWhoseRunIsOverArmsNoRetry",
+   "known_move_run_over_test.go:30: the connection reads CONNECTED "
+  ],
+  "members": [
+   "M036"
+  ],
+  "original_recorded_text": "known_move_run_over_test.go:36: the connection reads CONNECTED "
+ },
+ {
+  "id": "C-4947-registry-685",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue",
+   "registry_test.go:708: Get after interleaving: nats: key not found",
+   "C-4947-registry-685.forcing.json"
+  ],
+  "members": [
+   "M191"
+  ],
+  "original_recorded_text": "registry_test.go:770: Get after interleaving: nats: key not found"
+ },
+ {
+  "id": "P-stop-rearm",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStopEndsTheStoresRetry",
+   "known_test.go:528: StopWatch allowed a new repair",
+   "P-stop-rearm.forcing.json"
+  ],
+  "members": [
+   "A03"
+  ],
+  "original_recorded_text": "known_test.go:1159: StopWatch allowed a new repair"
+ },
+ {
+  "id": "C-4947-read-242",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+   "read_test.go:236: timed out waiting for observable state",
+   "C-4947-read-242.forcing.json"
+  ],
+  "members": [
+   "M082"
+  ]
+ },
+ {
+  "id": "G3-known-runover-arms",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveWhoseRunIsOverArmsNoRetry",
+   "known_move_run_over_test.go:90: the failed move armed the store's retry: true, want false",
+   "G3-known-runover-arms.forcing.json"
+  ],
+  "members": [
+   "M036",
+   "M037"
+  ],
+  "original_recorded_text": "known_move_run_over_test.go:96: the failed move armed the store's retry: true, want false"
+ },
+ {
+  "id": "C-4947-reaper-383",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:334: the pass reaped 0 records, want the one past the horizon",
+   "C-4947-reaper-383.forcing.json"
+  ],
+  "members": [
+   "M166"
+  ]
+ },
+ {
+  "id": "F-budget-response-start",
+  "base_class": "ISO-budget-response-start",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "F-budget-response-start--nats.go.patch",
+   "--timeout",
+   "2m",
+   ".",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:345: after-last-old: messages stored after the last registration = 0, want the 3 published after it"
+  ],
+  "members": [
+   "A04b"
+  ],
+  "original_recorded_text": "reaper_test.go:317: messages stored after the last registration = 0, want the 3 published after it"
+ },
+ {
+  "id": "F-budget-response-forms",
+  "base_class": "ISO-budget-response-forms",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "F-budget-response-forms--nats.go.patch",
+   "--timeout",
+   "2m",
+   ".",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:64: messages stored after the last registration = 0, want the 3 published for it in either form"
+  ],
+  "members": [
+   "A04a"
+  ],
+  "original_recorded_text": "reaper_forms_test.go:56: messages stored after the last registration = 0, want the 3 published for it in either form"
+ },
+ {
+  "id": "C-4947-reaper-118",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+   "reaper_test.go:114: ses_stalled = gone, want unresponsive",
+   "C-4947-reaper-118.forcing.json"
+  ],
+  "members": [
+   "M140"
+  ]
+ },
+ {
+  "id": "C-4947-budget-418",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:247: messages stored after the last registration = 0, want the 3 published after it",
+   "C-4947-budget-418.forcing.json"
+  ],
+  "members": [
+   "M126"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-157",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+   "reaper_test.go:151: ses_stalled = gone, want unresponsive",
+   "C-4947-reaper-157.forcing.json"
+  ],
+  "members": [
+   "M145"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-72",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+   "reaper_test.go:96: ses_back after the pass = unresponsive, want it live on the registration that landed",
+   "C-4947-reaper-72.forcing.json"
+  ],
+  "members": [
+   "M136"
+  ]
+ },
+ {
+  "id": "C-4947-budget",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:247: messages stored after the last registration = 0, want the 3 published after it",
+   "C-4947-budget.forcing.json"
+  ],
+  "members": [
+   "M120",
+   "M125",
+   "M153"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-297",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+   "reaper_test.go:283: ses_back after the pass = unresponsive, want it live on the registration that landed",
+   "C-4947-reaper-297.forcing.json"
+  ],
+  "members": [
+   "M158"
+  ]
+ },
+ {
+  "id": "F-budget-response-cap",
+  "base_class": "ISO-budget-response-cap",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "F-budget-response-cap--nats.go.patch",
+   "--timeout",
+   "2m",
+   ".",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:653: after-last-old: messages stored after the last registration = 0, want the 2 published after it"
+  ],
+  "members": [
+   "A04c"
+  ],
+  "original_recorded_text": "reaper_test.go:607: messages stored after the last registration = 0, want the 2 published after it"
+ },
+ {
+  "id": "C-4947-read-419",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:462: Refresh(ses_a) overtaken by the watch = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+   "C-4947-read-419.forcing.json"
+  ],
+  "members": [
+   "M090"
+  ],
+  "original_recorded_text": "read_test.go:508: Refresh(ses_a) overtaken by the watch = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned"
+ },
+ {
+  "id": "C-4947-read-654",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestTheLeaderRefreshAnswersAsRefreshDoes",
+   "read_test.go:888: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, nats: key not found; want the record the bucket holds",
+   "C-4947-read-654.forcing.json"
+  ],
+  "members": [
+   "M115"
+  ],
+  "original_recorded_text": "read_test.go:1006: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the record the bucket holds"
+ },
+ {
+  "id": "C-4947-read-484",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:512: Refresh(ses_a) below the fence = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+   "C-4947-read-484.forcing.json"
+  ],
+  "members": [
+   "M096"
+  ],
+  "original_recorded_text": "read_test.go:565: Refresh(ses_a) below the fence = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned"
+ },
+ {
+  "id": "C-4947-read-445",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:462: Refresh(ses_a) overtaken by the watch = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+   "C-4947-read-445.forcing.json"
+  ],
+  "members": [
+   "M094"
+  ],
+  "original_recorded_text": "read_test.go:508: Refresh(ses_a) overtaken by the watch = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned"
+ },
+ {
+  "id": "C-4947-read-610",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+   "read_test.go:860: Get(ses_long) ",
+   "C-4947-read-610.forcing.json"
+  ],
+  "members": [
+   "M108",
+   "M113"
+  ]
+ },
+ {
+  "id": "C-4947-change-33",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+   "change_test.go:70: no change reported: another listener's write of ses_remote",
+   "C-4947-change-33.forcing.json"
+  ],
+  "members": [
+   "M027"
+  ],
+  "original_recorded_text": "change_test.go:68: no change reported: another listener's write of ses_remote"
+ },
+ {
+  "id": "C-4947-read-655",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestTheLeaderRefreshAnswersAsRefreshDoes",
+   "read_test.go:888: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, nats: key not found; want the record the bucket holds",
+   "C-4947-read-655.forcing.json"
+  ],
+  "members": [
+   "M116"
+  ],
+  "original_recorded_text": "read_test.go:1006: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the record the bucket holds"
+ },
+ {
+  "id": "C-4947-eviction",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryWatcherEvictsMalformedValue",
+   "registry_test.go:656: timed out waiting for observable state",
+   "C-4947-eviction.forcing.json"
+  ],
+  "members": [
+   "M189",
+   "M197"
+  ],
+  "original_recorded_text": "registry_test.go:718: timed out waiting for observable state"
+ },
+ {
+  "id": "C-4947-read-353-ttl",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:391: the delayed call: nats: key not found",
+   "C-4947-read-353-ttl.forcing.json"
+  ],
+  "members": [
+   "M084"
+  ]
+ },
+ {
+  "id": "C-4947-read-118-ttl",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+   "read_test.go:234: listed right after the sweep = [ses_during], want [ses_before ses_during]",
+   "C-4947-read-118-ttl.forcing.json"
+  ],
+  "members": [
+   "M077"
+  ]
+ },
+ {
+  "id": "C-4947-read-515",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:512: Refresh(ses_a) below the fence = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+   "C-4947-read-515.forcing.json"
+  ],
+  "members": [
+   "M099"
+  ],
+  "original_recorded_text": "read_test.go:565: Refresh(ses_a) below the fence = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned"
+ },
+ {
+  "id": "C-4947-read-380",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:393: Get(ses_a): nats: key not found",
+   "C-4947-read-380.forcing.json"
+  ],
+  "members": [
+   "M086"
+  ]
+ },
+ {
+  "id": "P-stale-fence-ttl",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+   "registry_test.go:791: Get returned a session restored by a stale watcher update",
+   "P-stale-fence-ttl.forcing.json"
+  ],
+  "members": [
+   "A01"
+  ],
+  "original_recorded_text": "registry_test.go:869: Get returned a session restored by a stale watcher update"
+ },
+ {
+  "id": "G3-race-get-fields",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestRegistryReadsRaceWatchedWritesAndExpiry",
+   "expiry_test.go:153: Get(ses_race_",
+   "G3-race-get-fields.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "expiry_test.go:164: Get(ses_race_"
+ },
+ {
+  "id": "C-4947-legacy_keys-26",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+   "legacy_keys_test.go:52: get the 12-byte session: nats: key not found",
+   "C-4947-legacy_keys-26.forcing.json"
+  ],
+  "members": [
+   "M072",
+   "M073"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-223",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+   "reaper_test.go:193: the pass reaped 0 records, want both past the horizon",
+   "C-4947-reaper-223.forcing.json"
+  ],
+  "members": [
+   "M152"
+  ]
+ },
+ {
+  "id": "G3-stored-seek-linear",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:653: after-last-old: messages stored after the last registration = 0, want the 2 published after it",
+   "G3-stored-seek-linear.forcing.json"
+  ],
+  "members": [
+   "A04c",
+   "M162",
+   "M166"
+  ],
+  "original_recorded_text": "reaper_test.go:607: messages stored after the last registration = 0, want the 2 published after it"
+ },
+ {
+  "id": "C-4947-reaper-191",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+   "reaper_test.go:166: the pass reaped 0 records, want only ses_gone's",
+   "C-4947-reaper-191.forcing.json"
+  ],
+  "members": [
+   "M150"
+  ]
+ },
+ {
+  "id": "F-denied-open-delivery",
+  "base_class": "ISO-denied-open-delivery",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:145: the open returned after a request whose deadline, twice the open's ",
+   "F-denied-open-delivery.forcing.json"
+  ],
+  "members": [
+   "A05"
+  ],
+  "original_recorded_text": "known_test.go:390: the open returned after a request whose deadline, twice the open's "
+ },
+ {
+  "id": "C-4947-reaper-136",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+   "reaper_test.go:122: the pass reaped 0 records, want only the one past the horizon",
+   "C-4947-reaper-136.forcing.json"
+  ],
+  "members": [
+   "M144"
+  ]
+ },
+ {
+  "id": "G3-known-opened-stale-stale",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStaleStoreLeavesTheCountsOutPastItsBound",
+   "known_stale_bound_test.go:64: the store reports itself open past the stale bound: a publish would count its recipients against a copy that stopped following its bucket",
+   "G3-known-opened-stale-stale.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "known_test.go:1058: the store reports itself open past the stale bound: a publish would count its recipients against a copy that stopped following its bucket"
+ },
+ {
+  "id": "C-4947-reaper_forms-48",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:49: the pass reaped 0 records, want the one past the horizon",
+   "C-4947-reaper_forms-48.forcing.json"
+  ],
+  "members": [
+   "M131"
+  ]
+ },
+ {
+  "id": "C-4947-read-664",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestTheLeaderRefreshAnswersAsRefreshDoes",
+   "read_test.go:888: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] BrokerToken:false CredentialAt:0 RepositoryGap: unknown:map[]}, read session ses_live from the bucket: context deadline exceeded; want the record the bucket holds",
+   "C-4947-read-664.forcing.json"
+  ],
+  "members": [
+   "M118"
+  ],
+  "original_recorded_text": "read_test.go:1006: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, read session ses_live from the bucket: context deadline exceeded; want the record the bucket holds"
+ },
+ {
+  "id": "C-4947-reaper-311",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+   "reaper_test.go:289: delete a key the bucket does not hold: read session ses_never_stored's record before deleting it: context deadline exceeded",
+   "C-4947-reaper-311.forcing.json"
+  ],
+  "members": [
+   "M161"
+  ]
+ },
+ {
+  "id": "C-4947-read-272",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionDeletedDuringTheReadStaysGone",
+   "read_test.go:265: timed out waiting for observable state",
+   "C-4947-read-272.forcing.json"
+  ],
+  "members": [
+   "M083"
+  ]
+ },
+ {
+  "id": "G3-pass-noadopt",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAPassAdoptsAMaximumAgeAnotherProcessSet",
+   "reaper_test.go:679: the maximum age in use after one pass = 1m0s, want the ",
+   "G3-pass-noadopt.forcing.json"
+  ],
+  "members": [
+   "M168"
+  ],
+  "original_recorded_text": "reaper_test.go:639: the maximum age in use after one pass = 1m0s, want the "
+ },
+ {
+  "id": "G3-get-found",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_TTLExpiry",
+   "registry_test.go:201: Get(ses_expiry) past its TTL = <nil>, want nats: key not found",
+   "G3-get-found.forcing.json"
+  ],
+  "members": [
+   "M011",
+   "M175",
+   "M176"
+  ],
+  "original_recorded_text": "registry_test.go:289: Get(ses_expiry) past its TTL = <nil>, want nats: key not found"
+ },
+ {
+  "id": "G3-known-opened-incomplete",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds",
+   "known_grant_test.go:378: the store reports its bucket open while its initial scan is still incomplete",
+   "G3-known-opened-incomplete.forcing.json"
+  ],
+  "members": [
+   "A07",
+   "M048"
+  ],
+  "original_recorded_text": "known_test.go:688: the store reports its bucket open while its initial scan is still incomplete"
+ },
+ {
+  "id": "G3-known-open-resend",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:136: the open sent the bucket's lookup 3 times, want once: the listener's start waits here before it opens /v1, and each lookup the server drops costs it the whole ",
+   "G3-known-open-resend.forcing.json"
+  ],
+  "members": [
+   "A05",
+   "M040",
+   "M041",
+   "M042",
+   "M044",
+   "M045",
+   "M046"
+  ],
+  "original_recorded_text": "known_test.go:390: the open sent the bucket's lookup 3 times, want once: the listener's start waits here before it opens /v1, and each lookup the server drops costs it the whole "
+ },
+ {
+  "id": "C-4947-reaper-279",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:244: the pass reaped 0 records, want the one past the horizon",
+   "C-4947-reaper-279.forcing.json"
+  ],
+  "members": [
+   "M157"
+  ]
+ },
+ {
+  "id": "C-4947-legacy_keys-46",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+   "legacy_keys_test.go:48: wait for the cache: context deadline exceeded",
+   "C-4947-legacy_keys-46.forcing.json"
+  ],
+  "members": [
+   "M074"
+  ]
+ },
+ {
+  "id": "C-4947-read-423",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:420: timed out waiting for observable state",
+   "C-4947-read-423.forcing.json"
+  ],
+  "members": [
+   "M091"
+  ]
+ },
+ {
+  "id": "C-4947-read-436",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:431: timed out waiting for observable state",
+   "C-4947-read-436.forcing.json"
+  ],
+  "members": [
+   "M092"
+  ]
+ },
+ {
+  "id": "C-4947-read-489",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:480: timed out waiting for observable state",
+   "C-4947-read-489.forcing.json"
+  ],
+  "members": [
+   "M097"
+  ]
+ },
+ {
+  "id": "C-4947-read-497",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:486: timed out waiting for observable state",
+   "C-4947-read-497.forcing.json"
+  ],
+  "members": [
+   "M098"
+  ]
+ },
+ {
+  "id": "C-4947-read-616",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+   "read_test.go:839: timed out waiting for observable state",
+   "C-4947-read-616.forcing.json"
+  ],
+  "members": [
+   "M109"
+  ]
+ },
+ {
+  "id": "C-4947-read-660",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestTheLeaderRefreshAnswersAsRefreshDoes",
+   "read_test.go:878: timed out waiting for observable state",
+   "C-4947-read-660.forcing.json"
+  ],
+  "members": [
+   "M117"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-348",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:337: messages stored after the last registration = 0, want the 2 published after it",
+   "C-4947-reaper-348.forcing.json"
+  ],
+  "members": [
+   "M162"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-406",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAPassAdoptsAMaximumAgeAnotherProcessSet",
+   "reaper_test.go:350: timed out waiting for observable state",
+   "C-4947-reaper-406.forcing.json"
+  ],
+  "members": [
+   "M168"
+  ]
+ },
+ {
+  "id": "C-4947-reaper-59",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+   "reaper_test.go:177: timed out waiting for observable state",
+   "C-4947-reaper-59.forcing.json"
+  ],
+  "members": [
+   "M129",
+   "M135",
+   "M137",
+   "M141",
+   "M146",
+   "M149",
+   "M151",
+   "M154",
+   "M159",
+   "M163"
+  ]
+ },
+ {
+  "id": "C-4947-reaper_forms-18",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:52: messages stored after the last registration = 1, want the 3 published for it in either form",
+   "C-4947-reaper_forms-18.forcing.json"
+  ],
+  "members": [
+   "M128"
+  ]
+ },
+ {
+  "id": "G3-known-noretention",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestKnownSessionsAnswerNoRecordPastTheRetention",
+   "known_test.go:212: Get answered a record older than the retention",
+   "G3-known-noretention.forcing.json"
+  ],
+  "members": [
+   "M039"
+  ],
+  "original_recorded_text": "known_test.go:269: Get answered a record older than the retention"
+ },
+ {
+  "id": "G3-lastseen-noretention",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSetTTLMovesEveryCachedRowsDeadline",
+   "expiry_test.go:574: LastSeen after the cut took the row = 0, want its last heartbeat ",
+   "G3-lastseen-noretention.forcing.json"
+  ],
+  "members": [
+   "M033"
+  ],
+  "original_recorded_text": "expiry_test.go:533: LastSeen after the cut took the row = 0, want its last heartbeat "
+ },
+ {
+  "id": "G3-retention-below-ttl",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL",
+   "expiry_test.go:508: LastSeen(ses_deleted) ",
+   "G3-retention-below-ttl.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "expiry_test.go:470: LastSeen(ses_deleted) "
+ },
+ {
+  "id": "G3-retention-not-kept",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestLastSeenRetentionKeepsTheRecordAndFenceThatLong",
+   "expiry_test.go:458: LastSeen(ses_expired) ",
+   "G3-retention-not-kept.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "expiry_test.go:415: LastSeen(ses_expired) "
+ },
+ {
+  "id": "G3-read-keeps-fences",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestRevisionFencesStayBoundedAsSessionsComeAndGo",
+   "expiry_test.go:392: a completed read left fence 2",
+   "G3-read-keeps-fences.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "expiry_test.go:338: a completed read left fence 2"
+ },
+ {
+  "id": "G3-delete-fence-kept-old",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent",
+   "expiry_test.go:337: fence after the delete = 5 (held true), want 6",
+   "G3-delete-fence-kept-old.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "expiry_test.go:275: fence after the delete = 5 (held true), want 6"
+ },
+ {
+  "id": "G3-lastseen-expired-answered",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline",
+   "cache_test.go:162: LastSeen(ses_lapsed) = ",
+   "G3-lastseen-expired-answered.forcing.json"
+  ],
+  "members": []
+ },
+ {
+  "id": "F-short-ttl-fixture",
+  "base_class": "ISO-short-ttl-fixture",
+  "entry": "goroot-replay.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "45s",
+   "--require",
+   "-test.timeout=45s",
+   "F-short-ttl-fixture",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+   "read_test.go:849: the test binary's deadline leaves "
+  ],
+  "members": [
+   "A12"
+  ],
+  "original_recorded_text": "read_test.go:978: the test binary's deadline leaves "
+ },
+ {
+  "id": "P-open-before-complete",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds",
+   "known_grant_test.go:378: the store reports its bucket open while its initial scan is still incomplete",
+   "P-open-before-complete.forcing.json"
+  ],
+  "members": [
+   "A07"
+  ],
+  "original_recorded_text": "known_test.go:688: the store reports its bucket open while its initial scan is still incomplete"
+ },
+ {
+  "id": "F-362-refresh",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_PutRefreshesTTL",
+   "registry_test.go:188: expected entry to still exist after TTL refresh, got: nats: key not found",
+   "F-362-refresh.forcing.json"
+  ],
+  "members": [
+   "M012",
+   "M013",
+   "M177",
+   "M178",
+   "M179"
+  ],
+  "original_recorded_text": "registry_test.go:269: expected entry to still exist after TTL refresh, got: nats: key not found"
+ },
+ {
+  "id": "MAIN-M176",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_TTLExpiry",
+   "registry_test.go:201: Get(ses_expiry) past its TTL = <nil>, want nats: key not found",
+   "MAIN-M176.forcing.json"
+  ],
+  "members": [
+   "M176"
+  ],
+  "original_recorded_text": "registry_test.go:289: Get(ses_expiry) past its TTL = <nil>, want nats: key not found"
+ },
+ {
+  "id": "F-362-waitfor-v17",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+   "read_test.go:196: timed out waiting for observable state",
+   "F-362-waitfor-v17.forcing.json"
+  ],
+  "members": [
+   "M001",
+   "M081",
+   "M087",
+   "M089",
+   "M111",
+   "M180",
+   "M185",
+   "M186",
+   "M190",
+   "M193",
+   "M196"
+  ]
+ },
+ {
+  "id": "F-362-ttlexpiry",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_TTLExpiry",
+   "registry_test.go:156: expected entry to exist immediately: nats: key not found",
+   "F-362-ttlexpiry.forcing.json"
+  ],
+  "members": [
+   "M011",
+   "M175"
+  ],
+  "original_recorded_text": "registry_test.go:236: expected entry to exist immediately: nats: key not found"
+ },
+ {
+  "id": "F-362-ready-755",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+   "registry_test.go:726: WaitForCacheReady: context deadline exceeded",
+   "F-362-ready-755.forcing.json"
+  ],
+  "members": [
+   "M006",
+   "M194"
+  ],
+  "original_recorded_text": "registry_test.go:787: WaitForCacheReady: context deadline exceeded"
+ },
+ {
+  "id": "F-362-ready-711",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue",
+   "registry_test.go:680: WaitForCacheReady: context deadline exceeded",
+   "F-362-ready-711.forcing.json"
+  ],
+  "members": [
+   "M005",
+   "M192"
+  ],
+  "original_recorded_text": "registry_test.go:742: WaitForCacheReady: context deadline exceeded"
+ },
+ {
+  "id": "F-362-ready-677",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryWatcherEvictsMalformedValue",
+   "registry_test.go:645: WaitForCacheReady: context deadline exceeded",
+   "F-362-ready-677.forcing.json"
+  ],
+  "members": [
+   "M004",
+   "M187"
+  ],
+  "original_recorded_text": "registry_test.go:707: WaitForCacheReady: context deadline exceeded"
+ },
+ {
+  "id": "F-362-ready-623",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+   "registry_test.go:588: wait for initial cache: context deadline exceeded",
+   "F-362-ready-623.forcing.json"
+  ],
+  "members": [
+   "M003",
+   "M184"
+  ],
+  "original_recorded_text": "registry_test.go:651: wait for initial cache: context deadline exceeded"
+ },
+ {
+  "id": "F-362-ready-569",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteIf_DeletesTheSameInstancesEntry",
+   "registry_test.go:218: WaitForCacheReady: context deadline exceeded",
+   "F-362-ready-569.forcing.json"
+  ],
+  "members": [
+   "M002",
+   "M182"
+  ],
+  "original_recorded_text": "registry_test.go:299: WaitForCacheReady: context deadline exceeded"
+ },
+ {
+  "id": "C-4947-waitclosed",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+   "read_test.go:227: timed out waiting for the read to deliver every record",
+   "C-4947-waitclosed.forcing.json"
+  ],
+  "members": [
+   "M076"
+  ]
+ },
+ {
+  "id": "C-4947-stopwatch-57",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:53: wait for the session cache: context deadline exceeded",
+   "C-4947-stopwatch-57.forcing.json"
+  ],
+  "members": [
+   "M209"
+  ],
+  "original_recorded_text": "stopwatch_test.go:63: wait for the session cache: context deadline exceeded"
+ },
+ {
+  "id": "C-4947-stopwatch-40",
+  "base_class": "ISO-C-4947-stopwatch-40",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchMakesNoRequestOfTheServer",
+   "stopwatch_test.go:83: StopWatch took ",
+   "C-4947-stopwatch-40.forcing.json"
+  ],
+  "members": [
+   "M208"
+  ],
+  "original_recorded_text": "stopwatch_test.go:45: StopWatch took "
+ },
+ {
+  "id": "C-4947-stopwatch-23",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchMakesNoRequestOfTheServer",
+   "stopwatch_test.go:33: wait for the session cache: context deadline exceeded",
+   "C-4947-stopwatch-23.forcing.json"
+  ],
+  "members": [
+   "M206"
+  ],
+  "original_recorded_text": "stopwatch_test.go:37: wait for the session cache: context deadline exceeded"
+ },
+ {
+  "id": "C-4947-registry-784",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+   "registry_test.go:738: wait for the rebuilt watcher: context deadline exceeded",
+   "C-4947-registry-784.forcing.json"
+  ],
+  "members": [
+   "M195"
+  ],
+  "original_recorded_text": "registry_test.go:799: wait for the rebuilt watcher: context deadline exceeded"
+ },
+ {
+  "id": "C-4947-registry-597",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+   "registry_test.go:626: timed out waiting for observable state",
+   "C-4947-registry-597.forcing.json"
+  ],
+  "members": [
+   "M183"
+  ],
+  "original_recorded_text": "registry_test.go:689: timed out waiting for observable state"
+ },
+ {
+  "id": "C-4947-registry-543",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteIf_KeepsAnotherInstancesEntry",
+   "registry_test.go:252: Get the kept entry: nats: key not found",
+   "C-4947-registry-543.forcing.json"
+  ],
+  "members": [
+   "M181"
+  ],
+  "original_recorded_text": "registry_test.go:336: Get the kept entry: nats: key not found"
+ },
+ {
+  "id": "G3-legacy-nodelete",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+   "legacy_keys_test.go:54: the bucket holds 2 keys (<nil>) after both deletes, want only ses_ordinary",
+   "G3-legacy-nodelete.forcing.json"
+  ],
+  "members": [
+   "M072",
+   "M073",
+   "M074"
+  ],
+  "original_recorded_text": "legacy_keys_test.go:58: the bucket holds 2 keys (<nil>) after both deletes, want only ses_ordinary"
+ },
+ {
+  "id": "G3-epoch-current",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:407: ses_a = \"old\" after the old bucket's answer, want the new bucket's",
+   "G3-epoch-current.forcing.json"
+  ],
+  "members": [
+   "M084",
+   "M085",
+   "M086"
+  ],
+  "original_recorded_text": "read_test.go:457: ses_a = \"old\" after the old bucket's answer, want the new bucket's"
+ },
+ {
+  "id": "G3-fence-noexpiry",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:543: Refresh(ses_a) below the fence past its TTL = <nil>, want not found",
+   "G3-fence-noexpiry.forcing.json"
+  ],
+  "members": [
+   "M096",
+   "M097",
+   "M098",
+   "M099"
+  ],
+  "original_recorded_text": "read_test.go:608: Refresh(ses_a) below the fence past its TTL = <nil>, want not found"
+ },
+ {
+  "id": "G3-maxage-adopt",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+   "read_test.go:862: TTL after the recreate = ",
+   "G3-maxage-adopt.forcing.json"
+  ],
+  "members": [
+   "M107",
+   "M108",
+   "M109",
+   "M110",
+   "M113"
+  ],
+  "original_recorded_text": "read_test.go:995: TTL after the recreate = "
+ },
+ {
+  "id": "G3-leader-noexpiry",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestTheLeaderRefreshAnswersAsRefreshDoes",
+   "read_test.go:918: RefreshFromLeader(ses_live) past its deadline = <nil>, want nats: key not found",
+   "G3-leader-noexpiry.forcing.json"
+  ],
+  "members": [
+   "M115",
+   "M116",
+   "M117",
+   "M118"
+  ],
+  "original_recorded_text": "read_test.go:792: RefreshFromLeader(ses_live) past its deadline = <nil>, want nats: key not found"
+ },
+ {
+  "id": "G3-reap-oneform",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:64: messages stored after the last registration = 1, want the 3 published for it in either form",
+   "G3-reap-oneform.forcing.json"
+  ],
+  "members": [
+   "A04a",
+   "M128",
+   "M131"
+  ],
+  "original_recorded_text": "reaper_forms_test.go:56: messages stored after the last registration = 1, want the 3 published for it in either form"
+ },
+ {
+  "id": "G3-reap-uncond",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+   "reaper_test.go:119: delete ses_back = true, want false",
+   "G3-reap-uncond.forcing.json"
+  ],
+  "members": [
+   "M136",
+   "M139"
+  ],
+  "original_recorded_text": "reaper_test.go:123: delete ses_back = true, want false"
+ },
+ {
+  "id": "G3-reap-unresponsive",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+   "reaper_test.go:159: the pass reaped 2 records, want only the one past the horizon",
+   "G3-reap-unresponsive.forcing.json"
+  ],
+  "members": [
+   "M140",
+   "M144"
+  ],
+  "original_recorded_text": "reaper_test.go:165: the pass reaped 2 records, want only the one past the horizon"
+ },
+ {
+  "id": "G3-stored-cutoff-zero",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:345: after-last-old: messages stored after the last registration = 5, want the 3 published after it",
+   "G3-stored-cutoff-zero.forcing.json"
+  ],
+  "members": [
+   "A04b",
+   "M120",
+   "M125",
+   "M126",
+   "M153",
+   "M157"
+  ],
+  "original_recorded_text": "reaper_test.go:317: messages stored after the last registration = 5, want the 3 published after it"
+ },
+ {
+  "id": "G3-stored-renewed-budget",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads",
+   "reaper_test.go:528: messages stored after the last registration at the at boundary = 2, want 1 without renewing the pass-wide budget",
+   "G3-stored-renewed-budget.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "reaper_test.go:479: messages stored after the last registration at the at boundary = 2, want 1 without renewing the pass-wide budget"
+ },
+ {
+  "id": "G3-reap-nojudge",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+   "reaper_test.go:583: the pass deleted, counted and logged the record of a session that registered again",
+   "G3-reap-nojudge.forcing.json"
+  ],
+  "members": [
+   "M158",
+   "M161"
+  ],
+  "original_recorded_text": "reaper_test.go:535: the pass deleted, counted and logged the record of a session that registered again"
+ },
+ {
+  "id": "G3-refresh-pinned",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_PutRefreshesTTL",
+   "registry_test.go:248: expected entry to still exist after TTL refresh, got: nats: key not found",
+   "G3-refresh-pinned.forcing.json"
+  ],
+  "members": [
+   "M012",
+   "M013",
+   "M177",
+   "M178",
+   "M179"
+  ],
+  "original_recorded_text": "registry_test.go:339: expected entry to still exist after TTL refresh, got: nats: key not found"
+ },
+ {
+  "id": "G3-deleteif-halfdecoded",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance",
+   "registry_test.go:424: DeleteIf = kept for another client instance, want deleted for a value this build cannot read",
+   "G3-deleteif-halfdecoded.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "registry_test.go:528: DeleteIf = kept for another client instance, want deleted for a value this build cannot read"
+ },
+ {
+  "id": "G3-rewatch-noop",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+   "registry_test.go:660: ping after rewatch: nats: connection closed",
+   "G3-rewatch-noop.forcing.json"
+  ],
+  "members": [
+   "M003",
+   "M183",
+   "M184"
+  ],
+  "original_recorded_text": "registry_test.go:736: ping after rewatch: nats: connection closed"
+ },
+ {
+  "id": "G3-put-unfenced",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue",
+   "registry_test.go:754: older write-through restored local entry: {SessionID:ses_revision Port:13381 MachineID:local-host Dir:/local Title: Capabilities:[] UpdatedAt:",
+   "G3-put-unfenced.forcing.json"
+  ],
+  "members": [
+   "M005",
+   "M191",
+   "M192"
+  ],
+  "original_recorded_text": "registry_test.go:836: older write-through restored local entry: {SessionID:ses_revision Port:13381 MachineID:local-host Dir:/local Title: Capabilities:[] UpdatedAt:"
+ },
+ {
+  "id": "G3-evict-nofence",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+   "registry_test.go:791: Get returned a session restored by a stale watcher update",
+   "G3-evict-nofence.forcing.json"
+  ],
+  "members": [
+   "A01",
+   "M006",
+   "M194",
+   "M195"
+  ],
+  "original_recorded_text": "registry_test.go:869: Get returned a session restored by a stale watcher update"
+ },
+ {
+  "id": "G3-cleargap-drops",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp",
+   "republished_record_test.go:475: PutClearingGap over the standing writer's record wrote {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[] UpdatedAt:0 SelfSubscribed:true AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] BrokerToken:false CredentialAt:0 RepositoryGap:relay-mark unknown:map[]}, want {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[aside] UpdatedAt:0 SelfSubscribed:true AdmissionToken: WrittenAt:0 Host: MachineLabel: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] BrokerToken:false CredentialAt:0 RepositoryGap:relay-mark unknown:map[]}",
+   "G3-cleargap-drops.forcing.json"
+  ],
+  "members": [],
+  "original_recorded_text": "republished_record_test.go:558: PutClearingGap over the standing writer's record wrote {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[] UpdatedAt:0 SelfSubscribed:true Host: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] RepositoryGap:relay-mark unknown:map[]}, want {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[aside] UpdatedAt:0 SelfSubscribed:true Host: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] RepositoryGap:relay-mark unknown:map[]}"
+ },
+ {
+  "id": "G3-stop-notfinal",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:168: Rewatch after StopWatch armed ",
+   "G3-stop-notfinal.forcing.json"
+  ],
+  "members": [
+   "M209",
+   "M210",
+   "S14"
+  ],
+  "original_recorded_text": "stopwatch_test.go:106: the registry reports a failed watcher after StopWatch: session registry watcher stopped"
+ },
+ {
+  "id": "MAIN-M055",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveThatSucceedsEndsTheStoresRetry",
+   "known_test.go:497: the retry did not end after a move that succeeded within 1m0s",
+   "MAIN-M055.forcing.json"
+  ],
+  "members": [
+   "M055"
+  ],
+  "original_recorded_text": "known_test.go:800: the retry did not end after a move that succeeded within 1m0s"
+ },
+ {
+  "id": "C-4947-reaper-89",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "5m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+   "reaper_test.go:81: delete ses_",
+   "C-4947-reaper-89.forcing.json"
+  ],
+  "members": [
+   "M139"
+  ]
+ },
+ {
+  "id": "G3-reap-consumer-all",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "--require",
+   "], want [ses_gone]: every record it kept keeps its consumer",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+   "reaper_test.go:210: the pass deleted the consumers of [ses_",
+   "G3-reap-consumer-all.forcing.json"
+  ],
+  "members": [
+   "M145",
+   "M150"
+  ],
+  "original_recorded_text": "reaper_test.go:224: the pass deleted the consumers of [ses_"
+ },
+ {
+  "id": "G3-reap-consumer-first",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "--require",
+   "], want [ses_one ses_two]: the record behind the first one is asked for too",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+   "reaper_test.go:246: the pass asked for the consumers of [ses_",
+   "G3-reap-consumer-first.forcing.json"
+  ],
+  "members": [
+   "M129",
+   "M135",
+   "M137",
+   "M141",
+   "M146",
+   "M149",
+   "M151",
+   "M152",
+   "M154",
+   "M159",
+   "M163"
+  ],
+  "original_recorded_text": "reaper_test.go:262: the pass asked for the consumers of [ses_"
+ },
+ {
+  "id": "C-4947-known-277",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:96: the open took ",
+   "C-4947-known-277.forcing.json"
+  ],
+  "members": [
+   "M040",
+   "M041",
+   "M042"
+  ],
+  "original_recorded_text": "known_test.go:415: the open took "
+ },
+ {
+  "id": "I3-C1.4-stored",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:64: messages stored after the last registration = ",
+   "I3-C1.4-stored.forcing.json"
+  ],
+  "members": [
+   "C1.4"
+  ],
+  "note": "excluded member (stationary budget + shown deadline): head-only check that a stored-message reply held 11 s is accepted; base none",
+  "original_recorded_text": "reaper_forms_test.go:73: messages stored after the last registration = "
+ },
+ {
+  "id": "I3-C2.4-stored",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:345: after-last-old: messages stored after the last registration = ",
+   "I3-C2.4-stored.forcing.json"
+  ],
+  "members": [
+   "C2.4",
+   "362-START-STORED"
+  ],
+  "note": "excluded member (stationary budget + shown deadline): head-only check that a stored-message reply held 11 s is accepted; base none",
+  "original_recorded_text": "reaper_test.go:410: after-last-old: messages stored after the last registration = "
+ },
+ {
+  "id": "I3-C3.4-stored",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:653: after-last-old: messages stored after the last registration = ",
+   "I3-C3.4-stored.forcing.json"
+  ],
+  "members": [
+   "C3.4",
+   "362-CAP-STORED"
+  ],
+  "note": "excluded member (stationary budget + shown deadline): head-only check that a stored-message reply held 11 s is accepted; base none",
+  "original_recorded_text": "reaper_test.go:725: after-last-old: messages stored after the last registration = "
+ },
+ {
+  "id": "I3-B6-stored",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads",
+   "reaper_test.go:528: messages stored after the last registration at the ",
+   "I3-B6-stored.forcing.json"
+  ],
+  "forcing_files": [
+   "I3-B6-stored.forcing.json",
+   "I3-B6-stored--response-gate-add.patch",
+   "I3-B6-stored--response-gate-dial.patch"
+  ],
+  "members": [
+   "B6"
+  ],
+  "note": "excluded member (fake budget + shown deadline): head-only check that a held stored-message reply is accepted Re-anchored onto 201c2004 by context only: the same added and removed lines, the head's context (inputs commit 27ecf905's patch failed --fuzz=0 there). Head-only control (no base). Head forced: I3-B6-stored-head-forced-20261222T191838Z."
+ },
+ {
+  "id": "F-denied-open-hold",
+  "base_class": "ISO-A05-denied-open",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:122: the open took ",
+   "F-denied-open-hold.forcing.json"
+  ],
+  "members": [
+   "A05"
+  ],
+  "original_recorded_text": "known_grant_test.go:178: the open took "
+ },
+ {
+  "id": "G3-denied-open-second-attempt",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:136: the open sent the bucket's lookup 2 times, want once",
+   "G3-denied-open-second-attempt.forcing.json"
+  ],
+  "members": [
+   "A05"
+  ],
+  "original_recorded_text": "known_grant_test.go:141: the open sent the bucket's lookup 2 times, want once"
+ },
+ {
+  "id": "G3-denied-cache-wait",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:182: testwait: TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives: gave up waiting for WaitForCacheReady over a bucket that is not open to answer",
+   "G3-denied-cache-wait.forcing.json"
+  ],
+  "members": [
+   "A05"
+  ],
+  "original_recorded_text": "known_grant_test.go:215: WaitForCacheReady over a bucket that is not open, under a context already over: context canceled"
+ },
+ {
+  "id": "F-ready-legacy-keys",
+  "base_class": "READY-G3",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+   "legacy_keys_test.go:41: get the ",
+   "F-ready-legacy-keys.forcing.json"
+  ],
+  "members": [
+   "G3"
+  ],
+  "original_recorded_text": "legacy_keys_test.go:47: get the "
+ },
+ {
+  "id": "F-ready-bootstrap",
+  "base_class": "READY-BOOT",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionWatch_BootstrapPopulatesExistingKeys",
+   "cache_test.go:250: expected ses_boot after bootstrap, got ",
+   "F-ready-bootstrap.forcing.json"
+  ],
+  "members": [
+   "readiness:cache_test.go:304"
+  ],
+  "original_recorded_text": "cache_test.go:303: expected ses_boot after bootstrap, got "
+ },
+ {
+  "id": "F-362-usekv",
+  "base_class": "main",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:361: wait for the rebuilt watcher: context deadline exceeded",
+   "F-362-usekv.forcing.json"
+  ],
+  "members": [
+   "362-END"
+  ],
+  "note": "useKV's End keeps its 5 s context: End's work starts 6 s late; at main that context also bounds the readiness wait, which fails; at the head the readiness wait is waitFollowing and passes"
+ },
+ {
+  "id": "F-362-race",
+  "base_class": "ISO-362-race",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestRegistryReadsRaceWatchedWritesAndExpiry",
+   "expiry_test.go:153: Get(ses_race_",
+   "F-362-race.forcing.json"
+  ],
+  "members": [
+   "362-RACE"
+  ],
+  "note": "planted defect: Get answers a wrong Port once after an expiry removal, and the first three Gets start 400 ms late; the 300 ms base misses it, the fact-ended head catches it",
+  "original_recorded_text": "expiry_test.go:186: Get(ses_race_"
+ },
+ {
+  "id": "F-362-reaper-start",
+  "base_class": "ISO-362-after-last-old",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:345: after-last-old: messages stored after the last registration = ",
+   "F-362-reaper-start.forcing.json"
+  ],
+  "members": [
+   "A14a"
+  ],
+  "note": "A14a: NextStoredMessage answers each stamp 2 ms late; the base registers 10 ms after the last old stamp with 20 ms between the stamps and misses it, the head registers a millisecond after it and counts the last old message",
+  "original_recorded_text": "reaper_test.go:410: after-last-old: messages stored after the last registration = "
+ },
+ {
+  "id": "P-reaper-after-start",
+  "base_class": "ISO-362-before-first-counted",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:345: before-first-counted: messages stored after the last registration = ",
+   "P-reaper-after-start.forcing.json"
+  ],
+  "members": [
+   "A14b"
+  ],
+  "note": "A14b: NextStoredMessage answers each stamp 5 ms early; the base registers 10 ms before the first counted stamp with 20 ms between the stamps and misses it, the head registers a millisecond before it and leaves the first counted message out",
+  "original_recorded_text": "reaper_test.go:410: before-first-counted: messages stored after the last registration = "
+ },
+ {
+  "id": "F-362-reaper-cap",
+  "base_class": "ISO-362-after-last-old",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:653: after-last-old: messages stored after the last registration = ",
+   "F-362-reaper-cap.forcing.json"
+  ],
+  "members": [
+   "A14a"
+  ],
+  "note": "A14a: NextStoredMessage answers each stamp 2 ms late; the base registers 10 ms after the last old stamp with 20 ms between the stamps and misses it, the head registers a millisecond after it and counts the last old message",
+  "original_recorded_text": "reaper_test.go:725: after-last-old: messages stored after the last registration = "
+ },
+ {
+  "id": "P-reaper-after-cap",
+  "base_class": "ISO-362-before-first-counted",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:653: before-first-counted: messages stored after the last registration = ",
+   "P-reaper-after-cap.forcing.json"
+  ],
+  "members": [
+   "A14b"
+  ],
+  "note": "A14b: NextStoredMessage answers each stamp 5 ms early; the base registers 10 ms before the first counted stamp with 20 ms between the stamps and misses it, the head registers a millisecond before it and leaves the first counted message out",
+  "original_recorded_text": "reaper_test.go:725: before-first-counted: messages stored after the last registration = "
+ },
+ {
+  "id": "N-362-end-442",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--forbid",
+   "delete its consumer: context deadline exceeded",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:",
+   "N-362-end-442.forcing.json"
+  ],
+  "members": [],
+  "note": "End(ctx) at the fixture head: every consumer stop waits 6 s; the test's End runs under its give-up (rebuildWatcher, fixtures_test.go:145), so three runs pass with the marker and without End's deadline line; no-defect evidence, not a control."
+ },
+ {
+  "id": "N-362-end-508",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--forbid",
+   "delete its consumer: context deadline exceeded",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:",
+   "N-362-end-508.forcing.json"
+  ],
+  "members": [],
+  "note": "End(ctx) at the fixture head: every consumer stop waits 6 s; the test's End runs under its give-up (rebuildWatcher, fixtures_test.go:145), so three runs pass with the marker and without End's deadline line; no-defect evidence, not a control."
+ },
+ {
+  "id": "N-362-ttl-114",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestRegistryReadsRaceWatchedWritesAndExpiry",
+   "none",
+   "N-362-ttl-114.forcing.json"
+  ],
+  "members": [],
+  "note": "TTL probe: the expiry callback runs 6 s late every time; the test's TTL is its subject and the test passes; no-defect evidence, not a control"
+ },
+ {
+  "id": "N-362-ttl-238",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent",
+   "none",
+   "N-362-ttl-238.forcing.json"
+  ],
+  "members": [],
+  "note": "TTL probe: the expiry callback runs 6 s late every time; the test's TTL is its subject and the test passes; no-defect evidence, not a control"
+ },
+ {
+  "id": "N-362-ttl-284",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestRevisionFencesStayBoundedAsSessionsComeAndGo",
+   "none",
+   "N-362-ttl-284.forcing.json"
+  ],
+  "members": [],
+  "note": "TTL probe: the expiry callback runs 6 s late every time; the test's TTL is its subject and the test passes; no-defect evidence, not a control"
+ },
+ {
+  "id": "N-362-ttl-360",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestLastSeenRetentionKeepsTheRecordAndFenceThatLong",
+   "none",
+   "N-362-ttl-360.forcing.json"
+  ],
+  "members": [],
+  "note": "TTL probe: the expiry callback runs 6 s late every time; the test's TTL is its subject and the test passes; no-defect evidence, not a control"
+ },
+ {
+  "id": "F-inner-B220-a",
+  "base_class": "OVR-B220-F-R",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:209: register ses_unknown_no_key: ",
+   "F-inner-B220-a.forcing.json"
+  ],
+  "members": [
+   "S04-a",
+   "A23"
+  ],
+  "note": "unknownAfter's registration write of ses_unknown_no_key that lands (write #2 on its key subject), its PubAck held 11 s against the client's 10 s request wait",
+  "original_recorded_text": "record_binding_test.go:275: register ses_unknown_no_key: "
+ },
+ {
+  "id": "F-inner-B220-b",
+  "base_class": "OVR-B220-F-R",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:209: register ses_unknown_no_machine: ",
+   "F-inner-B220-b.forcing.json"
+  ],
+  "members": [
+   "S04-b",
+   "A23"
+  ],
+  "note": "unknownAfter's registration write of ses_unknown_no_machine that lands (write #2 on its key subject), its PubAck held 11 s against the client's 10 s request wait",
+  "original_recorded_text": "record_binding_test.go:275: register ses_unknown_no_machine: "
+ },
+ {
+  "id": "F-inner-B220-c",
+  "base_class": "OVR-B220-F-R",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:209: register ses_unknown_other_key: ",
+   "F-inner-B220-c.forcing.json"
+  ],
+  "members": [
+   "S04-c",
+   "A23"
+  ],
+  "note": "unknownAfter's registration write of ses_unknown_other_key that lands (write #3 on its key subject), its PubAck held 11 s against the client's 10 s request wait",
+  "original_recorded_text": "record_binding_test.go:275: register ses_unknown_other_key: "
+ },
+ {
+  "id": "F-inner-B220-d",
+  "base_class": "OVR-B220-F-R",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:229: register ses_unknown_bound: ",
+   "F-inner-B220-d.forcing.json"
+  ],
+  "members": [
+   "S04-d",
+   "A23"
+  ],
+  "note": "unknownAfter's registration write over the bound record (write #2: #1 is the raw seed Put), its PubAck held 11 s",
+  "original_recorded_text": "record_binding_test.go:291: register ses_unknown_bound: "
+ },
+ {
+  "id": "F-inner-P114",
+  "base_class": "OVR-F-inner-P114",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence",
+   "republished_record_test.go:105: register ses_republished_registration over the record republished at ",
+   "F-inner-P114.forcing.json"
+  ],
+  "members": [
+   "S05-1",
+   "A23"
+  ],
+  "note": "the first write after the seed on $KV.envoy_sessions.ses_republished_registration (the one the RePublish refuses), its answer held 11 s against the client's 10 s request wait",
+  "original_recorded_text": "republished_record_test.go:121: register ses_republished_registration over the record republished at "
+ },
+ {
+  "id": "F-inner-P499",
+  "base_class": "OVR-F-inner-P499",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp",
+   "republished_record_test.go:451: PutClearingGap(ses_clear_gap_cached): ",
+   "F-inner-P499.forcing.json"
+  ],
+  "members": [
+   "S07-5",
+   "A23"
+  ],
+  "note": "PutClearingGap's write carrying self_subscribed:true (write #4), its PubAck held 11 s",
+  "original_recorded_text": "republished_record_test.go:560: PutClearingGap(ses_clear_gap_cached): "
+ },
+ {
+  "id": "F-inner-P586",
+  "base_class": "OVR-F-inner-P586",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession",
+   "republished_record_test.go:508: PutClearingGap(ses_clear_foreign): ",
+   "F-inner-P586.forcing.json"
+  ],
+  "members": [
+   "S08-2",
+   "A23"
+  ],
+  "note": "the seamed PutClearingGap's write carrying self_subscribed:true (write #2), its PubAck held 11 s"
+ },
+ {
+  "id": "F-inner-P620",
+  "base_class": "OVR-F-inner-P620",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapDecidesFromEachPassRecord",
+   "republished_record_test.go:543: PutClearingGap(ses_clear_perpass): ",
+   "F-inner-P620.forcing.json"
+  ],
+  "members": [
+   "S09-2",
+   "A23"
+  ],
+  "note": "the second pass's clearing write that lands (write #3), its PubAck held 11 s; the refused-CAS seam and the second pass stay",
+  "original_recorded_text": "republished_record_test.go:674: PutClearingGap(ses_clear_perpass): "
+ },
+ {
+  "id": "F-inner-P666",
+  "base_class": "OVR-F-inner-P666",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey",
+   "republished_record_test.go:579: PutClearingGap(ses_clear_no_key): ",
+   "F-inner-P666.forcing.json"
+  ],
+  "members": [
+   "S10-3",
+   "A23"
+  ],
+  "note": "the ses_clear_no_key clearing write (write #2), its PubAck held 11 s; the earlier absent-record case runs unheld",
+  "original_recorded_text": "republished_record_test.go:719: PutClearingGap(ses_clear_no_key): "
+ },
+ {
+  "id": "F-inner-C114",
+  "base_class": "OVR-F-inner-C114",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey",
+   "claim_refresh_one_read_test.go:98: PutClearingGap(ses_refresh_server_written) over the record republished at ",
+   "F-inner-C114.forcing.json"
+  ],
+  "members": [
+   "S31-1",
+   "A23"
+  ],
+  "note": "the clearing write carrying self_subscribed:true (write #2), its PubAck held 11 s",
+  "original_recorded_text": "claim_refresh_one_read_test.go:120: PutClearingGap(ses_refresh_server_written) over the record republished at "
+ },
+ {
+  "id": "F-inner-C148",
+  "base_class": "OVR-F-inner-C148",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain",
+   "claim_refresh_one_read_test.go:118: PutClearingGap(ses_refresh_raced_by_server): ",
+   "F-inner-C148.forcing.json"
+  ],
+  "members": [
+   "S32-2",
+   "A23"
+  ],
+  "note": "the second clearing write, the one that lands (write #3), its PubAck held 11 s; writes == 2 stays",
+  "original_recorded_text": "claim_refresh_one_read_test.go:154: PutClearingGap(ses_refresh_raced_by_server): "
+ },
+ {
+  "id": "F-marker-H32",
+  "base_class": "OVR-H32-F-R",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestHandleAgentMessageDecidesOnTheRowAndTheRecord",
+   "handler_test.go:32: register ses_recorded: ",
+   "F-marker-H32.forcing.json"
+  ],
+  "members": [
+   "S30-seed",
+   "A23"
+  ],
+  "note": "the seed registration's delete-marker read of ses_recorded (GetLatest's second direct get), held 11 s against the client's 10 s request wait",
+  "original_recorded_text": "handler_test.go:56: register ses_recorded: "
+ },
+ {
+  "id": "F-inner-H32-seed",
+  "base_class": "OVR-H32-F-R",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestHandleAgentMessageDecidesOnTheRowAndTheRecord",
+   "handler_test.go:32: register ses_recorded: ",
+   "F-inner-H32-seed.forcing.json"
+  ],
+  "members": [
+   "S30-seed",
+   "A23"
+  ],
+  "note": "the seed registration's write of ses_recorded, its PubAck held 11 s against the client's 10 s request wait",
+  "original_recorded_text": "handler_test.go:56: register ses_recorded: "
+ },
+ {
+  "id": "F-get-H32-seed",
+  "base_class": "OVR-H32-F-S",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestHandleAgentMessageDecidesOnTheRowAndTheRecord",
+   "handler_test.go:34: register ses_recorded: ",
+   "F-get-H32-seed.forcing.json"
+  ],
+  "members": [
+   "S30-seed"
+  ],
+  "note": "the seed registration's direct get of ses_recorded, held 11 s against the registry's 10 s legacy MaxWait",
+  "original_recorded_text": "handler_test.go:57: register ses_recorded: "
+ },
+ {
+  "id": "F-inner-H32",
+  "base_class": "OVR-H32-F-S",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestHandleAgentMessageDecidesOnTheRowAndTheRecord",
+   "handler_test.go:78: the read of a session the bucket holds no record of answered ",
+   "F-inner-H32.forcing.json"
+  ],
+  "members": [
+   "S30-10",
+   "A23"
+  ],
+  "note": "Refresh's direct get of ses_unknown (#6 of that key's direct gets in the test; #1-#2 of ses_recorded are its seed's), held 11 s against the registry's 10 s legacy MaxWait",
+  "original_recorded_text": "handler_test.go:102: the read of a session the bucket holds no record of answered "
+ },
+ {
+  "id": "F-B220-a",
+  "base_class": "ISO-S04-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:209: register ses_unknown_no_key: ",
+   "F-B220-a.forcing.json"
+  ],
+  "members": [
+   "S04",
+   "M214"
+  ],
+  "note": "the registry's update #2 of ses_unknown_no_key, held 11 s inside its bounded call; unknownAfter's 10 s context ends it at the base",
+  "original_recorded_text": "record_binding_test.go:277: register ses_unknown_no_key: "
+ },
+ {
+  "id": "F-B220-b",
+  "base_class": "ISO-S04-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:209: register ses_unknown_no_machine: ",
+   "F-B220-b.forcing.json"
+  ],
+  "members": [
+   "S04",
+   "M214"
+  ],
+  "note": "the registry's update #2 of ses_unknown_no_machine, held 11 s inside its bounded call; unknownAfter's 10 s context ends it at the base",
+  "original_recorded_text": "record_binding_test.go:277: register ses_unknown_no_machine: "
+ },
+ {
+  "id": "F-B220-c",
+  "base_class": "ISO-S04-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:209: register ses_unknown_other_key: ",
+   "F-B220-c.forcing.json"
+  ],
+  "members": [
+   "S04",
+   "M214"
+  ],
+  "note": "the registry's update #2 of ses_unknown_other_key, held 11 s inside its bounded call; unknownAfter's 10 s context ends it at the base",
+  "original_recorded_text": "record_binding_test.go:277: register ses_unknown_other_key: "
+ },
+ {
+  "id": "F-B220-d",
+  "base_class": "ISO-S04-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:229: register ses_unknown_bound: ",
+   "F-B220-d.forcing.json"
+  ],
+  "members": [
+   "S04",
+   "M214"
+  ],
+  "note": "the registry's update #1 of ses_unknown_bound, held 11 s inside its bounded call; unknownAfter's 10 s context ends it at the base",
+  "original_recorded_text": "record_binding_test.go:293: register ses_unknown_bound: "
+ },
+ {
+  "id": "F-P114",
+  "base_class": "ISO-S05-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence",
+   "republished_record_test.go:106: register ses_republished_registration over the record republished at ",
+   "F-P114.forcing.json"
+  ],
+  "members": [
+   "S05",
+   "M215"
+  ],
+  "note": "the registry's update #2 of ses_republished_registration, held 11 s; the 10 s context ends it at the base",
+  "original_recorded_text": "republished_record_test.go:123: register ses_republished_registration over the record republished at "
+ },
+ {
+  "id": "F-P499",
+  "base_class": "ISO-S07-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp",
+   "republished_record_test.go:451: PutClearingGap(ses_clear_gap_cached): ",
+   "F-P499.forcing.json"
+  ],
+  "members": [
+   "S07",
+   "M217"
+  ],
+  "note": "the first self-subscribing clearing update of ses_clear_gap_cached, held 16 s; the shared 15 s context ends it at the base",
+  "original_recorded_text": "republished_record_test.go:561: PutClearingGap(ses_clear_gap_cached): "
+ },
+ {
+  "id": "F-P586",
+  "base_class": "ISO-S08-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession",
+   "republished_record_test.go:508: PutClearingGap(ses_clear_foreign): ",
+   "F-P586.forcing.json"
+  ],
+  "members": [
+   "S08",
+   "M218"
+  ],
+  "note": "the first self-subscribing clearing update of ses_clear_foreign, held 16 s; the shared 15 s context ends it at the base",
+  "original_recorded_text": "republished_record_test.go:631: PutClearingGap(ses_clear_foreign): "
+ },
+ {
+  "id": "F-P620",
+  "base_class": "ISO-S09-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapDecidesFromEachPassRecord",
+   "republished_record_test.go:543: PutClearingGap(ses_clear_perpass): ",
+   "F-P620.forcing.json"
+  ],
+  "members": [
+   "S09",
+   "M219"
+  ],
+  "note": "the first self-subscribing clearing update of ses_clear_perpass, held 16 s; the shared 15 s context ends it at the base",
+  "original_recorded_text": "republished_record_test.go:675: PutClearingGap(ses_clear_perpass): "
+ },
+ {
+  "id": "F-P666",
+  "base_class": "ISO-S10-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey",
+   "republished_record_test.go:579: PutClearingGap(ses_clear_no_key): ",
+   "F-P666.forcing.json"
+  ],
+  "members": [
+   "S10",
+   "M220"
+  ],
+  "note": "the first self-subscribing clearing update of ses_clear_no_key, held 16 s; the shared 15 s context ends it at the base",
+  "original_recorded_text": "republished_record_test.go:720: PutClearingGap(ses_clear_no_key): "
+ },
+ {
+  "id": "F-P708",
+  "base_class": "ISO-S11-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange",
+   "republished_record_test.go:627: PutClearingGap(ses_clear_every_write_lost) sent ",
+   "F-P708.forcing.json"
+  ],
+  "members": [
+   "S11",
+   "M221"
+  ],
+  "note": "each subtest registry's update #2 of ses_clear_every_write_lost (its first clearing update), held 16 s before losingUpdateKV; the 15 s context ends the call at the base",
+  "original_recorded_text": "republished_record_test.go:784: PutClearingGap(ses_clear_every_write_lost) sent "
+ },
+ {
+  "id": "F-C114",
+  "base_class": "ISO-S31-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey",
+   "claim_refresh_one_read_test.go:98: PutClearingGap(ses_refresh_server_written) over the record republished at ",
+   "F-C114.forcing.json"
+  ],
+  "members": [
+   "S31",
+   "M241"
+  ],
+  "note": "the clearing update of ses_refresh_server_written, held 11 s; the 10 s context ends it at the base",
+  "original_recorded_text": "claim_refresh_one_read_test.go:122: PutClearingGap(ses_refresh_server_written) over the record republished at "
+ },
+ {
+  "id": "F-C148",
+  "base_class": "ISO-S32-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain",
+   "claim_refresh_one_read_test.go:118: PutClearingGap(ses_refresh_raced_by_server): ",
+   "F-C148.forcing.json"
+  ],
+  "members": [
+   "S32",
+   "M242"
+  ],
+  "note": "the registry's update #3 of ses_refresh_raced_by_server, the second clear after the lost CAS, held 11 s",
+  "original_recorded_text": "claim_refresh_one_read_test.go:156: PutClearingGap(ses_refresh_raced_by_server): "
+ },
+ {
+  "id": "F-H32",
+  "base_class": "ISO-S30-ctx",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestHandleAgentMessageDecidesOnTheRowAndTheRecord",
+   "handler_test.go:75: the read of a session the bucket holds no record of answered ",
+   "F-H32.forcing.json"
+  ],
+  "forcing_files": [
+   "F-H32.forcing.json",
+   "F-H32--registry.go.patch"
+  ],
+  "members": [
+   "S30",
+   "M240"
+  ],
+  "note": "the sixth Refresh of ses_unknown (the final guard after the eager reads), held 6 s inside its bounded call; readRecord's 5 s context ends it at the base Re-anchored onto 201c2004 by context only: the same added and removed lines, the head's context (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base ISO-S30-ctx is re-made above the next head (decisions.tsv: iso) and did not exist for this step; the recorded line is the c7716bcd line carried to its place at 201c2004, which a base that adds or removes lines above it moves. Head forced: F-H32-head-forced-20261222T191947Z.",
+  "original_recorded_text": "handler_test.go:97: the read of a session the bucket holds no record of answered "
+ },
+ {
+  "id": "F-handler-input-ttl",
+  "base_class": "OVR-F-handler-input-ttl",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestHandleAgentMessageDecidesOnTheRowAndTheRecord",
+   "handler_test.go:40: the read of ses_recorded for the row elsewhere answered ",
+   "F-handler-input-ttl.forcing.json"
+  ],
+  "members": [
+   "A22"
+  ],
+  "note": "the first Refresh of ses_recorded waits 11 s before it reads; at the base newSessionRegistry's 10 s TTL has expired the record, so the read answers no record",
+  "original_recorded_text": "handler_test.go:68: the read of ses_recorded for the row elsewhere answered "
+ },
+ {
+  "id": "F-cas-ready",
+  "base_class": "ISO-S03-ready",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails",
+   "registry_cas_test.go:47: warm pod a's session cache: context deadline exceeded",
+   "F-cas-ready.forcing.json"
+  ],
+  "members": [
+   "S03-A-a",
+   "S03",
+   "M213"
+  ],
+  "note": "pod a's watcher (the first session registry watcher of the test) completes its first scan only 6 s after its readiness wait began; podRegistries' 5 s context ends that wait at the base",
+  "original_recorded_text": "registry_cas_test.go:58: warm pod a's session cache: context deadline exceeded"
+ },
+ {
+  "id": "F-cas-ready-A-b",
+  "base_class": "ISO-S03-ready",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails",
+   "registry_cas_test.go:47: warm pod b's session cache: context deadline exceeded",
+   "F-cas-ready-A-b.forcing.json"
+  ],
+  "members": [
+   "S03-A-b"
+  ],
+  "note": "pod b's watcher (the second session registry watcher of the test) completes its first scan only 6 s after its readiness wait began; podRegistries' 5 s context ends that wait at the base",
+  "original_recorded_text": "registry_cas_test.go:58: warm pod b's session cache: context deadline exceeded"
+ },
+ {
+  "id": "F-cas-ready-B-a",
+  "base_class": "ISO-S03-ready",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionWriteThatLosesEveryRaceIsAConflict",
+   "registry_cas_test.go:92: warm pod a's session cache: context deadline exceeded",
+   "F-cas-ready-B-a.forcing.json"
+  ],
+  "members": [
+   "S03-B-a"
+  ],
+  "note": "pod a's watcher (the first session registry watcher of the test) completes its first scan only 6 s after its readiness wait began; podRegistries' 5 s context ends that wait at the base",
+  "original_recorded_text": "registry_cas_test.go:107: warm pod a's session cache: context deadline exceeded"
+ },
+ {
+  "id": "F-cas-ready-B-b",
+  "base_class": "ISO-S03-ready",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionWriteThatLosesEveryRaceIsAConflict",
+   "registry_cas_test.go:92: warm pod b's session cache: context deadline exceeded",
+   "F-cas-ready-B-b.forcing.json"
+  ],
+  "members": [
+   "S03-B-b"
+  ],
+  "note": "pod b's watcher (the second session registry watcher of the test) completes its first scan only 6 s after its readiness wait began; podRegistries' 5 s context ends that wait at the base",
+  "original_recorded_text": "registry_cas_test.go:107: warm pod b's session cache: context deadline exceeded"
+ },
+ {
+  "id": "F-R28",
+  "base_class": "ISO-S33-ready",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "3m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace",
+   "replicated_conflict_test.go:43: WaitForCacheReady: context deadline exceeded",
+   "F-R28.forcing.json"
+  ],
+  "members": [
+   "S33",
+   "M243"
+  ],
+  "note": "the registry's readiness is released only 31 s after WaitReady began, after the leader move; the 30 s context ends the wait at the base"
+ },
+ {
+  "id": "P-reaper-gap",
+  "base_class": "ISO-S13-gap",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:64: messages stored after the last registration = ",
+   "P-reaper-gap.forcing.json"
+  ],
+  "members": [
+   "S13",
+   "M223"
+  ],
+  "note": "planted defect: NextStoredMessage answers each of the counted messages 5 ms early (LastStoredMessage, the fixture's stamp, unchanged); the base's 10 ms gap hides it, the head registers a millisecond before the first counted stamp and counts too few",
+  "original_recorded_text": "reaper_forms_test.go:73: messages stored after the last registration = "
+ },
+ {
+  "id": "P-stop-final",
+  "base_class": "ISO-S14-state",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:168: Rewatch after StopWatch armed ",
+   "P-stop-final.forcing.json"
+  ],
+  "members": [
+   "S14",
+   "M224",
+   "S14-JOIN"
+  ],
+  "note": "planted defect: a watch reads a stopped watcher as running, so Rewatch after StopWatch installs one, and that watcher's end comes 1 s after the drain closed it; the base's 500 ms window misses it, the head's arm count catches the install",
+  "original_recorded_text": "stopwatch_test.go:183: Rewatch after StopWatch armed "
+ },
+ {
+  "id": "P-stop-closed",
+  "base_class": "ISO-S14-join",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:180: the registry reports a failed watcher after StopWatch: session registry watcher stopped",
+   "P-stop-closed.forcing.json"
+  ],
+  "members": [
+   "S14",
+   "S14-JOIN"
+  ],
+  "note": "planted defect: the end work of the consume of the session registry's watcher that StopWatch retired (closed; stopped, not ended) waits 10 s and then records and reports the end without the retired-subscription guard; every other watcher runs native code, the one rebuildWatcher ended among them; the base reads WatchErr before it, the joined head after",
+  "original_recorded_text": "stopwatch_test.go:196: the registry reports a failed watcher after StopWatch: session registry final-stop watcher stopped"
+ },
+ {
+  "id": "N-known-end",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--forbid",
+   "delete its consumer: context deadline exceeded",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestKnownSessionsAnswerNoRecordPastTheRetention",
+   "known_test.go:",
+   "N-known-end.forcing.json"
+  ],
+  "members": [
+   "S02",
+   "M212"
+  ],
+  "note": "End(ctx) at the fixture head: every consumer stop waits 6 s; the test's End runs under its give-up (rebuildWatcher, fixtures_test.go:145), so three runs pass with the marker and without End's deadline line; no-defect evidence, not a control."
+ },
+ {
+  "id": "F-known-reconnect",
+  "base_class": "main",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "--extra-forcing",
+   "F-known-reconnect.forcing.json",
+   "F-known-reconnect--nats.go.patch",
+   "--timeout",
+   "2m",
+   ".",
+   "internal/session",
+   "TestAKnownBucketOpenWhileNATSReconnectsFailsByName",
+   "known_grant_test.go:47: the connection reads "
+  ],
+  "members": [
+   "S01",
+   "M211"
+  ],
+  "note": "the connection's first error processing after its server stopped (processOpErr) waits 11 s once the test's own wait for RECONNECTING began; the base's 10 s Holds ends first, the head's Until waits for the status"
+ },
+ {
+  "id": "F-cas-input-ttl",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "base_class": "OVR-F-cas-input-ttl",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails",
+   "registry_cas_test.go:59: future_field after pod B's stale heartbeat = \"\", want {\"kept\":true}",
+   "F-cas-input-ttl.forcing.json"
+  ],
+  "forcing_files": [
+   "F-cas-input-ttl.forcing.json",
+   "F-cas-input-ttl--registry.go.patch"
+  ],
+  "members": [
+   "A19"
+  ],
+  "note": "pod B's heartbeat of ses_contended, the second write of that session through pod B's registry, waits 65 s before it reads; at the base podRegistries' one-minute TTL has expired the record pod A stored with the newer build's future_field, so the heartbeat writes the registration without it (registry_cas_test.go:59). The forcing's gate names TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails (registry_cas_test.go:43), ses_contended and forcingNth(r, 2). Its base, OVR-F-cas-input-ttl (podRegistries' givenUpRegistry with WithSessionTTL(time.Minute), registry_cas_test.go:20), is unchanged and applies at b01cbb02."
+ },
+ {
+  "id": "P-input-ttl-B220",
+  "base_class": "OVR-A20-B220",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:208: the registration of ses_unknown_no_key over a body naming no key and a machine stored its unknown key forged_key = ",
+   "P-input-ttl-B220.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S04"
+  ],
+  "note": "planted defect: a registration carries the stored record's unknown keys with no binding check (the row's own control), and unknownAfter's write of ses_unknown_no_key waits 65 s; at the base the one-minute TTL has expired the RePublished record and hides the carry, the zero-TTL head carries forged_key",
+  "original_recorded_text": "record_binding_test.go:276: the registration of ses_unknown_no_key over a body naming no key and a machine stored its unknown key forged_key = "
+ },
+ {
+  "id": "P-input-ttl-B220-d",
+  "base_class": "OVR-A20-B220",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey",
+   "record_binding_test.go:228: the registration of ses_unknown_bound over its newer build's record stored future_key = ",
+   "P-input-ttl-B220-d.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S04-d"
+  ],
+  "note": "unknownAfter's write over the bound record waits 65 s; at the base the one-minute TTL has expired it, so future_key is not kept",
+  "original_recorded_text": "record_binding_test.go:292: the registration of ses_unknown_bound over its newer build's record stored future_key = "
+ },
+ {
+  "id": "P-input-ttl-P114",
+  "base_class": "OVR-P-input-ttl-P114",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence",
+   "republished_record_test.go:104: register ses_republished_registration over the record republished at ",
+   "P-input-ttl-P114.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S05"
+  ],
+  "note": "planted defect: a write that lost reads the key again by direct get, never the leader (before the fix every registration over the RePublish loses), and the healing registration waits 65 s; at the base the one-minute TTL has expired the RePublished record and hides it, the zero-TTL head loses every write",
+  "original_recorded_text": "republished_record_test.go:121: register ses_republished_registration over the record republished at "
+ },
+ {
+  "id": "P-input-ttl-P499",
+  "base_class": "OVR-P-input-ttl-P499",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp",
+   "republished_record_test.go:475: PutClearingGap over the standing writer's record wrote ",
+   "P-input-ttl-P499.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S07"
+  ],
+  "note": "PutClearingGap waits 65 s before its leader read; at the base the one-minute TTL has expired the standing writer's record, so the clear writes a bare record",
+  "original_recorded_text": "republished_record_test.go:588: PutClearingGap over the standing writer's record wrote "
+ },
+ {
+  "id": "P-input-ttl-P586",
+  "base_class": "OVR-P-input-ttl-P586",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession",
+   "republished_record_test.go:511: read ses_clear_foreign after the refresh: found=false",
+   "P-input-ttl-P586.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S08"
+  ],
+  "note": "the clear's write of ses_clear_foreign lands, then the call waits 65 s before it answers; at the base the one-minute TTL has expired the record it wrote before the row reads it",
+  "original_recorded_text": "republished_record_test.go:634: read ses_clear_foreign after the refresh: found=false"
+ },
+ {
+  "id": "P-input-ttl-P620",
+  "base_class": "OVR-P-input-ttl-P620",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapDecidesFromEachPassRecord",
+   "republished_record_test.go:549: read ses_clear_perpass after the refresh: found=false",
+   "P-input-ttl-P620.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S09"
+  ],
+  "note": "the clear's write of ses_clear_perpass lands, then the call waits 65 s before it answers; at the base the one-minute TTL has expired the record it wrote before the row reads it",
+  "original_recorded_text": "republished_record_test.go:681: read ses_clear_perpass after the refresh: found=false"
+ },
+ {
+  "id": "P-input-ttl-P666",
+  "base_class": "OVR-P-input-ttl-P666",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey",
+   "republished_record_test.go:582: read ses_clear_no_key's newest record: ",
+   "P-input-ttl-P666.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S10"
+  ],
+  "note": "the clear's write of ses_clear_no_key lands, then the call waits 65 s before it answers; at the base the one-minute TTL has expired the record it wrote before the row reads it",
+  "original_recorded_text": "republished_record_test.go:723: read ses_clear_no_key's newest record: "
+ },
+ {
+  "id": "P-input-ttl-C114",
+  "base_class": "OVR-P-input-ttl-C114",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey",
+   "claim_refresh_one_read_test.go:99: after the refresh over the RePublish: StoredByWriter(ses_refresh_server_written) = ",
+   "P-input-ttl-C114.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S31"
+  ],
+  "note": "the clear's write of ses_refresh_server_written lands, then the call waits 65 s before it answers; at the base the one-minute TTL has expired the record it wrote before the row reads it",
+  "original_recorded_text": "claim_refresh_one_read_test.go:123: after the refresh over the RePublish: StoredByWriter(ses_refresh_server_written) = "
+ },
+ {
+  "id": "P-input-ttl-C148",
+  "base_class": "OVR-P-input-ttl-C148",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain",
+   "claim_refresh_one_read_test.go:124: after the refresh raced by a RePublish: StoredByWriter(ses_refresh_raced_by_server) = ",
+   "P-input-ttl-C148.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S32"
+  ],
+  "note": "the clear's write of ses_refresh_raced_by_server lands, then the call waits 65 s before it answers; at the base the one-minute TTL has expired the record it wrote before the row reads it",
+  "original_recorded_text": "claim_refresh_one_read_test.go:162: after the refresh raced by a RePublish: StoredByWriter(ses_refresh_raced_by_server) = "
+ },
+ {
+  "id": "P-input-ttl-P708",
+  "base_class": "OVR-P-input-ttl-P708",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange",
+   "republished_record_test.go:637: PutClearingGap(ses_clear_every_write_lost) whose every update loses answered ",
+   "P-input-ttl-P708.forcing.json"
+  ],
+  "members": [
+   "A20",
+   "S11"
+  ],
+  "note": "PutClearingGap waits 65 s before its first leader read; at the base the bucket's one-minute TTL has removed the seed, so the last read finds no own record and the call answers ErrWriteConflict",
+  "original_recorded_text": "republished_record_test.go:794: PutClearingGap(ses_clear_every_write_lost) whose every update loses answered "
+ },
+ {
+  "id": "P-replicated-input-ttl",
+  "base_class": "OVR-P-replicated-input-ttl",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "4m",
+   "packages/envoy",
+   "internal/session",
+   "TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace",
+   "replicated_conflict_test.go:61: read the deleted key: <nil>, want nats.ErrKeyNotFound",
+   "P-replicated-input-ttl.forcing.json"
+  ],
+  "members": [
+   "A21"
+  ],
+  "note": "planted defect: the conditional delete's final attempt (after the one the replicating write made lose) deletes nothing, answers deleted, and answers 15 s later; at the base the 10 s TTL has expired the record the row reads, the zero-TTL head finds it"
+ },
+ {
+  "id": "P-final-read-error",
+  "base_class": "ISO-A24",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain",
+   "claim_refresh_one_read_test.go:127: read ses_refresh_raced_by_server after the refresh: StoredByWriter = ",
+   "P-final-read-error.forcing.json"
+  ],
+  "members": [
+   "A24",
+   "S32-FINAL"
+  ],
+  "note": "planted defect: only C148's last StoredByWriter (the second for its key) fails; the old zero-entry comparison passes, the checked read fails",
+  "original_recorded_text": "claim_refresh_one_read_test.go:165: read ses_refresh_raced_by_server after the refresh: StoredByWriter = "
+ },
+ {
+  "id": "F-denied-open-wait",
+  "base_class": "ISO-A05-open-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:151: the open's attempt asks through a JetStream context whose requests wait ",
+   "F-denied-open-wait.forcing.json"
+  ],
+  "members": [
+   "A05"
+  ],
+  "note": "planted defect: knownJetStream builds the attempt's JetStream context without nats.MaxWait(wait), so its requests wait nats.go's own 5 s; the head's Fetch expiry check fails at its assertion, and the base without that check (ISO-A05-open-wait) misses it",
+  "original_recorded_text": "known_grant_test.go:183: a pull request through the open's JetStream context expires in "
+ },
+ {
+  "id": "F-fence-fillers-age",
+  "base_class": "ISO-fence-fillers-age",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "F-fence-fillers-age--nats.go.patch",
+   "--timeout",
+   "3m",
+   "--require",
+   "ORDERED CAPTURE: pause_ending stream=KV_envoy_sessions",
+   "--forbid",
+   "ORDERED CAPTURE ERROR:",
+   ".",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:502: testwait: TestARefreshTheFenceDropsAnswersTheBucketsEntry: gave up waiting for the watcher to deliver every filler record "
+  ],
+  "members": [
+   "A02"
+  ],
+  "note": "before the first ses_filler write, the session bucket's one ordered consumer is paused with the server's native CONSUMER.PAUSE for 75 s; the base's first bucket is the registry's, with WithSessionTTL(time.Minute)'s one-minute MaxAge, so the filler record the bucket keeps of the 20 (history 1) expires before the pause ends and the filler wait gives up at its give-up; the head's ageless bucket keeps it, and the consumer delivers it when the pause ends",
+  "original_recorded_text": "read_test.go:581: testwait: TestARefreshTheFenceDropsAnswersTheBucketsEntry: gave up waiting for the watcher to deliver every filler record "
+ },
+ {
+  "id": "F-stopwatch-dial",
+  "base_class": "ISO-C1-stopwatch-dial",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchMakesNoRequestOfTheServer",
+   "stopwatch_test.go:62: connect through the hold: ",
+   "F-stopwatch-dial.forcing.json"
+  ],
+  "members": [
+   "C1-STOPWATCH-DIAL"
+  ],
+  "note": "the handshake hold keeps the server's answer to the CONNECT of the test's own dial (the hold's second connection, after testnats.Connect's) 3 s against nats.go's 2 s connect timeout (natsgo.Timeout's default), then lets it through unchanged; the base dials with no natsgo.Timeout of its own"
+ },
+ {
+  "id": "F-stopwatch-rebuilt-open",
+  "base_class": "OVR-F-stopwatch-rebuilt-open",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:144: open the rebuilt watcher's bucket handle: context deadline exceeded",
+   "F-stopwatch-rebuilt-open.forcing.json"
+  ],
+  "forcing_files": [
+   "F-stopwatch-rebuilt-open.forcing.json",
+   "F-stopwatch-rebuilt-open--response-gate-add.patch",
+   "F-stopwatch-rebuilt-open--response-gate-dial.patch"
+  ],
+  "members": [
+   "C1-STOPWATCH-OPEN"
+  ],
+  "note": "the rebuilt watcher's bucket open, streams.KeyValue under testwait.Context (STREAM.INFO.KV_envoy_sessions #7: #1 to #6 are the registry's own open and watcher's), its reply held 6 s against the jetstream handle's 5 s default timeout; the base's jetstream.New sets no WithDefaultTimeout Re-anchored onto 201c2004 by context only: the same added and removed lines, the head's context (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base is the one-test override of the raw JetStream wait: jetstream.WithDefaultTimeout(untilGiveUp(t)) of newJetStreamUntilGiveUp; the row's handle is jetstream.New(client.Conn) (stopwatch_test.go:137); base forced F-stopwatch-rebuilt-open-override-base-forced-20261222T193358Z, whose recorded line is the one the base printed. Head forced: F-stopwatch-rebuilt-open-head-forced-20261222T192116Z."
+ },
+ {
+  "id": "F-stopwatch-rebuilt-create",
+  "base_class": "ISO-C1-stopwatch-client-request-wait",
+  "entry": "late-verdict-replay.sh",
+  "working_directory": "packages/envoy",
+  "args": [
+   "--source",
+   "nats.go",
+   "F-stopwatch-rebuilt-create--nats.go.patch",
+   "--timeout",
+   "2m",
+   ".",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:148: testwait: TestStopWatchIsFinal: gave up waiting for the rebuilt watcher's consume to read its updates "
+  ],
+  "members": [
+   "C1-STOPWATCH-CREATE"
+  ],
+  "note": "the reply to the connection's second consumer create of the session bucket, the rebuilt watcher's, held 6 s in nats.go's response handler against the 5 s of the push context jetstream's Watch creates through; the head's client sets bus.WithRequestWait, which bounds each watcher's consumer create on its connection (bus.KeyValue.watchWithin): the registry's own watcher's at its open and the rebuilt watcher's. No other request of TestStopWatchIsFinal waits it: the client's start reads with waits of its own, the bucket handles' opens and stream reads wait the bucket read timeout, and the legacy handles the registry's request wait. The base's client takes no bus.WithRequestWait, so the rebuilt watcher's create fails at those 5 s and its consume never reads its updates",
+  "original_recorded_text": "stopwatch_test.go:164: testwait: TestStopWatchIsFinal: gave up waiting for the rebuilt watcher's consume to read its updates "
+ },
+ {
+  "id": "F-usekv-rebuild",
+  "base_class": "FIX-rebuild-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:398: Rewatch: ",
+   "F-usekv-rebuild.forcing.json"
+  ],
+  "members": [
+   "M084",
+   "M085",
+   "M086",
+   "M087",
+   "M088",
+   "M089"
+  ],
+  "note": "the a heartbeat subtest's Rewatch, its legacy lookup of the recreated bucket (STREAM.INFO.KV_envoy_sessions #7: #1 to #6 are the registry's open, its watcher's and useKV's rebuilt watcher's), its reply held 11 s against the 10 s request wait of a watcher useKV rebuilt with none of its own; the base's useKV drops the replaced watcher's request wait (kvwatch.WithRequestWait)",
+  "original_recorded_text": "read_test.go:448: Rewatch: "
+ },
+ {
+  "id": "F-recreated-raw-wait",
+  "base_class": "OVR-F-recreated-raw-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAResultFromABucketSinceRecreatedIsDropped",
+   "read_test.go:392: delete the session bucket: ",
+   "F-recreated-raw-wait.forcing.json"
+  ],
+  "members": [
+   "M084",
+   "M085",
+   "M086",
+   "M087",
+   "M088",
+   "M089"
+  ],
+  "note": "the a heartbeat subtest's delete of the session bucket (STREAM.DELETE.KV_envoy_sessions #1), its reply held 6 s against nats.go's 5 s default wait of a raw JetStream context; the base's row makes that context with no wait of its own (client.Conn.JetStream())",
+  "original_recorded_text": "read_test.go:442: delete the session bucket: "
+ },
+ {
+  "id": "F-overtaken-rebuild",
+  "base_class": "FIX-rebuild-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+   "read_test.go:459: Rewatch: ",
+   "F-overtaken-rebuild.forcing.json"
+  ],
+  "members": [
+   "M090",
+   "M091",
+   "M092",
+   "M093",
+   "M094",
+   "M095"
+  ],
+  "note": "the Rewatch's legacy lookup of the recreated bucket (STREAM.INFO.KV_envoy_sessions #9: #1 to #8 are the registry's open, its watchers' and the filler reads'), its reply held 11 s against the 10 s request wait of the watcher the row rebuilt with none of its own; the base's rebuild drops the registry's request wait (kvwatch.WithRequestWait)",
+  "original_recorded_text": "read_test.go:529: Rewatch: "
+ },
+ {
+  "id": "F-a12-registry-wait",
+  "base_class": "OVR-F-a12-registry-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+   "read_test.go:862: Rewatch: ",
+   "F-a12-registry-wait.forcing.json"
+  ],
+  "members": [
+   "M107",
+   "M108",
+   "M109",
+   "M110",
+   "M111",
+   "M112",
+   "M113",
+   "M114",
+   "A12",
+   "SUP-C1-RECORDCREATED"
+  ],
+  "note": "the Rewatch's legacy lookup of the recreated bucket (STREAM.INFO.KV_envoy_sessions #7: #1 to #6 are the registry's open and its watcher's), its reply held 11 s against the registry's 10 s request wait, which its watcher takes; the base's registry is opened with no requestWaitUntilGiveUp",
+  "original_recorded_text": "read_test.go:991: Rewatch: "
+ },
+ {
+  "id": "F-rewatch-restart-registry-wait",
+  "base_class": "OVR-F-rewatch-restart-registry-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+   "registry_test.go:663: rewatch registry: open session registry KV bucket: context deadline exceeded",
+   "F-rewatch-restart-registry-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-rewatch-restart-registry-wait.forcing.json",
+   "F-rewatch-restart-registry-wait--response-gate-add.patch",
+   "F-rewatch-restart-registry-wait--response-gate-dial.patch"
+  ],
+  "members": [
+   "M003",
+   "M183",
+   "M184",
+   "M185",
+   "M186",
+   "G5"
+  ],
+  "note": "the Rewatch's legacy lookup on the replacement connection, its first request of the bucket (STREAM.INFO.KV_envoy_sessions #1 through the replacement's own dial), its reply held 11 s against the registry's 10 s request wait, which its watcher takes; the base's registry is opened with no requestWaitUntilGiveUp Re-anchored onto 201c2004 by hand: the conversion changed the line its hunk removes, so the hunk removes the head's line and adds the original's added line with the head's change carried into it (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base is the one-test override of the registry request wait: WithSessionRequestWait(untilGiveUp(t)) of givenUpRegistryOptions; the row's registry is opened with the fixture's other options (registry_test.go:765); base forced F-rewatch-restart-registry-wait-override-base-forced-20261222T193154Z, whose recorded line is the one the base printed. Head forced: F-rewatch-restart-registry-wait-head-forced-20261222T192346Z."
+ },
+ {
+  "id": "F-replacement-bucket-read",
+  "base_class": "OVR-F-replacement-bucket-read",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+   "registry_test.go:659: rewatch registry: open session registry KV bucket: open the jetstream handle of KV bucket envoy_sessions: context deadline exceeded",
+   "F-replacement-bucket-read.forcing.json"
+  ],
+  "forcing_files": [
+   "F-replacement-bucket-read.forcing.json",
+   "F-replacement-bucket-read--response-gate-add.patch",
+   "F-replacement-bucket-read--response-gate-dial.patch"
+  ],
+  "members": [
+   "M003",
+   "M183",
+   "M184",
+   "M185",
+   "M186",
+   "G5"
+  ],
+  "note": "the Rewatch's open of the bucket's jetstream handle on the replacement connection (STREAM.INFO.KV_envoy_sessions #2: #1 is the legacy lookup), its reply held 11 s against bus.RequestTimeout's 10 s, the bound of a bucket read on a client that set no bucket read timeout; the base's replacement client takes no bus.WithBucketReadTimeout Re-anchored onto 201c2004 by context only: the same added and removed lines, the head's context (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base is the one-test override of the client clock: bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())) of givenUpOptions; the replacement client takes givenUpOptions' other two options (registry_test.go:779); base forced F-replacement-bucket-read-override-base-forced-20261222T194033Z, whose recorded line is the one the base printed. Head forced: F-replacement-bucket-read-head-forced-20261222T192516Z."
+ },
+ {
+  "id": "F-heartbeat-request-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "base_class": "OVR-F-heartbeat-request-wait",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+   "read_test.go:215: heartbeat during the read: write session ses_beat to the bucket: context deadline exceeded",
+   "F-heartbeat-request-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-heartbeat-request-wait.forcing.json",
+   "F-heartbeat-request-wait--response-gate-add.patch",
+   "F-heartbeat-request-wait--response-gate-dial.patch"
+  ],
+  "members": [
+   "M079",
+   "M081",
+   "M077",
+   "M078",
+   "M080"
+  ],
+  "note": "the heartbeat's write through the jetstream handle the Rewatch opened ($KV.envoy_sessions.ses_beat #2: #1 is the row's raw put), its acknowledgement held 11 s against bus.RequestTimeout's 10 s, the default timeout of that handle on a client that set no request wait; the base's client takes no bus.WithRequestWait Forcing unchanged from inputs commit 27ecf905 (it applies at 201c2004 and lands on the same code). Its base, ISO-C1-heartbeat-request-wait at c7716bcd, is re-made as the one-test override of the client request wait: bus.WithRequestWait(untilGiveUp(t)) of givenUpOptions; the row's client is setupNATS with givenUpOptions' other two options (read_test.go:217). Head forced F-heartbeat-request-wait-head-forced-20261222T192849Z, base forced F-heartbeat-request-wait-override-base-forced-20261222T193054Z."
+ },
+ {
+  "id": "F-stopwatch-rebuild-wait",
+  "base_class": "FIX-rebuild-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:157: Rewatch after StopWatch: open session registry KV bucket: context deadline exceeded",
+   "F-stopwatch-rebuild-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-stopwatch-rebuild-wait.forcing.json",
+   "F-stopwatch-rebuild-wait--response-gate-add.patch",
+   "F-stopwatch-rebuild-wait--response-gate-dial.patch"
+  ],
+  "members": [
+   "M209",
+   "M210",
+   "S14-END",
+   "S14-JOIN"
+  ],
+  "note": "the Rewatch after StopWatch, its legacy lookup of the bucket (STREAM.INFO.KV_envoy_sessions #10: #1 to #9 are the registry's open, its watcher's and the rebuilt watcher's open and reads), its reply held 11 s against the 10 s request wait of a watcher the row rebuilt with none of its own; the base's rebuild drops the replaced watcher's request wait (kvwatch.WithRequestWait) Re-anchored onto 201c2004 by context only: the same added and removed lines, the head's context (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base is the one-test override of the rebuild kept wait: kvwatch.WithRequestWait(previous.RequestWait()) of rebuildWatcher; TestStopWatchIsFinal's rebuild goes through rebuildWatcher (stopwatch_test.go:145), so its one-test override is the helper's patch, F-fixture-rebuild-wait's base (FIX-rebuild-wait), which only the named test runs; base forced F-stopwatch-rebuild-wait-override-base-forced-20261222T193308Z, whose recorded line is the one the base printed. Head forced: F-stopwatch-rebuild-wait-head-forced-20261222T192955Z."
+ },
+ {
+  "id": "F-stopwatch-bucket-read",
+  "base_class": "ISO-C1-stopwatch-bucket-read",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:157: Rewatch after StopWatch: ",
+   "F-stopwatch-bucket-read.forcing.json"
+  ],
+  "members": [
+   "M209",
+   "M210",
+   "S14-END",
+   "S14-JOIN"
+  ],
+  "note": "the Rewatch after StopWatch, its open of the bucket's jetstream handle (STREAM.INFO.KV_envoy_sessions #11: #10 is its legacy lookup), its reply held 11 s against bus.RequestTimeout's 10 s, the bound of a bucket read on a client that set no bucket read timeout; the base's client takes no bus.WithBucketReadTimeout",
+  "original_recorded_text": "stopwatch_test.go:175: Rewatch after StopWatch: "
+ },
+ {
+  "id": "F-a05-write-context",
+  "base_class": "ISO-C1-a05-write-context",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "3m",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+   "known_grant_test.go:211: record once the grant arrived: ",
+   "F-a05-write-context.forcing.json"
+  ],
+  "forcing_files": [
+   "F-a05-write-context.forcing.json",
+   "F-a05-write-context--response-gate-add.patch",
+   "F-a05-write-context--response-gate-dial.patch"
+  ],
+  "members": [
+   "A05",
+   "M040",
+   "M041",
+   "M042",
+   "M043",
+   "M044",
+   "M045",
+   "M046"
+  ],
+  "note": "the write once the grant arrived, its read of the record from the bucket's leader on the raw connection (STREAM.MSG.GET.KV_envoy_known_sessions #1, last_by_subj ses_denied_bucket), its reply held 11 s against bus.RequestTimeout's 10 s, the bound of a leader read whose context names no deadline on a connection no client owns; the base's write passes context.Background(); a nonzero -timeout, so testwait.Context(t) names a deadline Re-anchored onto 201c2004 by context only: the same added and removed lines, the head's context (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base ISO-C1-a05-write-context is re-made above the next head (decisions.tsv: iso) and did not exist for this step; the recorded line is the c7716bcd line carried to its place at 201c2004, which a base that adds or removes lines above it moves. Head forced: F-a05-write-context-head-forced-20261222T193133Z.",
+  "original_recorded_text": "known_grant_test.go:207: record once the grant arrived: "
+ },
+ {
+  "id": "F-r4-write-context",
+  "base_class": "ISO-C1-r4-write-context",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "3m",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore",
+   "known_test.go:448: record through the repaired store: ",
+   "F-r4-write-context.forcing.json"
+  ],
+  "members": [
+   "M052",
+   "M053",
+   "M054"
+  ],
+  "note": "the write through the repaired store, its read of the record from the bucket's leader on the raw connection (STREAM.MSG.GET.KV_envoy_known_sessions #1, last_by_subj ses_after_the_repair), its reply held 11 s against bus.RequestTimeout's 10 s, the bound of a leader read whose context names no deadline on a connection no client owns; the base's write passes context.Background(); a nonzero -timeout, so testwait.Context(t) names a deadline",
+  "original_recorded_text": "known_test.go:551: record through the repaired store: "
+ },
+ {
+  "id": "F-r8-filling-write-context",
+  "base_class": "OVR-F-r8-filling-write-context",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "3m",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:565: write the record of ses_late_repair_1: ",
+   "F-r8-filling-write-context.forcing.json"
+  ],
+  "members": [
+   "M063",
+   "M064",
+   "M065",
+   "M066",
+   "M067"
+  ],
+  "note": "the filling store's first write, its create of ses_late_repair_1 through the jetstream handle ($KV.envoy_known_sessions.ses_late_repair_1 #1), its acknowledgement held 11 s; the base removes both settings that bound this write: the filling store's give-up serve wait (known_test.go:737), which is the jetstream handle's default timeout for a write whose context names no deadline, and the write's testwait.Context(t) (:742), so the base's write passes context.Background() and waits the store's 10 s serve wait; a nonzero -timeout, so testwait.Context(t) names a deadline",
+  "original_recorded_text": "known_test.go:743: write the record of ses_late_repair_1: "
+ },
+ {
+  "id": "F-r8-write-context",
+  "base_class": "ISO-C1-r8-write-context",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "3m",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:625: record through the repaired store: ",
+   "F-r8-write-context.forcing.json"
+  ],
+  "members": [
+   "M063",
+   "M064",
+   "M065",
+   "M066",
+   "M067"
+  ],
+  "note": "the write through the repaired store, its create of ses_after_the_late_repair through the jetstream handle the repair's move opened ($KV.envoy_known_sessions.ses_after_the_late_repair #1), its acknowledgement held 11 s against the store's 10 s serve wait, that handle's default timeout for a write whose context names no deadline; the base's write passes context.Background(); a nonzero -timeout, so testwait.Context(t) names a deadline",
+  "original_recorded_text": "known_test.go:815: record through the repaired store: "
+ },
+ {
+  "id": "F-r9-write-context",
+  "base_class": "ISO-C1-r9-write-context",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "3m",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:682: record through the repaired store: ",
+   "F-r9-write-context.forcing.json"
+  ],
+  "members": [
+   "M068",
+   "M069",
+   "M070",
+   "M071"
+  ],
+  "note": "the write through the repaired store, its read of the record from the bucket's leader on the raw connection (STREAM.MSG.GET.KV_envoy_known_sessions #1, last_by_subj ses_after_the_ended_watch), its reply held 11 s against bus.RequestTimeout's 10 s, the bound of a leader read whose context names no deadline on a connection no client owns; the base's write passes context.Background(); a nonzero -timeout, so testwait.Context(t) names a deadline",
+  "original_recorded_text": "known_test.go:881: record through the repaired store: "
+ },
+ {
+  "id": "F-stopwatch-start-guard",
+  "base_class": "ISO-C1-stopwatch-start-guard",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestStopWatchIsFinal",
+   "stopwatch_test.go:132: open session registry: KV_envoy_sessions create: no send answered when the wait ended: the start's hang guard passed after 36s",
+   "F-stopwatch-start-guard.forcing.json"
+  ],
+  "forcing_files": [
+   "F-stopwatch-start-guard.forcing.json",
+   "F-stopwatch-start-guard--response-gate-add.patch",
+   "F-stopwatch-start-guard--response-gate-dial.patch"
+  ],
+  "members": [
+   "M209",
+   "M210",
+   "S14-END",
+   "S14-JOIN"
+  ],
+  "note": "the registry's open, its create of the session bucket ($JS.API.STREAM.CREATE.KV_envoy_sessions #1, the row's one create), its reply held 40 s against the bus's 36 s start hang guard (startHangGuard), which bounds bus.EnsureKeyValue's create step through the guard of the client that owns the connection; the head's client sets bus.WithStartHangGuard(untilGiveUp(t)), which under -timeout 0 no wait reaches, so the create takes its reply; the base's client takes no bus.WithStartHangGuard, so the create step ends at 36 s and the open fails naming the hang guard Re-anchored onto 201c2004 by hand: the conversion changed the line its hunk removes, so the hunk removes the head's line and adds the original's added line with the head's change carried into it (inputs commit 27ecf905's patch failed --fuzz=0 there). Its base ISO-C1-stopwatch-start-guard is re-made above the next head (decisions.tsv: iso) and did not exist for this step; the recorded line is the c7716bcd line carried to its place at 201c2004 (not carried: the conversion changed that line), which a base that adds or removes lines above it moves. Head forced: F-stopwatch-start-guard-head-forced-20261222T193233Z.",
+  "original_recorded_text": "stopwatch_test.go:135: open session registry: KV_envoy_sessions create: no send answered when the wait ended: the start's hang guard passed after 36s"
+ },
+ {
+  "id": "F-r8-filling-serve-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "base_class": "OVR-F-r8-filling-serve-wait",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+   "known_test.go:617: the repaired store answered [], want every record the bucket holds, [ses_late_repair_1 ses_late_repair_2 ses_late_repair_3]",
+   "F-r8-filling-serve-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-r8-filling-serve-wait.forcing.json",
+   "F-r8-filling-serve-wait--response-gate-add.patch",
+   "F-r8-filling-serve-wait--response-gate-dial.patch"
+  ],
+  "members": [
+   "M063",
+   "M064",
+   "M065",
+   "M066",
+   "M067"
+  ],
+  "note": "the filling store's open, its serving handle's legacy lookup of the bucket (STREAM.INFO.KV_envoy_known_sessions #5: #1 to #4 are the open's probe and the bucket's ensure, #6 the serving jetstream handle's open), its reply held 11 s against the store's 10 s serve wait, that legacy handle's MaxWait; the base's filling store is opened with no WithKnownSessionServeWait, so the lookup ends at 10 s, the open fails, the filling writes store nothing, and the repaired store answers none of the filling records. The serve wait also bounds the filling store's consumer create, which cannot end this test: the store starts its watcher in the background, the row never waits on it, and the filling writes go through the handle before StopWatch Forcing unchanged from inputs commit 27ecf905 (it applies at 201c2004 and lands on the same code). Its base, ISO-C1-r8-filling-serve-wait at c7716bcd, is re-made as the one-test override of the known serve wait: WithKnownSessionServeWait(untilGiveUp(t)) of givenUpKnownOptions; the filling store is opened with the open wait only (known_test.go:715). Head forced F-r8-filling-serve-wait-head-forced-20261222T193708Z, base forced F-r8-filling-serve-wait-override-base-forced-20261222T193841Z."
+ },
+ {
+  "id": "F-holding-rebuild",
+  "base_class": "FIX-rebuild-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt",
+   "read_test.go:614: Rewatch: ",
+   "F-holding-rebuild.forcing.json"
+  ],
+  "members": [
+   "M101",
+   "M102",
+   "M103",
+   "M104",
+   "M105",
+   "M106",
+   "M077",
+   "M078",
+   "M079",
+   "M080"
+  ],
+  "note": "the Rewatch's legacy lookup (the 9th $JS.API.STREAM.INFO.KV_envoy_sessions request of TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt), its reply held 11 s against the 10 s request wait of a watcher holdingRegistry rebuilt with none of its own; the base's rebuild drops the registry's request wait (kvwatch.WithRequestWait)",
+  "original_recorded_text": "read_test.go:701: Rewatch: "
+ },
+ {
+  "id": "R95",
+  "base_class": "OVR-R95",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestTheLeaderRefreshAnswersAsRefreshDoes",
+   "read_test.go:897: register ses_live: ",
+   "R95.forcing.json"
+  ],
+  "members": [],
+  "note": "row 95 (spec v16): the Put's delete-marker lookup of ses_live (the 2nd $JS.API.DIRECT.GET of $KV.envoy_sessions.ses_live), its reply held 11 s against the bus client's 10 s default request wait; the base drops the client's bus.WithRequestWait(untilGiveUp(t))",
+  "original_recorded_text": "read_test.go:1038: register ses_live: "
+ },
+ {
+  "id": "G3-holding-follow",
+  "base_class": "none",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt",
+   "read_test.go:614: wait for the session cache's read to complete: context deadline exceeded",
+   "G3-holding-follow.forcing.json"
+  ],
+  "members": [],
+  "note": "G3 of the merge's holdingRegistry: with a product mutant whose completed read never sets the watcher following, the test fails at holdingRegistry's waitFollowing",
+  "original_recorded_text": "read_test.go:701: testwait: TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt: gave up waiting for the session cache's read to complete"
+ },
+ {
+  "id": "F-fixture-request-wait",
+  "base_class": "FIX-request-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+   "reaper_test.go:345: after-last-old: messages stored after the last registration = 0, want the 3 published after it",
+   "F-fixture-request-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-request-wait.forcing.json",
+   "F-fixture-request-wait--hold_dial.go.patch",
+   "F-fixture-request-wait--nats.go.patch",
+   "F-fixture-request-wait--response-gate-add.patch"
+  ],
+  "members": [
+   "362-CAP-NEW-A",
+   "362-CAP-NEW-B",
+   "362-CAP-OLD-A",
+   "362-CAP-OLD-B",
+   "362-CAP-STREAM",
+   "362-STAMP-CAP",
+   "362-STAMP-START",
+   "362-START-NEW-A",
+   "362-START-NEW-B",
+   "362-START-OLD-A",
+   "362-START-OLD-B",
+   "362-START-STREAM",
+   "B1",
+   "B2",
+   "B4",
+   "C1.2",
+   "C2.2",
+   "C3.2",
+   "S04-a",
+   "S04-b",
+   "S04-c",
+   "S05-1",
+   "S07-1",
+   "S08-1",
+   "S09-1",
+   "S10-2",
+   "S11-1",
+   "S13-STAMP",
+   "S31-1",
+   "S32-1"
+  ],
+  "retired_into_it": [
+   "F-marker-B220-a",
+   "F-marker-B220-b",
+   "F-marker-B220-c",
+   "F-marker-C114",
+   "F-marker-C148",
+   "F-marker-P114",
+   "F-marker-P499",
+   "F-marker-P586",
+   "F-marker-P620",
+   "F-marker-P666",
+   "F-marker-P708",
+   "F-stamp-forms",
+   "I3-362-CAP-NEW-A",
+   "I3-362-CAP-NEW-B",
+   "I3-362-CAP-OLD-A",
+   "I3-362-CAP-OLD-B",
+   "I3-362-START-NEW-A",
+   "I3-362-START-NEW-B",
+   "I3-362-START-OLD-A",
+   "I3-362-START-OLD-B",
+   "I3-B1-stored",
+   "I3-B2-stream",
+   "I3-B4-stream",
+   "I3-C1.2-stream",
+   "I3-C2.2-stream",
+   "I3-C3.2-stream"
+  ],
+  "row": "reaper_test.go:337 TestAReapedSessionsStoredCountStartsAtItsLastRegistration, subtest after-last-old: its client givenUpClient (reaper_test.go:341); the pass's stream read reaper.go:355-368 under the pass's t.Context()",
+  "note": "Holds $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS #2 for 11 s: the reaper pass's read of the stream state through the client's legacy JetStream context (Client.JS), whose MaxWait is the client's request wait. Its base removes only bus.WithRequestWait(untilGiveUp(t)) of givenUpOptions (fixtures_test.go:35) (default: 10 s (bus.RequestTimeout)), as a patch over 201c2004 (FIX-request-wait--fixtures_test.go.patch). Pod holds at 201c2004: head forced client-request-wait-20261222T190709Z, base forced client-request-wait-20261222T191216Z-base-request-wait--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-js-default",
+  "base_class": "FIX-request-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+   "reaper_test.go:226: register ses_one: write session ses_one to the bucket: context deadline exceeded",
+   "F-fixture-js-default.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-js-default.forcing.json",
+   "F-fixture-js-default--hold_dial.go.patch",
+   "F-fixture-js-default--nats.go.patch",
+   "F-fixture-js-default--response-gate-add.patch"
+  ],
+  "members": [
+   "362-CAP-DELETE",
+   "362-START-DELETE",
+   "B5",
+   "C1.3",
+   "C2.3",
+   "C3.3",
+   "R1.1",
+   "R1.2",
+   "R2.2",
+   "R3.2",
+   "R3.3",
+   "R4.2",
+   "R4.3",
+   "S07-1",
+   "S07-3",
+   "S07-4",
+   "S08-1",
+   "S09-1",
+   "S10-1",
+   "S10-2",
+   "S11-1"
+  ],
+  "retired_into_it": [
+   "F-inner-P499-mark-write",
+   "F-inner-P499-seed",
+   "F-inner-P499-writer",
+   "F-inner-P586-seed",
+   "F-inner-P620-seed",
+   "F-inner-P666-none",
+   "F-inner-P666-seed",
+   "F-inner-P708-seed",
+   "I3-B5-delete",
+   "I3-C1.3-delete",
+   "I3-C2.3-delete",
+   "I3-C3.3-delete",
+   "I3-R1.1-delete",
+   "I3-R1.2-delete",
+   "I3-R2.2-delete",
+   "I3-R3.2-delete",
+   "I3-R3.3-delete",
+   "I3-R4.2-delete",
+   "I3-R4.3-delete"
+  ],
+  "row": "reaper_test.go:252 TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped: its client givenUpClient (reaper_test.go:254); the registration's write r.Put (UpdateWithin under a context with no deadline) through the bucket's jetstream handle",
+  "note": "Holds $KV.envoy_sessions.ses_one #1 for 11 s: the write's acknowledgement, which the jetstream handle's default timeout bounds (jetStreamOptions: the client's request wait). Its base removes only bus.WithRequestWait(untilGiveUp(t)) of givenUpOptions (fixtures_test.go:35), through jetStreamOptions (bus/kv.go:191-203) (default: 10 s (bus.RequestTimeout)), as a patch over 201c2004 (FIX-request-wait--fixtures_test.go.patch). Pod holds at 201c2004: head forced jetstream-default-timeout-20261222T190857Z, base forced jetstream-default-timeout-20261222T191259Z-base-request-wait--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-bucket-read",
+  "base_class": "FIX-client-clock",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "2m",
+   "--wall",
+   "3m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+   "reaper_forms_test.go:22: wait for the session cache's read to complete: context deadline exceeded",
+   "F-fixture-bucket-read.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-bucket-read.forcing.json",
+   "F-fixture-bucket-read--hold_dial.go.patch",
+   "F-fixture-bucket-read--nats.go.patch",
+   "F-fixture-bucket-read--response-gate-add.patch"
+  ],
+  "members": [
+   "L1",
+   "L3",
+   "L5",
+   "S04-c",
+   "S05-1",
+   "S07-2",
+   "S07-4",
+   "S07-5",
+   "S07-6",
+   "S08-3",
+   "S09-2",
+   "S09-3",
+   "S10-1",
+   "S11-2",
+   "S11-3",
+   "S31-1",
+   "S32-1",
+   "S32-2",
+   "S32-FINAL"
+  ],
+  "retired_into_it": [
+   "F-bucket-B220-c",
+   "F-bucket-C114",
+   "F-bucket-C148-final",
+   "F-bucket-C148-first",
+   "F-bucket-C148-second",
+   "F-bucket-P114",
+   "F-bucket-P499-clear",
+   "F-bucket-P499-final",
+   "F-bucket-P499-mark-read",
+   "F-bucket-P499-precondition",
+   "F-bucket-P586-final",
+   "F-bucket-P620-final",
+   "F-bucket-P620-first",
+   "F-bucket-P620-second",
+   "F-bucket-P666-none",
+   "F-bucket-P708-final",
+   "F-bucket-P708-pass",
+   "I3-L1-leader",
+   "I3-L3-leader",
+   "I3-L5-leader"
+  ],
+  "row": "reaper_forms_test.go:18 TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject: its client givenUpClient (reaper_forms_test.go:20); reapingRegistry's watcher's first stream read (kvwatch.go:576), waited by waitFollowing (reaper_test.go:79)",
+  "note": "Holds $JS.API.STREAM.INFO.KV_envoy_sessions #5 for 11 s: the watcher's read of the bucket's stream (bus KeyValue.ReadStreamState, kv.go:2023), clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout()). Its base removes only bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())) of givenUpOptions (fixtures_test.go:36); the fixture sets no bus.WithBucketReadTimeout (default: 10 s (ownBucketReadTimeout's bus.RequestTimeout, nats.go:2065-2070) on the real clock), as a patch over 201c2004 (FIX-client-clock--fixtures_test.go.patch). Pod holds at 201c2004: head forced bucket-read-timeout-20261222T190735Z, base forced bucket-read-timeout-20261222T191320Z-base-client-clock--fixtures_test.go. Record form: --timeout 2m, a named one-control exception to the --timeout 0 form (architect, dispatch://INFRA-8445/comment/4e3faa85-660b-49a7-8ca6-6f2526804581, option 1): its recorded text is testwait's give-up, which -timeout 0 removes, and none of its members' rows fails by name under its hold.",
+  "original_recorded_text": "reaper_forms_test.go:25: testwait: TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject: gave up waiting for the session cache's read to complete 30s before the test binary's deadline; last read: false"
+ },
+ {
+  "id": "F-fixture-client-clock",
+  "base_class": "FIX-client-clock",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads",
+   "reaper_test.go:394: publish project-form on notifications.agent.INFRA.ses_absolute_budget: the stream did not acknowledge the publish, so it may hold the message: context deadline exceeded",
+   "F-fixture-client-clock.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-client-clock.forcing.json",
+   "F-fixture-client-clock--hold_dial.go.patch",
+   "F-fixture-client-clock--nats.go.patch",
+   "F-fixture-client-clock--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "reaper_test.go:392 TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads, subtest before: its client givenUpClient (reaper_test.go:410); the publish reaper_test.go:422 (the plan's publish row reaper_test.go:453 at c7716bcd)",
+  "note": "Holds notifications.agent.INFRA.ses_absolute_budget #1 for 6 s: a stored Publish's acknowledgement, whose first bound is Publish's 5 s on the client's clock (bus/nats.go:3931). Its base removes only bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())) of givenUpOptions (fixtures_test.go:36) (default: 5 s (publishBound) on the real clock), as a patch over 201c2004 (FIX-client-clock--fixtures_test.go.patch). Pod holds at 201c2004: head forced client-clock-20261222T190805Z, base forced client-clock-20261222T191501Z-base-client-clock--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-ack-clock",
+  "base_class": "FIX-ack-clock",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+   "reaper_test.go:635: publish before-0: the stream did not acknowledge the publish, so it may hold the message: context deadline exceeded",
+   "F-fixture-ack-clock.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-ack-clock.forcing.json",
+   "F-fixture-ack-clock--hold_dial.go.patch",
+   "F-fixture-ack-clock--nats.go.patch",
+   "F-fixture-ack-clock--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "reaper_test.go:645 TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap, subtest after-last-old: its client givenUpClient (reaper_test.go:649); its first publish",
+  "note": "Holds notifications.agent.ses_busy #1 for 6 s: a stored publish's acknowledgement, whose second bound is publishStoredEnvelope's 5 s on the acknowledgement clock (bus/nats.go:4077). Its base removes only bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())) of givenUpOptions (fixtures_test.go:37) (default: 5 s (publishBound) on the wall clock), as a patch over 201c2004 (FIX-ack-clock--fixtures_test.go.patch). Pod holds at 201c2004: head forced publish-ack-clock-20261222T190831Z, base forced publish-ack-clock-20261222T191558Z-base-ack-clock--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-wall-bucket-read",
+  "base_class": "FIX-wall-bucket-read",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveWhoseRunIsOverArmsNoRetry",
+   "known_move_run_over_test.go:79: the store's watcher is not open once its first read ended",
+   "F-fixture-wall-bucket-read.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-wall-bucket-read.forcing.json",
+   "F-fixture-wall-bucket-read--hold_dial.go.patch",
+   "F-fixture-wall-bucket-read--nats.go.patch",
+   "F-fixture-wall-bucket-read--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "known_move_run_over_test.go:23 TestAMoveWhoseRunIsOverArmsNoRetry, subtest the context ended: its client bus.Connect with givenUpWallOptions (known_move_run_over_test.go:71), its store OpenKnownSessions under t.Context() with an hour's retry (:82-87)",
+  "note": "Holds $JS.API.STREAM.INFO.KV_envoy_known_sessions #6 for 11 s: the store's serving jetstream handle open (bus wrapKeyValue, kv.go:325), clock.WithShownTimeout on the owning wall-clock client's clock and bucket read timeout (#4 is the opening lookup, #5 the serving legacy lookup, #7 the watcher's first stream read). Its base removes only bus.WithBucketReadTimeout(untilGiveUp(t)) of givenUpWallOptions (fixtures_test.go:50) (default: 10 s (bus.RequestTimeout) on the real clock), as a patch over 201c2004 (FIX-wall-bucket-read--fixtures_test.go.patch). Pod holds at 201c2004: head forced fixture-wall-bucket-read-20261222T191915Z, base forced fixture-wall-bucket-read-20261222T192734Z-base-wall-bucket-read--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m.",
+  "original_recorded_text": "known_move_run_over_test.go:94: the store's watcher is not open once its first read ended; the case needs one open"
+ },
+ {
+  "id": "F-fixture-raw-js",
+  "base_class": "FIX-raw-js",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveWhoseRunIsOverArmsNoRetry",
+   "known_move_run_over_test.go:50: delete the known-session bucket: context deadline exceeded",
+   "F-fixture-raw-js.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-raw-js.forcing.json",
+   "F-fixture-raw-js--hold_dial.go.patch",
+   "F-fixture-raw-js--nats.go.patch",
+   "F-fixture-raw-js--response-gate-add.patch"
+  ],
+  "members": [
+   "SUP-C1-AGELESS",
+   "SUP-C1-RECORDCREATED"
+  ],
+  "retired_into_it": [
+   "F-ageless-create",
+   "F-recordcreated-raw"
+  ],
+  "row": "known_move_run_over_test.go:23 TestAMoveWhoseRunIsOverArmsNoRetry, subtest the run is live and the bucket is gone: jetStreamUntilGiveUp(t, client.Conn) and DeleteKeyValue (known_move_run_over_test.go:52-56)",
+  "note": "Holds $JS.API.STREAM.DELETE.KV_envoy_known_sessions #1 for 6 s: the raw JetStream context's delete, which takes no context and ends at the context's MaxWait. Its base removes only natsgo.MaxWait(untilGiveUp(t)) of jetStreamUntilGiveUp (registry_test.go:1042) (default: 5 s (nats.go's default MaxWait)), as a patch over 201c2004 (FIX-raw-js--registry_test.go.patch). Pod holds at 201c2004: head forced fixture-raw-js-20261222T192153Z, base forced fixture-raw-js-20261222T193016Z-base-raw-js--registry_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-registry-wait",
+  "base_class": "FIX-registry-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+   "reaper_test.go:167: the pass logged \"session reaper could not settle the session bucket's maximum age\", want none: it gave up on a bucket call it waits for until the test's give-up:",
+   "F-fixture-registry-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-registry-wait.forcing.json",
+   "F-fixture-registry-wait--hold_dial.go.patch",
+   "F-fixture-registry-wait--nats.go.patch",
+   "F-fixture-registry-wait--response-gate-add.patch"
+  ],
+  "members": [
+   "362-CAP-STATUS",
+   "362-START-STATUS",
+   "B3",
+   "C1.1",
+   "C2.1",
+   "C3.1",
+   "L2",
+   "L4",
+   "L6",
+   "R1.3",
+   "R1.4",
+   "R2.1",
+   "R2.3",
+   "R3.1",
+   "R4.1",
+   "R4.4",
+   "R4.5",
+   "R5.1",
+   "R5.2",
+   "R5.3",
+   "R6.1",
+   "S04-c",
+   "S05-1",
+   "S07-1",
+   "S08-1",
+   "S09-1",
+   "S10-2",
+   "S11-1",
+   "S30-1",
+   "S30-2",
+   "S30-3",
+   "S30-4",
+   "S30-5",
+   "S30-6",
+   "S30-7",
+   "S30-8",
+   "S30-9",
+   "SUP-C1-RECORDCREATED"
+  ],
+  "retired_into_it": [
+   "F-get-B220-c",
+   "F-get-P114",
+   "F-get-P499-seed",
+   "F-get-P586-seed",
+   "F-get-P620-seed",
+   "F-get-P666-seed",
+   "F-get-P708-seed",
+   "F-inner-H32-missing-1",
+   "F-inner-H32-missing-2",
+   "F-inner-H32-missing-3",
+   "F-inner-H32-missing-4",
+   "F-inner-H32-missing-5",
+   "F-inner-H32-record-1",
+   "F-inner-H32-record-2",
+   "F-inner-H32-record-3",
+   "F-inner-H32-record-4",
+   "F-recordcreated-legacy",
+   "I3-B3-status",
+   "I3-C1.1-status",
+   "I3-C2.1-status",
+   "I3-C3.1-status",
+   "I3-L2-get",
+   "I3-L4-get",
+   "I3-L6-get",
+   "I3-R1.3-get",
+   "I3-R1.4-get",
+   "I3-R2.1-status",
+   "I3-R2.3-get",
+   "I3-R3.1-status",
+   "I3-R4.1-status",
+   "I3-R4.4-get",
+   "I3-R4.5-get",
+   "I3-R5.1-judge",
+   "I3-R5.2-get",
+   "I3-R5.3-judge",
+   "I3-R6.1-status"
+  ],
+  "row": "reaper_test.go:153 TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne: reapingRegistry on givenUpRegistry (reaper_test.go:158, :72-80); the pass's age read reaper.go:173-178 (registry.go applyMaxAge, kv.Status)",
+  "note": "Holds $JS.API.STREAM.INFO.KV_envoy_sessions #7 for 11 s: the pass's read of the bucket's maximum age through the registry's legacy handle, whose MaxWait is the registry's request wait. Its base removes only WithSessionRequestWait(untilGiveUp(t)) of givenUpRegistryOptions (fixtures_test.go:84) (default: 10 s (sessionBucketRequestWait)), as a patch over 201c2004 (FIX-registry-wait--fixtures_test.go.patch). Pod holds at 201c2004: head forced registry-request-wait-20261222T190932Z, base forced registry-request-wait-20261222T191628Z-base-registry-wait--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-registry-ttl",
+  "base_class": "FIX-registry-ttl",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "3m",
+   "packages/envoy",
+   "internal/session",
+   "TestSessionWatch_BootstrapPopulatesExistingKeys",
+   "cache_test.go:250: expected ses_boot after bootstrap, got []",
+   "F-fixture-registry-ttl.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-registry-ttl.forcing.json",
+   "F-fixture-registry-ttl--hold_dial.go.patch",
+   "F-fixture-registry-ttl--nats.go.patch",
+   "F-fixture-registry-ttl--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "cache_test.go:278 TestSessionWatch_BootstrapPopulatesExistingKeys: its two registries givenUpRegistry with the row's own held clock (cache_test.go:285, :290)",
+  "note": "Holds $KV.envoy_sessions.ses_boot #1 for 65 s: the first registry's write of ses_boot, which returns only with its acknowledgement, so the record is over a minute old when the second registry reads the bucket. Its base removes only WithSessionTTL(0) of givenUpRegistryOptions (fixtures_test.go:85); the base puts back the row's c7716bcd TTL, WithSessionTTL(time.Minute), in its place (plan v85:843): a drop to the 2 h default would pass a 65 s hold (default: the row's old 1 min (the bucket's MaxAge)), as a patch over 201c2004 (FIX-registry-ttl--fixtures_test.go.patch). Pod holds at 201c2004: head forced registry-ttl-20261222T191031Z, base forced registry-ttl-20261222T191909Z-base-registry-ttl--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 3m."
+ },
+ {
+  "id": "F-fixture-registry-clock",
+  "base_class": "FIX-registry-clock",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "8m",
+   "packages/envoy",
+   "internal/session",
+   "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+   "read_test.go:227: listed after the read = [], want ses_beat kept",
+   "F-fixture-registry-clock.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-registry-clock.forcing.json",
+   "F-fixture-registry-clock--hold_dial.go.patch",
+   "F-fixture-registry-clock--nats.go.patch",
+   "F-fixture-registry-clock--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "read_test.go:215 TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept: holdingRegistry on givenUpRegistry (read_test.go:218, :123-132), TTL 0 and the fixture's held clock; the heartbeat read_test.go:232; the final List read_test.go:245",
+  "note": "Holds $KV.envoy_sessions.ses_beat #2 for 305 s: the heartbeat Put's acknowledgement (#1 is the row's raw put), past the registry's 5 min live window; the registry clock stamps the heartbeat and judges the final List. This control replaces plan v85:844's 'in a row that passes its own TTL' (Main's decision of 2026-12-22, put to the architect): no changed row at 201c2004 passes its own TTL on the fixture's held clock and reads an aged record. Rows checked: every row that passes its own TTL also passes its own clock (registry_test.go:262, :294; read_test.go:537, :612, :797, :846, :888, :941, :988); the bootstrap row passes its own clock with TTL 0 (cache_test.go:285, :290); the two own-TTL rows on the fixture's clock read no aged record (reaper_test.go:704, TestAPassAdoptsAMaximumAgeAnotherProcessSet, writes none; callers_loss_recovery_test.go:154 writes updated_at=1, gone on any clock). So the stall is past the live window, which the held clock holds in this TTL-0 row. Its base removes only WithSessionClock(held.Now) of givenUpRegistryOptions (fixtures_test.go:86) (default: time.Now (the wall clock)), as a patch over 201c2004 (FIX-registry-clock--fixtures_test.go.patch). Pod holds at 201c2004: head forced fixture-registry-clock-20261222T193928Z, base forced fixture-registry-clock-20261222T194602Z-base-registry-clock--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 8m."
+ },
+ {
+  "id": "F-fixture-rebuild-wait",
+  "base_class": "FIX-rebuild-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+   "read_test.go:210: Rewatch: open session registry KV bucket: context deadline exceeded",
+   "F-fixture-rebuild-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-rebuild-wait.forcing.json",
+   "F-fixture-rebuild-wait--hold_dial.go.patch",
+   "F-fixture-rebuild-wait--nats.go.patch",
+   "F-fixture-rebuild-wait--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "read_test.go:215 TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept: holdingRegistry's rebuild through rebuildWatcher (read_test.go:130); the Rewatch read_test.go:228",
+  "note": "Holds $JS.API.STREAM.INFO.KV_envoy_sessions #9 for 11 s: the rebuilt watcher's Rewatch lookup through a legacy JetStream context whose MaxWait is the watcher's request wait. Its base removes only kvwatch.WithRequestWait(previous.RequestWait()) of rebuildWatcher (fixtures_test.go:134) (default: 10 s (kvwatch defaultRequestWait)), as a patch over 201c2004 (FIX-rebuild-wait--fixtures_test.go.patch). Pod holds at 201c2004: head forced watcher-request-wait-20261222T190956Z, base forced watcher-request-wait-20261222T191759Z-base-rebuild-wait--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m."
+ },
+ {
+  "id": "F-fixture-serve-wait",
+  "base_class": "FIX-serve-wait",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAMoveWhoseRunIsOverArmsNoRetry",
+   "known_move_run_over_test.go:79: the store's watcher is not open once its first read ended",
+   "F-fixture-serve-wait.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fixture-serve-wait.forcing.json",
+   "F-fixture-serve-wait--hold_dial.go.patch",
+   "F-fixture-serve-wait--nats.go.patch",
+   "F-fixture-serve-wait--response-gate-add.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "known_move_run_over_test.go:23 TestAMoveWhoseRunIsOverArmsNoRetry, subtest the context ended: its store OpenKnownSessions with givenUpKnownOptions under t.Context() with an hour's retry (known_move_run_over_test.go:82-87)",
+  "note": "Holds $JS.API.STREAM.INFO.KV_envoy_known_sessions #5 for 11 s: the store's serving legacy lookup of the bucket (openKnownBucket -> bus.OpenKeyValueWaiting, known_open.go:151-155), whose MaxWait is the serve wait. Its base removes only WithKnownSessionServeWait(untilGiveUp(t)) of givenUpKnownOptions (fixtures_test.go:110) (default: 10 s (knownBucketServeWait)), as a patch over 201c2004 (FIX-serve-wait--fixtures_test.go.patch). Pod holds at 201c2004: head forced fixture-serve-wait-20261222T192014Z, base forced fixture-serve-wait-20261222T192911Z-base-serve-wait--fixtures_test.go. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m.",
+  "original_recorded_text": "known_move_run_over_test.go:94: the store's watcher is not open once its first read ended; the case needs one open"
+ },
+ {
+  "id": "F-fence-drop-order",
+  "base_class": "ISO-fence-drop-order",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+   "read_test.go:525: epoch 1, want the watcher still on the first bucket's epoch 0",
+   "F-fence-drop-order.forcing.json"
+  ],
+  "forcing_files": [
+   "F-fence-drop-order.forcing.json",
+   "F-fence-drop-order--read_test.go.patch",
+   "F-fence-drop-order--fence_drop_hold_test.go.patch"
+  ],
+  "members": [
+   "A02"
+  ],
+  "retired_into_it": [
+   "F-fence-drop-delivery"
+  ],
+  "row": "read_test.go:532 TestARefreshTheFenceDropsAnswersTheBucketsEntry: the wait for the watcher to apply ses_a's Put and Delete (read_test.go:552-565, WaitCaughtUp through testwait) before the bucket's delete and recreate; the epoch-0 check read_test.go:575-576",
+  "note": "Its base removes only the fence-drop row's new wait (read_test.go:559-565) and its comment (:552-557), keeping ctx (:558). The forcing rebuilds the row's watcher over fenceDropHold (fence_drop_hold_test.go), a wrapper of the watch handle as read_test.go:476 wraps it, which holds ses_a's Delete record in the watcher's watch of every key (Delete's own one-key history read passes) from its first delivery until the row's recreate or 5 s, whichever comes first, and as it releases the record moves the watcher's clock (kvwatch.WithNow, through rebuildWatcher) 5 s on, past streamConfirmMaxAge (4 s) and the 2 s confirm spacing, so the record's apply reads the stream first. Before the epoch check the row waits (awaitApplied) for the record's apply and, where the recreate released it, so that the apply found the recreated bucket and stopped the copy following, for the re-read it started to install (Epoch moves, kvwatch.go:475-476, :639). The wait does not read Following(): a debug run (runs/F-fence-drop-order-debug-base-*) found it true at epoch 0 after the apply had logged that the copy stops following. Pod holds at 201c2004: head forced F-fence-drop-order-head-forced-20261222T201853Z, base forced F-fence-drop-order-base-forced-20261222T201841Z. Record form (architect, dispatch://INFRA-8445/comment/d44ae628-69fe-4685-a321-fae03ca9fc66 item 1): --timeout 0 --wall 2m. Retired into it: F-fence-drop-delivery (member A02), by dispatch://INFRA-8445/comment/9f614295-a3d2-4de3-80f1-4aa65517a936: at the converted head the fence-drop row's WaitCaughtUp wait also covers deliverFiller's wait, so that control's base no longer fails (head and base forced both passed, 50.10 s and 50.13 s, at 201c2004)."
+ },
+ {
+  "id": "F-credential-refresh-clock",
+  "base_class": "ISO-C1-credential-refresh-clock",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--inverted",
+   "--timeout",
+   "2m",
+   "packages/envoy",
+   "internal/session",
+   "TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn",
+   "scope_test.go:121: the refresh left projects [], broker token false, credential recorded false; want the registration's [], false, recorded",
+   "F-credential-refresh-clock.forcing.json"
+  ],
+  "forcing_files": [
+   "F-credential-refresh-clock.forcing.json",
+   "F-credential-refresh-clock--registry.go.patch"
+  ],
+  "members": [],
+  "retired_into_it": [],
+  "row": "scope_test.go:78 TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn: its registry opened through openBindingRegistry on a movable clock (WithSessionClock(now.Now), scope_test.go:97-98), advanced a second between the registration and the refresh (:114); the refresh's credential check (:120-123)",
+  "note": "planted defect: PutClearingGap's write over the session's own record no longer moves CredentialAt with UpdatedAt (registry.go, the `entry.CredentialAt = entry.UpdatedAt` under `if recorded`), so the refresh leaves the registration's credential stamp; the head's clock moves a second before the refresh, so the stamp no longer matches updated_at and both subtests fail the refresh's check (:121); the base (ISO-C1-credential-refresh-clock) is the test at 1c63da0b, on the registry fixture's held clock, where the registration and the refresh stamp one millisecond and the check passes over the defect",
+  "original_recorded_text": "scope_test.go:121: the refresh left projects [], broker token false, credential recorded false; want the registration's [], false, recorded"
+ },
+ {
+  "id": "F-known-over-grant-lookup",
+  "base_class": "ISO-C1-known-over-grant-lookup",
+  "entry": "forced-run.sh",
+  "working_directory": ".",
+  "args": [
+   "--timeout",
+   "0",
+   "--wall",
+   "10m",
+   "packages/envoy",
+   "internal/session",
+   "TestAStopEndsTheStoresRetry",
+   "known_test.go:491: the store does not report its bucket open before the grant is taken away",
+   "F-known-over-grant-lookup.forcing.json"
+  ],
+  "forcing_files": [
+   "F-known-over-grant-lookup.forcing.json",
+   "F-known-over-grant-lookup--response-gate-add.patch",
+   "F-known-over-grant-lookup--response-gate-dial.patch"
+  ],
+  "members": [
+   "M061"
+  ],
+  "retired_into_it": [],
+  "row": "known_test.go:366 knownOverGrant, through its call in TestAStopEndsTheStoresRetry (known_test.go:494; :491 at the base): its store OpenKnownSessions with givenUpKnownOptions and the store's own 10 s serve wait after them (known_test.go:379-385), its retry on the row's fake timers (WithKnownSessionTimers(fake))",
+  "note": "Holds $JS.API.STREAM.INFO.KV_envoy_known_sessions #1 for 3 s: the store's first lookup of the bucket, the open's probe (openKnownBucket -> bus.ProbeCopiedBucket -> opening.KeyValue), through the attempt's JetStream context, whose MaxWait is the store's open wait (knownJetStream). The base's store (ISO-C1-known-over-grant-lookup, knownOverGrant at 1c63da0b) takes no open wait, so the lookup ends at knownBucketOpenWait's 2 s: the open returns a store with no watcher and its retry armed on the row's fake timers, which nothing moves, cacheReady answers at once, and knownOverGrant's open check (known_test.go:389 at the base, a t.Helper line reported at its caller's line, :491) fails. The head's store waits until the test's give-up for the lookup and opens. The caller is TestAStopEndsTheStoresRetry because its retry runs on a fake timer, so no retry opens the bucket before that check at the base; TestAMoveThatSucceedsEndsTheStoresRetry would do the same, and TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore retries on the wall clock 200 ms later.",
+  "original_recorded_text": "known_test.go:491: the store does not report its bucket open before the grant is taken away"
+ }
+]

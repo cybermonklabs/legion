@@ -1,0 +1,26 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,7 +1,9 @@
+ package kvwatch
+ 
+ import (
++	"fmt"
+ 	"iter"
++	"sync"
+ 	"maps"
+ )
+ 
+@@ -232,7 +234,13 @@
+ 	}
+ }
+ 
++var forcingStaleFenceOnce sync.Once
++
+ func (c *Copy[V]) fenced(key string, revision uint64) bool {
++	if key == "ses_delete" && revision < c.revisions[key] {
++		forcingStaleFenceOnce.Do(func() { fmt.Println("FORCING FIRED: P-stale-fence-ttl") })
++		return false
++	}
+ 	return revision < c.revisions[key]
+ }
+ 

@@ -1,0 +1,38 @@
+registry-ttl: holds the answer to request 1 on $KV.envoy_sessions.ses_boot for 65s in TestSessionWatch_BootstrapPopulatesExistingKeys.
+the first registry's write of ses_boot returns only when its acknowledgement does, so once the write returns the record is over a minute old: the bucket's one-minute MaxAge drops it on the server, and the second registry's read finds nothing.
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestSessionWatch_BootstrapPopulatesExistingKeys"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 1
++// on $KV.envoy_sessions.ses_boot for 65s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$KV.envoy_sessions.ses_boot", Ordinal: 1}, 65*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

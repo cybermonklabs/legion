@@ -1,0 +1,93 @@
+--- a/nats.go
++++ b/nats.go
+@@ -5063,6 +5063,9 @@
+ // the appropriate channel based on the last token and place
+ // the message on the channel if possible.
+ func (nc *Conn) respHandler(m *Msg) {
++	if forcingCreateHoldReply(nc, m) {
++		return
++	}
+ 	nc.mu.Lock()
+ 
+ 	// Just return if closed.
+@@ -5122,6 +5125,7 @@
+ 	}
+ 	nc.respMap[token] = mch
+ 	nc.mu.Unlock()
++	forcingCreateBeforeRequest(nc, subj, respInbox, token)
+ 
+ 	if err := nc.publish(subj, respInbox, false, hdr, data); err != nil {
+ 		nc.mu.Lock()
+@@ -7292,3 +7296,72 @@
+ 	tw.conn.SetWriteDeadline(time.Time{})
+ 	return n, err
+ }
++
++// F-stopwatch-rebuilt-create holds the reply to the second consumer create of the session bucket
++// made on a connection, TestStopWatchIsFinal's rebuilt watcher's (the first is the registry's own
++// watcher's), for forcingCreateHold, then hands it unchanged to its request, as respHandler does,
++// if that request is still waiting for it.
++const (
++	forcingCreatePrefix  = "$JS.API.CONSUMER.CREATE.KV_envoy_sessions."
++	forcingCreateOrdinal = 2
++	forcingCreateHold    = 6 * time.Second
++)
++
++var (
++	forcingCreateMu     sync.Mutex
++	forcingCreateCounts = map[*Conn]int{}
++	forcingCreateReply  string
++	forcingCreateToken  string
++	forcingCreateHeld   bool
++)
++
++func forcingCreateBeforeRequest(nc *Conn, subject, reply, token string) {
++	if !strings.HasPrefix(subject, forcingCreatePrefix) {
++		return
++	}
++	forcingCreateMu.Lock()
++	defer forcingCreateMu.Unlock()
++	forcingCreateCounts[nc]++
++	n := forcingCreateCounts[nc]
++	fmt.Printf("FORCING CREATE: consumer create %d on its connection: %s\n", n, subject)
++	if n != forcingCreateOrdinal {
++		return
++	}
++	if forcingCreateReply != _EMPTY_ {
++		panic("F-stopwatch-rebuilt-create: a second connection made a second consumer create")
++	}
++	forcingCreateReply, forcingCreateToken = reply, token
++}
++
++func forcingCreateHoldReply(nc *Conn, m *Msg) bool {
++	forcingCreateMu.Lock()
++	selected := !forcingCreateHeld && forcingCreateReply != _EMPTY_ && m.Subject == forcingCreateReply
++	if selected {
++		forcingCreateHeld = true
++	}
++	token := forcingCreateToken
++	forcingCreateMu.Unlock()
++	if !selected {
++		return false
++	}
++	fmt.Printf("FORCING FIRED: F-stopwatch-rebuilt-create: the reply to consumer create %d is held %s\n", forcingCreateOrdinal, forcingCreateHold)
++	go func() {
++		time.Sleep(forcingCreateHold)
++		// Only the selected request's own entry: respHandler's fallback to a lone other request
++		// would hand this reply to a request it does not answer.
++		nc.mu.Lock()
++		mch, waiting := nc.respMap[token]
++		delete(nc.respMap, token)
++		nc.mu.Unlock()
++		if !waiting {
++			fmt.Println("FORCING CREATE: the held reply came after its request had ended")
++			return
++		}
++		select {
++		case mch <- m:
++			fmt.Println("FORCING CREATE: the held reply reached its request")
++		default:
++		}
++	}()
++	return true
++}

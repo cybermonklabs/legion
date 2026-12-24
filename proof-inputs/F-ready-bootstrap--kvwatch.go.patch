@@ -1,0 +1,39 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -46,6 +46,8 @@
+ package kvwatch
+ 
+ import (
++	"os"
++	"sync/atomic"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -723,6 +725,21 @@
+ 			continue
+ 		}
+ 		entry := JetStreamEntry(delivered)
++		// F-ready-bootstrap: the first entry of each session registry's first scan is held past the
++		// scan's idle wait, which ends the scan and releases readiness, and two seconds more before it
++		// is applied. Each registry's, not only the process's first: Start watches on a goroutine of
++		// its own, so the row's first registry can scan the write it made itself before its watch began.
++		if scanning && w.name == "session registry" && generation == 1 && scan == (KeyScan{}) {
++			if forcingReadyTaken.CompareAndSwap(false, true) {
++				fmt.Fprintln(os.Stderr, "FORCING FIRED: F-ready-bootstrap")
++			}
++			time.Sleep(w.scanIdle + time.Second)
++			if w.idleExpired(generation, last, idle) {
++				scanning = false
++				settle = w.endScan(generation, read, scan, started, true, idle)
++			}
++			time.Sleep(2 * time.Second)
++		}
+ 		if scanning {
+ 			if w.beforeApply != nil {
+ 				w.beforeApply(read)
+@@ -994,3 +1011,5 @@
+ func (w *Watcher) signalReady() {
+ 	w.readyOnce.Do(func() { close(w.ready) })
+ }
++
++var forcingReadyTaken atomic.Bool

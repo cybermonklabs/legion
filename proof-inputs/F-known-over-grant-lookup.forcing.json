@@ -1,0 +1,4 @@
+{
+  "internal/session/known_test.go": "F-known-over-grant-lookup--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-known-over-grant-lookup--response-gate-add.patch"
+}

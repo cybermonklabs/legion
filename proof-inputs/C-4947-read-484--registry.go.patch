@@ -1,0 +1,45 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,13 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
++)
++
++// The C-4947-read-484 forcing (forced-run.sh): forcingApplyReadOnce prints its marker once, and
++// forcingApplyReadTaken is set by the first applyRead, the first Refresh's.
++var (
++	forcingApplyReadOnce  sync.Once
++	forcingApplyReadTaken atomic.Bool
+ )
+ 
+ const entryWriteLosses = 32
+@@ -1628,6 +1636,7 @@
+ }
+ 
+ func (r *SessionRegistry) applyRead(sessionID string, epoch uint64, got nats.KeyValueEntry, err error) (SessionEntry, error) {
++	first := forcingApplyReadTaken.CompareAndSwap(false, true)
+ 	if errors.Is(err, bus.ErrRefused) {
+ 		return SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
+ 	}
+@@ -1635,6 +1644,12 @@
+ 		return SessionEntry{}, err
+ 	}
+ 	entry := kvwatch.LegacyEntry(got)
++	// C-4947-read-484: the first Refresh, once its bucket read has answered, waits 65 s before it
++	// reads the registry's clock.
++	if first {
++		forcingApplyReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-484") })
++		time.Sleep(65 * time.Second)
++	}
+ 	now := r.now()
+ 	r.mu.Lock()
+ 	outcome, malformed := r.cache.Apply(r.watcher, epoch, entry)
