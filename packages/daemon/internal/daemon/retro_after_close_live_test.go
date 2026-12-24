@@ -906,6 +906,8 @@ type retroAgent struct {
 	boot       string
 	secret     string
 	sh         *shim
+	conn       runtime.Conn
+	machine    *supervise.Machine
 	readerDone chan struct{}
 	n          int
 	writing    sync.Mutex
@@ -958,6 +960,13 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	r.until(string(token)+" with its shim connected", retroWait, func() bool {
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
 	})
+	// Retirement can evict the machine before the test shim closes its connection.
+	machine, supervised := r.supervisor.supervisedMachine(token)
+	conn, connected := r.built.conns.Conn(token)
+	if !supervised || !connected {
+		r.fail("the connected shim of %s has no machine or worker connection", token)
+	}
+	a.machine, a.conn = machine, conn
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: session, OmpSessionFile: a.file, AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
@@ -1700,14 +1709,8 @@ func (a *retroAgent) flushTurnEffects() {
 	bound := testwait.Bounded(r.t, retroWait, time.Second)
 	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
-	machine, supervised := r.supervisor.supervisedMachine(a.token)
-	conn, ok := listener.Conn(a.token)
-	if !ok || !supervised {
-		testwait.ReceiveWithin(r.t, bound, "the disconnected shim to finish reading prompts", "a retired claim's connection must close", a.readerDone)
-		return
-	}
 	probe := func() bool {
-		if _, err := conn.GetState(ctx); err != nil {
+		if _, err := a.conn.GetState(ctx); err != nil {
 			if !errors.Is(err, stream.ErrClosed) {
 				r.fail("read %s's state to flush its prompts: %v", a.token, err)
 			}
@@ -1720,7 +1723,7 @@ func (a *retroAgent) flushTurnEffects() {
 		testwait.ReceiveWithin(r.t, bound, "the shim's queued stream decisions to finish", "the daemon must apply the turn before the second probe", listener.Drain(a.token))
 		done := make(chan struct{})
 		go func() {
-			machine.Wait()
+			a.machine.Wait()
 			close(done)
 		}()
 		testwait.ReceiveWithin(r.t, bound, "the machine's sends to finish", "ending a turn can send a pending prompt asynchronously", done)

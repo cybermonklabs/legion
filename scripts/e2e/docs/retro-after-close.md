@@ -43,8 +43,8 @@ A step reads `GET /legion/v1/state` for each issue's phase and status, the opera
 Each step runs on its own, so a step that fails does not stop the next, and the run exits non-zero if any step failed.
 Steps wait for the relevant outbox rows to finish before asserting that a retro produced no further effect.
 On a live worker connection, a state request puts the turn before the drain of queued decisions.
-The driver waits for the claim's machine to finish any sends those decisions started, then uses a second state request to make sure the shim has read the resulting frames.
-If the claim has disconnected, the driver instead waits for the test shim to finish reading the closed connection.
+The driver waits for sends from that connection's machine, then uses a second state request to make sure the shim has read the resulting frames.
+If the connection has closed, it waits for the test shim to finish reading it instead.
 For a retro after the issue closes, the driver checks that the task says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that an unmet requirement goes to the tree's root architect on that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one, whereas for an open issue whose pull request merged, the driver checks that the retro task names `report_defect` for an unmet requirement and names no architect's role topic.
 "The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
 
