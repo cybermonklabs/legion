@@ -73,7 +73,9 @@ It carries:
   It adds each line only when its value is valid, and only when git alone would accept the commit's message and the two lines change nothing else.
   It adds none when the caller asks git for an isolated configuration, as hermetic tests do: `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, or `GIT_CONFIG_GLOBAL=/dev/null`.
   The two lines record which session and which role made the commit, and they guard nothing.
-  A push also goes to `legion git --real /usr/bin/git`. It selects the branch-preparation credential when the command names a single update to the task branch the claim prepares, or omits the refspec while that branch is checked out. Options that add or delete refs keep the role's usual credential.
+  A push also goes to `legion git --real /usr/bin/git`.
+  It selects the branch-preparation credential only when every option before and after `push` is on a short list that adds and deletes no ref, and the command pushes one non-empty source to the task branch the claim prepares, or names no refspec while that branch is checked out.
+  Every other push keeps the role's usual credential.
   The wrapper puts `-c core.hooksPath=/opt/legion/githooks` immediately before the push subcommand, after the caller's own global options, and removes every spelling Git reads as `--no-verify` (`--no-veri`, `--no-verif` and `--no-verify`).
   Git computes the update lines and hands them to the hook, which runs `legion leak-check pre-push` without the push credential selector.
   `jj git push` also invokes the Git wrapper, so both commands run the same hook.

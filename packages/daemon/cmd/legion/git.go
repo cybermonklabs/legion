@@ -157,30 +157,36 @@ func gitBranchPushRefspec(args []string) (string, bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if options && strings.HasPrefix(arg, "-") {
-			switch arg {
-			case "--":
+			if arg == "--" {
 				options = false
-			case "-u", "--set-upstream", "-f", "--force", "--force-with-lease", "--force-if-includes",
+				continue
+			}
+			key, value, attached := arg, "", false
+			if strings.HasPrefix(arg, "--") {
+				key, value, attached = strings.Cut(arg, "=")
+			}
+			switch key {
+			case "-u", "--set-upstream", "-f", "--force", "--force-if-includes",
 				"-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress", "--porcelain", "--atomic",
-				"--verify", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--signed", "--no-signed",
-				"-4", "-6", "--ipv4", "--ipv6":
-			case "-o", "--push-option", "--repo", "--receive-pack", "--exec":
-				hasRepoOption = hasRepoOption || arg == "--repo"
-				i++
-				if i == len(args) {
+				"--verify", "--no-verify", "--no-follow-tags", "--no-signed", "-4", "-6", "--ipv4", "--ipv6":
+				if attached {
 					return "", false
+				}
+			case "--force-with-lease", "--signed":
+			case "--recurse-submodules":
+				if !attached || value != "no" {
+					return "", false
+				}
+			case "-o", "--push-option", "--repo", "--receive-pack", "--exec":
+				hasRepoOption = hasRepoOption || key == "--repo"
+				if !attached {
+					i++
+					if i == len(args) {
+						return "", false
+					}
 				}
 			default:
-				key, _, set := strings.Cut(arg, "=")
-				if !set {
-					return "", false
-				}
-				switch key {
-				case "--force-with-lease", "--signed", "--push-option", "--repo", "--receive-pack", "--exec":
-					hasRepoOption = hasRepoOption || key == "--repo"
-				default:
-					return "", false
-				}
+				return "", false
 			}
 			continue
 		}
