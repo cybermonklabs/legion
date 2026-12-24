@@ -22,7 +22,10 @@ go_library(
 go_test(
     name = "tools_test",
     size = "small",  # keep
-    srcs = ["tools_test.go"],
+    srcs = [
+        "compiled_test.go",
+        "tools_test.go",
+    ],
     embed = [":tools"],
     deps = [
         "//packages/daemon/internal/agentsession/event",

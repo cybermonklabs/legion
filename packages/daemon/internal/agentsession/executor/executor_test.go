@@ -47,6 +47,8 @@ type rig struct {
 	// logs, when set, receives the lines the executor logs, beside the test's own log, while its
 	// buffer has room.
 	logs chan string
+	// followGiveUp is the FollowGiveUp of the executors the rig opens; 0 is the default.
+	followGiveUp time.Duration
 }
 
 func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
@@ -154,7 +156,7 @@ func TestClosingExecutorDoesNotWaitForAFollowersCommandSlot(t *testing.T) {
 	// A Run holds the session command slot. Its orphaned follower must not
 	// keep Close waiting for that other command to return.
 	slot := r.e.session(r.sid)
-	defer slot.mu.Unlock()
+	defer slot.unlock()
 	const call = "orphaned"
 	path := recordPath(r.dir, r.sid, call)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -400,7 +402,7 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	e, err := New(Config{
 		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: toolwrapBin,
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
-		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf,
+		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf, FollowGiveUp: r.followGiveUp,
 	})
 	if err != nil {
 		r.t.Fatal(err)

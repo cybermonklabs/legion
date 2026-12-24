@@ -1,6 +1,7 @@
 package sessionlog
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"embed"
@@ -46,6 +47,8 @@ type PG struct {
 	pool      *pg.Pool
 	lease     time.Duration
 	operators []string
+	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
+	sweepPage int
 }
 
 var _ Log = (*PG)(nil)
@@ -394,20 +397,81 @@ func (l *PG) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, e
 	return epoch, nil
 }
 
-// Renew extends the live lease of epoch by the configured lease from now.
-func (l *PG) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	return l.leaseUpdate(ctx, "renew", sid, epoch,
-		`lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'`, l.lease.Microseconds())
+// Held is a lease a driver holds: its session and its epoch.
+type Held struct {
+	Session uuid.UUID
+	Epoch   int64
+}
+
+// Lease is how long a lease lasts from its acquire or renewal, by the database's clock.
+func (l *PG) Lease() time.Duration { return l.lease }
+
+// Renew extends each of held's leases that is still live by the configured lease from now, in one
+// transaction for all of them, and answers the sessions of those it did not renew. It first locks
+// the rows in session order, then judges each fence on the locked row by the clock read after the
+// locks: Postgres judges an UPDATE's own predicate before it waits on a row lock and, when the
+// holder changed nothing, not again after, so a renewal that waited past its lease would bring
+// the lease back.
+func (l *PG) Renew(ctx context.Context, held ...Held) ([]uuid.UUID, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
+	held = slices.Clone(held)
+	slices.SortFunc(held, func(a, b Held) int { return bytes.Compare(a.Session[:], b.Session[:]) })
+	ids, epochs := make([]uuid.UUID, len(held)), make([]int64, len(held))
+	for i, h := range held {
+		ids[i], epochs[i] = h.Session, h.Epoch
+	}
+	renewed := make(map[uuid.UUID]bool, len(held))
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		clear(renewed)
+		if _, err := tx.Exec(ctx, pg.Write(`select from sessions where id = any($1) order by id for no key update`, ids)); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
+			from unnest($1::uuid[], $2::bigint[]) as held(id, epoch)
+			where sessions.id = held.id and `+fence("held.epoch", "clock_timestamp()")+` returning sessions.id`,
+			ids, epochs, l.lease.Microseconds()))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			renewed[id] = true
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: renew %d leases: %w", len(held), err)
+	}
+	var fenced []uuid.UUID
+	for _, id := range ids {
+		if !renewed[id] {
+			fenced = append(fenced, id)
+		}
+	}
+	return fenced, nil
 }
 
 // Release ends the live lease of epoch now. The epoch stays, so the next Acquire takes a higher one.
 func (l *PG) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	return l.leaseUpdate(ctx, "release", sid, epoch, `lease_owner = null, lease_expires_at = clock_timestamp()`)
+	return l.fencedUpdate(ctx, "release", sid, epoch, `lease_owner = null, lease_expires_at = clock_timestamp()`)
 }
 
-func (l *PG) leaseUpdate(ctx context.Context, what string, sid uuid.UUID, epoch int64, set string, args ...any) error {
+// fencedUpdate sets set on session sid's row while epoch's lease is live. It locks the row first
+// and judges the fence, and reads the clock set uses, only once it holds the lock: the EXISTS is
+// the update's one-time filter, run before its scan. Postgres judges an UPDATE's own predicate
+// before it waits on a row lock and, when the holder changed nothing, not again after.
+func (l *PG) fencedUpdate(ctx context.Context, what string, sid uuid.UUID, epoch int64, set string, args ...any) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		tag, err := tx.Exec(ctx, pg.Write(`update sessions set `+set+` where id = $1 and `+fence("$2", "clock_timestamp()"),
+		tag, err := tx.Exec(ctx, pg.Write(`with locked as materialized (
+				select lease_epoch, lease_expires_at from sessions where id = $1 for no key update
+			)
+			update sessions set `+set+` where id = $1 and exists (select from locked where `+fence("$2", "clock_timestamp()")+`)`,
 			append([]any{sid, epoch}, args...)...))
 		if err != nil {
 			return err

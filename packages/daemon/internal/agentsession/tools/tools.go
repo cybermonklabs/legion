@@ -25,7 +25,8 @@ type Tool struct {
 	Schema            json.RawMessage
 	Placement         event.Placement
 	// Deadline is how long a call may run before the executor kills it, when its arguments name
-	// none.
+	// none. A compiled-in tool's call answers timeout at its deadline, DefaultCompiledDeadline when
+	// the tool sets none.
 	Deadline time.Duration
 	// EndsTurn marks a tool whose result ends the turn once every result of its step is in.
 	EndsTurn bool
@@ -45,6 +46,10 @@ const (
 	Notes      = "notes"
 	History    = "history"
 )
+
+// DefaultCompiledDeadline is the deadline of a compiled-in tool that sets none: its call holds the
+// session's loop while it runs, so it is bounded as Codex bounds an MCP tool call by default.
+const DefaultCompiledDeadline = 60 * time.Second
 
 // builtin is every built-in tool, in the order a request offers them: the order is fixed so a
 // window's tool list, which a provider caches with the prompt, does not change between requests.
@@ -103,7 +108,7 @@ type Registry struct {
 }
 
 // NewRegistry is the built-in tools and extra. An extra tool runs in the driver through its Run,
-// and its name is no other tool's.
+// and its name is no other tool's; one with no deadline gets DefaultCompiledDeadline.
 func NewRegistry(extra ...Tool) (*Registry, error) {
 	r := &Registry{tools: slices.Clone(builtin)}
 	for _, t := range extra {
@@ -117,6 +122,9 @@ func NewRegistry(extra ...Tool) (*Registry, error) {
 		}
 		if _, taken := r.Lookup(t.Name); taken {
 			return nil, fmt.Errorf("compiled-in tool %q: another tool has that name", t.Name)
+		}
+		if t.Deadline <= 0 {
+			t.Deadline = DefaultCompiledDeadline
 		}
 		r.tools = append(r.tools, t)
 	}

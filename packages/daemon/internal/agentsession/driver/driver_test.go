@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -244,11 +245,17 @@ type wakeTestLog struct {
 	empty, acquires atomic.Int32
 	wakes           <-chan sessionlog.Notice
 	beforeRelease   func(context.Context)
+	mu              sync.Mutex
+	acquired        []string
 }
 
 func (l *wakeTestLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
 	l.acquires.Add(1)
-	return l.Log.Acquire(ctx, sid, owner)
+	epoch, err := l.Log.Acquire(ctx, sid, owner)
+	l.mu.Lock()
+	l.acquired = append(l.acquired, fmt.Sprintf("%s epoch %d (%v) at %s", sid, epoch, err, time.Now().Format("15:04:05.000000")))
+	l.mu.Unlock()
+	return epoch, err
 }
 
 func (l *wakeTestLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
@@ -1075,6 +1082,11 @@ func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 	}
 }
 
+// A driver that let a session go serves no notice of a commit its loop had fed: not one that comes
+// while the loop leaves, nor one that comes after it left, as a loop reads its own writes back
+// before their notices arrive. The test hands the driver each notice itself, once and in commit
+// order, as Postgres sends them. Control: a driver that serves every notice of a session it no
+// longer holds acquires the second session again for its own commits.
 func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
@@ -1082,7 +1094,8 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	releasing, released := make(chan struct{}), make(chan struct{})
 	allowRelease := sync.OnceFunc(func() { close(released) })
 	defer allowRelease()
-	l := &wakeTestLog{Log: r.log, beforeRelease: func(ctx context.Context) {
+	wakes := make(chan sessionlog.Notice)
+	l := &wakeTestLog{Log: r.log, wakes: wakes, beforeRelease: func(ctx context.Context) {
 		select {
 		case <-releasing:
 		default:
@@ -1095,22 +1108,32 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	}}
 	d, _ := r.start("driver", func(c *Config) { c.Log = l })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	r.send(sid, "start", "go")
-	end := r.await(sid, "the turn to end", turnEnded(1))
+	input := r.send(sid, "start", "go")
+	wakes <- sessionlog.Notice{Session: sid, Seq: input}
+	r.await(sid, "the turn to end", turnEnded(1))
 	testwait.Receive(t, "the driver to start releasing the lease", releasing)
-	// A commit notification can arrive after the loop decides to release, but before it leaves.
-	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
+	// The notices of the turn's commits arrive after the loop decides to release, before it leaves.
+	for seq := input + 1; seq <= r.head(sid).HeadSeq; seq++ {
+		wakes <- sessionlog.Notice{Session: sid, Seq: seq, Owner: d.cfg.Owner}
+	}
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	// Postgres delivers notifications in commit order. Serving a session
-	// whose input commits now drains any earlier notices of the first one.
+	// The notices of the second session's turn arrive after its loop left.
 	other := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	r.send(other, "start", "go")
+	input = r.send(other, "start", "go")
+	wakes <- sessionlog.Notice{Session: other, Seq: input}
 	r.await(other, "the second session's turn to end", turnEnded(1))
 	testwait.Eventually(t, "the driver to let both sessions go", func() bool { return d.Held() == 0 })
+	for seq := input + 1; seq <= r.head(other).HeadSeq; seq++ {
+		wakes <- sessionlog.Notice{Session: other, Seq: seq, Owner: d.cfg.Owner}
+	}
+	// Run serves notices one at a time: once this one is taken, every earlier one was served.
+	wakes <- sessionlog.Notice{Session: uuid.New(), Seq: 1, Owner: "another driver"}
 	d.Wait()
 	if n := l.acquires.Load(); n != 2 {
-		t.Fatalf("the driver acquired %d times for two sessions; want one each", n)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		t.Fatalf("the driver acquired %d times for two sessions (first %s, second %s); want one each: %q", n, sid, other, l.acquired)
 	}
 }
 
@@ -1211,7 +1234,7 @@ func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T)
 		}
 		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"echo run >> %s; sleep 2.5; printf finished"}`, runs)}), nil
 	}
-	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	r.start("paused", pausedClock)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
@@ -1463,7 +1486,7 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 		}
 		return calls(toolCall{"call_1", "bash", `{"command":"sleep 60"}`}), nil
 	}
-	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	r.start("paused", pausedClock)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
@@ -2711,7 +2734,7 @@ func TestAResumedDriverStopsATurnLeftOverItsCostLimit(t *testing.T) {
 			_, stop := r.start("first", func(c *Config) {
 				c.CompactAt, c.CostLimit = 1, limit
 				// The fenced write, not lease renewal, must discover the loss of the lease.
-				c.Renew, c.Stop = time.Hour, 2*time.Hour
+				pausedClock(c)
 				fenced := event.KindCancelApplied
 				if loss == "after_cancel" {
 					fenced = event.KindTurnEnded
@@ -3821,11 +3844,17 @@ type stalledRenewals struct {
 	failing *atomic.Bool
 }
 
-func (l stalledRenewals) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	if epoch == l.epoch && l.failing.Load() {
-		return errors.New("the database is out of reach")
+func (l stalledRenewals) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
+	if l.failing.Load() && slices.ContainsFunc(held, func(h sessionlog.Held) bool { return h.Epoch == l.epoch }) {
+		return nil, errors.New("the database is out of reach")
 	}
-	return l.PG.Renew(ctx, sid, epoch)
+	return l.PG.Renew(ctx, held...)
+}
+
+// pausedClock gives a driver a clock that never moves, as a paused process sees time: it neither
+// renews its leases nor stops for want of a renewal, so only the log's fence finds a lease it lost.
+func pausedClock(c *Config) {
+	c.Clock, c.Renew, c.Stop = clocktest.New(time.Now()), 100*time.Millisecond, 500*time.Millisecond
 }
 
 // A driver whose renewals fail stops after Stop without one: it lets the session go while the tool
@@ -3890,7 +3919,7 @@ func TestReplyActsOnlyAfterCommit(t *testing.T) {
 	r.start("reply-audit", func(c *Config) {
 		c.Log = log
 		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
-		c.Renew, c.Stop = time.Minute, 2*time.Minute
+		pausedClock(c)
 	})
 	r.send(sid, "reply-audit", "run the command")
 	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the model reply to wait inside its commit", func() bool {
@@ -3980,7 +4009,7 @@ func TestDriverPlacedCallWaitsForFencedStart(t *testing.T) {
 			}
 			d, _ := r.start("driver-tool-audit", func(c *Config) {
 				c.Log = log
-				c.Renew, c.Stop = time.Minute, 2*time.Minute
+				pausedClock(c)
 			})
 			r.send(sid, "driver-tool-audit", "run the driver tool")
 			testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the fenced start to wait in COMMIT", func() bool {

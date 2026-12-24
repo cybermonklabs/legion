@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "actors_test.go",
         "contract_test.go",
+        "fence_test.go",
         "log_test.go",
     ],
     args = [

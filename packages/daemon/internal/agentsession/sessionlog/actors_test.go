@@ -371,7 +371,7 @@ func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 		tr.open[pid] = tr.next
 	case sql == "commit" || sql == "rollback":
 		delete(tr.open, pid)
-	case strings.HasPrefix(sql, "select") && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
+	case (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
 		tr.reads = append(tr.reads, tr.open[pid])
 	case strings.HasPrefix(sql, "insert into events"):
 		tr.write = tr.open[pid]
@@ -871,7 +871,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
 	}
-	if err := l.Renew(ctx, child, old); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, child, old); !errors.Is(err, ErrFenced) {
 		t.Fatalf("the old driver's lease renewal: %v, want ErrFenced", err)
 	}
 

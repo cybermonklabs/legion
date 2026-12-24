@@ -89,6 +89,7 @@ func (s *session) commit(evs ...event.Event) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
+	s.wrote.Store(true)
 	if ev.Kind == event.KindModelReply {
 		ev.Session, ev.Seq, ev.Epoch = s.id, seqs[0], s.lease.epoch
 		s.d.live.Committed(ev)
@@ -259,7 +260,8 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 			}
 			return nil
 		}
-		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.base, Depth: s.depth}, start, plan.CallID, plan.Name, plan.Args)
+		env := tools.Env{Tools: s.base, Depth: s.depth, Logger: s.d.cfg.Logger.With("session", s.id, "call", plan.CallID)}
+		r, err := s.d.tools.RunDriver(s.ctx(), s, env, start, plan.CallID, plan.Name, plan.Args)
 		var refused *refusal
 		switch {
 		case errors.Is(err, errDriverToolCancelled):
@@ -277,9 +279,12 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 
 // writeDriverResult applies the same refusal policy to any result the driver records.
 func (s *session) writeDriverResult(plan event.ToolPlanned, outcome tools.DriverResult) error {
-	status := event.StatusOK
-	if outcome.IsError {
-		status = event.StatusError
+	status := outcome.Status
+	if status == "" {
+		status = event.StatusOK
+		if outcome.IsError {
+			status = event.StatusError
+		}
 	}
 	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: outcome.CallToolResult, Refused: outcome.Refused}
 	if refusalAfter(s.facts.turn.Refusal, plan, body.Refused).Count < refusalLimit {
@@ -309,6 +314,7 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, stop, refused); err != nil {
 		return err
 	}
+	s.wrote.Store(true)
 	if err := s.catchUp(); err != nil {
 		return err
 	}
