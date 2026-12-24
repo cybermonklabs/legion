@@ -60,6 +60,14 @@ def foreignRank (r : Rules) : Prop :=
 
 theorem foreignRankCounterexample : foreignRank { fleet := .writesForeignRank } := foreignRankRunnerControl
 
+/-- R58: ranking cannot free a held slot. -/
+def rankFreesSlot (r : Rules) : Prop :=
+  ∃ before good bad : State, ∃ held : Admission.Reservation, Path {} before good ∧ Path r before bad ∧
+    held ∈ before.fleet.fleet.occupied ∧ held ∈ good.fleet.fleet.occupied ∧ held ∉ bad.fleet.fleet.occupied
+
+theorem rankFreesSlotCounterexample : rankFreesSlot { fleet := .releasesSlotOnRank } :=
+  rankFreesSlotRunnerControl
+
 def staleBase (r : Rules) : Prop :=
   ∃ before good bad : State, ∃ reason : OpaqueMerge.Refusal, ∃ landing : OpaqueMerge.Landing,
     Path {} before good ∧ Path r before bad ∧
