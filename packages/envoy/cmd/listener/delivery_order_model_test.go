@@ -213,7 +213,7 @@ func (e orderEvent) String() string {
 	case orderRestartAtFloor:
 		return fmt.Sprintf("RestartAtFloor, prior delivered %t", e.priorDelivered)
 	case orderHandOver:
-		return "a hand-over"
+		return fmt.Sprintf("a hand-over to another run, prior delivered %t", e.priorDelivered)
 	case orderRemoved:
 		return "a removal"
 	case orderRelayEnd:
@@ -271,6 +271,7 @@ type orderTokenRecord struct {
 	firstAfter int
 	naked      bool
 	pending    bool
+	published  bool
 }
 
 type orderSend struct {
@@ -301,17 +302,24 @@ type orderOracle struct {
 	ended          bool
 }
 
-func expectedOrderCounts(message orderMessage, events []orderEvent) ([]orderCounts, error) {
+func newOrderOracle(message orderMessage) (*orderOracle, error) {
 	if len(message.copies) > orderCopiesMax {
 		return nil, fmt.Errorf("an order holds at most %d copies of its message, not %d", orderCopiesMax, len(message.copies))
 	}
-	o := &orderOracle{
+	return &orderOracle{
 		message:        message,
 		sends:          make([]orderSend, len(message.copies)),
 		frames:         map[int]*orderFrame{},
 		tokens:         map[orderToken]*orderTokenRecord{},
 		withinBoundary: message.withinBoundary,
 		priorDelivered: message.priorDelivered,
+	}, nil
+}
+
+func expectedOrderCounts(message orderMessage, events []orderEvent) ([]orderCounts, error) {
+	o, err := newOrderOracle(message)
+	if err != nil {
+		return nil, err
 	}
 	after := make([]orderCounts, 0, len(events))
 	for i, event := range events {
@@ -334,9 +342,7 @@ func (o *orderOracle) step(e orderEvent) error {
 		return o.published(e.copy, e.kind == orderPublished)
 	case orderAnswered:
 		return o.answered(e)
-	case orderHandOver:
-		return o.forget()
-	case orderRestart, orderRestartAtFloor:
+	case orderRestart, orderRestartAtFloor, orderHandOver:
 		if err := o.forget(); err != nil {
 			return err
 		}
@@ -429,12 +435,13 @@ func (o *orderOracle) published(i int, ok bool) error {
 		return nil
 	}
 	o.frames[c.frame].published = true
+	record.published = true
 	o.sentBefore = true
 	o.counts.sent++
 	if send.again {
 		o.counts.redelivered++
 	}
-	if o.opensFor(record) {
+	if o.opensFor(record) && (o.settlements == 0 || !c.notice) {
 		o.owed = true
 		o.awaiting = o.awaiting || !o.receipt
 	}
@@ -453,12 +460,13 @@ func (o *orderOracle) answered(e orderEvent) error {
 		return fmt.Errorf("no copy went out under %v", token)
 	case reply != bus.RelayReplyReceived && reply != bus.RelayReplyDone && reply != bus.RelayReplyNak:
 		return fmt.Errorf("the reply %q is none of received, done and nak", reply)
-	case e.withheld == orderWithheldAnswer && reply == bus.RelayReplyReceived:
-		return errors.New("a withheld answer is a done or a nak")
 	}
 	settling := reply != bus.RelayReplyReceived
 	if settling {
 		record.pending = false
+	}
+	if !record.answered {
+		record.answered, record.firstAfter = true, o.settlements
 	}
 	frame := o.frames[token.frame]
 	if frame.state == orderFrameDropped {
@@ -466,9 +474,6 @@ func (o *orderOracle) answered(e orderEvent) error {
 	}
 	live := frame.state == orderFrameLive
 	frame.answered = true
-	if !record.answered {
-		record.answered, record.firstAfter = true, o.settlements
-	}
 	if live && settling {
 		frame.state = orderFrameDropped
 	}
@@ -479,13 +484,16 @@ func (o *orderOracle) answered(e orderEvent) error {
 				o.settle()
 			}
 		}
+		if live && reply == bus.RelayReplyDone {
+			o.acknowledged()
+		}
 		return nil
 	}
 	switch reply {
 	case bus.RelayReplyNak:
 		if live || !record.naked {
 			o.counts.nak++
-			o.nakPending = true
+			o.nakPending = o.nakPending || o.opensFor(record)
 		}
 		record.naked = record.naked || !live
 	case bus.RelayReplyReceived:
@@ -514,6 +522,7 @@ func (o *orderOracle) answered(e orderEvent) error {
 
 func orderRefusalOf(e orderEvent) (string, bool) {
 	switch {
+	case e.answer.token.notice:
 	case e.withheld == orderWithheldAnswer && slices.Contains(deliveryRefusalReasons, e.reason):
 		return e.reason, true
 	case e.withheld == orderWithheldAnswer, e.withheld == orderWithheldMark && e.answer.reply == bus.RelayReplyDone:
@@ -542,10 +551,20 @@ func (o *orderOracle) refuse(reason string) {
 
 func (o *orderOracle) settle() {
 	o.settlements++
-	o.owed, o.awaiting = false, false
+	unseen := !o.completed && o.wholeUnanswered()
+	o.owed, o.awaiting = o.owed && unseen, o.awaiting && unseen
 	if o.completed && !o.roleOwed {
 		o.drop()
 	}
+}
+
+func (o *orderOracle) wholeUnanswered() bool {
+	for token, record := range o.tokens {
+		if !token.notice && record.published && !record.answered {
+			return true
+		}
+	}
+	return false
 }
 
 func (o *orderOracle) acknowledged() {
