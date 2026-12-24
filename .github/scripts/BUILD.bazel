@@ -102,6 +102,7 @@ filegroup(
     srcs = [
         "dispatch-browser-runtime-inputs.sh",
         "dispatch-browser-shard-suite.sh",
+        "repo-paths.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )

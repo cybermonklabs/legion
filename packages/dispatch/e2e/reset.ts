@@ -108,6 +108,8 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // Deleting embeddings can append write counts; the next reset pass empties this table.
+  "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",

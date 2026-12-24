@@ -11,6 +11,8 @@ import (
 var editorNodeNamesJSON []byte
 
 var editorNodeDifferences = map[string]string{
+	"component":   "a typed block of schema/blocks.json: IsTypedBlock accepts it, the manifest's nodes do not list it",
+	"conclusion":  "a typed block of schema/blocks.json: IsTypedBlock accepts it, the manifest's nodes do not list it",
 	"ask":         "a typed block of schema/blocks.json: IsTypedBlock accepts it, the manifest's nodes do not list it",
 	"callout":     "a typed block of schema/blocks.json: IsTypedBlock accepts it, the manifest's nodes do not list it",
 	"check":       "a typed block of schema/blocks.json: IsTypedBlock accepts it, the manifest's nodes do not list it",
