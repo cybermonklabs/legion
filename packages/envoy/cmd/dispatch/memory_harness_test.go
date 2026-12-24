@@ -52,8 +52,7 @@ type memoryHarness struct {
 	env           []string
 	prepareWindow func(*memoryServer) (func() error, error)
 
-	// Text, WebSocket, and quote-based edit windows do not need the block index.
-	// The worker must stay off those windows, or its memory enters the reading.
+	// The block-index and reference-form workers can both load a document before a cold read.
 	deferBlockIndex bool
 }
 
@@ -216,18 +215,22 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
 	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
 		"bound stated for production's process, whose pools hold production's connections")
-	var releaseBlockIndex func() error
+	var releaseIndexes func() error
 	if h.deferBlockIndex {
-		var err error
-		releaseBlockIndex, err = tryHoldBlockIndexLease(testwait.Context(t), t.Name(), h.database.Pool, blockIndexLeaseWait, func() string {
-			return "the measured server has not started"
-		})
+		ctx := testwait.Context(t)
+		output := func() string { return "the measured server has not started" }
+		releaseBlockIndex, err := tryHoldBlockIndexLease(ctx, t.Name(), h.database.Pool, blockIndexLeaseWait, output)
 		if err != nil {
 			t.Fatal(err)
 		}
+		releaseForms, err := tryHoldIndexLease(ctx, t.Name(), h.database.Pool, docs.RefsFormsLease, blockIndexLeaseWait, output)
+		if err != nil {
+			t.Fatal(errors.Join(err, releaseBlockIndex()))
+		}
+		releaseIndexes = func() error { return errors.Join(releaseForms(), releaseBlockIndex()) }
 		defer func() {
 			if command.Process == nil {
-				if err := releaseBlockIndex(); err != nil {
+				if err := releaseIndexes(); err != nil {
 					t.Error(err)
 				}
 			}
@@ -236,8 +239,8 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	startCPU := readHostCPUTicks()
 	startedAt := time.Now()
 	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
-		if releaseBlockIndex != nil {
-			if err := releaseBlockIndex(); err != nil {
+		if releaseIndexes != nil {
+			if err := releaseIndexes(); err != nil {
 				t.Error(err)
 			}
 		}
@@ -575,6 +578,11 @@ func (p *memoryServer) tryEnd(t *testing.T, kill bool) error {
 	}
 	endDur := time.Since(signalAt)
 	t.Logf("memory server %s: pid=%d test=%s db=%s served=%s end=%s cpu=%.3fs busy=%.3f gogc=%s godebug=%s", how, p.pid, p.testName, p.dbName, served.Round(time.Millisecond), endDur.Round(time.Millisecond), cpuSec, busyShare, p.gogc, p.godebug)
+	if p.blockIndexHeld {
+		if line, found := indexPassIn(p.outputFrom(0), p.startedAt, true); found {
+			return fmt.Errorf("a background index ran in the cold server: %s", line)
+		}
+	}
 	return nil
 }
 
@@ -738,16 +746,17 @@ func (p *memoryServer) refuseWriter() error {
 }
 
 func noBlockIndexPass(window string, opened time.Time) error {
-	if line, found := blockIndexPassIn(window, opened); found {
+	if line, found := indexPassIn(window, opened, false); found {
 		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
 
-func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+func indexPassIn(window string, opened time.Time, includeForms bool) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
-	for _, line := range strings.Split(window, "\n") {
-		if !strings.Contains(line, "dispatch: block index") {
+	for line := range strings.Lines(window) {
+		formsPass := includeForms && strings.Contains(line, "dispatch: refs forms index") && strings.Contains(line, " documents=")
+		if !strings.Contains(line, "dispatch: block index") && !formsPass {
 			continue
 		}
 		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
