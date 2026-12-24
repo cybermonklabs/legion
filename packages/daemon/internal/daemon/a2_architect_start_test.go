@@ -22,6 +22,9 @@ func TestAnA2RootsArchitectIsStartedOnceAndNoPassSendsItsWorkAgain(t *testing.T)
 	if pending == nil || !strings.Contains(pending.Task, "custody of "+mainPathRoot+" in A2") {
 		t.Fatalf("the A2 architect's first turn = %#v, want its custody task", pending)
 	}
+	r.bringUp()
+	r.takeTheTask()
+	r.recordClaim()
 	registerProjectController(t, r.pool, mainPathProject)
 	for range 4 {
 		r.admitPass()

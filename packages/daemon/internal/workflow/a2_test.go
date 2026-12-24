@@ -134,6 +134,10 @@ func seedA2Architect(t *testing.T, pool *pgxpool.Pool, mode string, turnStart ti
 		_, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_turn_start)
 			values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, 'ses-architect', '', 'idle', 0, 0, 0, 0, $2)`, string(token), turnStart)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(t.Context(), `insert into claim_sessions (project, kind, name, claim) values ('legion', 'session', 'ses-architect', $1)`, string(token))
 		return err
 	})
 	return token
