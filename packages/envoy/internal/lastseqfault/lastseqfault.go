@@ -204,11 +204,14 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	breakFor := func() {
-		rig.requireLeader(t, c.Stream)
+		last := rig.requireLeader(t, c.Stream)
 		switch run.Fault {
 		case LeaderCopy:
 			rig.breakBlock(t, c, leaderMember)
 		case EveryCopy:
+			// A write is acknowledged once a quorum stores it, so a copy can still lack the record
+			// whose block every copy's fault breaks.
+			rig.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(rig.Cluster.Servers), last)
 			for i := range rig.Cluster.Servers {
 				rig.breakBlock(t, c, i)
 			}
@@ -421,8 +424,8 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 }
 
 // requireLeader fails t unless member 0 still leads stream, as MoveAgreedStreamLeader left it: the
-// fault that lands on the leader lands on member 0.
-func (r *Rig) requireLeader(t *testing.T, stream string) {
+// fault that lands on the leader lands on member 0. It answers the last sequence member 0 stores.
+func (r *Rig) requireLeader(t *testing.T, stream string) uint64 {
 	t.Helper()
 	info, err := r.Cluster.MemberJetStream(t, firstMember).StreamInfo(stream)
 	if err != nil {
@@ -431,6 +434,7 @@ func (r *Rig) requireLeader(t *testing.T, stream string) {
 	if want := r.Cluster.Name(leaderMember); info.Cluster == nil || info.Cluster.Leader != want {
 		t.Fatalf("%s's leader moved off %s before the fault landed: %+v", stream, want, info.Cluster)
 	}
+	return info.State.LastSeq
 }
 
 // serverOf is the name of the member whose store holds store.
