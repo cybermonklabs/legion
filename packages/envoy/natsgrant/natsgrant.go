@@ -66,6 +66,7 @@ func listenerGrant(machineID string) Permissions {
 		publish = append(publish, KVWrite(bucket)...)
 	}
 	publish = append(publish, ListenerState(machineID)...)
+	publish = append(publish, Refusals(machineID)...)
 	publish = append(publish, LastSeen()...)
 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
 	return Permissions{
@@ -230,7 +231,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
 //     role subjects. At this head only a role subject's exception goes there: a failed delivery's
 //     report, or an unheld role's refusal. No listener publishes an exception for an agent
-//     subject (cmd/listener's isControlTopic covers the role subjects alone).
+//     subject (cmd/listener's isControlTopic covers the role subjects alone);
+//   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix), with exactly one
+//     session token after the prefix.
 //
 // So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
 // other project's role lane and no role lane in the form that names no project, nothing on the
@@ -238,11 +241,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // takes the role lane writes), no exception of any other topic and no reply to another client's
 // request. A message on a role lane of its own project that names a role of another project is
 // the shared listeners' role lane to refuse. It holds no create or update of the stream or of any
-// bucket's stream, no direct get of any bucket, and none of the calls of the listener state bucket
-// (ListenerState) or of the last-seen bucket (LastSeen), which Listener holds and which include
-// those buckets' stream create, update and direct gets, so it cannot change any stream's
-// configuration - its subjects, its limits, or a republish. Two answers the server sends with no
-// body on whatever reply subject a client names, each needing no other client, could still reach
+// bucket's stream, no direct get of any bucket, and no calls on the listener state, refusal
+// history, or last-seen buckets (ListenerState, Refusals, LastSeen), so it cannot change any
+// stream's configuration - its subjects, its limits, or a republish. Two answers the server
+// sends with no body on a reply subject a client names, each needing no other client, could reach
 // the stream API: a no_wait pull on a consumer with nothing to deliver is answered a "404 No
 // Messages" status, and a synchronous ack an empty reply (the consumer calls below), so either
 // aimed at $JS.API.STREAM.DELETE.<s> would delete stream <s> on a server that took the publish.
@@ -388,6 +390,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
 	}
 	removed = append(removed, ListenerState(machineID)...)
+	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
@@ -403,6 +406,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		bus.RelayReplyPrefix+">",
 		bus.SessionResumeSubjectPrefix+">",
 		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
+		bus.RefusedMessageEndSubjectPrefix+"*",
 	)
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
@@ -627,6 +631,14 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 // bucket.
 func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
+}
+
+// Refusals grants the refusal bucket's stream info, create and update, and direct gets and writes
+// on refusal.<machine durable>.<message digest>.<session token> for this machine only. The
+// key scope does not restrict stream configuration or access to replies on shared inboxes.
+// Host strips stream create and update; Edge holds none of these calls.
+func Refusals(machineID string) []string {
+	return keyedBucketCalls(bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machineID))+"*.*")
 }
 
 // PrivateProjectsRead is the private-projects bucket's part of the auth service's answer to a

@@ -1627,7 +1627,8 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 			sends = append(sends, instance(carried))
 		}
 		sends = append(sends, native.CatchupPrefix+"p1.session.s1",
-			"$KV."+bus.ListenerStateBucket+"."+bus.ListenerLeaseKey(rigListener), "$KV."+bus.LastSeenBucket+"."+bus.LastSeenPrefix+"s1")
+			"$KV."+bus.ListenerStateBucket+"."+bus.ListenerLeaseKey(rigListener), "$KV."+bus.LastSeenBucket+"."+bus.LastSeenPrefix+"s1",
+			"$KV."+bus.RefusalsBucket+"."+bus.RefusalPrefix(bus.ListenerDurable(rigListener))+"d1.s1")
 	}
 	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
 		return sends[i]

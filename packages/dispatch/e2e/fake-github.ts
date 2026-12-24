@@ -30,6 +30,7 @@ import {
   waitForHolds,
 } from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
+import { serveOnLoopbacks } from "./loopback-listener";
 
 const DISPATCH_DIR = ".dispatch";
 const ARCHITECTURE_DIR = ".dispatch/architecture";
@@ -383,7 +384,8 @@ async function repositoryRead(
   request: Request,
   query: string,
   variables: Record<string, string>,
-  body: string
+  body: string,
+  server: { timeout(request: Request, seconds: number): void }
 ): Promise<Response> {
   const fullName = `${variables.owner}/${variables.name}`;
   const fileRead = query.includes("object(expression:");
@@ -990,7 +992,7 @@ const fake = {
       const body = await request.text();
       const read = JSON.parse(body) as { query?: string; variables?: Record<string, string> };
       if (read.query?.includes("repository(") === true) {
-        return repositoryRead(request, read.query, read.variables ?? {}, body);
+        return repositoryRead(request, read.query, read.variables ?? {}, body, server);
       }
       return Response.json({
         data: {
@@ -1317,17 +1319,23 @@ const fake = {
   },
 };
 
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: harnessPorts().fakeGithub.port,
-  fetch(request, server) {
-    const path = new URL(request.url).pathname;
-    if (request.method === "GET" && !path.startsWith("/__fixture/")) {
-      pathReads[path] = (pathReads[path] ?? 0) + 1;
-    }
-    if (path.startsWith("/__fixture/") || path === "/healthz") return fake.answer(request, server);
-    return answerCounted(request, server, () => fake.answer(request, server));
-  },
-});
+function serveOn(hostname: string, port: number) {
+  return Bun.serve({
+    hostname,
+    port,
+    fetch(request, server) {
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && !path.startsWith("/__fixture/")) {
+        pathReads[path] = (pathReads[path] ?? 0) + 1;
+      }
+      if (path.startsWith("/__fixture/") || path === "/healthz") {
+        return fake.answer(request, server);
+      }
+      return answerCounted(request, server, () => fake.answer(request, server));
+    },
+  });
+}
 
-console.log(`fake github listener on 127.0.0.1:${server.port}`);
+const listener = serveOnLoopbacks("fake github", harnessPorts().fakeGithub, serveOn).v4;
+
+console.log(`fake github listener on 127.0.0.1:${listener.port}`);
