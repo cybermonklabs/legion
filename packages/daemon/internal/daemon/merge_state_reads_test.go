@@ -644,9 +644,6 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	}
 }
 
-// nowhere. The start reads the head because its record holds `unknown` (holdingUnknown), which
-// owes the start a read. The same push or start over an issue in reviewing climbs and follows the
-// head while GitHub answers `unknown`, so the one read is the merging phase's rule,
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -682,8 +679,6 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	}
 }
 
-// issue more than that. The start reads the head because its record holds `unknown`
-// (holdingUnknown), which owes the start a read.
 func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItOnce(t *testing.T) {
 	t.Parallel()
 	const head = `"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"}`
@@ -735,10 +730,6 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	}
 }
 
-// the base's one, which answers `unknown`. The start reads the head because its record holds
-// `unknown` (holdingUnknown), which owes the start a read. The negative control is a
-// startReadFailed that gives every issue to followOnBase. The merging issue is then read again on
-// the follow's waits, as the reviewing case expects.
 func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

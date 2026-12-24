@@ -239,7 +239,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	return written, nil
 }
 
-// RenameFlowRepository moves project history that need not have a current issue.
 func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string) (RenameWrite, error) {
 	written := RenameWrite{Rows: make(map[RenameTable]int)}
 	if _, err := tx.Exec(ctx, `insert into flow_repo_renames (project, old_repo, current_repo)

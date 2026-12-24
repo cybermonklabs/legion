@@ -1328,7 +1328,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 					from = s.Generation
 				}
 				close(hold)
-				old := g.pod(name) // the pod that died, nil for a first launch
+				old := g.pod(name)
 				g.launcher(spec.Claim)
 				result := spawnAsync(g, spec)
 				ended := func() bool { return len(result) > 0 }
@@ -2247,7 +2247,6 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *supervisedSandboxStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
 }

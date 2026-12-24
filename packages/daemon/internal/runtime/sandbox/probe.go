@@ -188,8 +188,6 @@ func (p *Prober) ProbeImage(ctx context.Context, probe ImageProbe) (bootprobe.Im
 	return p.r.ProbeImage(ctx, probe)
 }
 
-// ProbeInputDigest binds a verdict to the rendered Pod and the daemon's log checks.
-// The Sandbox name and deadline differ between a preflight and boot and are not probe inputs.
 func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
 	p.CommandBudget = p.commandBudget()
 	in := struct {

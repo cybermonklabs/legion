@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A start's task may carry the plugin contract it needs (SuperviseRequest.MinPluginContract). Only
-// a start with a task carries one, never a negative one, and a row that carries none writes no key,
-// so a release before the field still decodes it.
 func TestOnlyAStartWithATaskCarriesAPluginFloor(t *testing.T) {
 	t.Parallel()
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}
@@ -53,8 +50,6 @@ func TestOnlyAStartWithATaskCarriesAPluginFloor(t *testing.T) {
 	}
 }
 
-// An architect's start with a task may name the run of the owner step it carries
-// (SuperviseRequest.OwnerStep); no other row may, and a start that names none writes no key.
 func TestOnlyAnArchitectsStartWithATaskNamesAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	run := &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}

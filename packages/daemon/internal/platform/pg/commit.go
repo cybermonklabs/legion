@@ -160,9 +160,6 @@ func OnCommitFirst(ctx context.Context, fn func()) {
 	scope.first = append(scope.first, fn)
 }
 
-// TryOnCommitFirst registers fn like OnCommitFirst, unless the transaction already holds limit
-// first hooks. It returns true only when it registers the hook. A savepoint rollback returns
-// the slots of the hooks it discards.
 func TryOnCommitFirst(ctx context.Context, limit int, fn func()) bool {
 	scope := writingScope(ctx, "pg.TryOnCommitFirst")
 	if len(scope.first) >= limit {

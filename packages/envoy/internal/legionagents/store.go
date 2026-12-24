@@ -339,7 +339,11 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 }
 
 func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
-	for _, key := range []string{rolePrefix(entry.RoleToken) + entry.SessionID, issuePrefix(entry.Issue) + entry.SessionID} {
+	keys := []string{rolePrefix(entry.RoleToken) + entry.SessionID}
+	if entry.Issue != "" {
+		keys = append(keys, issuePrefix(entry.Issue)+entry.SessionID)
+	}
+	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("write legion agent %s: %w", entry.SessionID, err)
 		}
