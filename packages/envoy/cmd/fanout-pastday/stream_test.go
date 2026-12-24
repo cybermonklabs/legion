@@ -413,21 +413,21 @@ func TestTheRateHalvesOnLatencyAndClimbsNoHigherThanItHalvedFrom(t *testing.T) {
 		r.judge(at)
 	}
 	for range 6 {
-		window(10 * time.Millisecond)
+		window(200 * time.Millisecond)
 	}
-	if r.baseline != 10*time.Millisecond || r.current != 200 {
-		t.Fatalf("after the first minute: baseline %s rate %v, want 10ms at 200", r.baseline, r.current)
+	if r.baseline != 200*time.Millisecond || r.current != 200 {
+		t.Fatalf("after the first minute: baseline %s rate %v, want 200ms at 200", r.baseline, r.current)
 	}
-	window(25 * time.Millisecond)
+	window(500 * time.Millisecond)
 	if r.current != 100 || r.ceiling != 200 {
 		t.Fatalf("after a window at 2.5 times the baseline: rate %v ceiling %v, want 100 under 200", r.current, r.ceiling)
 	}
-	window(25 * time.Millisecond)
+	window(500 * time.Millisecond)
 	if r.current != 50 || r.ceiling != 100 {
 		t.Fatalf("after a second slow window: rate %v ceiling %v, want 50 under 100", r.current, r.ceiling)
 	}
 	for range 10 {
-		window(10 * time.Millisecond)
+		window(200 * time.Millisecond)
 	}
 	if r.current != 100 {
 		t.Fatalf("after the p99 settled: rate %v, want back at the 100 it last halved from and no higher", r.current)
@@ -455,12 +455,42 @@ func TestTheRateHalvesOnLatencyAndClimbsNoHigherThanItHalvedFrom(t *testing.T) {
 	}
 	first := changes[0]
 	if first["cause"] != "latency" || first["old_rate"] != 200.0 || first["new_rate"] != 100.0 ||
-		first["baseline_p99_ms"] != 10.0 || first["window_p99_ms"] != 25.0 || first["time"] == nil {
-		t.Fatalf("the first change is logged as %v, want the time, 200 to 100, a 10 ms baseline and a 25 ms window p99", first)
+		first["baseline_p99_ms"] != 200.0 || first["window_p99_ms"] != 500.0 || first["time"] == nil {
+		t.Fatalf("the first change is logged as %v, want the time, 200 to 100, a 200 ms baseline and a 500 ms window p99", first)
 	}
 	for _, change := range changes {
 		if change["new_rate"].(float64) > 200 {
 			t.Fatalf("a change set the rate above the ceiling: %v", change)
 		}
+	}
+}
+
+// A pod's own scheduling noise moves a window's p99 by tens of milliseconds while the leader answers
+// in one, so the rate halves on latency only past latencyFloor, and only for a window of enough gets.
+func TestTheRateIgnoresLatencyUnderTheFloorAndThinWindows(t *testing.T) {
+	start := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	r := newRateControl(200, time.Minute, 10*time.Second, &progressLog{file: nil, stderr: io.Discard}, start)
+	at := start
+	window := func(gets int, latency time.Duration) {
+		for range gets {
+			r.observe(latency)
+		}
+		at = at.Add(10 * time.Second)
+		r.judge(at)
+	}
+	for range 6 {
+		window(50, 5*time.Millisecond)
+	}
+	window(50, 200*time.Millisecond)
+	if r.current != 200 {
+		t.Fatalf("after a window 40 times the baseline but under %s: rate %v, want 200", latencyFloor, r.current)
+	}
+	window(49, 5*time.Second)
+	if r.current != 200 {
+		t.Fatalf("after a slow window of 49 gets: rate %v, want 200", r.current)
+	}
+	window(1, 5*time.Second)
+	if r.current != 100 {
+		t.Fatalf("once the window holds 50 slow gets: rate %v, want 100", r.current)
 	}
 }

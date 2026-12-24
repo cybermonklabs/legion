@@ -348,6 +348,15 @@ func (r *rateControl) halve(now time.Time, cause string, windowP99 time.Duration
 	r.set(max(lowestRate, r.current/2), now, cause, windowP99)
 }
 
+// latencyFloor is the p99 below which a window is no sign of load: the leader answers a get in about
+// a millisecond, so a p99 of tens of milliseconds is the copying pod's own scheduling noise, not the
+// leader's.
+const latencyFloor = 250 * time.Millisecond
+
+// minJudged is the fewest gets a window holds before its p99 is judged; a p99 of fewer is one slow
+// answer.
+const minJudged = 50
+
 // judge acts once a window has passed: it sets the baseline after the first gets, then halves the
 // rate or steps it a tenth of the ceiling back up.
 func (r *rateControl) judge(now time.Time) {
@@ -364,13 +373,13 @@ func (r *rateControl) judge(now time.Time) {
 		r.window = r.window[:0]
 		return
 	}
-	if len(r.window) == 0 {
+	if len(r.window) < minJudged {
 		return
 	}
 	p99 := percentile(r.window, 0.99)
 	r.window = r.window[:0]
 	switch {
-	case p99 > 2*r.baseline:
+	case p99 > max(2*r.baseline, latencyFloor):
 		r.halve(now, "latency", p99)
 	case r.current < r.ceiling && now.Sub(r.lastHalving) >= r.judgeEvery:
 		r.set(min(r.ceiling, r.current+r.ceiling/10), now, "recovered", p99)
