@@ -180,6 +180,8 @@ for (const { bottom, name, thread, width } of [
       await expect(send).toBeEnabled();
 
       await field.fill(body);
+      await expect(previews).toHaveCount(0);
+      const beforeAppearance = await send.boundingBox();
       await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS);
       await expect(previews).toHaveCount(1);
       await expect(links).toHaveText(["@role-x"]);
@@ -225,7 +227,8 @@ for (const { bottom, name, thread, width } of [
       expect(secondTab, "the second Tab follows visual order").toBe(true);
       expect(beforeRemoval).not.toBeNull();
       expect(afterRemoval).toEqual(beforeRemoval);
-      expect(afterAppearance).toEqual(afterRemoval);
+      expect(beforeAppearance).not.toBeNull();
+      expect(afterAppearance).toEqual(beforeAppearance);
     } finally {
       await alice.close();
     }
