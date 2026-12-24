@@ -39,9 +39,35 @@ go_library(
     ],
 )
 
+# keep
+MODEL_RUN_TESTS = [
+    "TestCIPartsProofObligations",
+    "TestCIPartsRunOnlyTheirOwnChecks",
+    "TestCISamplePartRequiresCompletedShareAndAssignedWitness",
+    "TestInductiveFaultBacked",
+    "TestInductiveFaultGate",
+    "TestInductiveFaultRows",
+    "TestInductiveNeedsJava",
+    "TestInductiveServerPerCheck",
+    "TestJobStageExhaustiveRunsFaultSearches",
+    "TestTLCConfigHasView",
+    "TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest",
+    "TestWitnessRunChecksInductiveHolds",
+]
+
+# keep
+MODEL_FIT_TESTS = [
+    "TestFitDurationAnomalies",
+    "TestFitMatchesRunnerOnAFakeClock",
+    "TestHeavyTLCStopsTranspilerBeforeChecking",
+    "TestLeanFitMatchesRunnerOnAFakeClock",
+    "TestOrdinaryTLCFitMatchesRunner",
+    "TestWaitingJavaDoesNotBlockNonJavaChecks",
+]
+
 go_test(
     name = "runner_test",
-    size = "medium",
+    size = "medium",  # keep
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -76,14 +102,12 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
-        ]),
+        ] + MODEL_RUN_TESTS + MODEL_FIT_TESTS),
     ],  # keep
-    # TestFitMatchesRunnerOnAFakeClock reads the checked-in manifest.
-    data = glob(["testdata/**"]) + [
-        "//tests/models:manifest.json",
-    ],  # keep
+    data = glob(["testdata/**"]),
     deadline = 120,  # keep
     embed = [":runner"],
+    shared_inner = True,  # keep
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
@@ -95,6 +119,31 @@ go_test(
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
     ],
+)
+
+# The parts share the compiled fixtures but run separately from the medium suite.
+# keep
+go_test_part(
+    name = "runner_model_run_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = ["-test.run", anchored(MODEL_RUN_TESTS)],
+    deadline = 60,
+    shared = True,
+)
+
+# Only the fit cases read the checked-in manifest.
+# keep
+go_test_part(
+    name = "runner_model_fit_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = ["-test.run", anchored(MODEL_FIT_TESTS)],
+    data = ["//tests/models:manifest.json"],
+    deadline = 60,
+    shared = True,
 )
 
 # keep
