@@ -1004,6 +1004,10 @@ keeps its VM. A clustered hub reloads its users instead
 where the notification stream and the buckets it opens already exist.
 The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
 such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
+The release that adds `notifications.dispatch.engine.>` to the daemon grant changes the rendered users of every hub with a `daemon: true` user.
+Upgrading a single-VM hub with such a user replaces its VM once, with the outage below.
+A hub with no daemon user keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
