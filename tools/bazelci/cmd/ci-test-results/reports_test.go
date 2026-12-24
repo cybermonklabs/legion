@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
@@ -23,6 +25,20 @@ const (
 	fixtureHead   = "1111111111111111111111111111111111111111"
 	fixtureConfig = "3333333333333333333333333333333333333333333333333333333333333333"
 )
+
+const test2jsonEnv = "CI_TEST_RESULTS_TEST2JSON"
+
+func TestMain(m *testing.M) {
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(test2jsonEnv)
+		if runfile == "" {
+			fmt.Fprintf(os.Stderr, "%s is unset under Bazel: the target holds //bazel/go:test2json in its data and names its rlocationpath in %s\n", test2jsonEnv, test2jsonEnv)
+			os.Exit(2)
+		}
+		test2jsonCommand = []string{filepath.Join(srcdir, runfile)}
+	}
+	os.Exit(testwait.Run(m))
+}
 
 const goTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"Executing tests from " + apiTestLabel + "\n" +
@@ -58,8 +74,8 @@ type bindingCase struct {
 
 func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 	t.Helper()
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Fatalf("the reader converts a test.log with go tool test2json, and no go is on PATH: %v", err)
+	if _, err := exec.LookPath(test2jsonCommand[0]); err != nil {
+		t.Fatalf("the reader converts a test.log with %s, which does not run: %v", strings.Join(test2jsonCommand, " "), err)
 	}
 	dir := t.TempDir()
 	source := sourceInput{Key: "head-tests", RunID: 1, Attempt: 1, HeadSHA: fixtureHead, JobID: 11,

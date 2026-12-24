@@ -49,9 +49,7 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -330,9 +328,7 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	lock, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the report lock: %v", err)

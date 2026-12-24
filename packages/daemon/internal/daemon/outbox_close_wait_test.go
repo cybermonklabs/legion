@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,19 +25,22 @@ import (
 
 type closeWaitBoard struct {
 	*outboxDispatch
-	mu             sync.Mutex
-	versions       []string
-	uploads        []closeWaitUpload
-	unguarded      int
-	editsAfterRead int
-	tokenErr       error
-	uploadErr      error
-	filedAs        string
-	onUpload       func()
+	mu               sync.Mutex
+	versions         []string
+	uploads          []closeWaitUpload
+	unguarded        int
+	editsAfterRead   int
+	deletesAfterRead int
+	tokenErr         error
+	tokenErrAfter    int
+	uploadErr        error
+	filedAs          string
+	onUpload         func()
+	deletes          int64
 }
 
 type closeWaitUpload struct {
-	token, content string
+	token, deleteCount, content string
 }
 
 func closeWaitToken(n int) string { return fmt.Sprintf("sha256:%064d", n) }
@@ -48,33 +52,48 @@ func (d *closeWaitBoard) ArtifactToken(_ context.Context, key, slug string) (dis
 		return dispatch.DocumentToken{}, fmt.Errorf("a token read of %s's document %s, want %s", key, slug, record.CloseWaitDocumentSlug)
 	}
 	if d.tokenErr != nil {
-		return dispatch.DocumentToken{}, d.tokenErr
+		if d.tokenErrAfter == 0 {
+			return dispatch.DocumentToken{}, d.tokenErr
+		}
+		d.tokenErrAfter--
 	}
 	if len(d.versions) == 0 {
 		return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
 			&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: `document "close-wait-md" not found by slug`})
 	}
-	read := dispatch.DocumentToken{Token: closeWaitToken(len(d.versions)), Version: len(d.versions)}
+	deletes := d.deletes
+	read := dispatch.DocumentToken{Token: closeWaitToken(len(d.versions)), Version: len(d.versions), DeleteCount: &deletes}
 	if d.editsAfterRead > 0 {
 		d.editsAfterRead--
 		d.versions = append(d.versions, "A person's edit.\n")
 	}
+	if d.deletesAfterRead > 0 {
+		d.deletesAfterRead--
+		d.deletes++
+	}
 	return read, nil
 }
 
-func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, content, token string) (string, error) {
+func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, content string, over dispatch.DocumentToken) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if name != record.CloseWaitDocumentName {
 		return "", fmt.Errorf("an upload of %s's document %s, want %s", key, name, record.CloseWaitDocumentName)
 	}
-	d.uploads = append(d.uploads, closeWaitUpload{token: token, content: content})
+	token, count := over.Token, ""
+	if over.DeleteCount != nil {
+		count = strconv.FormatInt(*over.DeleteCount, 10)
+	}
+	d.uploads = append(d.uploads, closeWaitUpload{token: token, deleteCount: count, content: content})
 	if d.uploadErr != nil {
 		return "", d.uploadErr
 	}
 	standing := ""
 	if len(d.versions) > 0 {
 		standing = closeWaitToken(len(d.versions))
+	}
+	if made := over.DeleteCount; standing != "" && (made == nil && d.deletes > 0 || made != nil && *made < d.deletes) {
+		return "", &dispatch.Error{Status: http.StatusConflict, Code: "DOCUMENT_DELETED_SINCE_READ", Message: "the document was deleted since this write's read"}
 	}
 	switch {
 	case token == "" && standing != "":
@@ -107,6 +126,16 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 		CloseWaitSince: &since, CloseWait: stored}
 }
 
+// it read and the count of deletes that read gave, so a write after the document was deleted and
+// restored is taken at the raised count. It renders the wait the issue's row holds when the row
+// runs, not the one it held when the row was queued, so a row that stands while the wait changes
+// writes the newest wait. A person's edit between the read and the write is refused with the token
+// that stands, and the row writes once more over it at the same count, replacing the edit and
+// logging that it did. A delete and a restore between the read and the write are refused with
+// DOCUMENT_DELETED_SINCE_READ, and the row reads the token and the count again and writes once
+// more at the raised count; an outage on that read fails the run. No write replaces the document
+// unguarded. A permanent refusal and a closed issue's ISSUE_CLOSED finish the row, each logged,
+// and an outage fails it, so the row runs again.
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -151,11 +180,12 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	queued := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 	queued.ID = 72
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, third))
+	board.deletes = 1
 	if err := runner.execute(context.Background(), queued); err != nil {
 		t.Fatalf("the later write: %v", err)
 	}
-	if got, want := board.uploads[len(board.uploads)-1], (closeWaitUpload{token: closeWaitToken(1), content: render(third)}); got != want || board.unguarded != 0 {
-		t.Fatalf("the later write = %+v, with %d unguarded replacements; want the wait the record held when the row ran, over the token of version 1",
+	if got, want := board.uploads[len(board.uploads)-1], (closeWaitUpload{token: closeWaitToken(1), deleteCount: "1", content: render(third)}); got != want || board.unguarded != 0 {
+		t.Fatalf("the later write = %+v, with %d unguarded replacements; want the wait the record held when the row ran, over the token of version 1 at count 1",
 			got, board.unguarded)
 	}
 
@@ -163,8 +193,8 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	if err := run(); err != nil {
 		t.Fatalf("the write over a person's edit: %v", err)
 	}
-	if got, want := board.uploads[len(board.uploads)-2:], []closeWaitUpload{{token: closeWaitToken(2), content: render(third)},
-		{token: closeWaitToken(3), content: render(third)}}; !slices.Equal(got, want) {
+	if got, want := board.uploads[len(board.uploads)-2:], []closeWaitUpload{{token: closeWaitToken(2), deleteCount: "1", content: render(third)},
+		{token: closeWaitToken(3), deleteCount: "1", content: render(third)}}; !slices.Equal(got, want) {
 		t.Fatalf("the writes over a person's edit = %+v, want the token read refused, then the write over the token that stands", got)
 	}
 	if lines := loggedLines(t, logs.String(), closeWaitEditReplaced); len(lines) != 1 || lines[0]["issue"] != "LEGION-208" {
@@ -172,6 +202,28 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	}
 	if last := board.versions[len(board.versions)-1]; last != render(third) || len(board.versions) != 4 {
 		t.Fatalf("the document's versions = %q, want the daemon's wait standing over the person's edit", board.versions)
+	}
+
+	board.deletesAfterRead = 1
+	if err := run(); err != nil {
+		t.Fatalf("the write after a delete since its read: %v", err)
+	}
+	if got, want := board.uploads[len(board.uploads)-2:], []closeWaitUpload{{token: closeWaitToken(4), deleteCount: "1", content: render(third)},
+		{token: closeWaitToken(4), deleteCount: "2", content: render(third)}}; !slices.Equal(got, want) {
+		t.Fatalf("the writes after a delete since the read = %+v, want the read's count refused, then the write at the count read again", got)
+	}
+	if last := board.versions[len(board.versions)-1]; last != render(third) || len(board.versions) != 5 {
+		t.Fatalf("the document's versions = %q, want the daemon's wait written once more after the delete", board.versions)
+	}
+
+	board.deletesAfterRead = 1
+	board.tokenErr, board.tokenErrAfter = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}, 1
+	if err := run(); err == nil || permanentRefusal(queued, err) {
+		t.Fatalf("an outage on the read again after a delete since the read = %v, want a failure the row runs again on", err)
+	}
+	board.tokenErr = nil
+	if got, want := board.uploads[len(board.uploads)-1], (closeWaitUpload{token: closeWaitToken(5), deleteCount: "2", content: render(third)}); got != want || len(board.versions) != 5 {
+		t.Fatalf("the last write = %+v with %d versions, want the read's count refused and nothing written", got, len(board.versions))
 	}
 
 	for _, tc := range []struct {

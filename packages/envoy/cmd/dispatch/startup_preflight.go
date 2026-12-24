@@ -28,6 +28,7 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	logConnectionBudget(boot.ConnectionBudget)
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)

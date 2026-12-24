@@ -40,7 +40,7 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := accesslog.HandlerOn("/r", ok, nil, discard)
+	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
 	observed := newHTTPServer(h, time.Now, observer)
 	bare := newHTTPServer(h, time.Now, nil)

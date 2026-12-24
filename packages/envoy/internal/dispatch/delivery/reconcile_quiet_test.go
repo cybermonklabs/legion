@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -37,16 +36,10 @@ func timelineRows(t *testing.T, ctx context.Context, pool *store.Pool) []string 
 func quietReconcilePass(t *testing.T, prs int) []string {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	finished := time.Now().UTC()
-	for _, backfill := range []struct{ step, path string }{
-		{backfillStep(DeliveryRunKindDeploy), ".github/workflows/deploy.yml"},
-		{backfillStep(DeliveryRunKindPRChecks), ".github/workflows/pr-checks.yml"},
-		{createdAtBackfillStep, ".github/workflows/deploy.yml"},
-	} {
-		if err := StartBackfillProgress(ctx, pool, backfill.step, runsProgressScope("acme/widgets", backfill.path), finished, finished); err != nil {
-			t.Fatalf("finish the %s backfill: %v", backfill.step, err)
-		}
+	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
+		t.Fatalf("finish the checks backfill: %v", err)
 	}
 	merged := finished.Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	for number := 1; number <= prs; number++ {
@@ -71,9 +64,6 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	}
 
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	noRuns(t, fake)
 	github := fake.newTestClient()
 	NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(ctx)

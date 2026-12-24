@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `dispatch` command reads Dispatch's two answers at the 5 s bound of one server transaction for
+  what they are. A write answered `503 TRANSACTION_TIMEOUT`, which wrote nothing, is printed as
+  Dispatch's refusal, with no words that it may or may not have taken effect, and
+  `writeOutcomeUnknown` answers false for it. A write that ends on `503 TRANSACTION_OUTCOME_UNKNOWN`
+  says that its outcome is unknown and that sending it again is safe, under its `Idempotency-Key`
+  where it carried one. Every other 5xx still says that the write may or may not have taken effect.
+time: 2026-12-16T09:54:39Z
+custom:
+    Issue: pr11021

@@ -83,13 +83,6 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
   return [...drawn, ...kept];
 }
 
-/** The scope boxes `offered`, each with the line saying what it allows, for the Edit and New
- *  token dialogs. `subject` is the token they belong to, so the boxes of one token are told from
- *  another's by name. `held` is for the boxes while the write they are part of is out: the Edit
- *  dialog's change its Save sent, or the New token dialog's mint. Held, a box is `aria-disabled`,
- *  never disabled, so the box the reader pressed keeps the focus, and a press changes none of the
- *  boxes, which keep showing the set that was sent (`heldChoice`). A held box is dimmed, as the
- *  browser paints a disabled one. */
 export function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
   held = false,

@@ -25,8 +25,6 @@ export const STALL_PAUSED_DEADLINE_TOOLS: readonly string[] = ["eval"];
 
 export type StallStep = "end-processes" | "abort-turn" | "exit-process";
 
-export const STALL_LADDER: readonly StallStep[] = ["end-processes", "abort-turn", "exit-process"];
-
 export const STALL_EXIT_CAP = 2;
 
 export const STALL_EXIT_CODE = 1;
@@ -112,6 +110,11 @@ export interface StallWatchdogExits {
   readonly write: (count: number) => Promise<boolean> | boolean;
 }
 
+interface StallWatchdogExit {
+  readonly counter: StallWatchdogExits;
+  readonly exitProcess: (code: number) => void;
+}
+
 export interface StallWatchdogLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
@@ -124,8 +127,7 @@ export interface StallWatchdogDeps {
   readonly processes: StallWatchdogProcesses;
   readonly teller: StallWatchdogTeller;
   readonly aborter: StallWatchdogAborter;
-  readonly exits: StallWatchdogExits;
-  readonly exitProcess: (code: number) => void;
+  readonly exits: StallWatchdogExit | undefined;
   readonly log: StallWatchdogLog;
 }
 
@@ -359,7 +361,11 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     await record(call, "abort-turn", overdue.openMs, outcomes.join("; "));
   }
 
-  async function exitProcess(call: StallCall, overdue: StallOverdue): Promise<void> {
+  async function exitProcess(
+    call: StallCall,
+    overdue: StallOverdue,
+    exit: StallWatchdogExit
+  ): Promise<void> {
     const stopShort = async (stop: StallStop): Promise<void> => {
       await record(call, "exit-process", overdue.openMs, stop.reason);
       await stopped(call, stop);
@@ -370,7 +376,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
         reason: "the evidence for this call was not written, so the process was not ended",
       });
     }
-    const made = await deps.exits.read();
+    const made = await exit.counter.read();
     if (made === undefined) {
       return stopShort({
         kind: "exit-count-unreadable",
@@ -386,7 +392,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
           `of ${STALL_EXIT_CAP}; the process was not ended`,
       });
     }
-    if (!(await deps.exits.write(made + 1))) {
+    if (!(await exit.counter.write(made + 1))) {
       return stopShort({
         kind: "exit-count-unwritable",
         reason: "the stall exit count could not be written, so the process was not ended",
@@ -398,12 +404,18 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       overdue.openMs,
       `ending this process, stall exit ${made + 1} of ${STALL_EXIT_CAP}`
     );
-    deps.exitProcess(STALL_EXIT_CODE);
+    exit.exitProcess(STALL_EXIT_CODE);
   }
+
+  const ladder = [endProcesses, abortTurn];
+  const { exits } = deps;
+  if (exits !== undefined) ladder.push((call, overdue) => exitProcess(call, overdue, exits));
 
   async function advance(toolCallId: string, now: number): Promise<void> {
     const open = calls.get(toolCallId);
     if (open === undefined) return;
+    const step = ladder[open.step];
+    if (step === undefined) return;
     const overdue = callOverdue(open, now, deps.limits);
     if (overdue === undefined) return;
 
@@ -416,11 +428,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       return;
     }
 
-    const step = STALL_LADDER[call.step];
-    if (step === undefined) return;
-    if (step === "end-processes") await endProcesses(call, overdue);
-    else if (step === "abort-turn") await abortTurn(call, overdue);
-    else await exitProcess(call, overdue);
+    await step(call, overdue);
 
     const after = calls.get(toolCallId);
     if (after === undefined) return;

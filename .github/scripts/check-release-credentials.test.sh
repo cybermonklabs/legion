@@ -9,10 +9,11 @@
 # step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
 # refused, never read;
-# One queue covers production triggers and both pinned reusable publishers. A job condition downstream of a skippable job
-# calls `always()` and tests the result of every job whose outputs it reads; and a job of the
-# workflow_run promoter checks out nothing and admits only another branch's run of this repository
-# from a dispatch. The check is a tripwire over named patterns (the commands,
+# Main pushes and dispatches share the production queue and pass the source to both publishers. The
+# source job checks the exact ref before its API read and uses no checkout, cache, or artifacts.
+# A downstream job condition calls `always()` and tests the result of every job whose outputs it reads.
+# The workflow_run promoter checks out nothing and admits only a dispatch on another branch of this
+# repository. The check is a tripwire over named patterns (the commands,
 # actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
 # those patterns, on each side of each line.
 #
@@ -33,7 +34,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
+# fixture <name>: a tree with the script and its two modules linked in and the six green workflows
 # written. Echoes its root.
 fixture() {
   local root="$work/$1"
@@ -117,24 +118,11 @@ name: Release Packages
 on:
   push:
     branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
 permissions: {}
 concurrency:
   group: >-
-    ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          ((github.event.workflow_run.event == 'push' &&
-            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-           (github.event.workflow_run.event == 'merge_group' &&
-            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
-        'release-production' || format('release-ignored-{0}', github.run_id) }}
+    ${{ github.ref == 'refs/heads/main' && 'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
   pi_envoy_build:
@@ -295,19 +283,8 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
-    with:
-      relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             ((github.event.workflow_run.event == 'push' &&
-               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-              (github.event.workflow_run.event == 'merge_group' &&
-               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
     permissions:
       actions: read
-      checks: read
       contents: read
   listener:
     needs: tree_tested
@@ -339,28 +316,23 @@ jobs:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 YAML
   cat > "$dir/release-tree-tested.yaml" <<'YAML'
-name: Release tree check
+name: Release source
 on: workflow_call
 permissions: {}
 jobs:
   check:
-    if: inputs.relevant
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions:
       actions: read
-      checks: read
       contents: read
     cache-mode: none
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github
-          persist-credentials: false
-      - id: check
-        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
+      - id: coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -1020,6 +992,16 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "wants the tripwire last" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), so its last step must be the tripwire")"
 
+echo "case: start a production release on CI completion again"
+root=$(fixture production-ci-completion)
+mutate "$root/$RELEASE" $'  push:\n    branches: [main]\n' \
+  $'  push:\n    branches: [main]\n  workflow_run:\n    workflows: [CI]\n    types: [completed]\n    branches: [\'automation/merge-bot/**\', \'gh-readonly-queue/main/**\']\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "forbids CI completion as a production trigger" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push, workflow_dispatch$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
+
 echo "case: cancel a running production release"
 root=$(fixture cancel-true)
 mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
@@ -1080,7 +1062,7 @@ check "refuses the extra secret" "$(contains "$out" "job 'listener' $secrets_mes
 
 echo "case: give the production intake an Environment"
 root=$(fixture intake-environment)
-mutate "$root/$TREE" $'    if: inputs.relevant\n' $'    if: inputs.relevant\n    environment: release\n'
+mutate "$root/$TREE" $'  check:\n' $'  check:\n    environment: release\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses the Environment on intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
@@ -1092,12 +1074,61 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses cache access in the intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
 
-echo "case: run the CI completion head's code in the intake"
-root=$(fixture intake-head)
-mutate "$root/$TREE" 'ref: ${{ github.sha }}' 'ref: ${{ github.event.workflow_run.head_sha }}'
+echo "case: give the production intake access to write or to repository secrets"
+root=$(fixture intake-write)
+mutate "$root/$TREE" 'actions: read' 'actions: write'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "refuses a triggering-head checkout" "$(contains "$out" 'production intake checkout must pin the receiving run source')"
+check "refuses write scope" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
+root=$(fixture intake-secret)
+mutate "$root/$TREE" 'GH_TOKEN: ${{ github.token }}' 'GH_TOKEN: ${{ secrets.DEPLOY_KEY }}'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses repository secrets" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
+
+echo "case: add a checkout, cache restore, or artifact download to the intake"
+for action in checkout cache/restore download-artifact; do
+  root=$(fixture "intake-${action//\//-}")
+  mutate "$root/$TREE" $'      - id: coverage\n' "      - uses: actions/$action@$SHA"$'\n      - id: coverage\n'
+  run_check "$root"
+  check "actions/$action: exits 1" "$(is "$status" 1)"
+  check "refuses actions/$action" "$(contains "$out" 'production intake must not use actions, including checkout, cache, or artifacts')"
+done
+
+echo "case: call the API before checking the exact ref"
+root=$(fixture intake-api-first)
+ref_check=$'      - run: \'[ "$GITHUB_REF" = refs/heads/main ]\'\n'
+mutate "$root/$TREE" "$ref_check" ''
+mutate "$root/$TREE" $'        run: gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs"\n' \
+  $'        run: gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs"\n'"$ref_check"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "requires an exact-main-ref check before the API read" \
+  "$(contains "$out" 'production intake must check the exact main ref before any API command')"
+
+echo "case: tolerate a failed exact-ref check"
+root=$(fixture intake-ignore-ref-failure)
+mutate "$root/$TREE" "$ref_check" "$ref_check"$'        continue-on-error: true\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses to tolerate a failed ref check" \
+  "$(contains "$out" 'production intake must check the exact main ref before any API command')"
+
+echo "case: print the exact-ref check instead of running it"
+root=$(fixture intake-print-ref-check)
+mutate "$root/$TREE" "$ref_check" "$ref_check"$'        shell: \'cat {0}\'\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "requires a shell that runs the ref check" \
+  "$(contains "$out" 'production intake must check the exact main ref before any API command')"
+
+echo "case: call the API even when the ref check fails"
+root=$(fixture intake-api-after-failure)
+mutate "$root/$TREE" $'      - id: coverage\n' $'      - id: coverage\n        if: always()\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses an API command that can run after a failed ref check" \
+  "$(contains "$out" 'production intake steps must depend on a successful ref check')"
 
 echo "case: no release_publish"
 root=$(fixture no-release-publish)

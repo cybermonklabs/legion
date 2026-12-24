@@ -420,8 +420,8 @@ func TestMergedStandsTable(t *testing.T) {
 			s.Tasks[0].State = TaskRunning
 		}),
 			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
-			want: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
-				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
+			want: []string{"task b: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
+				"effect owe_task task=b place=2", "effect open", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},

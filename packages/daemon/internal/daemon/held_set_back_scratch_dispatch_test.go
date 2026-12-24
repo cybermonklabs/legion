@@ -16,7 +16,7 @@ func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHa
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
 	r.registerOn(run.basisRun)
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	r.dispatchRowsDone(run.root.Key)
 	r.dispatchRowsDone(run.parent.Key)
 
@@ -67,7 +67,7 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 
 		held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 		r.setStatus(run.parent.Key, "retro")
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 		if seeds := r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed); seeds != 0 {
 			t.Fatalf("the outbox holds %d pending-basis seeds of %s once the person's retro ended its wait, want none: the end at the event needs no seed", seeds, run.root.Key)
 		}
@@ -97,7 +97,7 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 		if setBacks := r.setBacksAt(run.parent.Key, retro.Seq); len(setBacks) != 0 {
 			t.Fatalf("the set-backs of %s observed at seq %d after the boot applied the person's moves = %+v, want none, before its status lane runs", run.parent.Key, retro.Seq, setBacks)
 		}
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 
 		held.release(run.parent.Key)
 		r.dispatchRowsDone(run.parent.Key)

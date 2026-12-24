@@ -126,7 +126,6 @@ export function DecisionsFilterBody({
   const headings = useId();
 
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  // Where the list's one tab stop rests, which outlives the focus leaving it (R9).
   const [stop, setStop] = useState<string | undefined>(undefined);
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
   const [footShown, setFootShown] = useState(false);

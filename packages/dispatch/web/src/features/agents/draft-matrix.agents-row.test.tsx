@@ -143,6 +143,7 @@ async function openAgents(): Promise<Page> {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentPods").mockResolvedValue([]),
     messages,
     spyOn(api, "listIssues").mockResolvedValue([coreIssue]),
     spyOn(api, "listProjects").mockResolvedValue([]),

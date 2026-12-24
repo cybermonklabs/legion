@@ -12,7 +12,10 @@ The block requires two keys:
 
 - `identity_provider` is the cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`.
 
-Optional `service_account` is the email of the one Google service account the launcher may impersonate. Its IAM policy must allow the pod's workload identity to mint access tokens. The launcher passes the same projected token to Security Token Service first, then uses the federated credential at IAM Credentials to mint the selected account's access token. It exposes only the minted token; a refused mint does not expose the federated credential.
+Optional `service_account` is the email of the one Google service account the launcher may impersonate.
+Its IAM policy must allow the pod's workload identity to mint access tokens.
+The launcher passes the same projected token to Security Token Service first, then uses the federated credential at IAM Credentials to mint the selected account's access token.
+It exposes only the minted token; a refused mint does not expose the federated credential.
 
 With the block the daemon adds two things to each microVM pod, an issue pod or the controller's (`workloadIdentityVolumes`, `manifest.go`, and the `launcherContainer` of `issuePod` and of `controllerPod`, `podkind.go`):
 
@@ -21,12 +24,15 @@ With the block the daemon adds two things to each microVM pod, an issue pod or t
   That directory is under `/var/run/legion/roles`, which every role's namespace covers, so no role's process reads the token.
   In the controller's single-role form the pod mounts it at `/var/run/legion/workload-identity` (`ControllerWorkloadIdentityDir`, `names.go`), its launcher reads the token at `/var/run/legion/workload-identity/token`, and the controller's agent can read the token too.
   Where `session_database.writer_audience` is set, the launcher runs the roles-dir form and the pod mounts it at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it.
-  In the single-role form, the controller can also exchange the projection directly. Do not grant that federated principal access you intend to reserve for another workload.
+  In the single-role form, the controller can also exchange the projection directly.
+  Do not grant that federated principal access you intend to reserve for another workload.
   The kubelet writes a fresh token before the old one expires, and the launcher reads the file again at each exchange.
 
-- the launcher flags `--metadata-workload-pool <workload_pool> --metadata-identity-provider <identity_provider>`, beside `--microvm`. With `service_account`, the launcher also receives `--metadata-service-account <service_account>`.
+- the launcher flags `--metadata-workload-pool <workload_pool> --metadata-identity-provider <identity_provider>`, beside `--microvm`.
+  With `service_account`, the launcher also receives `--metadata-service-account <service_account>`.
   A controller with a different Kubernetes ServiceAccount keeps the federated token route and does not receive the account flag.
-  A Cloud SQL session store must set a separate `writer_audience` when `service_account` is set; the session writer does not use the worker's metadata credential.
+  A Cloud SQL session store must set a separate `writer_audience` when `service_account` is set;
+  the session writer does not use the worker's metadata credential.
 
 Before it starts any role's generation, the controller's included, the launcher listens at `127.0.0.1:8169`.
 That is the pod's loopback, which every role of an issue pod shares, since a role has no network namespace of its own.
@@ -39,9 +45,13 @@ The launcher leaves an endpoint absent rather than substituting a cluster locati
 Do not set the three `GCE_METADATA_*` overrides in `runtime.kubernetes.pod.env` while the endpoint is on; the launcher sets them to its own listener.
 A launcher that serves no endpoint leaves each generation's environment as it is.
 
-The endpoint answers each path below as GKE's server answered it from a Legion issue pod: the status, the `Metadata-Flavor: Google` header where GKE's carries it, the `Content-Type` (`application/text`, or `application/json` for a JSON body), the `Location` of a 301, and the body.
+The endpoint answers each path below as GKE's server answered it from a Legion issue pod:
+the status, the `Metadata-Flavor: Google` header where GKE's carries it, the `Content-Type` (`application/text`, or `application/json` for a JSON body), the `Location` of a 301, and the body.
 `packages/daemon/internal/launcher/testdata/gke-metadata.json` holds that recording, and the endpoint's tests compare its answers with it.
-`<pool>` is `workload_pool`. `<email>` is `service_account` when set, or `<pool>` otherwise. `<account>` is `default` or `<email>`. Each path below that does not start with `/` is under `/computeMetadata/v1/`:
+`<pool>` is `workload_pool`.
+`<email>` is `service_account` when set, or `<pool>` otherwise.
+`<account>` is `default` or `<email>`.
+Each path below that does not start with `/` is under `/computeMetadata/v1/`:
 
 - `/` answers `computeMetadata/`, and `/computeMetadata/` answers `v1/`, to any request.
 
@@ -60,7 +70,8 @@ The endpoint answers each path below as GKE's server answered it from a Legion i
 - `instance/service-accounts/<account>/email` answers `<email>`, `aliases` answers `default`, and `scopes` lists `https://www.googleapis.com/auth/cloud-platform` and `https://www.googleapis.com/auth/userinfo.email`.
 
 - `instance/service-accounts/<account>/token` answers `{"access_token":"…","expires_in":<n>,"token_type":"Bearer"}`, where `<n>` is the whole seconds the token has left.
-  `?scopes=<a>,<b>` names the token's scopes. A request with no scopes gets `https://www.googleapis.com/auth/cloud-platform` and, when impersonating a service account, `https://www.googleapis.com/auth/userinfo.email` for Google Kubernetes Engine username resolution.
+  `?scopes=<a>,<b>` names the token's scopes.
+  A request with no scopes gets `https://www.googleapis.com/auth/cloud-platform` and, when impersonating a service account, `https://www.googleapis.com/auth/userinfo.email` for Google Kubernetes Engine username resolution.
 
 - `universe/` lists `universe-domain` and `universe_domain`, and each of the two answers `googleapis.com`.
 
@@ -83,7 +94,8 @@ The recording holds GKE's answers to `?alt=json`, `?alt=JSON`, `?alt=text` and `
 The launcher sends the projected token to `https://sts.googleapis.com/v1/token` with the audience `identitynamespace:<workload_pool>:<identity_provider>` and the subject token type `urn:ietf:params:oauth:token-type:jwt`.
 The launcher keeps one token for each set of scopes, for at most 16 sets, and exchanges again at the first request after that token has less than 5 minutes left.
 One exchange waits at most 30 seconds.
-With `service_account`, the launcher mints a token at IAM Credentials for that account only. A Kubernetes annotation does not configure the microVM endpoint.
+With `service_account`, the launcher mints a token at IAM Credentials for that account only.
+A Kubernetes annotation does not configure the microVM endpoint.
 
 The endpoint serves no other path.
 Unconfigured numeric project ID, instance ID, and zone are not served.
@@ -97,7 +109,8 @@ It refuses a request with an `X-Forwarded-For` header with 403 `Request cannot c
 Both refusals come before anything else is read.
 
 A failed exchange answers 500 `token exchange failed`.
-For the federated path the launcher logs a bounded error reason. For impersonation it logs only that it could not obtain the Google service account token; provider response bodies may include credentials.
+For the federated path the launcher logs a bounded error reason.
+For impersonation it logs only that it could not obtain the Google service account token; provider response bodies may include credentials.
 
 The endpoint bounds how long a client may hold a connection open, so that no process in the pod holds one open without end (`httpServer`, `metadata.go`):
 
@@ -117,7 +130,8 @@ The endpoint bounds how long a client may hold a connection open, so that no pro
   At that bound the endpoint closes the connection, and a later request needs a new connection.
 
 A listen that fails, as when another process of the container holds the address, logs `launcher: metadata: off reason=<error>` and sets no metadata address override in the launcher or its role generations.
-If `service_account` is set, the launcher fails before starting any role. Otherwise the pod and its roles run without the endpoint.
+If `service_account` is set, the launcher fails before starting any role.
+Otherwise the pod and its roles run without the endpoint.
 
 The endpoint was proven on 2026-11-15 against a fake Security Token Service, with the launcher's server at `127.0.0.1:8169` and each client told its address through `GCE_METADATA_HOST` and `GCE_METADATA_IP`:
 Go's `cloud.google.com/go/compute/metadata` (`OnGCE`, the project id and the email) and `golang.org/x/oauth2/google` (`FindDefaultCredentials`), Python's `google-auth` 2.62.2 (`google.auth.default`), Node's `gcp-metadata` 9.2.3, and a `curl` of `instance/service-accounts/default/token`.

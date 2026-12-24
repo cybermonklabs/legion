@@ -12,6 +12,7 @@ import {
   syncStatusFrame,
   syncStep1Frame,
   syncStep2Frame,
+  typeInto,
   varBytes,
   Y,
 } from "@legion/proof-editor/testing";
@@ -57,7 +58,7 @@ class OpenSocket extends EventTarget {
   }
 }
 
-test("a connection presents its schema version and creatable version, and its version as its token", async () => {
+test("a connection presents its schema version, its creatable version and its capabilities, and its version as its token", async () => {
   const artifact = artifactId();
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = OpenSocket as unknown as typeof WebSocket;
@@ -83,9 +84,48 @@ test("a connection presents its schema version and creatable version, and its ve
     const query = new URL(socket.url).searchParams;
     expect(query.get("schema_version")).toBe("2");
     expect(query.get("schema_creatable")).toBe("1");
+    expect(query.get("web_capabilities")).toBe("document-delete");
     const token = frame(artifact, [2, 0], varBytes(new TextEncoder().encode("2")));
     await waitFor(() => expect(socket.sent).toContainEqual(token));
   } finally {
+    connection?.destroy();
+    globalThis.WebSocket = realSocket;
+  }
+});
+
+test("while the send hold is set, a typed edit reaches no socket and is a saved row", async () => {
+  const artifact = artifactId();
+  const realSocket = globalThis.WebSocket;
+  globalThis.WebSocket = OpenSocket as unknown as typeof WebSocket;
+  let connection: DocumentConnection | undefined;
+  try {
+    let serve: () => void;
+    ({ connection, serve } = await admitted(artifact, new Y.Doc(), "read-write"));
+    const socket = OpenSocket.opened[0] as OpenSocket;
+    const updates: Uint8Array[] = [];
+    connection.doc.on("update", (update: Uint8Array) => updates.push(update));
+    const updateFrame = (update: Uint8Array | undefined) =>
+      frame(artifact, [0, 2], varBytes(update ?? new Uint8Array()));
+
+    window.__dispatchHoldSocketSends = true;
+    typeInto(connection.doc, "held");
+    await connection.saved();
+
+    expect(socket.sent).not.toContainEqual(updateFrame(updates[0]));
+    expect(await rowsOf(artifact)).toHaveLength(1);
+
+    window.__dispatchHoldSocketSends = undefined;
+    typeInto(connection.doc, " sent");
+    await waitFor(() => expect(socket.sent).toContainEqual(updateFrame(updates[1])));
+    serve();
+    await waitFor(async () => expect(await rowsOf(artifact)).toHaveLength(1));
+    expect(
+      (await rowsOf(artifact)).map((key) => key[2]),
+      "the held edit stays a saved row"
+    ).toEqual([1]);
+    expect(socket.sent).not.toContainEqual(updateFrame(updates[0]));
+  } finally {
+    window.__dispatchHoldSocketSends = undefined;
     connection?.destroy();
     globalThis.WebSocket = realSocket;
   }

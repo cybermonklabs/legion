@@ -440,7 +440,8 @@ it measures in production the server's time for the read the priority page draws
 from, the page's own first request for its table's rows, which it sends itself through the API,
 as `priority-list-production.sh` above sends its forms. On the live priority with the most open
 issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
-in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+in the page's order, with the headers the web app sends, `Dispatch-Trees: 1` and
+`Dispatch-Web-Capabilities: document-delete`, as the fixture beside
 it, `priority-page-request.json`, holds them: its rows per page, its path and query with
 `{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
 package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to

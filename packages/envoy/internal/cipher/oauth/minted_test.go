@@ -59,12 +59,6 @@ func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	}
 }
 
-// TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken: every token a broker pod mints for
-// a minted grant writes one line naming the grant, its session, the token's SHA-256 and the RFC
-// 7638 thumbprint of the pod key it is bound to, which is what an audit compares a string found
-// anywhere with to say whether it is such a token. No line holds the token itself. Two mints for
-// one grant write two lines, each the hash of its own token.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault

@@ -94,6 +94,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
 }
 

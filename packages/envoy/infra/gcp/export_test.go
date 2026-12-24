@@ -148,6 +148,10 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
+// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
+// for the connection budget's tests outside the package, which count every pod at it.
+const DispatchConnectionsPerPod = dispatchConnectionsPerPod
+
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
 // exporting the component's internal representation.
 type DispatchSettings struct {
@@ -168,6 +172,8 @@ type DispatchSettings struct {
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	ConnectionBudget       int
+	ConnectionProcesses    int
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string
@@ -196,6 +202,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       s.connectionBudget.budget,
+		ConnectionProcesses:    s.connectionBudget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,

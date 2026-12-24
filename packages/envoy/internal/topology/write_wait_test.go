@@ -82,7 +82,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			if err != nil || len(made) == 0 {
 				t.Fatalf("measure %s on broker: changes %v, error %v", tc.name, made, err)
 			}
-			synctest.Test(t, func(t *testing.T) {
+			replay := func(t *testing.T, lost bool) {
 				next, delayed := 0, 0
 				conn := requestFunc(func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 					if next >= len(replies) || subject != replies[next].subject || string(data) != replies[next].body {
@@ -92,19 +92,35 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 					next++
 					if strings.HasPrefix(subject, tc.prefix) && strings.Contains(string(data), tc.contains) {
 						delayed++
+						if lost {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
 						return delayReply(ctx, reply)
 					}
 					return reply, nil
 				})
 				start := time.Now()
-				changes, err := reconcile.Apply(t.Context(), conn, stores)
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				changes, err := reconcile.Apply(ctx, conn, stores)
+				if lost {
+					if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || reconcile.IsMomentary(err) ||
+						!strings.Contains(err.Error(), tc.prefix) || !strings.Contains(err.Error(), "may have been applied") ||
+						delayed != 1 || time.Since(start) != 10*time.Second {
+						t.Fatalf("Apply with lost %s: error %v, caller %v, sends %d, elapsed %s; want one ambiguous write after 10s without retry", tc.name, err, ctx.Err(), delayed, time.Since(start))
+					}
+					return
+				}
 				if err != nil || !slices.Equal(changes, made) {
 					t.Fatalf("Apply with delayed %s: changes %v, error %v; want %v", tc.name, changes, err, made)
 				}
 				if elapsed := time.Since(start); delayed != 1 || next != len(replies) || elapsed != lateAnswer {
 					t.Fatalf("delayed %d answers out of %d/%d in %s, want one delay of %s", delayed, next, len(replies), elapsed, lateAnswer)
 				}
-			})
+			}
+			synctest.Test(t, func(t *testing.T) { replay(t, false) })
+			synctest.Test(t, func(t *testing.T) { replay(t, true) })
 			h.settle(t, stores)
 			if differences := h.check(t, stores); len(differences) > 0 {
 				t.Fatalf("after Apply Check returned %v, want the declared %s", differences, row.Name())
@@ -141,6 +157,74 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestApplyReportsInterruptedWrites(t *testing.T) {
+	t.Parallel()
+	row := eventsRow(t)
+	create := "$JS.API.STREAM.CREATE." + row.Name()
+	for _, tc := range []struct {
+		name      string
+		interrupt string
+		want      error
+		creates   int
+	}{
+		{"cancel before create", "$JS.API.STREAM.INFO." + row.Name(), context.Canceled, 0},
+		{"cancel after create", create, context.Canceled, 1},
+		{"connection lost after create", create, nats.ErrConnectionClosed, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			creates := 0
+			conn := requestFunc(func(req context.Context, subject string, data []byte) (*nats.Msg, error) {
+				if subject == create {
+					creates++
+				}
+				reply, err := h.api.RequestWithContext(req, subject, data)
+				if err == nil && subject == tc.interrupt {
+					if tc.want == context.Canceled {
+						cancel()
+					}
+					if subject == create {
+						return nil, tc.want
+					}
+				}
+				return reply, err
+			})
+			changes, err := reconcile.Apply(ctx, conn, []topology.Store{row})
+			if !errors.Is(err, tc.want) || reconcile.IsMomentary(err) || len(changes) != 0 || creates != tc.creates ||
+				strings.Contains(err.Error(), "may have been applied") != (tc.creates == 1) {
+				t.Fatalf("Apply: changes %v, error %v, creates %d; want %v and %d creates", changes, err, creates, tc.want, tc.creates)
+			}
+			if tc.creates == 1 {
+				if !strings.Contains(err.Error(), create) {
+					t.Fatalf("error %v does not name %s", err, create)
+				}
+				h.cluster.AwaitStream(t, row.Name(), strings.TrimSuffix(row.Config().Subjects[0], ">")+"settled")
+			}
+		})
+	}
+}
+
+func TestApplyReturnsARefusedCreate(t *testing.T) {
+	t.Parallel()
+	row := eventsRow(t)
+	h := startHub(t)
+	overlap := row.Config()
+	overlap.Name = "OVERLAP_" + row.Name()
+	h.cluster.CreateStream(t, overlap)
+	var replies []recordedReply
+	h.api = rememberReplies(h.api, &replies)
+	changes, err := h.apply(t, []topology.Store{row})
+	var refusal *reconcile.APIError
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "overlap") ||
+		strings.Contains(err.Error(), "may have been applied") || !strings.Contains(err.Error(), row.Name()) ||
+		len(changes) != 0 || len(replies) != 2 || replies[1].subject != "$JS.API.STREAM.CREATE."+row.Name() {
+		t.Fatalf("Apply: changes %v, error %v, replies %v; want one refused create without an ambiguous-write warning", changes, err, replies)
+	}
 }
 
 type leaderlessAnswers struct {

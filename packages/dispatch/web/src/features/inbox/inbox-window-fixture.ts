@@ -74,7 +74,6 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
   };
 }
 
-/** `count` threads of the Dismissed view, newest dismissed first, from `d<from>` on. */
 export function dismissedThreads(count: number, from = 1): MyReplyRow[] {
   return Array.from({ length: count }, (_, index) =>
     replyRow(`d${from + index}`, {

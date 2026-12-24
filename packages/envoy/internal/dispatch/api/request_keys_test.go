@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -766,7 +767,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); err != errRequestKeyTakenOver {
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, errRequestKeyTakenOver) {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {

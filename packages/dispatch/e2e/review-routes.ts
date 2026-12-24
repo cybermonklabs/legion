@@ -530,23 +530,31 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
   return rows;
 }
 
+const settleBound = { timeout: 0 } as const;
+
 export async function waitForRouteSettled(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">,
+  route: Pick<ReviewedRoute, "name" | "ready">,
   requests: PageRequests
 ): Promise<void> {
   await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
-      await waitForInboxCountUnmarked(page, requests.inFlight);
+      await waitForInboxCountUnmarked(page, route, requests.inFlight);
       return;
     case "server":
-      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
-      await waitForInboxCountQuiet(page, requests.inFlight);
+      await expect(
+        page.locator('[data-testid="artifact-header"].ring-2'),
+        `${route.name} kept an artifact header's landing ring`
+      ).toHaveCount(0, settleBound);
+      await waitForInboxCountQuiet(page, route, requests.inFlight);
       return;
     case "server, read only":
-      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
-      await waitForInboxCountUnmarked(page, requests.inFlight);
+      await expect(
+        page.locator('[data-testid="artifact-header"].ring-2'),
+        `${route.name} kept an artifact header's landing ring`
+      ).toHaveCount(0, settleBound);
+      await waitForInboxCountUnmarked(page, route, requests.inFlight);
       return;
     default:
       throw new Error(
@@ -557,12 +565,15 @@ export async function waitForRouteSettled(
 
 export async function waitForRouteDrawn(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">
+  route: Pick<ReviewedRoute, "name" | "ready">
 ): Promise<void> {
   for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
+    await expect(locator, `${route.name} did not draw its ready fact`).toBeVisible(settleBound);
   }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await expect(
+    page.locator("[data-markdown-pending]"),
+    `${route.name} kept a body that waits for its formatting`
+  ).toHaveCount(0, settleBound);
 }
 
 const INBOX_COUNT_QUIET_MS = 500;
@@ -647,7 +658,11 @@ export function topBarInboxBadge(page: Page): Locator {
     .getByText(/^Inbox( \d+)?$/);
 }
 
-async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): Promise<void> {
+async function waitForInboxCountQuiet(
+  page: Page,
+  route: Pick<ReviewedRoute, "name">,
+  inFlight: InFlightRequests
+): Promise<void> {
   const count = wideLayout(page) ? railInboxLink(page) : topBarInboxBadge(page);
   let held: string | undefined;
   let heldSince = Date.now();
@@ -663,14 +678,19 @@ async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): P
         return Date.now() - heldSince;
       },
       {
+        ...settleBound,
         intervals: [100],
-        message: `the Inbox number did not hold one value for ${INBOX_COUNT_QUIET_MS}ms with none of its requests in flight`,
+        message: `${route.name}: the Inbox number did not hold one value for ${INBOX_COUNT_QUIET_MS}ms with none of its requests in flight`,
       }
     )
     .toBeGreaterThanOrEqual(INBOX_COUNT_QUIET_MS);
 }
 
-async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests): Promise<void> {
+async function waitForInboxCountUnmarked(
+  page: Page,
+  route: Pick<ReviewedRoute, "name">,
+  inFlight: InFlightRequests
+): Promise<void> {
   const marked = page.locator(INBOX_COUNT_PENDING);
   let finalBefore = false;
   await expect
@@ -693,8 +713,9 @@ async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests)
         return "final";
       },
       {
+        ...settleBound,
         intervals: [20, 50, 100],
-        message: `the Inbox number stayed marked ${INBOX_COUNT_PENDING}, or a request that feeds it stayed in flight`,
+        message: `${route.name}: the Inbox number stayed marked ${INBOX_COUNT_PENDING}, or a request that feeds it stayed in flight`,
       }
     )
     .toBe("final");

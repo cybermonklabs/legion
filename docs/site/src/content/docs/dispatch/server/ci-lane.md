@@ -15,11 +15,21 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 ## Terms
 
 - The CI lane: the NATS subjects `notifications.github.<owner>.<repo>.ci.…`, on which each listener replica that takes GitHub's webhooks publishes a copy of each CI delivery (check runs, check suites, workflow runs, workflow jobs and commit statuses).
-- The copies: those published deliveries. A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on.
+
+- The copies: those published deliveries.
+  A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on.
+
 - The CI intake: the part of the Dispatch server that reads the lane and alone writes the CI record.
-- The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI. A head is a commit a pull request points to; it reads whole when the record can show all of its CI.
-- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes. It keeps both legacy polling loops where NATS and a GitHub App key are configured. This remains the default until `ci-lane serve`.
-- A control: an activation or a suspension. The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
+
+- The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
+  A head is a commit a pull request points to; it reads whole when the record can show all of its CI.
+
+- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
+  It keeps both legacy polling loops where NATS and a GitHub App key are configured.
+  This remains the default until `ci-lane serve`.
+
+- A control: an activation or a suspension.
+  The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
 
 ## Activations and suspensions
 
@@ -31,7 +41,9 @@ After each activation, a stored fact that the record cannot prove was made after
 Record an activation when the copies are first turned on, and again at the end of each interval in which the lane did not carry every delivery:
 
 - the copies were off, such as during a listener rollback;
+
 - Dispatch ran a release older than the one that brings the CI intake;
+
 - the lane was down, unless Dispatch's webhook redelivery reports every delivery that failed in that time as delivered.
 
 Such an interval can lose deliveries with nothing in the record to mark them.
@@ -65,13 +77,21 @@ envoy-dispatch ci-lane activate --generation <N> --id <id> --evidence <file> [--
 
 Each does these steps, in order:
 
-1. It checks the shape of the control: a generation of 1 or more, an id, and for activate the evidence record ([The evidence record](#the-evidence-record)). It refuses a control of the wrong shape, and publishes nothing.
+1. It checks the shape of the control: a generation of 1 or more, an id, and for activate the evidence record ([The evidence record](#the-evidence-record)).
+   It refuses a control of the wrong shape, and publishes nothing.
 
-2. It reads `ci_lane_controls`. Where generation `<N>` is recorded with this request's digest, it exits 0 at once and publishes nothing, so the same command run again is safe. The digest is the SHA-256 of the control's JSON: its op, generation, id and evidence. It refuses, and publishes nothing, where generation `<N>` is recorded with another digest, where `<N>` is not the latest generation plus one, where the op does not follow the latest control, or where another control holds the id.
+2. It reads `ci_lane_controls`.
+   Where generation `<N>` is recorded with this request's digest, it exits 0 at once and publishes nothing, so the same command run again is safe.
+   The digest is the SHA-256 of the control's JSON: its op, generation, id and evidence.
+   It refuses, and publishes nothing, where generation `<N>` is recorded with another digest, where `<N>` is not the latest generation plus one, where the op does not follow the latest control, or where another control holds the id.
 
 3. It publishes the control under the message id `lane-control:<N>:<id>`.
 
-4. It waits, for up to `--wait` (2 minutes when not given), for the intake's verdict, which it reads from `ci_lane_controls` and `ci_event_parked`. Generation `<N>` recorded with this request's digest exits 0. A parked copy of this message exits 3, with the intake's reason and error text. Generation `<N>` recorded with another digest exits 3. A wait that ends with none of these exits 3: the control may still apply, so run `ci-lane status`, and then the same command again.
+4. It waits, for up to `--wait` (2 minutes when not given), for the intake's verdict, which it reads from `ci_lane_controls` and `ci_event_parked`.
+   Generation `<N>` recorded with this request's digest exits 0.
+   A parked copy of this message exits 3, with the intake's reason and error text.
+   Generation `<N>` recorded with another digest exits 3.
+   A wait that ends with none of these exits 3: the control may still apply, so run `ci-lane status`, and then the same command again.
 
 The command prints one line, on standard output where it exits 0 and on standard error otherwise:
 
@@ -90,7 +110,8 @@ ci-lane: <op> generation <N> id "<id>" digest <sha256>: <outcome>
 
 `--evidence <file>` names the evidence record of an activation, a JSON file, and `--evidence -` reads it from standard input.
 The record is your attestation, from your own infrastructure and Kubernetes reads, of every path on which the GitHub App's webhooks reach a listener (a receiver path), and of each replica that serves each path.
-The command checks only its shape. It cannot check that it is true, or that it names every receiver path.
+The command checks only its shape.
+It cannot check that it is true, or that it names every receiver path.
 
 ```json
 {
@@ -110,20 +131,33 @@ The command checks only its shape. It cannot check that it is true, or that it n
 ```
 
 - `observed_at`: when you made the reads, in RFC 3339.
-- `receivers`: one entry for each receiver path. `name` is your name for the path, and `platform` where it runs, such as the cluster's name. `endpoints` are the ids of the replicas the path routes requests to, and `replicas` each replica that serves the path: its id, whether it publishes the copies (`ENVOY_GITHUB_CI_COPIES` on), and whether it is terminating.
+
+- `receivers`: one entry for each receiver path.
+  `name` is your name for the path, and `platform` where it runs, such as the cluster's name.
+  `endpoints` are the ids of the replicas the path routes requests to, and `replicas` each replica that serves the path:
+  its id, whether it publishes the copies (`ENVOY_GITHUB_CI_COPIES` on), and whether it is terminating.
 
 The command accepts a record with at least one receiver, each with a name, a platform, at least one endpoint and at least one replica, each endpoint the id of one of its replicas, and each replica's id given once, copying and not terminating.
 It refuses a field the record does not name.
 
 Gather the record this way:
 
-1. Start from the App's deployed webhook URL, the URL GitHub sends the App's webhooks to: the App's settings page shows it, and `GET /app/hook/config`, signed with the App's JWT, answers it. Do not take it to be Dispatch's host or a listener of Dispatch's own deployment: separate listener Deployments can receive the webhooks, and there can be more than one receiver path, on more than one platform.
+1. Start from the App's deployed webhook URL, the URL GitHub sends the App's webhooks to:
+   the App's settings page shows it, and `GET /app/hook/config`, signed with the App's JWT, answers it.
+   Do not take it to be Dispatch's host or a listener of Dispatch's own deployment:
+   separate listener Deployments can receive the webhooks, and there can be more than one receiver path, on more than one platform.
 
-2. Follow the URL to each listener Service that serves it, through its DNS name and the load balancer, ingress or gateway route in front of the Service. Each such path is one entry of `receivers`.
+2. Follow the URL to each listener Service that serves it, through its DNS name and the load balancer, ingress or gateway route in front of the Service.
+   Each such path is one entry of `receivers`.
 
-3. For each path, list the replicas its Service routes to, and whether each is terminating, for example with `kubectl -n <listener-namespace> get endpointslices -l kubernetes.io/service-name=<listener-service> -o json`: each endpoint's `targetRef.name` is a replica's id, and `conditions.terminating` says whether it is terminating. Every ready or terminating endpoint is one of `replicas`, and every endpoint the Service sends requests to is one of `endpoints`.
+3. For each path, list the replicas its Service routes to, and whether each is terminating, for example with `kubectl -n <listener-namespace> get endpointslices -l kubernetes.io/service-name=<listener-service> -o json`:
+   each endpoint's `targetRef.name` is a replica's id, and `conditions.terminating` says whether it is terminating.
+   Every ready or terminating endpoint is one of `replicas`, and every endpoint the Service sends requests to is one of `endpoints`.
 
-4. For each replica, read that pod's own `ENVOY_GITHUB_CI_COPIES` value, from the line the listener logs at its start: `ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` where it is unset or empty. Only `on` copies: an unset or empty value, or any other value, is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy. For example, a ready pod whose start line reads `ENVOY_GITHUB_CI_COPIES unset: …` goes in the record as `{"id": "<replica-2>", "copies": false, "terminating": false}`, and `ci-lane activate` refuses the record, with exit 2 and `receiver <receiver> replica <replica-2> does not copy CI deliveries`, until that pod copies.
+4. For each replica, read that pod's own `ENVOY_GITHUB_CI_COPIES` value, from the line the listener logs at its start:
+   `ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` where it is unset or empty.
+   Only `on` copies: an unset or empty value, or any other value, is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
+   For example, a ready pod whose start line reads `ENVOY_GITHUB_CI_COPIES unset: …` goes in the record as `{"id": "<replica-2>", "copies": false, "terminating": false}`, and `ci-lane activate` refuses the record, with exit 2 and `receiver <receiver> replica <replica-2> does not copy CI deliveries`, until that pod copies.
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
 
@@ -131,7 +165,8 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops. This changes serving only; copies still arrive and the intake still stores them.
+1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
+   This changes serving only; copies still arrive and the intake still stores them.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
@@ -147,11 +182,19 @@ When the copies are to carry every delivery again:
 
 3. Run `ci-lane activate --generation <N> --id <id> --evidence <file>`, and wait for it to exit 0.
 
-4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation. Heads with older facts stay held (`head_before_activation`) until a full run covers them. Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`, with a nonempty scope.
+4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
+   Heads with older facts stay held (`head_before_activation`) until a full run covers them.
+   Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`, with a nonempty scope.
 
-5. Verify every Dispatch replica runs the release that supports `ci-lane serve`. Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off. Keep verification on until the guarded listener is deployed: the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
+5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
+   Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
+   Keep verification on until the guarded listener is deployed:
+   the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
 
-6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered. This switches the results endpoints, check-state settling, and merge decisions to the stored evidence, and stops both legacy CI polling loops without deploying a release. A new activation does not inherit the switch. Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
+6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
+   This switches the results endpoints, check-state settling, and merge decisions to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   A new activation does not inherit the switch.
+   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
 ## An outage nobody planned
 

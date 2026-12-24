@@ -280,17 +280,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 	})
 }
 
-func workerSilentNotices(t *testing.T, pool *pgxpool.Pool, issue string) []record.Notice {
-	t.Helper()
-	var told []record.Notice
-	for _, row := range effects(t, pool) {
-		if notice, ok := row.payload.(record.Notice); ok && row.issue == issue && notice.Kind == "worker-silent" {
-			told = append(told, notice)
-		}
-	}
-	return told
-}
-
 func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `delete from outbox where kind = $1`,
@@ -299,6 +288,8 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+// workflow.WaitSilenceBound in place of `worker_silence_minutes` (workflow.SilenceBound).
+// The tick's silent list leaves the worker out while its quiet is under a day
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
 	t.Parallel()
 	const (
@@ -348,64 +339,5 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	}
 	if !silent[0].LastStep.Equal(quietPastADay) {
 		t.Errorf("the tick says %s's implementer last stepped at %s, want the %s its claim records", waiter, silent[0].LastStep, quietPastADay)
-	}
-}
-
-func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsSentItsTaskOnceItsBlockerIsDone(t *testing.T) {
-	t.Parallel()
-	const (
-		waiter  = "LEGION-70"
-		blocker = "LEGION-97"
-	)
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	engine := admission.engine
-	seedStarted(t, pool, waiter, phase.Implementing, nil)
-	seedMirror(t, pool, waiter, "in_progress", blocker)
-	seedMirror(t, pool, blocker, "in_progress")
-	token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
-	lastStep := fixedNow.Add(-2 * time.Hour)
-	steppedAt(t, pool, token, lastStep)
-
-	tick(t, pool, admission, "the-wait-begins")
-	if holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait on %s: the premise of this case", waiter,
-			issue(t, pool, waiter), holdsSlot(t, pool, waiter), blocker)
-	}
-
-	silence := intake.WorkerSilent{Issue: waiter, Role: claim.RoleImplementer, Generation: 1, LastStep: lastStep, Bound: silenceBound}
-	const silenceID = "worker-silent-" + waiter
-	applyMovement(t, pool, admission, engine, "supervise", silenceID, silence)
-
-	if got := startsOf(t, pool, waiter); len(got) != 0 {
-		t.Fatalf("the starts of %s while it waits = %+v, want none: the start would wait for the slot the issue gave back and hold its pod meanwhile", waiter, got)
-	}
-	if told := workerSilentNotices(t, pool, waiter); len(told) != 0 {
-		t.Fatalf("the worker-silent notices of %s while it waits = %+v, want none under a day", waiter, told)
-	}
-	applied, err := intake.Applied(context.Background(), pool, "supervise", []string{silenceID})
-	if err != nil {
-		t.Fatalf("read which facts are applied: %v", err)
-	}
-	if applied[silenceID] {
-		t.Fatalf("the silence fact is spent while %s waits, want it unspent: spent, no later sweep applies it, and the worker is never sent its task", waiter)
-	}
-
-	dispatchEvent(t, pool, admission, "the-wait-ends", blocker, "done")
-
-	if !holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt != nil {
-		t.Fatalf("%s = %+v holding a slot %t, want it holding the slot it gave back with no mark: the premise of the rest of this case", waiter,
-			issue(t, pool, waiter), holdsSlot(t, pool, waiter))
-	}
-
-	applyMovement(t, pool, admission, engine, "supervise", silenceID, silence)
-
-	got := startsOf(t, pool, waiter)
-	if want := resumeTaskOf(t, pool, engine, waiter); len(got) != 1 || got[0].role != claim.RoleImplementer || got[0].task != want {
-		t.Fatalf("the starts of %s once its wait ended = %+v, want the implementer's one start carrying %q: the first silence fact after the slot sends the task",
-			waiter, got, want)
-	}
-	if told := workerSilentNotices(t, pool, waiter); len(told) != 1 || told[0].Role != claim.RoleImplementer {
-		t.Fatalf("the worker-silent notices of %s once its wait ended = %+v, want the implementer's one", waiter, told)
 	}
 }

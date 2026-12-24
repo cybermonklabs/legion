@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const heldBeneath = "LEGION-10"
-
 func ownersArchitect(t *testing.T, key string) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -67,29 +65,6 @@ func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine 
 	}
 }
 
-func holdForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		held, err := records.Issue(ctx, tx, key)
-		if err != nil || held == nil {
-			t.Fatalf("read %s: %v", key, err)
-		}
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-		parent := key
-		for _, put := range []error{
-			seedPut(ctx, tx, records, *held),
-			seedPut(ctx, tx, records, record.Issue{Key: heldBeneath, Repo: held.Repo, DefaultBranch: "main", GitHubRepo: held.GitHubRepo, Tree: held.Tree,
-				Project: testProject, Title: heldBeneath, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: "C", LastDispatchSeq: 3}),
-		} {
-			if put != nil {
-				t.Fatalf("seed the hold of %s for %s: %v", key, heldBeneath, put)
-			}
-		}
-	})
-}
-
 func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	n := 0
@@ -103,15 +78,13 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
-	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
+	t.Run("a stopped task", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		stopByOwner(t, pool, admission, engine, heldTesting)
-		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
-		holdForChildren(t, pool, inRetro)
-		holds := map[string]record.Hold{}
-		for _, key := range []string{heldTesting, inRetro} {
-			holds[key] = *issue(t, pool, key).Hold
+		stopped := issue(t, pool, heldTesting).Hold
+		if stopped == nil {
+			t.Fatalf("premise: %s holds no stop after its owner's stop_task", heldTesting)
 		}
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
@@ -120,20 +93,12 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
 		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 2, 1, 1).of("a"))
-		assertStepWrites(t, pool, inRetro)
-		for _, held := range []struct {
-			key    string
-			from   phase.Phase
-			reason record.HoldReason
-		}{{heldTesting, phase.Testing, record.HoldTaskStopped}, {inRetro, phase.Retro, record.HoldForChildren}} {
-			if n := workStarts(t, pool, held.key); n != 0 {
-				t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, held.key)
-			}
-			want := holds[held.key]
-			if got := issue(t, pool, held.key); got.Phase != phase.Held || got.Hold == nil ||
-				got.Hold.From != held.from || got.Hold.Reason != held.reason || !sameHoldSince(got.Hold.Since, want.Since) {
-				t.Errorf("%s after the promotion = %s with hold %+v, want held from %s for %s still, begun at %v", held.key, got.Phase, got.Hold, held.from, held.reason, want.Since)
-			}
+		if n := workStarts(t, pool, heldTesting); n != 0 {
+			t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, heldTesting)
+		}
+		if got := issue(t, pool, heldTesting); got.Phase != phase.Held || got.Hold == nil ||
+			got.Hold.From != phase.Testing || got.Hold.Reason != record.HoldTaskStopped || !sameHoldSince(got.Hold.Since, stopped.Since) {
+			t.Errorf("%s after promotion = %s with hold %+v, want its original owner stop", heldTesting, got.Phase, got.Hold)
 		}
 	})
 

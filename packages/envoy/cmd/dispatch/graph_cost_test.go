@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -325,14 +326,14 @@ func costRunBackfill(t *testing.T, arm *costArm) {
 
 func (a *costArm) analyze(t *testing.T) {
 	t.Helper()
-	if _, err := a.pool.Exec(context.Background(), "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), a.pool, "analyze"); err != nil {
 		t.Fatalf("%s: analyze the corpus: %v", a.name, err)
 	}
 }
 
 func (a *costArm) vacuumAnalyze(t *testing.T) {
 	t.Helper()
-	if _, err := a.pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), a.pool, "vacuum (analyze)"); err != nil {
 		t.Fatalf("%s: vacuum and analyze the corpus: %v", a.name, err)
 	}
 }

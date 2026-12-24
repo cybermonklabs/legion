@@ -27,8 +27,8 @@ import (
 const sessionDeliveryConsumer = "consumer"
 
 var (
-	relayReplyReceived = []byte("received")
-	relayReplyDone     = []byte("done")
+	relayReplyReceived = []byte(bus.RelayReplyReceived)
+	relayReplyDone     = []byte(bus.RelayReplyDone)
 )
 
 type relayFrameRec struct {

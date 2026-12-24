@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestSetClaimActorRefusesUnsupportedExtraMember verifies that SetClaimActor does not silently
-// discard a delegation act chain containing extra members (as rfc8693's buildActClaim can copy
-// from a subject token's nested act map). Instead it records ErrUnsupportedActorClaim, preserves
-// the error through Clone, leaves existing claims intact, and fails sessionJSON before storage.
 func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 	t.Parallel()
 
@@ -75,13 +71,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 	}
 }
 
-// TestSetClaimActorRecordsAClaimsReadFailureAsItself: a session whose own claims do not read (a
-// person claim held as a number) is refused issuance for that claim, never as an act claim that
-// cannot be stored, though the act SetClaimActor is handed is one the typed schema holds. The
-// recorded failure names the malformed claim, wraps the reader's error, and is what sessionJSON
-// refuses with.
-//
-// Control: record the claims read failure as ErrUnsupportedActorClaim; the first check fails.
 func TestSetClaimActorRecordsAClaimsReadFailureAsItself(t *testing.T) {
 	t.Parallel()
 

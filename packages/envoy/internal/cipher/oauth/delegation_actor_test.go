@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// delegationDaemonClaims are claims of a daemon token's shape, and delegationDaemonSubject its
-// subject.
 var delegationDaemonClaims = oauthwire.Claims{Session: oauthwire.LegionDaemonSessionPrefix + "ACME", Person: "ada@example.com",
 	ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{"ACME"}}
 
 const delegationDaemonSubject = "account:example-daemon"
 
-// delegationDaemonSession is a session holding the daemon token's claims, with its service claim
-// replaced by service when service is not nil.
 func delegationDaemonSession(service any) *oauthstore.ExchangeSession {
 	session := oauthstore.NewExchangeSession()
 	session.Subject = delegationDaemonSubject
@@ -29,14 +25,6 @@ func delegationDaemonSession(service any) *oauthstore.ExchangeSession {
 	return session
 }
 
-// TestARestoredActorTokenWithAMalformedClaimIsNoActor: restoredActorToken, with which the
-// registered-session handler reads the actor token the library restored into the trade's own
-// session, reads its claims through the one claims reader. A daemon token's claims read back whole,
-// its client and scopes taken from the claims map the library builds of it; the same token with its
-// service claim stored as a number reads as no actor rather than as a token with no service.
-//
-// Control: ignore the claims reader's error in restoredActorToken; the malformed token reads as one
-// with no service, and the second case fails.
 func TestARestoredActorTokenWithAMalformedClaimIsNoActor(t *testing.T) {
 	t.Parallel()
 	libraryMap := func(session *oauthstore.ExchangeSession) map[string]any {
@@ -59,13 +47,6 @@ func TestARestoredActorTokenWithAMalformedClaimIsNoActor(t *testing.T) {
 	}
 }
 
-// TestAnIntrospectedActorTokenWithAMalformedClaimIsNoActor: delegationActorTokenOf, with which the
-// delegation grant and its refusal line read the introspected actor token, reads its claims through
-// the one claims reader. A daemon token's claims read back whole, with its client and granted
-// scopes; the same token with its service claim stored as a number reads as no actor.
-//
-// Control: ignore the claims reader's error in delegationActorTokenOf; the malformed token reads as
-// one with no service, and the second case fails.
 func TestAnIntrospectedActorTokenWithAMalformedClaimIsNoActor(t *testing.T) {
 	t.Parallel()
 	introspected := func(session *oauthstore.ExchangeSession) *oauth2.AccessRequest {

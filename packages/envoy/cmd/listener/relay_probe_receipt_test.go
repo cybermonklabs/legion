@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -72,7 +73,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 					t.Fatalf("want the retained probe of %d on %s, got %d on %s", seq, original.msg.Reply, probe.seq, probe.msg.Reply)
 				}
 				done := natsgo.NewMsg(probe.msg.Reply)
-				done.Data = []byte(relayReplyDone)
+				done.Data = []byte(bus.RelayReplyDone)
 				done.Header.Set(relayHeaderWithheld, "true")
 				if err := session.conn.PublishMsg(done); err != nil {
 					t.Fatal(err)
@@ -107,8 +108,8 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 				barrier := startSessionStandInOn(t, session.conn, other, nil)
 				rig.subscribe(t, consumerRegistration(other, "epoch-1"))
 				marker := rig.noneThroughMarker(t, barrier, other)
-				session.reply(original, relayReplyDone)
-				barrier.reply(marker, relayReplyDone)
+				session.reply(original, bus.RelayReplyDone)
+				barrier.reply(marker, bus.RelayReplyDone)
 				awaitAcked(t, rig.consumers, other, marker.seq)
 				release()
 			}
@@ -122,7 +123,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			})
 			awaitAcked(t, rig.consumers, holder, seq)
 			marker := rig.noneThroughMarker(t, session, holder)
-			session.reply(marker, relayReplyDone)
+			session.reply(marker, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, marker.seq)
 			if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 1 || naks != 0 {
 				t.Fatalf("sequence %d got %d acknowledgements and %d refusals, want one acknowledgement only", seq, acks, naks)
@@ -140,4 +141,70 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When a takeover copies a paused relay's probe, a role message, to the role's next holder, the
+// relay forgets the probe's reply token as a pause does (reserveProbeTakeover): it writes one
+// forget record of cause pause naming the probe's sequence, and a done the session sends on the
+// copy it holds counts one done in the relay's record and answers the server nothing, so the
+// takeover's acknowledgement is the delivery's one terminal answer.
+func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"
+	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	holdRouteBounds(base.deps)
+	rig := outcomeRigOver(base)
+	_, lines := withRelayLog(t, rig)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.register(t, holder)
+	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	original := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	expireReceiptWait(t, rig.fake)
+	backoff := rig.fake.Now().Add(relayPauseFirst)
+	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	var answers probeTerminalAnswers
+	withHeldRelayFrame(t, rig.relayRig, original, func(frame *relayFrame) {
+		answers.SessionAcker = frame.acker
+		frame.acker = &answers
+	})
+
+	entered, resume := make(chan struct{}), make(chan struct{})
+	block := sync.OnceFunc(func() {
+		close(entered)
+		<-resume
+	})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	if _, _, err := rig.harness.registry.SetRole("ses_probe_forgotten_next", rig.harness.config.machineID, role, false); err != nil {
+		t.Fatal(err)
+	}
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
+		block()
+		return nil
+	}})
+	rig.fake.Set(backoff)
+	testwait.Receive(t, "the takeover's copy, after it reserved the probe", entered)
+	forgets := awaitRelayRecords(t, lines, relayEventForget, map[string]any{"session_id": holder}, 1)
+	if forgets[0]["cause"] != string(relayForgetPause) || !slices.Equal(recordSeqs(t, forgets[0]), []uint64{seq}) {
+		t.Fatalf("the takeover wrote the forget record %v, want cause pause naming %d", forgets[0], seq)
+	}
+	session.reply(original, bus.RelayReplyDone)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
+	release()
+
+	awaitAcked(t, rig.consumers, holder, seq)
+	marker := rig.noneThroughMarker(t, session, holder)
+	session.reply(marker, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, holder, marker.seq)
+	if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 1 || naks != 0 {
+		t.Fatalf("sequence %d got %d acknowledgements and %d refusals, want one acknowledgement only", seq, acks, naks)
+	}
+	if forgets := relayRecordsIn(lines.String(), relayEventForget, map[string]any{"session_id": holder, "cause": string(relayForgetPause)}); len(forgets) != 1 {
+		t.Fatalf("the relay wrote %d pause forget records, want the takeover's one: %v", len(forgets), forgets)
+	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
 }

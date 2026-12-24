@@ -48,12 +48,17 @@ func (e *ErrAskBlockUnrepresentable) Error() string {
 	return fmt.Sprintf("%s: %s", e.Field, e.Reason)
 }
 
+// precondition carries the count of deletes the caller made the edit at
+// (model.EditPrecondition.DeleteCount), and an edit made at another count than the document's is
+// refused (withCallerContent, forkLive). Its content tokens are not read.
 func (s *Service) SetAskBlockText(
 	ctx context.Context,
 	artifactID, blockID string,
 	edit AskBlockEdit,
 	actor model.Actor,
+	precondition *model.EditPrecondition,
 ) (AskBlockText, error) {
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)

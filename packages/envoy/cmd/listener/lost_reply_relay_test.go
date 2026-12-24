@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,7 +37,7 @@ func heldReplyListenerOn(t *testing.T, url string) (*sessionConsumerRig, *testna
 func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts(t *testing.T) {
 	t.Parallel()
 	rig, hold, url, client := heldReplyListener(t)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -139,6 +141,53 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 	t.Logf("the registration answered 200 %s after the drop", time.Since(dropped))
 	if _, err := js.ConsumerInfo(bus.Stream, name); err != nil {
 		t.Fatalf("the session holds no consumer once its registration answered: %v", err)
+	}
+}
+
+// A registration whose read of the stream's identity and first sequence the connection's drop cut
+// off reads both again on the new connection (bus.Reconnected), so a resume point below the
+// stream's first sequence is still told: the session's entry records it as its told resume point
+// (ToldResumeGap), which only that comparison writes. The answer's gap alone does not tell the
+// retry's read apart here, since the new session's consumer is created below the first sequence
+// and its create reports that gap itself. A retry that read the identity alone compares the resume
+// point with a first sequence of 0 and records no told point.
+func TestAResumeGapIsToldWhenTheRegistrationsStreamReadIsLostWithItsConnection(t *testing.T) {
+	t.Parallel()
+	rig, hold, _, _ := heldReplyListener(t)
+	const sessionID = "ses_resume_gap_lost_read"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	gone := rig.store(t, agent)
+	kept := rig.store(t, agent)
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", kept, err)
+	}
+	body := consumerResumeRegistration(sessionID, "e", rig.streamID(t), gone-1)
+	held := hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		answered <- recorder
+	}()
+	testwait.Receive(t, "the registration to read the stream (the hold to withhold its reply)", held.Withheld())
+	hold.Drop()
+	recorder := testwait.Receive(t, "an answer of the registration", answered)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the registration answered %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	answer := subscribeAnswer{raw: recorder.Body.String()}
+	if err := json.Unmarshal([]byte(answer.raw), &answer); err != nil {
+		t.Fatalf("decode the registration's answer %s: %v", answer.raw, err)
+	}
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+		t.Fatalf("answer %s, want gap true: the resume point %d is below the stream's first sequence %d", answer.raw, gone-1, kept)
+	}
+	entry, err := rig.harness.sessions.Refresh(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the entry of %s: %v", sessionID, err)
+	}
+	if told := entry.ToldResumeGap; told == nil || told.Seq != gone-1 {
+		t.Fatalf("the entry of %s records the told resume point %+v, want %d, the resume point below the stream's first sequence %d", sessionID, told, gone-1, kept)
 	}
 }
 

@@ -2238,7 +2238,10 @@ describe("the dispatch CLI", () => {
       expect(call.code, `${argv.join(" ")}\n${call.stdout}`).toBe(0);
       expect(
         requests
-          .filter((request) => request.path === "/api/v1/issues/DSP-1/artifacts")
+          .filter(
+            (request) =>
+              request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
+          )
           .map((request) => request.body),
         argv.join(" ")
       ).toEqual([upload]);

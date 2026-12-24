@@ -42,6 +42,9 @@ go_test(
         "rig_test.go",
         "websearch_test.go",
     ],
+    data = [
+        "//packages/contracts:src/dispatch-api-constants.ts",  # keep
+    ],
     embed = [":answerloop"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep

@@ -174,6 +174,9 @@ type workflowRuntime struct {
 	permissionTTL                                                      time.Duration
 	limitedUntil                                                       time.Time
 	failed                                                             chan error
+	life                                                               context.Context
+	endLife                                                            context.CancelFunc
+	leftFacts                                                          unappliedFacts
 	readied                                                            *wakeSet[claim.Token]
 	handedOff                                                          *wakeSet[taskRead]
 	mergeStates                                                        *wakeSet[pullRead]
@@ -265,6 +268,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
+	w.life, w.endLife = context.WithCancel(context.Background())
 	w.defaultBranches.onHold = w.heldThroughLimit
 	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)
 	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)

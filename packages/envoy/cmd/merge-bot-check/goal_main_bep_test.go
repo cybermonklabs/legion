@@ -54,7 +54,7 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out result
-	goalCheckEvidence(&goalRecord{Repo: repo}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", &out)
+	goalCheckEvidence(&goalRecord{Repo: repo}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", nil, &out)
 	if !strings.Contains(strings.Join(out.summary, "\n"), "main CI run 88: //tools/tagged-tests:ci_acceptance_failure FAILED") || len(out.failures) == 0 {
 		t.Fatalf("must report main's matching label without excusing the red staging: %+v", out)
 	}

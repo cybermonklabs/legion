@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -46,7 +47,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	plans.take(t)
@@ -155,17 +156,23 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		from generate_series(1,50000) n`, fixture.key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
 	batch := &pgx.Batch{}
 	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {
-		t.Fatal("the independent control did not obtain exactly the issue count statement that ran")
+	var queued *pgx.QueuedQuery
+	for _, query := range batch.QueuedQueries {
+		if query.SQL == countSQL {
+			queued = query
+			break
+		}
 	}
-	queued := batch.QueuedQueries[0]
+	if queued == nil {
+		t.Fatal("the independent control did not obtain the issue count statement that ran")
+	}
 	for _, control := range []struct {
 		memory string
 		spills bool

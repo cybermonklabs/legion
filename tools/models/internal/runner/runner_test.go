@@ -79,6 +79,55 @@ func TestGoTestCannotStart(t *testing.T) {
 	}
 }
 
+func TestDeclaredGoTestBinaryKeepsTheManifestVerdictAndEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, ran string
+		want      string
+	}{
+		{"selected test ran", "TestComparison", verdict.Pass},
+		{"different test ran", "TestSomethingElse", verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run, m.GoTests[0].Tags, m.GoTests[0].Parallel = "^TestComparison$", nil, 3
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
+			s.env["TEST_SRCDIR"] = s.work
+			s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`
+			s.env["GO_TEST_RUN_FROM_BAZEL"] = "1"
+			s.env["TESTBRIDGE_TEST_ONLY"] = "TestSomethingElse"
+			s.env["TEST_TOTAL_SHARDS"] = "2"
+			calls := 0
+			s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+				t.Fatal("declared executable must not load or build the source packages")
+				return nil, nil
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				want := []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage,
+					filepath.Join(s.work, "_main/checks.test"), "-test.v=test2json", "-test.count=1", "-test.paniconexit0",
+					"-test.run=^TestComparison$", "-test.parallel=3"}
+				if !slices.Equal(c.Args, want) || c.Dir != filepath.Join(s.Root, "mod/checks") ||
+					c.Env["MODELS_DEPTH"] != "ci" || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(s.Root, "fixed/data.json") {
+					t.Fatalf("unexpected declared executable command: %v in %s", c.Args, c.Dir)
+				}
+				if c.Env["GO_TEST_WRAP"] != "0" || c.Env["GO_TEST_RUN_FROM_BAZEL"] != "" ||
+					c.Env["TESTBRIDGE_TEST_ONLY"] != "" || c.Env["TEST_TOTAL_SHARDS"] != "" {
+					t.Fatal("the outer Bazel test's filters or wrapper reached the replay")
+				}
+				return checker.Output{Text: goEvents(tc.ran, "pass")}
+			}
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if calls != 1 || len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Verdict.Status != tc.want {
+				t.Fatalf("after %d commands, rows %+v, want property agrees with %s", calls, rows, tc.want)
+			}
+			if !strings.Contains(strings.Join(s.results.GoEvents, "\n"), tc.ran) {
+				t.Fatalf("report lost the Go test events: %v", s.results.GoEvents)
+			}
+		})
+	}
+}
+
 func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"

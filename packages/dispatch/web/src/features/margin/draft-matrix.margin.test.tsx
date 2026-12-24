@@ -217,6 +217,10 @@ async function openMargin(
     client.setQueryData(["issue", secondIssue.key], secondIssue);
     client.setQueryData(["asks", secondIssue.key], []);
     client.setQueryData(
+      ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
+      []
+    );
+    client.setQueryData(
       issueMarginCommentsKey(secondIssue.key, secondIssue.primary_artifact_id),
       []
     );

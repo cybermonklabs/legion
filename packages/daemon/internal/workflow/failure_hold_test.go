@@ -8,22 +8,27 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-func heldByFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, token claim.Token) {
+func heldByFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
 		}
-		s, err := engine.scopeOfRole(ctx, tx, *issue, role, token)
+		s, err := engine.scopeOfRole(ctx, tx, *issue, role, "")
 		if err != nil {
 			return err
 		}
 		left := issue.Phase
-		if err := engine.holdTask(ctx, tx, &s, ""); err != nil {
-			return err
+		if s.walk.Stored {
+			if err := recordtest.SeedHeldTask(ctx, tx, s.taskID, ""); err != nil {
+				return err
+			}
+			s.walk.State, s.walk.HoldReason = record.TaskHeld, ""
 		}
 		written, err := engine.putScope(ctx, tx, &s)
 		if err != nil {

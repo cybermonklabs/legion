@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -298,7 +299,7 @@ func seedTaskState(s *seeding) composition {
 		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
 			return err
 		}
-		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
+		if err := recordtest.SeedHeldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {

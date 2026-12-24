@@ -1,24 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the surfaces that show a
- * record through another record's reference to it, and over the search palette: the card under
- * a body that is one reference and nothing else, the two lines a Dispatch card draws of its target, the
- * hover card over a reference to a comment and to an ask, the palette's hits, and the excerpt a
- * backlink panel lists a citing record by. Each is a stored record drawn by the one renderer
- * (R6), so every form a text names a node by draws in it as its node's current name, the party
- * as `@` and the session's name, and none is left as the characters written.
- *
- * Where each reference is a link is the host's to say. A body in the Conversation is a record
- * a reader reads, so its references and the card after it are links, and so is a backlink's
- * excerpt, which the panel draws beside the link to its source rather than inside it. A card,
- * the hover card and a palette row are each one link or one button already, so what they draw
- * of a record links nothing of its own: the references there are inert names.
- *
- * Each row writes `readingText` through the API into the record its surface shows - a message,
- * a comment or an ask's question as an agent, the ask's answer as alice - and reaches the surface
- * the way its row of `DISPATCH_READING_SURFACES` says. The card row writes bodies of references
- * alone, since only a body of one reference has a card, and says so where it does.
- *
- * @stack real each row writes a record through the API and reads it on another record's surface: a
+/** @stack real each row writes a record through the API and reads it on another record's surface: a
  * card and the hover card read their target as the server stores it, and the palette's hits are the
  * server's ranking and its ts_headline snippet
  */

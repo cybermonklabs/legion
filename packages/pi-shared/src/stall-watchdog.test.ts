@@ -69,7 +69,9 @@ interface Rig {
   sendThrows: string | undefined;
 }
 
-function rig(options: { role?: string; limits?: Partial<StallLimits> } = {}): Rig {
+function rig(
+  options: { role?: string; limits?: Partial<StallLimits>; withoutExit?: boolean } = {}
+): Rig {
   let clock = START;
   let hung: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
   const state: Omit<Rig, "watchdog" | "tick" | "now" | "settleAbort"> = {
@@ -134,16 +136,20 @@ function rig(options: { role?: string; limits?: Partial<StallLimits> } = {}): Ri
         state.messages.push(text);
       },
     },
-    exits: {
-      read: () => state.exitsRead,
-      write: (count) => {
-        if (!state.exitsWritable) return false;
-        state.exitsWritten.push(count);
-        state.exitsRead = count;
-        return true;
-      },
-    },
-    exitProcess: (code) => state.exitCodes.push(code),
+    exits: options.withoutExit
+      ? undefined
+      : {
+          counter: {
+            read: () => state.exitsRead,
+            write: (count) => {
+              if (!state.exitsWritable) return false;
+              state.exitsWritten.push(count);
+              state.exitsRead = count;
+              return true;
+            },
+          },
+          exitProcess: (code) => state.exitCodes.push(code),
+        },
     log: { debug: () => {}, warn: () => {} },
   };
   return Object.assign(state, {
@@ -382,7 +388,7 @@ test("a bound of 0 records no call and ends nothing, deadline-judged calls inclu
   expect(r.exitCodes).toEqual([]);
 });
 
-async function stuckShellCall(options: { role?: string } = {}): Promise<Rig> {
+async function stuckShellCall(options?: Parameters<typeof rig>[0]): Promise<Rig> {
   const r = rig(options);
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true });
   r.tick(10 * MINUTE + SECOND);
@@ -431,6 +437,20 @@ test("the ladder runs its three steps, each one step gap after the last", async 
   await r.watchdog.sweep();
   expect(r.steps).toHaveLength(3);
   expect(r.exitCodes).toHaveLength(1);
+});
+
+test("without an exit collaborator, an open call takes no step after abort", async () => {
+  const r = await stuckShellCall({ role: "controller", withoutExit: true });
+  for (let step = 0; step < 3; step += 1) {
+    r.tick(2 * MINUTE);
+    await r.watchdog.sweep();
+  }
+
+  expect(r.steps.map((record) => record.step)).toEqual(["end-processes", "abort-turn"]);
+  expect(r.aborts).toHaveLength(1);
+  expect(r.messages).toHaveLength(1);
+  expect(r.stopped).toEqual([]);
+  expect(r.watchdog.openCalls().map((call) => call.toolCallId)).toEqual(["toolu_1"]);
 });
 
 test("an abort whose Promise never settles hands back at the step gap, and the ladder goes on", async () => {

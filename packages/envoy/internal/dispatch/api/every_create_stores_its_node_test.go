@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -125,7 +124,7 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	}
 	fixture.message = decodeBody[model.Message](t, direct).ID
 	rig.settleIntents(t, fixture.message)
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -229,7 +228,7 @@ func askBlockEdit(block, question string) postCall {
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -326,6 +325,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
 	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
+	"POST /api/v1/artifacts/{id}/_test/delete-mark":                        noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
@@ -361,6 +361,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
+	"POST /api/v1/issues/{key}/_test/events":                               noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
 	"POST /api/v1/github/_test/age":                                        noObject,

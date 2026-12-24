@@ -30,7 +30,10 @@ const REQUIRED_ENTRIES = [
   "./transport",
   "./textarea-history",
   "./pending-store",
+  "./pending-rows",
   "./indexed-db",
+  "./editing-session",
+  "./unload-fallback",
 ];
 
 async function withEditorTrap<T>(

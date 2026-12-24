@@ -25,7 +25,7 @@ func TestARecordedDefectReachesTheIssuesDefects(t *testing.T) {
 	}
 	t.Run("the carrier writes the defect once and tells the architect", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Testing, nil)
+		r := newRig(t, phase.Testing)
 		r.carry("defect", nil, defect)
 		if n := defects(r); n != 1 {
 			t.Fatalf("defects of the tester at %s with the core's words = %d, want 1", head, n)
@@ -42,7 +42,7 @@ func TestARecordedDefectReachesTheIssuesDefects(t *testing.T) {
 	})
 	t.Run("control: the same step with no record_defect writes no defect", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Testing, nil)
+		r := newRig(t, phase.Testing)
 		r.carry("no-defect", nil)
 		if n := defects(r); n != 0 {
 			t.Fatalf("defects written with no record_defect = %d, want 0", n)

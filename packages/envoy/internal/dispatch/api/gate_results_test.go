@@ -104,7 +104,7 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("give the uploaded version k1's ci-ok and date it before ci-ok's evidence ends: %d rows, %v; want 1", tag.RowsAffected(), err)
 	}
-	documents := r.served.deps.Docs.(*docs.Service)
+	documents := routedDocuments(t, r.served)
 	writeBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
 	settleIssue(t, documents, r.issue)
 	checks, err := r.served.checkBlocksIn(ctx, artifact.ID, nil)

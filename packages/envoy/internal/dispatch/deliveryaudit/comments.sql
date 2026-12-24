@@ -1,3 +1,11 @@
+-- An operator's read-only audit over a window the operator chooses, run as the server's role,
+-- whose sessions start at the role's default statement_timeout. No measurement of its statements
+-- exists, so its transaction runs with no bound, as it did before that default. The set local
+-- holds for the one transaction both forms run (the subcommand's, and psql's
+-- --single-transaction), and writes nothing to the output: the subcommand writes nothing for it,
+-- and psql -q prints no SET tag.
+set local statement_timeout = 0;
+
 with window_comments as (
     select c.id, c.author, c.anchor, c.reply_to, c.ask_id, c.created_at,
            coalesce(c.issue_key, ar.issue_key) as owner_issue,

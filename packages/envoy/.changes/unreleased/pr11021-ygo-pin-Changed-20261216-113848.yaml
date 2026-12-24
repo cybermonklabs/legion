@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.28` in place of `v1.55.1-legion.26`.
+  The new release keeps every member of `v1.55.1-legion.26`. A refusal's stateless message can
+  now pass the messages that `Server.OnPeerSend`, which Dispatch now sets, holds for that socket
+  before its close, when the peer's byte budget and write queue have room for both; otherwise the
+  close takes precedence. A close from any goroutine drops the messages the hook holds at once, and
+  other message kinds keep their previous ordering. One opt-in field, `Server.StateAnswerStateless`,
+  is off in Dispatch and does not change what it sends. The fork's RELEASE_NOTES.md lists
+  `v1.55.1-legion.27` and `.28`. No other module version changes because `v1.55.1-legion.28`
+  requires the same modules as `v1.55.1-legion.26`.
+time: 2026-12-16T11:38:48Z
+custom:
+    Issue: pr11021

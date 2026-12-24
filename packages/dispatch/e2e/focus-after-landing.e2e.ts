@@ -685,7 +685,6 @@ test("Cancel of Change answer pressed from the keyboard in a listed Done row who
 });
 
 // SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back and wait for the
-// real Save and redraw.
 test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -697,7 +696,6 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
 });
 
 // SLOW(>=2s): seed an answered ask's thread beside an open ask, open its change, dismiss the thread
-// elsewhere and wait for the real Save and redraw.
 test("Save answer of Change answer pressed from the keyboard in an Inbox thread row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -710,7 +708,6 @@ test("Save answer of Change answer pressed from the keyboard in an Inbox thread 
 for (const saveFocused of ["listed", "kept"] as const) {
   const when = saveFocused === "listed" ? "while its row was listed" : "once the row is kept";
   // SLOW(>=2s): seed two open asks, answer one elsewhere under a held Inbox read, open its change,
-  // let the read drop the row and wait for the real Save and redraw.
   test(`Save answer of Change answer focused ${when} and pressed from the keyboard in an Inbox ask row the column keeps after the list dropped it hands the focus on once its write lands`, async ({
     page,
   }) => {
@@ -722,7 +719,6 @@ for (const saveFocused of ["listed", "kept"] as const) {
 }
 
 // SLOW(>=2s): seed two open asks, type into one, answer it elsewhere, open its change and wait for
-// the real Save and redraw.
 test("Save answer of Change answer pressed from the keyboard in an Inbox ask row the column keeps for its unsent answer after the list dropped it hands the focus to the row's scroller once its write lands", async ({
   page,
 }) => {
@@ -746,7 +742,6 @@ test("Save answer of Change answer pressed from the keyboard in an Inbox ask row
 });
 
 // SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back, change the
-// answer elsewhere and wait for the real refusal and redraw.
 test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once Dispatch refuses it for an answer changed elsewhere", async ({
   page,
 }) => {
@@ -772,7 +767,6 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
 });
 
 // SLOW(>=2s): a Save the network loses, run past the resume window on the page's clock, a reload,
-// the change opened and kept again, and the real Retry and redraw.
 test("Retry of a kept Save answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -807,7 +801,6 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
 for (const end of ["Cancel", "Save answer"] as const) {
   const lands = end === "Cancel" ? "" : " once its write lands";
   // SLOW(>=2s): seed an answered ask, open its change in Done's reading view, move its thread back
-  // and redraw.
   test(`below 1280 px ${end} of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller${lands}`, async ({
     page,
   }) => {
@@ -867,7 +860,6 @@ test("below 1280 px the reader's own Priority pick that takes the open row out o
 });
 
 // SLOW(>=2s): seed an ask on a P1 issue, open it under the P1 filter, hold and land the real pick,
-// then move the pointer off.
 test("at 1280 px the reader's own Priority pick that takes the open last row out of the priority filter while the pointer rests on it hands the focus to the Inbox list once the pointer leaves after the pick landed", async ({
   page,
 }) => {
@@ -907,7 +899,6 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
 });
 
 // SLOW(>=2s): seed a comment thread, refuse its reply on the page's clock until the send stops, and
-// discard it.
 test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbox comment thread at 1280 px hands the focus to the thread box's field", async ({
   page,
 }) => {

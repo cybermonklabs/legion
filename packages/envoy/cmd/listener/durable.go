@@ -79,9 +79,16 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 		errListenerDurableRefused, consumer, strings.Join(settings, " and "), without)
 }
 
-func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(ctx, client, consumer)
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
+	info, at, err := durableInfoWithTime(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		if acquisition != nil {
+			at, err := client.StreamInfoTime(bus.Stream)
+			if err != nil {
+				return nil, err
+			}
+			acquisition.readMissing(at)
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -90,18 +97,19 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return nil, err
 	}
+	acquisition.read(info, at, client.SubSubject())
 	return info, nil
 }
 
-func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, subjects)
+		physical, err := ensureFreshDurable(ctx, client, consumer, subjects, acquisition)
 		if err != nil {
 			return nil, err
 		}
 		consumer = physical
-	} else if err := ensureFixedDurable(ctx, client, consumer, subjects); err != nil {
+	} else if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
 		return nil, err
@@ -117,10 +125,10 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 	)
 }
 
-func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
 	attempt := make(chan error, 1)
 	go func() {
-		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		_, err := startListenerSubscription(ctx, client, consumer, handler, acquisition)
 		attempt <- err
 	}()
 	var err error
@@ -134,8 +142,8 @@ func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, co
 	return err
 }
 
-func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string) error {
-	info, err := listenerDurable(ctx, client, consumer)
+func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string, acquisition *bindAcquisition) error {
+	info, err := listenerDurable(ctx, client, consumer, acquisition)
 	switch {
 	case err != nil:
 		return err
@@ -190,19 +198,19 @@ type durableBind struct {
 	waited   time.Duration
 }
 
-func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger) (durableBind, error) {
+func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger, acquisition *bindAcquisition) (durableBind, error) {
 	var mayStartDeadline func() bool
 	if d.ciStore != nil {
 		mayStartDeadline = func() bool { return d.ciStore.CacheServable() || d.ciStore.WatchErr() != nil }
 	}
-	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline)
+	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline, acquisition)
 }
 
-func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
-	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil)
+func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) (durableBind, error) {
+	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil, acquisition)
 }
 
-func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool) (durableBind, error) {
+func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool, acquisition *bindAcquisition) (durableBind, error) {
 	start := clk.Now()
 	deadlineStarted := mayStartDeadline == nil || mayStartDeadline()
 	deadlineAt := start.Add(deadline)
@@ -224,6 +232,7 @@ func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, cli
 		sentinel = reason
 	}
 	bound := func(autoResubscribe bool) (durableBind, error) {
+		acquisition.bound(client.SubSubject())
 		sentinelChanged(nil)
 		logger.Info("durable bound",
 			slog.Int("attempts", bind.attempts),
@@ -239,7 +248,7 @@ func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, cli
 			return bind, err
 		}
 		bind.attempts++
-		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler, acquisition)
 		now := clk.Now()
 		bind.waited = now.Sub(start)
 		if ctxErr := ctx.Err(); ctxErr != nil {

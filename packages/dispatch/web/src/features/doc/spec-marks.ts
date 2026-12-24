@@ -49,12 +49,20 @@ function shareEntriesByRef(previous: unknown, next: unknown): unknown {
     : { ...rest, entries };
 }
 
-export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
+export const issueDecisionsQuery = (issueKey: string, enabled: boolean, view?: "spec-marks") => ({
   enabled,
   queryFn: async (): Promise<IssueDecisions> =>
     // kept for one release: compat-objects
-    withEntries(await api.getIssueDecisions(issueKey), issueKey),
-  queryKey: ["decisions", issueKey] as const,
+    withEntries(
+      await (view === undefined
+        ? api.getIssueDecisions(issueKey)
+        : api.getIssueDecisions(issueKey, view)),
+      issueKey
+    ),
+  queryKey:
+    view === undefined
+      ? (["decisions", issueKey] as const)
+      : (["decisions", issueKey, view] as const),
   structuralSharing: shareEntriesByRef,
 });
 
@@ -133,7 +141,7 @@ export function useSpecMarks({
   shownVersion: number | undefined;
 }): { changed: ChangedSinceRead | undefined; marks: readonly BlockMark[] } {
   const queryClient = useQueryClient();
-  const decisions = useQuery(issueDecisionsQuery(issueKey, enabled));
+  const decisions = useQuery(issueDecisionsQuery(issueKey, enabled, "spec-marks"));
   const readKey = ["document-read", artifact.id] as const;
   const read = useQuery({
     enabled,

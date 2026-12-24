@@ -151,7 +151,7 @@ func CatchUpReason(relaunch, tree string) string {
 }
 
 func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase) bool {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	return stop != 0 || queuedStartActs(run, stop, current)
 }
 
@@ -268,7 +268,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, roundNamed: named})); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry,
+		startMarks{resumeTask: true, resend: true, roundNamed: named}, e.cfg.TaskPluginFloor)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
@@ -395,7 +396,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
-	var live []string
 	for _, member := range members {
 		if !owned[member.Key] {
 			continue
@@ -414,13 +414,8 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		if member.Phase == phase.Accepting {
 			accepting = append(accepting, member)
 		}
-		live = append(live, member.Key)
 	}
 	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting)
-	if err != nil {
-		return record.CatchUpTree{}, "", err
-	}
-	resting, err := record.RestingRootsOn(ctx, tx, store, live)
 	if err != nil {
 		return record.CatchUpTree{}, "", err
 	}
@@ -432,11 +427,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	if len(awaiting) > 0 {
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
-	}
-	for _, key := range live {
-		if roots := resting[key]; len(roots) > 0 {
-			reason += restingClause(key, roots)
-		}
 	}
 	return catchUp, reason, nil
 }

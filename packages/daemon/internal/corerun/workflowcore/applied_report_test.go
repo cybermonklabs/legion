@@ -15,7 +15,7 @@ func TestAStartOnTheReportItsStepAppliedReadsItWhereTheCoreReadIt(t *testing.T) 
 	t.Parallel()
 	setup := func(t *testing.T) (*rig, workflow.Report, workflow.Owe, workflow.Effect) {
 		t.Helper()
-		r := newRig(t, phase.Testing, nil)
+		r := newRig(t, phase.Testing)
 		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 		task := r.load(workflow.Event{}).Tasks[0]
 		at := task.At

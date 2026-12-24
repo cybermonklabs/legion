@@ -229,8 +229,6 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown), "the replica counted: %s", decisionCounts(t, r.registry))
 }
 
-// The hold admission tests use NATS routes but do not use JetStream. Start three
-// members without waiting for a JetStream leader, peer placement, or reply routes.
 func startHoldAdmission(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorAdmission {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)

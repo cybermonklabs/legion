@@ -1,8 +1,3 @@
-// pane_sessions_test.go drives POST /v1/oauth/exchange/pane-sessions and its /release on the real
-// broker api_test.go mounts, and the pane's trade they admit: a box's daemon, presenting its own
-// machine subject token, records that the pane proving one key may trade under one session name,
-// and the token exchange then admits that pane's trade, which names the machine as its subject and
-// carries no machine token, as that session's own, as it admits a sandbox session's.
 package api_test
 
 import (
@@ -23,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// wirePaneSession is POST /v1/oauth/exchange/pane-sessions's answer as a registrar reads it.
 type wirePaneSession struct {
 	Machine    string    `json:"machine"`
 	Session    string    `json:"session"`
@@ -32,15 +26,11 @@ type wirePaneSession struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
-// machineToken is a token of account, bound to pod, at the exchange's audience: the machine
-// subject token the box's daemon trades for its own session and presents at the pane routes.
 func (ts *testServer) machineToken(t *testing.T, account, pod string) string {
 	t.Helper()
 	return ts.audienceToken(t, account, pod, ciphertest.ExchangeAudience, time.Hour)
 }
 
-// paneCall posts body to path with the machine subject token token as the bearer and the
-// Kubernetes subject token type beside it, as the box's daemon calls the pane routes.
 func (ts *testServer) paneCall(t *testing.T, path, token string, body any) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodPost, path, map[string]string{
@@ -48,15 +38,11 @@ func (ts *testServer) paneCall(t *testing.T, path, token string, body any) (int,
 	}, body)
 }
 
-// registerPane registers session for the panes proving the key whose thumbprint is thumbprint, at
-// generation, as the machine whose subject token token is.
 func (ts *testServer) registerPane(t *testing.T, token, session, thumbprint string, generation int64) (int, []byte) {
 	t.Helper()
 	return ts.paneCall(t, "/v1/oauth/exchange/pane-sessions", token, map[string]any{"session": session, "thumbprint": thumbprint, "generation": generation})
 }
 
-// registersPane fails t unless registering session for thumbprint at generation as the machine
-// whose subject token token is answers 200 with exactly the row want names.
 func (ts *testServer) registersPane(t *testing.T, what, token, session, thumbprint string, generation int64, want wirePaneSession) {
 	t.Helper()
 	status, body := ts.registerPane(t, token, session, thumbprint, generation)
@@ -83,8 +69,6 @@ func (ts *testServer) registersPane(t *testing.T, what, token, session, thumbpri
 	}
 }
 
-// releasesPane fails t unless releasing session at generation as the machine whose subject token
-// token is answers 200 with exactly {"session": session, "released": released}.
 func (ts *testServer) releasesPane(t *testing.T, what, token, session string, generation int64, released int) {
 	t.Helper()
 	status, body := ts.paneCall(t, "/v1/oauth/exchange/pane-sessions/release", token, map[string]any{"session": session, "generation": generation})
@@ -95,19 +79,13 @@ func (ts *testServer) releasesPane(t *testing.T, what, token, session string, ge
 	}
 }
 
-// tradeAs trades subjectToken, a machine subject token, for session with a DPoP proof of key and
-// answers what the exchange answered, with the access token it issued, "" for none.
 func (ts *testServer) tradeAs(t *testing.T, key *ecdsa.PrivateKey, subjectToken, session string) (exchanged, string) {
 	t.Helper()
 	return ts.tradeForm(t, key, podExchangeForm(subjectToken, session))
 }
 
-// paneSessionTokenType is the subject_token_type of a pane's trade, whose subject_token is the
-// registrar's machine, as the registration answered it, and never a token.
 const paneSessionTokenType = "urn:envoy:params:oauth:token-type:pane-session"
 
-// paneTrade is a pane's trade: the machine machine, as the registration answered it, as its
-// subject, the session it names, and a DPoP proof of key, with no machine token.
 func (ts *testServer) paneTrade(t *testing.T, key *ecdsa.PrivateKey, machine, session string) (exchanged, string) {
 	t.Helper()
 	return ts.tradeForm(t, key, url.Values{
@@ -117,8 +95,6 @@ func (ts *testServer) paneTrade(t *testing.T, key *ecdsa.PrivateKey, machine, se
 	})
 }
 
-// tradeForm posts form to the token endpoint with a DPoP proof of key and answers what the
-// exchange answered, with the access token it issued, "" for none.
 func (ts *testServer) tradeForm(t *testing.T, key *ecdsa.PrivateKey, form url.Values) (exchanged, string) {
 	t.Helper()
 	answer := tokenEndpointCall(t, ts.URL, key, form)
@@ -133,7 +109,6 @@ func (ts *testServer) tradeForm(t *testing.T, key *ecdsa.PrivateKey, form url.Va
 	return exchanged{status: answer.status, code: body.Error, description: body.Description, issued: body.AccessToken != ""}, body.AccessToken
 }
 
-// introspectToken reads token back at POST /v1/oauth/introspect as Dispatch's server does.
 func (ts *testServer) introspectToken(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
 	answer := send(t, http.DefaultClient, request(t, http.MethodPost, ts.URL+"/v1/oauth/introspect",
@@ -146,19 +121,6 @@ func (ts *testServer) introspectToken(t *testing.T, token string) oauthwire.Intr
 	return read
 }
 
-// TestAPaneOfARegisteredSessionTradesAsThatSession: the daemon's machine identity M,
-// ciphertest.DaemonExchangeAccount, whose entry fixes legion-daemon:<project>, registers the
-// session S of one of its panes for the key k, generation 1, presenting its machine token, and is
-// answered the row: M, S, k and 1. A pane, holding no machine token, then trades with M as its
-// subject, S and a proof of k: before the registration that is refused 400 invalid_grant, the
-// control; after it, admitted, and its token reads back as S's own: the session S, the entry's
-// project and person under the named scope, bound to k, and no legion-status, the daemon's own
-// scope. The same pane trade proved with another key is refused exactly as the control was; one
-// naming a session no registration names, and one naming the daemon's own fixed session, are
-// refused 400 invalid_grant. A trade of M's machine token naming S, proved with k, is refused as
-// every machine trade naming a session its entry does not fix is: the registration admits a
-// pane's trade, never the machine token's. The daemon's own trade under its fixed session is
-// unchanged and still carries legion-status.
 func TestAPaneOfARegisteredSessionTradesAsThatSession(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -216,15 +178,6 @@ func TestAPaneOfARegisteredSessionTradesAsThatSession(t *testing.T) {
 	}
 }
 
-// TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow: a machine BROKER_PANE_REGISTRARS does not
-// list, ciphertest.OtherProjectAccount, is refused 403 PANE_REGISTRAR_NOT_LISTED and writes
-// nothing. A body outside the route's shape is refused 400 INVALID_REQUEST, as any malformed body
-// is, and writes nothing: no session, an empty one, one with a space or a '*', no thumbprint, one
-// of 42 characters, or a negative generation. A write of a lower generation than the row's is
-// answered the row as it stands and changes nothing: the row's key still trades and the write's
-// key does not. A second listed machine, ciphertest.ExchangeAccount, is refused the name the
-// daemon registered first, 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR naming the name and the
-// daemon.
 func TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -281,13 +234,6 @@ func TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow(t *testing.T) {
 	}
 }
 
-// TestAReleasedPaneSessionTradesNoMore: before any registration a pane's trade under S is refused,
-// the control. The daemon registers S for key k at generation 2, and the pane trades. A release
-// of generation -1 is refused 400 INVALID_REQUEST, as any malformed body is, and the pane still
-// trades. A release at generation 1, below the row's, releases nothing, {"released": 0}, and the
-// pane still trades. A release at generation 2 is {"released": 1}, and the pane's next trade is
-// refused exactly as the control was; the same release again answers the same. The daemon's next
-// registration, generation 3, makes the row live again, and the pane trades.
 func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -325,11 +271,6 @@ func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 	trades("after the registration that followed the release")
 }
 
-// TestAPaneRegistrationOfAReservedSessionIsRefused: a session name that is another caller's own is
-// refused 400 SESSION_INVALID and writes nothing, since a pane that traded under it would act as
-// that caller: the daemon's own fixed session, another project's Legion daemon session and a
-// person's pod's session. The twin: the same daemon's registration of an ordinary name is answered
-// 200, and the pane trades under it.
 func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -358,11 +299,6 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	}
 }
 
-// TestThePaneRoutesTakeOnlyAListedMachinesLiveToken: on the registration and on the release, an
-// expired machine token is refused 401 MACHINE_TOKEN_EXPIRED; a bearer that is no token, and a
-// sound token sent with no X-Subject-Token-Type, 401 MACHINE_TOKEN_INVALID; and a sound token of
-// an identity no exchange entry lists 403 MACHINE_REFUSED, naming the identity. None writes
-// anything. The twin: the daemon's own live token, sent with its type, registers and releases.
 func TestThePaneRoutesTakeOnlyAListedMachinesLiveToken(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -407,10 +343,6 @@ func TestThePaneRoutesTakeOnlyAListedMachinesLiveToken(t *testing.T) {
 	ts.releasesPane(t, "the release with the daemon's live token", live, session, 1, 1)
 }
 
-// TestAPaneTradeIsRefusedWhatItsEntryDoesNotGive: once the daemon registered S for key k, the
-// pane's trade naming the project the machine's entry gives is admitted, the twin, and the same
-// trade naming another project is refused 400 invalid_request naming it, as the entry's own trade
-// refuses it.
 func TestAPaneTradeIsRefusedWhatItsEntryDoesNotGive(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

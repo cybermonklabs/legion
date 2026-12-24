@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -173,6 +175,53 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	r.inOnePod()
 	if control != "" {
 		t.Fatalf("control %s did not fail its intended assertion", control)
+	}
+}
+
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
+func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}})
+	held := make(chan context.Context, 1)
+	cancelled := make(chan time.Time, 1)
+	release := make(chan struct{})
+	defer close(release)
+	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, _ string, fact intake.Fact) error {
+		confirmed, ok := fact.(intake.TaskConfirmed)
+		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleImplementer {
+			held <- ctx
+			select {
+			case <-ctx.Done():
+				cancelled <- time.Now()
+			case <-release:
+			}
+		}
+		return nil
+	}})
+	defer restore()
+
+	r.openGate(phase.Implementing)
+	worker, prompt := r.nextPrompt("the implementation prompt")
+	if worker.role != claim.RoleImplementer || prompt.DeliveryID == "" {
+		t.Fatalf("the first prompt was %+v for %s, want an implementer delivery", prompt, worker.role)
+	}
+	ctx := testwait.Receive(t, "the implementer's confirmation before its first store read", held)
+	stopBegan := time.Now()
+	r.d.stop()
+	neededNoBudget(t, r.logs.String())
+	if err := ctx.Err(); err != context.Canceled {
+		t.Fatalf("the daemon stopped before cancelling its held task confirmation: %v", err)
+	}
+	cancelledAt := testwait.Receive(t, "the held confirmation to observe shutdown cancellation", cancelled)
+	if elapsed, drain := cancelledAt.Sub(stopBegan), drainOf(stopBudget); elapsed < drain {
+		t.Fatalf("the daemon cancelled its held confirmation after %s, before the %s drain deadline", elapsed, drain)
+	}
+	stoppedAt := lastBootStopped(t, r.cfg)
+	if stoppedAt == nil || cancelledAt.Truncate(time.Microsecond).After(*stoppedAt) {
+		t.Fatalf("the confirmation observed cancellation at %v, want it before the boot's store shutdown stamp %v", cancelledAt, stoppedAt)
+	}
+	if applied, err := r.confirmations.read(worker.token, prompt.DeliveryID); applied != 0 || err != nil {
+		t.Fatalf("the stopped daemon reported %d results (%v) for the cancelled confirmation", applied, err)
 	}
 }
 

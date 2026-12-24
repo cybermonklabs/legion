@@ -565,6 +565,9 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 		request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
 	}
 	response := r.serve(request)
+	if counted {
+		awaitBackgroundWrites(t, r.served)
+	}
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
@@ -202,8 +203,8 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 					})
 					standAsRows(t, pool, "LEGION-208")
 				}
-				onB(func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error {
-					return records.HoldTask(ctx, tx, b, "")
+				onB(func(ctx context.Context, tx pgx.Tx, _ record.Store, b record.TaskID) error {
+					return recordtest.SeedHeldTask(ctx, tx, b, "")
 				})
 				if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Reviewing {
 					t.Fatalf("UNKNOWN: LEGION-208 stands in %s while a reviews and b is held, want reviewing: the case's premise", issue.Phase)

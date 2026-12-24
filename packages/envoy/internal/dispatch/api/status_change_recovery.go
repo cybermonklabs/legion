@@ -169,5 +169,5 @@ func (s *server) replayStatusChange(w http.ResponseWriter, r *http.Request, poin
 		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
 }

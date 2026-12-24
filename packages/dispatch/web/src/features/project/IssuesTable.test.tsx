@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -30,6 +31,7 @@ import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from 
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
+import { runningAgent } from "../credentials/agent-fixture";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1578,21 +1580,61 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
+test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
+  const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000;
+  const live = runningAgent({ session_id: "session-one", last_seen: lastSeen });
+  const claimed = issue("CORE-1", {
+    claim: { actor: { kind: "session", id: live.session_id }, at: "2026-09-24T06:00:00Z" },
+    claim_liveness: {
+      holder_state: "live",
+      last_seen: new Date(lastSeen).toISOString(),
+      takeable_at: null,
+    },
+  });
+  const unclaimed = issue("CORE-2");
+  const { client, registry } = table([claimed, unclaimed], "?unclaimed=1", {
+    agents: Promise.resolve([live]),
+  });
+  const claimedRow = () => screen.queryByRole("row", { name: "CORE-1 Work CORE-1" });
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await waitFor(() => expect(registry).toHaveBeenCalled());
+  expect(claimedRow()).toBeNull();
+
+  registry.mockImplementation(statesOf([{ ...live, state: "unresponsive" }]));
+  await act(() => client.refetchQueries({ queryKey: ["agent-states"] }));
+  await waitFor(() => expect(claimedRow()).not.toBeNull());
+
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      {
+        ...claimed,
+        claim_liveness: {
+          holder_state: "live",
+          last_seen: new Date().toISOString(),
+          takeable_at: null,
+        },
+      },
+      unclaimed,
+    ]);
+  });
+  await waitFor(() => expect(claimedRow()).toBeNull());
+});
+
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const hidden: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-hidden", origin: { session_title: "Hidden holder" } },
     at: "2026-09-10T00:00:00Z",
   };
-  table([issue("CORE-1"), issue("CORE-2", { claim: gone })], "", { agents: registry.promise });
+  table([issue("CORE-1"), issue("CORE-2", { claim: hidden })], "", { agents: registry.promise });
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
   expect(claims()).toHaveLength(3);
   expect(claims().filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 1 issue"]);
   registry.resolve([]);
-  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 2 issues"));
+  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 1 issue"));
 });
 
 async function headerOptions(user: UserEvent, header: string): Promise<string[]> {
@@ -1671,14 +1713,14 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const quiet: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-quiet", origin: { session_title: "Quiet holder" } },
     at: "2026-09-10T00:00:00Z",
   };
   table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
-      issue("CORE-2", { assignee: "bob", claim: gone, priority: 2 }),
+      issue("CORE-2", { assignee: "bob", claim: quiet, priority: 2 }),
     ],
     "?unclaimed=1",
     { agents: registry.promise }
@@ -1689,7 +1731,7 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).not.toMatch(/, \d+ issues?$/);
   }
-  registry.resolve([]);
+  registry.resolve([runningAgent({ session_id: "session-quiet", state: "unresponsive" })]);
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);

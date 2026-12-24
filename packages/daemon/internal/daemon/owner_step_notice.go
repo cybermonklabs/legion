@@ -19,17 +19,24 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
-		if err != nil || stored == nil || stored.Hold != nil {
+		if err != nil || stored == nil {
 			return err
 		}
-		run, ran, err := r.records.RunOfNotice(ctx, tx, issue, step)
-		runs = err == nil && ran && run.Mark == record.RunOpen
+		runs, err = ownerStepRunsIn(ctx, tx, r.records, *stored, step)
 		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
 	return runs, nil
+}
+
+func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, step record.NoticeStep) (bool, error) {
+	if issue.Hold != nil {
+		return false, nil
+	}
+	run, ran, err := records.RunOfNotice(ctx, tx, issue.Key, step)
+	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
 func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {

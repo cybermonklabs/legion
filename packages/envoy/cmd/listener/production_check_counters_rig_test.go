@@ -321,7 +321,7 @@ func newCounterTermRig(t *testing.T, owns bool) *termWeightRig {
 
 func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Helper()
-	relays, err := startSessionRelays(r.deps.consumers, r.harness.config)
+	relays, err := startSessionRelays(r.deps.consumers, r.harness.config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

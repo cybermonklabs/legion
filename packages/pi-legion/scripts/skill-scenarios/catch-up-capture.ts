@@ -227,7 +227,7 @@ export function readCatchUpCard(card: string): {
   const reason = memberOf(read?.structured, "reason");
   if (typeof reason === "string" && reason.includes(RESTING_CLAUSE))
     throw new CatchUpRefusal(
-      "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root"
+      "the catch-up's reason names a root resting on the approval of an issue the owner owns, a rule of the daemon before the obsolete-holds migration that the head daemon does not have, and the world seeds no other root"
     );
   return { summary: read?.summary, generation, gates: catchUpGates(memberOf(catchUp, "gates")) };
 }

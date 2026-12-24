@@ -253,11 +253,13 @@ var lineKinds = []EnumeratedValue{
 	{Value: "waiting_on_issue", Since: waitingOnIssueContract},
 }
 
+const heldChildrenBeforeRetro record.HeldReason = "children_before_retro"
+
 var heldReasons = []EnumeratedValue{
 	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
-	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
+	{Value: string(heldChildrenBeforeRetro), Since: OwnerPlanContract},
 	{Value: string(record.HeldChildrenFirst), Since: heldContract},
 	{Value: string(record.HeldDesignGate), Since: heldContract},
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},

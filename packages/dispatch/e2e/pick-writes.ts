@@ -54,8 +54,6 @@ export async function holdIssuePatches(page: Page, issueKey: string): Promise<He
 
 async function heldFor(arrivedAt: number): Promise<void> {
   for (let left = PICK_HOLD_MS; left > 0; left = PICK_HOLD_MS - (Date.now() - arrivedAt)) {
-    // What is left of the hold by `Date.now()`: the save stays out this long, so the row's
-    // next pick, reload or read happens while it is out.
     await sleep(left);
   }
 }
