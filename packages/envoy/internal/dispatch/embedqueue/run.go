@@ -198,6 +198,9 @@ func scan(ctx context.Context, deps Deps) error {
 				scanned = len(rows)
 			}
 			if err == nil {
+				rows, err = withoutHeldOwners(ctx, deps, rows)
+			}
+			if err == nil {
 				rows, settled, err = settleStored(ctx, deps, rows)
 			}
 			if err != nil {

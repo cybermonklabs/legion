@@ -153,6 +153,9 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 		return 0, 0, false, false, err
 	}
 	rows, err := scanPending(ctx, deps, nil)
+	if err == nil {
+		rows, err = withoutHeldOwners(ctx, deps, rows)
+	}
 	if err != nil {
 		return 0, 0, false, false, err
 	}
@@ -365,11 +368,7 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 			pending = append(pending, row)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	return withoutHeldOwners(ctx, deps, pending)
+	return pending, rows.Err()
 }
 
 func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, error) {

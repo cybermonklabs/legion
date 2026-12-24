@@ -101,9 +101,9 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 }
 
 // A queue write that meets an issue whose owner lock another transaction holds leaves that row
-// queued and stores the others at once, so a write to another issue of the batch never waits
-// behind it. While the lock stays held the queue makes no model call for that row, and the first
-// batch after the lock is let go embeds and stores it once.
+// queued and commits the others without queuing behind the held lock, so it never holds one
+// issue's owner lock while it waits for another's. While the lock stays held the queue makes no
+// model call for that row, and the first batch after the lock is let go embeds and stores it once.
 func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -118,12 +118,7 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("scanPending = %+v, %v, want both issues' queued rows", rows, err)
 	}
-	var held, other string
-	if err := database.Pool.QueryRow(ctx, `select (array_agg(k order by hashtext(l) desc))[1], (array_agg(k order by hashtext(l)))[1]
-		from unnest($1::text[], $2::text[]) as o(k, l)`, []string{"SKIP-1", "SKIP-2"},
-		[]string{store.IssueOwner("SKIP-1").LockKey(), store.IssueOwner("SKIP-2").LockKey()}).Scan(&held, &other); err != nil {
-		t.Fatalf("order the two issues' owner keys: %v", err)
-	}
+	held, other := "SKIP-1", "SKIP-2"
 	owner, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the owner lock's transaction: %v", err)
@@ -133,30 +128,29 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 		t.Fatalf("hold %s's owner lock: %v", held, err)
 	}
 
+	writing := storetest.SingleConnection(t, database)
+	connection, err := writing.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the write's one connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	writeDeps := deps
+	writeDeps.Store = writing
 	type written struct {
 		succeeded int
 		err       error
 	}
 	committed := make(chan written, 1)
 	go func() {
-		succeeded, _, err := commitEmbeddings(ctx, deps, rows, [][]float32{oneVector(), oneVector()})
+		succeeded, _, err := commitEmbeddings(ctx, writeDeps, rows, [][]float32{oneVector(), oneVector()})
 		committed <- written{succeeded, err}
 	}()
-	otherWrite, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the write to %s: %v", other, err)
+	got, early := storetest.WaitForQueuedBehind(t, owner, pid, committed)
+	if !early {
+		t.Fatalf("the queue write queued behind %s's held owner lock; want it to leave that row and commit the rest", held)
 	}
-	t.Cleanup(func() { _ = otherWrite.Rollback(context.Background()) })
-	if _, err := otherWrite.Exec(ctx, `set local lock_timeout = '5s'`); err != nil {
-		t.Fatalf("bound the write to %s: %v", other, err)
-	}
-	if _, err := otherWrite.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, store.OwnerLockNamespace, store.IssueOwner(other).LockKey()); err != nil {
-		t.Fatalf("a write to %s waited past its bound for its owner lock while the queue met %s's held one: %v", other, held, err)
-	}
-	if err := otherWrite.Rollback(ctx); err != nil {
-		t.Fatalf("end the write to %s: %v", other, err)
-	}
-	if got := testwait.Receive(t, "the queue write to answer while "+held+"'s owner lock is held", committed); got.err != nil || got.succeeded != 1 {
+	if got.err != nil || got.succeeded != 1 {
 		t.Fatalf("commitEmbeddings = %d, %v, want %s stored and %s left queued", got.succeeded, got.err, other, held)
 	}
 	requireQueuedAndStored := func(queued, stored []string) {

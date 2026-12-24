@@ -482,8 +482,8 @@ func TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback(t *testing.T) {
 }
 
 // A batch that meets an issue whose owner lock another transaction holds leaves that issue's marks
-// and applies the others at once, so a write to another issue of the batch never waits behind it.
-// The held issue is applied once the lock is let go.
+// and applies the others without waiting for the held lock, so a write to another issue of the
+// batch never queues behind the batch. The held issue is applied once the lock is let go.
 func TestABatchLeavesAHeldIssueMarkedAndAppliesTheRest(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -504,15 +504,16 @@ func TestABatchLeavesAHeldIssueMarkedAndAppliesTheRest(t *testing.T) {
 	must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
 
 	f.start(t, nil)
-	otherWrite, err := f.Pool.Begin(ctx)
-	must(t, err)
-	t.Cleanup(func() { _ = otherWrite.Rollback(context.Background()) })
-	_, err = otherWrite.Exec(ctx, `set local lock_timeout = '5s'`)
-	must(t, err)
-	if _, err := otherWrite.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, store.OwnerLockNamespace, store.IssueOwner(other).LockKey()); err != nil {
-		t.Fatalf("a write to %s waited past its bound for its owner lock while the batch met %s's held one: %v", other, held, err)
-	}
-	must(t, otherWrite.Rollback(ctx))
+	otherWrite := make(chan error, 1)
+	go func() {
+		tx, err := f.Pool.Begin(context.Background())
+		if err == nil {
+			_, err = tx.Exec(context.Background(), `select pg_advisory_xact_lock($1, hashtext($2))`, store.OwnerLockNamespace, store.IssueOwner(other).LockKey())
+			_ = tx.Rollback(context.Background())
+		}
+		otherWrite <- err
+	}()
+	must(t, testwait.Receive(t, "a write to "+other+" to take its owner lock while the batch meets "+held+"'s held one", otherWrite))
 	marked := func(key string) int {
 		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1) and key = $2`, upkeep.OwnSources, key)
 	}
