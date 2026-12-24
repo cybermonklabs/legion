@@ -674,7 +674,7 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 	sub, err := startListenerSubscription(ctx, client, name, func(msg *nats.Msg) {
 		_ = msg.Ack()
 		got <- msg.Subject
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

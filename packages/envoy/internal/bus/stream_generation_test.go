@@ -116,7 +116,9 @@ func TestPrivateWakeStaysReadableDuringThePreviousListenersRoll(t *testing.T) {
 	}
 	// Exercise reconciliation with the old subject list too. An actual old listener
 	// returns before reconciliation when it reads the new generation.
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &older, capsAnUnsetStream, atStart); err != nil {
+	pagesConn := testnats.Connect(t, uri)
+	t.Cleanup(pagesConn.Close)
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, consumerNamesOn(nil, pagesConn), &older, capsAnUnsetStream, atStart); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := keepStream(t.Context(), slog.Default(), js, &older, capsAnUnsetStream); err != nil {
