@@ -248,37 +248,42 @@ func moveWorkTask(ctx context.Context, tx pgx.Tx, key, task string) error {
 }
 
 func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, ids []string) error {
-	type parsedDeferral struct {
-		id    uuid.UUID
-		until time.Time
-	}
-	deferrals := make([]parsedDeferral, len(decision.Defer))
-	last := make(map[uuid.UUID]int, len(decision.Defer))
+	raw := make([]string, len(decision.Defer)+len(decision.ObligationIDs))
 	for i, deferral := range decision.Defer {
-		until, timeErr := time.Parse(time.RFC3339Nano, deferral.Until)
-		id, idErr := uuid.Parse(deferral.ObligationID)
-		if timeErr != nil || idErr != nil || id == uuid.Nil {
+		raw[i] = deferral.ObligationID
+	}
+	copy(raw[len(decision.Defer):], decision.ObligationIDs)
+	if len(raw) == 0 {
+		return nil
+	}
+	var canonical []string
+	if err := tx.QueryRow(ctx, `select array(
+		select spelling::uuid::text from unnest($1::text[]) with ordinality as ids(spelling, ord)
+		order by ord)`, raw).Scan(&canonical); err != nil {
+		return err
+	}
+	deadlines := make([]time.Time, len(decision.Defer))
+	last := make(map[string]int, len(decision.Defer))
+	for i, deferral := range decision.Defer {
+		until, err := time.Parse(time.RFC3339Nano, deferral.Until)
+		if err != nil || canonical[i] == "00000000-0000-0000-0000-000000000000" {
 			return errorf(apicode.StatusWriteInput, "deferral needs an obligation and deadline")
 		}
-		deferrals[i] = parsedDeferral{id, until}
-		last[id] = i
+		deadlines[i] = until
+		last[canonical[i]] = i
 	}
-	for i, deferral := range decision.Defer {
-		parsed := deferrals[i]
-		if final := last[parsed.id]; final != i {
-			if err := checkWorkObligationAlias(ctx, tx, deferral.ObligationID, decision.Defer[final].ObligationID); err != nil {
-				return err
-			}
+	for i, id := range canonical[:len(decision.Defer)] {
+		if last[id] != i {
 			continue
 		}
-		until := parsed.until
+		until := deadlines[i]
 		architect := engineevent.WorkObligationOpenedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 		payload := &architect.Payload
-		payload.ObligationID, payload.Deadline = deferral.ObligationID, workTime(until)
+		payload.ObligationID, payload.Deadline = id, workTime(until)
 		var owed time.Time
 		err := tx.QueryRow(ctx, `update work_obligations set deadline = $3, record_revision = $4
 			where addressed_issue = $1 and obligation_id = $2 and state = 'open'
-			returning owed_since, kind, source_kind, source_id, subject_issue`, issue.Key, deferral.ObligationID, until, decision.RecordRevision).
+			returning owed_since, kind, source_kind, source_id, subject_issue`, issue.Key, id, until, decision.RecordRevision).
 			Scan(&owed, &payload.Kind, &payload.SourceKind, &payload.SourceID, &payload.SubjectIssue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errorf(apicode.StatusWriteInput, "only an open obligation of this issue may be deferred")
@@ -293,15 +298,11 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 			return err
 		}
 	}
-	for _, id := range decision.ObligationIDs {
-		obligationID, err := uuid.Parse(id)
-		if err != nil || obligationID == uuid.Nil {
+	for _, id := range canonical[len(decision.Defer):] {
+		if id == "00000000-0000-0000-0000-000000000000" {
 			return errorf(apicode.StatusWriteInput, "obligation_id must be a UUID")
 		}
-		if final, keep := last[obligationID]; keep {
-			if err := checkWorkObligationAlias(ctx, tx, id, decision.Defer[final].ObligationID); err != nil {
-				return err
-			}
+		if _, deferred := last[id]; deferred {
 			continue
 		}
 		written, err := tx.Exec(ctx, `update work_obligations set state = 'decided', record_revision = $3
@@ -321,12 +322,4 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 		}
 	}
 	return nil
-}
-
-func checkWorkObligationAlias(ctx context.Context, tx pgx.Tx, raw, applied string) error {
-	if raw == applied {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `select $1::uuid`, raw)
-	return err
 }

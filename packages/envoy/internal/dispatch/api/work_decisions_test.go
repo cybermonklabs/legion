@@ -1,15 +1,19 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestWorkRecordDeliveryBindingsAndTaskTerminal(t *testing.T) {
@@ -141,6 +145,7 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 	const (
 		repeated = "1a000000-0000-4000-8000-000000000001"
 		other    = "2b000000-0000-4000-8000-000000000002"
+		settled  = "3c000000-0000-4000-8000-000000000003"
 		owed     = "2030-01-01T00:00:00Z"
 		initial  = "2030-01-01T01:00:00Z"
 		early    = "2030-01-01T02:00:00Z"
@@ -150,10 +155,11 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_obligations
 		(obligation_id, addressed_issue, kind, source_kind, source_id, owed_since, deadline, state, record_revision)
 		select id::uuid, $1, 'report', 'report', id, $3::text::timestamptz, $4::text::timestamptz, 'open', 0
-		from unnest($2::text[]) as id`, key, []string{repeated, other}, owed, initial); err != nil {
+		from unnest($2::text[]) as id`, key, []string{repeated, other, settled}, owed, initial); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v2/issues/" + key + "/work-record"
+	var settlements []string
 	readDeferrals := func(after int64) ([]engineevent.EngineObligationDeferral, int64) {
 		t.Helper()
 		var deferrals []engineevent.EngineObligationDeferral
@@ -172,6 +178,13 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 			var event engineevent.WorkObligationOpenedEngine
 			if err := json.Unmarshal(page.Events[0], &event); err != nil {
 				t.Fatal(err)
+			}
+			if event.Type == "work.obligation_decided" && event.IssueKey == key {
+				var decided engineevent.WorkObligationDecidedEngine
+				if err := json.Unmarshal(page.Events[0], &decided); err != nil {
+					t.Fatal(err)
+				}
+				settlements = append(settlements, decided.Payload.ObligationID)
 			}
 			if event.Type == "work.obligation_opened" && event.IssueKey == key {
 				if event.EventSeq != after || event.Payload.OwedSince != owed {
@@ -199,8 +212,8 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 	_, start := readDeferrals(0)
 	batch := []engineevent.EngineObligationDeferral{
 		{ObligationID: "1A000000-0000-4000-8000-000000000001", Until: early},
-		{ObligationID: other, Until: middle},
-		{ObligationID: repeated, Until: late},
+		{ObligationID: "2B000000-0000-4000-8000-000000000002", Until: middle},
+		{ObligationID: "1A000000-0000-4000-8000-000000000001", Until: late},
 	}
 	invalid := workLedgerBody(revision)
 	badBatch := slices.Clone(batch)
@@ -214,7 +227,7 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 	}
 
 	body := workLedgerBody(revision)
-	body["obligation_ids"] = []string{repeated, other}
+	body["obligation_ids"] = []string{repeated, other, "3C000000-0000-4000-8000-000000000003"}
 	body["defer"] = batch
 	send := func(body map[string]any) engineevent.EngineHTTPAnswer {
 		t.Helper()
@@ -231,6 +244,13 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 	if retry.CurrentRevision != answer.CurrentRevision {
 		t.Fatalf("exact retry advanced the issue from revision %d to %d", answer.CurrentRevision, retry.CurrentRevision)
 	}
+	body["defer"] = []engineevent.EngineObligationDeferral{batch[0], batch[1], {ObligationID: repeated, Until: late}}
+	changed := rig.serve(caller.presenting(t, http.MethodPost, path+"/decisions", "architect", body))
+	requireTaken(t, "same request ID with different bytes", changed, http.StatusConflict)
+	refusal := decodeBody[engineevent.EngineHTTPAnswer](t, changed)
+	if refusal.Reason == nil || *refusal.Reason != "request_id_reused" {
+		t.Errorf("different spelling of the same decision was not refused: %+v", refusal)
+	}
 	got = rig.serve(caller.presenting(t, http.MethodGet, path, "architect", nil))
 	requireTaken(t, "read the submitted decision", got, http.StatusOK)
 	decisions := decodeBody[engineevent.EngineWorkRecord](t, got).Decisions
@@ -240,8 +260,11 @@ func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
 	assertDeadline(repeated, late, 1)
 	assertDeadline(other, middle, 1)
 	events, after := readDeferrals(start)
-	if want := batch[1:]; !slices.Equal(events, want) {
+	if want := []engineevent.EngineObligationDeferral{{ObligationID: other, Until: middle}, {ObligationID: repeated, Until: late}}; !slices.Equal(events, want) {
 		t.Errorf("journal deferrals from one decision = %v, want only %v", events, want)
+	}
+	if !slices.Equal(settlements, []string{settled}) {
+		t.Errorf("journal settlements = %v, want one with ID %s", settlements, settled)
 	}
 
 	separate := workLedgerBody(answer.CurrentRevision)
@@ -320,4 +343,73 @@ func TestA2ArchitectClaimsCustodyBeforeReadingOrDeciding(t *testing.T) {
 	checkCustody("worker", http.StatusForbidden)
 	decide("worker", http.StatusForbidden)
 	decide("architect", http.StatusOK)
+}
+
+func TestWorkObligationWriterHonorsPostgresUUIDAliases(t *testing.T) {
+	t.Parallel()
+	trace := &markedStatements{}
+	rig, _, key, _ := newWorkLedgerRigOn(t, testServerOptions{tracer: trace})
+	s := rig.served
+	ctx := context.WithValue(t.Context(), countedRead{}, true)
+	const id = "1a000000-0000-4000-8000-000000000001"
+	const early, late = "2030-01-01T01:00:00Z", "2030-01-01T02:00:00Z"
+	if _, err := rig.database.Pool.Exec(ctx, `insert into work_obligations
+		(obligation_id, addressed_issue, kind, source_kind, source_id, owed_since, deadline, state, record_revision)
+		values ($1::text::uuid, $2, 'report', 'report', $1, now(), now(), 'open', 0)`, id, key); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, first string
+		valid       bool
+	}{
+		{"compact superseded by braces", "1A000000000040008000000000000001", true},
+		{"non-Postgres URN superseded by braces", "urn:uuid:" + id, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			decision := engineevent.EngineWorkDecision{DecisionID: uuid.NewString(), RecordRevision: 1,
+				ObligationIDs: []string{id}, Defer: []engineevent.EngineObligationDeferral{
+					{ObligationID: tc.first, Until: early},
+					{ObligationID: "{1A000000-0000-4000-8000-000000000001}", Until: late},
+				}}
+			trace.take()
+			err = s.disposeWorkObligations(ctx, tx, issue, model.Actor{Kind: "session", ID: "architect", Proven: true}, decision, nil)
+			if !tc.valid {
+				if pgErr, ok := err.(*pgconn.PgError); !ok || pgErr.Code != "22P02" {
+					t.Fatalf("non-Postgres UUID spelling returned %v, want invalid UUID syntax from PostgreSQL", err)
+				}
+				return
+			}
+			queries := trace.take()
+			casts := 0
+			for _, query := range queries {
+				statement := strings.TrimSpace(strings.ToLower(query))
+				if strings.HasPrefix(statement, "select ") && strings.Contains(statement, "::uuid") {
+					casts++
+				}
+			}
+			if casts != 1 {
+				t.Errorf("validated aliases in %d separate cast queries, want one batch cast: %v", casts, queries)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			var deadline time.Time
+			if err := tx.QueryRow(ctx, `select state, deadline from work_obligations where obligation_id = $1`, id).Scan(&state, &deadline); err != nil {
+				t.Fatal(err)
+			}
+			if state != "open" || deadline.UTC().Format(time.RFC3339) != late {
+				t.Fatalf("alias deferrals left state %q due %s; want open due %s", state, deadline, late)
+			}
+		})
+	}
 }
