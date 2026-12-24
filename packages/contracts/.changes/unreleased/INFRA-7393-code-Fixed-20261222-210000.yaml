@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The OpenAPI descriptions of `GET /api/v1/projects/{key}/related` and
+  The OpenAPI descriptions of `GET` and `POST /api/v1/projects/{key}/related` and
   `POST /api/v2/projects/{key}/related-searches` no longer say the check writes nothing: it writes
   no issue, ask, suggestion or related_checks record, and a check whose text holds a word to weigh,
   of a project with no term statistics yet, starts the refresh that writes them. The envelope's `source_dedupe_key`
