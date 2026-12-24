@@ -295,8 +295,6 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 	return map[string]intColumnWrite{
 		"claims.launch_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.LaunchFailures = v }),
 		"claims.deaths":                         claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
-		"claims.prompt_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptFailures = v }),
-		"claims.prompt_retires":                 claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptRetires = v }),
 		"claims.uncertain_streak":               claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
 		"claims.plugin_contract":                claimWrite(func(c *supervise.Claim, v int) { c.PluginContract = v }),
 		"claims.plugin_relaunch_for":            claimWrite(func(c *supervise.Claim, v int) { c.PluginRelaunchFor = v }),

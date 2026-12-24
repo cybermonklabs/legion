@@ -1,5 +1,7 @@
 package api
 
+import "github.com/sjawhar/legion/daemon/internal/claim"
+
 // 20261221155732 envoy-task-delivery: The daemon sends each task to the role its claim holds as an
 // Envoy message on the topic `notifications.role.<claim token>`, never as a `prompt` frame on the
 // worker stream. The payload contains `delivery_id`, `claim`, `generation`, the full `task` text,
@@ -16,8 +18,37 @@ package api
 // work ends its turn.
 // A task that takes the place of one a turn took names the delivery it replaces. The daemon
 // publishes no task to a plugin built below this entry and charges the claim nothing.
+// `GET /legion/v1/state` and the issue record no longer carry `promptFailures` or `promptRetires`
+// in a failed claim's `failure.attempts`: nothing counts either. A caller below this entry is
+// served 0 for both (withPromptCounts).
 const envoyTaskDeliveryContract = 20261221155732
 
+const promptCountsStandIn = 0
+
 func init() {
-	registerEntry(contractEntry{id: envoyTaskDeliveryContract, slug: "envoy-task-delivery"})
+	registerEntry(contractEntry{
+		id: envoyTaskDeliveryContract, slug: "envoy-task-delivery",
+		standIns: []standIn{{contract: envoyTaskDeliveryContract, issue: withPromptCounts}},
+	})
+}
+
+func withPromptCounts(issue Issue) Issue {
+	shown := func(view ClaimView) ClaimView {
+		if view.Failure != nil {
+			failure := *view.Failure
+			failure.Attempts.promptCountsShown = true
+			view.Failure = &failure
+		}
+		return view
+	}
+	issue, _ = withEachClaimView(issue, shown)
+	if len(issue.Claims) > 0 {
+		claims := make(map[claim.Token]IssueClaimView, len(issue.Claims))
+		for token, held := range issue.Claims {
+			held.Claim = shown(held.Claim)
+			claims[token] = held
+		}
+		issue.Claims = claims
+	}
+	return issue
 }

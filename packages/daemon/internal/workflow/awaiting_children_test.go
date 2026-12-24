@@ -677,8 +677,8 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 			seedRunAt(t, pool, cwParent, 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 3}, tester,
 				record.RunEntry{Entry: 1, Task: "test it"}, tc.raised, false)
 			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-				values ($2, 'LEGION', $1, $1, 'tester', 1, '', '', 'working', 0, 0, 0, 0)`, cwParent, tester); err != nil {
+				state, launch_failures, uncertain_streak)
+				values ($2, 'LEGION', $1, $1, 'tester', 1, '', '', 'working', 0, 0)`, cwParent, tester); err != nil {
 				t.Fatalf("seed the tester's claim: %v", err)
 			}
 

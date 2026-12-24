@@ -331,8 +331,8 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 		t.Fatalf("the implementer token of %s: %v", waitChild, err)
 	}
 	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', $2, $3, 'implementer', 1, 'session-implementer', '', 'working', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'LEGION', $2, $3, 'implementer', 1, 'session-implementer', '', 'working', 0, 0)`,
 		string(implementer), waitRoot, waitChild); err != nil {
 		t.Fatalf("seed the implementer claim of %s: %v", waitChild, err)
 	}

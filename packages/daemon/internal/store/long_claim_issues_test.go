@@ -21,14 +21,14 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
  ('` + ended + `', '` + ended + `', 'LEGION', 'ended', 'done', 0, 'done', '3', 0, '2026-12-10 23:59:59+00');
 insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at) values
  ('legion', '` + operator + `', 1, 'operator', false, null);
-insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
- ('token-live', 'legion', '` + live + `', '` + live + `', 'architect', 0, '', '', 'idle', 0, 0, 0, 0),
- ('token-live-again', 'legion', '` + live + `', '` + live + `', 'tester', 0, '', '', 'idle', 0, 0, 0, 0),
- ('token-open', 'legion', '` + open + `', '` + open + `', 'tester', 0, '', '', 'retired', 0, 0, 0, 0),
- ('token-lingering', 'legion', '` + lingering + `', '` + lingering + `', 'tester', 0, '', '', 'retired', 0, 0, 0, 0),
- ('token-ended', 'legion', '` + ended + `', '` + ended + `', 'tester', 0, '', '', 'retired', 0, 0, 0, 0),
- ('token-operator', 'legion', '` + operator + `', '` + operator + `', 'tester', 0, '', '', 'retired', 0, 0, 0, 0),
- ('token-short', 'legion', '` + short + `', '` + short + `', 'architect', 0, '', '', 'idle', 0, 0, 0, 0);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, uncertain_streak) values
+ ('token-live', 'legion', '` + live + `', '` + live + `', 'architect', 0, '', '', 'idle', 0, 0),
+ ('token-live-again', 'legion', '` + live + `', '` + live + `', 'tester', 0, '', '', 'idle', 0, 0),
+ ('token-open', 'legion', '` + open + `', '` + open + `', 'tester', 0, '', '', 'retired', 0, 0),
+ ('token-lingering', 'legion', '` + lingering + `', '` + lingering + `', 'tester', 0, '', '', 'retired', 0, 0),
+ ('token-ended', 'legion', '` + ended + `', '` + ended + `', 'tester', 0, '', '', 'retired', 0, 0),
+ ('token-operator', 'legion', '` + operator + `', '` + operator + `', 'tester', 0, '', '', 'retired', 0, 0),
+ ('token-short', 'legion', '` + short + `', '` + short + `', 'architect', 0, '', '', 'idle', 0, 0);
 analyze claims; analyze issues;`
 	f := newPlanFixture(t, pgplan.HistoryFixture, seed)
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)

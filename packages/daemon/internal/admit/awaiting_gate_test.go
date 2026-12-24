@@ -49,8 +49,8 @@ func seedArchitectSession(t *testing.T, pool *pgxpool.Pool, root, session string
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, served_entry)
-			values ($1, 'LEGION', $2, $2, 'architect', 1, $3, '', 'working', 0, 0, 0, 0, 1, 1)
+			state, launch_failures, uncertain_streak, given_entry, served_entry)
+			values ($1, 'LEGION', $2, $2, 'architect', 1, $3, '', 'working', 0, 0, 1, 1)
 			on conflict (token) do update set session = excluded.session, state = excluded.state`,
 			string(architectToken(t, root)), root, session); err != nil {
 			t.Fatalf("seed architect claim: %v", err)

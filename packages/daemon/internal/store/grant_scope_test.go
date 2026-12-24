@@ -11,10 +11,10 @@ func TestAGrantReadsNoClaimOfAnotherIssue(t *testing.T) {
 	t.Parallel()
 	f := newPlanFixture(t, pgplan.HistoryFixture, `
 update claims set tree = 'LEGION-ROOT', session = 'shared' where project = 'legion';
-insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
- ('target-architect','legion','LEGION-ROOT','LEGION-1','architect',0,'shared','','idle',0,0,0,0),
- ('target-tester','legion','LEGION-ROOT','LEGION-1','tester',0,'shared','','idle',0,0,0,0),
- ('target-reviewer','legion','LEGION-ROOT','LEGION-1','reviewer',0,'shared','','idle',0,0,0,0);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, uncertain_streak) values
+ ('target-architect','legion','LEGION-ROOT','LEGION-1','architect',0,'shared','','idle',0,0),
+ ('target-tester','legion','LEGION-ROOT','LEGION-1','tester',0,'shared','','idle',0,0),
+ ('target-reviewer','legion','LEGION-ROOT','LEGION-1','reviewer',0,'shared','','idle',0,0);
 analyze claims`)
 	_, found, err := f.st.GrantClaim(context.Background(), "legion", "LEGION-1", "LEGION-ROOT", "shared")
 	if err != nil || !found {

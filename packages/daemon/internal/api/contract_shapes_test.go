@@ -286,7 +286,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				Cause:    causeWords[cause%len(causeWords)],
 				Detail:   "launch failures ran out",
 				At:       &at,
-				Attempts: BudgetsView{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 1},
+				Attempts: BudgetsView{LaunchFailures: 4, Deaths: 1},
 			},
 			PendingCause: causeWords[(cause+1)%len(causeWords)],
 			PendingTask: &PendingTaskView{

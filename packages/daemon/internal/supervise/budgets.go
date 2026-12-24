@@ -14,8 +14,6 @@ import (
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int
-	PromptFailures int
-	PromptRetires  int
 }
 
 type Limits struct {

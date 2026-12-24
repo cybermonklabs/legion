@@ -417,8 +417,8 @@ func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ('other-41', 'other', 'LEGION-41', 'LEGION-41', 'tester', 0, '', '', 'idle', 0, 0, 0, 0);
+			launch_failures, uncertain_streak)
+			values ('other-41', 'other', 'LEGION-41', 'LEGION-41', 'tester', 0, '', '', 'idle', 0, 0);
 			update claims set step_at = '2026-01-02 03:04:05+00', turn_started_at = '2026-01-02 03:00:00+00'
 			where token = 'legion-legion-legion-41-implementer'`)
 		must(t, err)
@@ -518,16 +518,16 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		launch_failures, uncertain_streak, updated_at)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			'retired', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
+			'retired', 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		launch_failures, uncertain_streak, updated_at)
 		select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
-			'idle', 0, 0, 0, 0, now() from generate_series(1, 3000) as n;
+			'idle', 0, 0, now() from generate_series(1, 3000) as n;
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at) values
-		('legion-other-legion-9000-implementer', 'other', 'LEGION-9000', 'LEGION-9000', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now());
+		launch_failures, uncertain_streak, updated_at) values
+		('legion-other-legion-9000-implementer', 'other', 'LEGION-9000', 'LEGION-9000', 'implementer', 0, '', '', 'idle', 0, 0, now());
 		analyze claims`); err != nil {
 		t.Fatal(err)
 	}
@@ -551,24 +551,24 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		launch_failures, uncertain_streak, updated_at)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			'retired', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
+			'retired', 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		launch_failures, uncertain_streak, updated_at)
 		select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
-			'idle', 0, 0, 0, 0, now() from generate_series(1, 3000) as n;
+			'idle', 0, 0, now() from generate_series(1, 3000) as n;
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at) values
-		('legion-other-legion-9000-implementer', 'other', 'LEGION-9000', 'LEGION-9000', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
-		('legion-legion-legion-9001-implementer', 'legion', 'LEGION-9001', 'LEGION-9001', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('legion-legion-legion-9002-implementer', 'legion', 'LEGION-9002', 'LEGION-9002', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('legion-legion-legion-9003-implementer', 'legion', 'LEGION-9003', 'LEGION-9003', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
-		('legion-other-legion-9004-implementer', 'other', 'LEGION-9004', 'LEGION-9004', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('open-retired', 'legion', 'LEGION-9005', 'LEGION-9005', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('slotted-retired', 'legion', 'LEGION-9006', 'LEGION-9006', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('carried-retired', 'legion', 'LEGION-9001', 'LEGION-9007', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now());
+		launch_failures, uncertain_streak, updated_at) values
+		('legion-other-legion-9000-implementer', 'other', 'LEGION-9000', 'LEGION-9000', 'implementer', 0, '', '', 'idle', 0, 0, now()),
+		('legion-legion-legion-9001-implementer', 'legion', 'LEGION-9001', 'LEGION-9001', 'implementer', 0, '', '', 'retired', 0, 0, now()),
+		('legion-legion-legion-9002-implementer', 'legion', 'LEGION-9002', 'LEGION-9002', 'implementer', 0, '', '', 'retired', 0, 0, now()),
+		('legion-legion-legion-9003-implementer', 'legion', 'LEGION-9003', 'LEGION-9003', 'implementer', 0, '', '', 'idle', 0, 0, now()),
+		('legion-other-legion-9004-implementer', 'other', 'LEGION-9004', 'LEGION-9004', 'implementer', 0, '', '', 'retired', 0, 0, now()),
+		('open-retired', 'legion', 'LEGION-9005', 'LEGION-9005', 'tester', 0, '', '', 'retired', 0, 0, now()),
+		('slotted-retired', 'legion', 'LEGION-9006', 'LEGION-9006', 'tester', 0, '', '', 'retired', 0, 0, now()),
+		('carried-retired', 'legion', 'LEGION-9001', 'LEGION-9007', 'tester', 0, '', '', 'retired', 0, 0, now()),
+		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, now());
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
 		('LEGION-9001', 'LEGION-9001', 'LEGION', 'ended', 'done', 0, 'done', '1', 0, now() - interval '1 hour'),
 		('LEGION-9002', 'LEGION-9002', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, now() + interval '1 hour'),
@@ -632,8 +632,8 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 	insert := func(tx pgx.Tx, token, project, tree, issue, session, state string, generation int64, served int64) {
 		t.Helper()
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry)
-			values ($1, $2, $3, $4, 'architect', $5, $6, '', $7, 0, 0, 0, 0, $5, $8)`,
+			launch_failures, uncertain_streak, serving_generation, served_entry)
+			values ($1, $2, $3, $4, 'architect', $5, $6, '', $7, 0, 0, $5, $8)`,
 			token, project, tree, issue, generation, session, state, served)
 		must(t, err)
 	}
@@ -705,8 +705,8 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 	insert := func(tx pgx.Tx, token, project, tree, issue, session, state string, generation int64, served int64) {
 		t.Helper()
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry)
-			values ($1, $2, $3, $4, 'architect', $5, $6, '', $7, 0, 0, 0, 0, $5, $8)`,
+			launch_failures, uncertain_streak, serving_generation, served_entry)
+			values ($1, $2, $3, $4, 'architect', $5, $6, '', $7, 0, 0, $5, $8)`,
 			token, project, tree, issue, generation, session, state, served)
 		must(t, err)
 	}

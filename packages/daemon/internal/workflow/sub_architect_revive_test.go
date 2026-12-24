@@ -40,8 +40,8 @@ func seedRoleClaim(t *testing.T, pool *pgxpool.Pool, token claim.Token, issue st
 	t.Helper()
 	session := "ses-" + string(role)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $3, $4, 1, $5, $6, $7, 0, 0, 0, 0, $8)`,
+		state, launch_failures, uncertain_streak, suspended_by)
+		values ($1, 'legion', $2, $3, $4, 1, $5, $6, $7, 0, 0, $8)`,
 		string(token), reviveRoot, issue, string(role), session, "/sessions/"+session+".jsonl", string(state), string(by)); err != nil {
 		t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}

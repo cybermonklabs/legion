@@ -552,8 +552,8 @@ func TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches(t *testi
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, given_entry, served_entry)
-				values ($1, $2, $3, $4, 'architect', $5, 'session-architect', '', 'ready', 0, 0, 0, 0, $6, $7, $7)`,
+				state, launch_failures, uncertain_streak, serving_generation, given_entry, served_entry)
+				values ($1, $2, $3, $4, 'architect', $5, 'session-architect', '', 'ready', 0, 0, $6, $7, $7)`,
 				string(wakeToken(t, claim.RoleArchitect)), project, root.Tree, root.Key, int64(tc.launches), int64(tc.served),
 				tc.servedEntry); err != nil {
 				t.Fatalf("seed the architect's claim: %v", err)

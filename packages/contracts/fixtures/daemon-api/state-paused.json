@@ -758,9 +758,7 @@
               "at": "2126-09-22T08:47:03Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             },
             "pendingCause": "died",
@@ -783,9 +781,7 @@
               "at": "2126-09-22T08:47:03Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             },
             "pendingCause": "died",
@@ -1574,9 +1570,7 @@
           "at": "2126-09-22T08:41:17Z",
           "attempts": {
             "launchFailures": 4,
-            "deaths": 1,
-            "promptFailures": 0,
-            "promptRetires": 0
+            "deaths": 1
           }
         }
       },
@@ -1618,9 +1612,7 @@
               "at": "2126-09-22T08:41:17Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             }
           }
@@ -1793,9 +1785,7 @@
               "at": "2126-09-22T08:12:40Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             }
           },
@@ -1816,9 +1806,7 @@
               "at": "2126-09-22T08:12:40Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             }
           }

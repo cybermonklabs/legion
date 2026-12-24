@@ -1308,7 +1308,6 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateRetired,
 		Session: "ses_implementer_221", Failure: "prompt retirements ran out",
 		FailureCause: supervise.CausePromptRetiresExhausted, FailedAt: failedAt,
-		Budgets: supervise.Budgets{PromptFailures: 3, PromptRetires: 2},
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{

@@ -34,8 +34,8 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, $5, 2, 'ses', '/sessions/ses.jsonl', 'ready', 0, 0, 0, 0)
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $4, $5, 2, 'ses', '/sessions/ses.jsonl', 'ready', 0, 0)
 		on conflict (token) do update set project = excluded.project, generation = excluded.generation, session = excluded.session,
 		session_file = excluded.session_file, state = excluded.state`,
 		string(token), project, issue, issue, string(role)); err != nil {
@@ -468,8 +468,8 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	token := agentClaim(t, issue, agent)
 	session := "ses-" + string(agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0)`,
 		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
 		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
 	}

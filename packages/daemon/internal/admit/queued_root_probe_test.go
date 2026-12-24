@@ -57,8 +57,8 @@ func seedSuspendedArchitect(t *testing.T, pool *pgxpool.Pool, root string, gener
 	t.Helper()
 	token := awaitingArchitect(t, root)
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, suspended_by, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'architect', $4, 'ses_architect', '/sessions/ses_architect.jsonl', 'suspended', 'daemon', 0, 0, 0, 0)`,
+		state, suspended_by, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, 'architect', $4, 'ses_architect', '/sessions/ses_architect.jsonl', 'suspended', 'daemon', 0, 0)`,
 		string(token), testProject, root, int64(generation)); err != nil {
 		t.Fatalf("record the suspended architect claim of %s: %v", root, err)
 	}

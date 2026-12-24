@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -204,6 +205,53 @@ func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt ti
 		t.Fatalf("declare a wait on the run of %s: %v", c.token, err)
 	}
 	return run
+}
+
+func refusedTestingTask(t *testing.T, h *harness, c liveClaim, id string) taskPublish {
+	t.Helper()
+	machine := machineOf(t, c)
+	hasConnection(h, c.token)
+	before := len(h.tasks.to(c.token))
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "", notify.ErrNoHolder })
+	if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: c.token, ID: id, Task: "Test the head of " + c.issue + ".",
+		Phase: phase.Testing, Generation: issueGeneration(t, h, c.issue)}); err != nil {
+		t.Fatalf("deliver the testing task to %s: %v", c.token, err)
+	}
+	machine.Wait()
+	h.tasks.answerWith(nil)
+	sent := h.tasks.to(c.token)[before:]
+	if len(sent) != 1 || sent[0].DeliveryID != id || sent[0].EventID != "" || sent[0].DedupeKey != id {
+		t.Fatalf("the daemon published %+v, want one publish of %s for %s that the listener refused", sent, id, c.token)
+	}
+	if p := c.claimNow(t).Pending; p == nil || p.ID != id || p.EventID != "" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the tester holds %+v once its publish was refused, want %s pending and unconfirmed", p, id)
+	}
+	return sent[0]
+}
+
+func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
+	h, _, tester := taskHarness(t)
+	sent := refusedTestingTask(t, h, tester, "outbox:42")
+	run := standingRunWait(t, h, tester, "wait-a", time.Now().UTC().Add(time.Hour))
+
+	if got := tester.task(t); got != (taskAnswer{}) {
+		t.Fatalf("the tester whose wait stands was answered %+v, want no task", got)
+	}
+
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().EndRunWait(ctx, tx, run.Ref, "wait-a", "news", "test-news", time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatalf("end the wait: %v", err)
+	}
+	if got := tester.task(t); got.Task != sent.Message || got.DeliveryID != "outbox:42" {
+		t.Fatalf("the tester whose wait ended was answered %+v, want its pending task", got)
+	}
+
+	standingRunWait(t, h, tester, "wait-b", time.Now().UTC().Add(-time.Minute))
+	if got := tester.task(t); got.Task != sent.Message || got.DeliveryID != "outbox:42" {
+		t.Fatalf("the tester whose wait's time has come was answered %+v, want its pending task", got)
+	}
 }
 
 // A claim that holds no task and owes nothing is answered no task: the tester of an issue that

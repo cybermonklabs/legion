@@ -81,10 +81,10 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 	}
 	h.tasks.loseNextStoredAnswer(fmt.Errorf("publish the task: %w", context.DeadlineExceeded))
 	card := publishedTask(h, "row-1")
-	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.observe(runtime.Alive)
 	h.must(StreamCardTaken{Claim: h.token, EventID: card})
+	h.advance(time.Second)
 	mu.Lock()
 	defer mu.Unlock()
 	if want := map[string]bool{workerevent.Prompt: true, workerevent.PromptResult: true, workerevent.PromptConfirmed: true}; !maps.Equal(bounded, want) {

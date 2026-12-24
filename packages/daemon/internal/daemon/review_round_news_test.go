@@ -201,8 +201,8 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			return err
 		}
 		if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+			serving_generation, launch_failures, uncertain_streak, given_entry, suspended_by)
+			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 1, '')`,
 			string(token), reconcileRoot, string(reviewStepRole)); err != nil {
 			return err
 		}

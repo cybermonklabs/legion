@@ -267,8 +267,8 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
-					session, session_file, session_agent, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ($1, $2, $3, $4, $5, $6, 'earlier-key-session', '', $7, 'working', 0, 0, 0, 0)`,
+					session, session_file, session_agent, state, launch_failures, uncertain_streak)
+					values ($1, $2, $3, $4, $5, $6, 'earlier-key-session', '', $7, 'working', 0, 0)`,
 					string(token), project, root.Tree, root.Key, string(tc.claimRole), int64(root.Generation), "key:"+tc.heldKey); err != nil {
 					t.Fatalf("record the retained claim's owner and session agent: %v", err)
 				}

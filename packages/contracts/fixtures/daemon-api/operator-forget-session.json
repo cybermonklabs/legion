@@ -11,9 +11,7 @@
   "forgottenSessionFile": "/sessions/ses_architect.jsonl",
   "budgets": {
     "launchFailures": 3,
-    "deaths": 0,
-    "promptFailures": 0,
-    "promptRetires": 0
+    "deaths": 0
   },
   "uncertainStreak": 0,
   "pluginContract": 38,
@@ -23,9 +21,7 @@
     "at": "2026-09-22T09:28:41Z",
     "attempts": {
       "launchFailures": 3,
-      "deaths": 0,
-      "promptFailures": 0,
-      "promptRetires": 0
+      "deaths": 0
     }
   }
 }

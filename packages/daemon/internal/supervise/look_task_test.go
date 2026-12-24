@@ -303,7 +303,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			run: func(t *testing.T) {
 				failed := fixture(StateFailed)
 				failed.Failure = "prompt failures ran out"
-				failed.Budgets = Budgets{PromptFailures: 3, PromptRetires: 2}
 				failed.Pending = &Delivery{
 					ID: reqL1.ID, Task: reqL1.Task, Generation: 1,
 					CheckLook: look1, LookID: look1ID, QueuedAt: opened,

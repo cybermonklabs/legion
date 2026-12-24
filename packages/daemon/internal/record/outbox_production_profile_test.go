@@ -98,11 +98,11 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		 select key, row_number() over (order by key) + 2, now() from issues
 		 where key not in ($2 || '-100', $2 || '-101') order by key limit $1`, []any{size.Slots - 2, project}},
 		{`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		 launch_failures, uncertain_streak)
 		 select 'legion-' || lower($4) || '-' || lower(issue) || '-' || role,
 		        lower($4), issue, issue, role, 1, '', '',
 		        case when i * $2::int / $1::int > (i - 1) * $2::int / $1::int then 'idle' else 'retired' end,
-		        0, 0, 0, 0
+		        0, 0
 		 from (select i, $4 || '-' || (100001 + (i - 1) % $3::int) as issue,
 		              (array['architect','planner','implementer','tester','reviewer','merger'])[((i - 1) / $3::int) + 1] as role
 		       from generate_series(1, $1::int) i) fixture`, []any{size.Claims, size.LiveClaims, size.Issues - 2, project}},

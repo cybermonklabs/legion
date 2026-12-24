@@ -528,8 +528,8 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 			planner := mustClaimToken(t, childKey, claim.RolePlanner)
 			if tc.tree != "" {
 				if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ($1, 'legion', $2, $3, 'planner', 1, 'ses-planner', '/tmp/planner.jsonl', $4, 0, 0, 0, 0)`,
+					state, launch_failures, uncertain_streak)
+					values ($1, 'legion', $2, $3, 'planner', 1, 'ses-planner', '/tmp/planner.jsonl', $4, 0, 0)`,
 					string(planner), tc.tree, childKey, tc.state); err != nil {
 					t.Fatalf("store the planner's claim: %v", err)
 				}

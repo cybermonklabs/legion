@@ -53,8 +53,8 @@ func slotMember(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', 'LEGION-1', $2, $3, 1, 'ses-worker', '/tmp/worker.jsonl', 'working', 0, 0, 0, 0)`, string(token), key, string(role)); err != nil {
+			launch_failures, uncertain_streak)
+			values ($1, 'legion', 'LEGION-1', $2, $3, 1, 'ses-worker', '/tmp/worker.jsonl', 'working', 0, 0)`, string(token), key, string(role)); err != nil {
 			t.Fatalf("put claim: %v", err)
 		}
 	})

@@ -936,8 +936,8 @@ func seedHeldArchitectTask(t *testing.T, pool *store.Pool, root string, kept rec
 		t.Fatalf("the architect token of %s: %v", root, err)
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, delivered_rows)
-		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'ready', 0, 0, 0, 0, '{}')`,
+		state, launch_failures, uncertain_streak, delivered_rows)
+		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'ready', 0, 0, '{}')`,
 		string(token), root); err != nil {
 		t.Fatalf("record the architect claim of %s: %v", root, err)
 	}

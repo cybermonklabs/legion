@@ -1004,7 +1004,7 @@ The log is no longer the only place that cause lives. The daemon keeps it on the
 `failure`. Its `cause` is one word out of `launch_refused`, `died`, `never_registered`,
 `stale_plugin`, `prompt_retires_exhausted`, `provider_error`, `cyber_policy` and `unrecorded`, the
 last for a claim that failed before this release. Beside it stand `detail`, the sentence the log
-line wrote, `at`, the moment it failed, and `attempts`, the four counts. A claim carries the record
+line wrote, `at`, the moment it failed, and `attempts`, the two counts. A claim carries the record
 from its failure until it is given another run. The issue's architect reads it with the `legion`
 tool's `read_record`, the project's controller with `read_state`, and an operator with
 `legion claims list`, which prints the cause word after the claim's state word and `-` for a claim
@@ -2058,12 +2058,16 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   session holds the role`) or stored for another session (`the listener stored the task for
   session "<holder>", not the claim's session "<session>"`), as in the seconds between a fresh
   launch's ready and its plugin's claim of the role. Such a send is charged nothing. The task keeps
-  its id.
+  its id. The daemon does not repeat the refused publish on a timer: the next probe of the claim
+  (`probe_interval_seconds`) publishes the task again, or the plugin's ask for its task between
+  turns gets it, whichever comes first.
 - **`supervise: the task publish outcome is unknown; the delivery waits`** at Warn, with
   `delivery=` and `error=`, is any other publish that did not end in a stored task: the listener
   refused it, the publish got no answer, or its answer could not be read. The listener may have
-  stored it. Such a send is charged nothing. The task keeps its id; a repeat then names the copy
-  the listener stored, and a card of that copy is the take.
+  stored it. Such a send is charged nothing. The task keeps its id and its key: the daemon
+  publishes it again under the same key after 1 second, doubling the wait each time up to
+  `probe_interval_seconds`, until the listener answers. That answer names the copy the listener
+  stored, and a card of that copy is the take.
 - **`supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process
   that replaces it`** at Warn, once for each task, with `delivery=`, `pluginContract=` and
   `envoyTaskContract=`, is a claim whose process registered on a plugin contract below the first one

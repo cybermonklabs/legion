@@ -945,8 +945,8 @@ func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, session_agent)
-			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0, $8)`,
+			state, launch_failures, uncertain_streak, session_agent)
+			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, $8)`,
 			"review-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleReviewer), "ses-reviewer", string(supervise.StateWorking), "key:b")
 		must(t, err)
 	})
@@ -973,8 +973,8 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 	seed := func(tx pgx.Tx, project, token, tree string, role claim.Role, session string, held ...string) {
 		t.Helper()
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $3, $4, 0, $5, '', $6, 0, 0, 0, 0)`,
+			state, launch_failures, uncertain_streak)
+			values ($1, $2, $3, $3, $4, 0, $5, '', $6, 0, 0)`,
 			token, project, tree, string(role), session, string(supervise.StateWorking))
 		must(t, err)
 		for _, name := range held {

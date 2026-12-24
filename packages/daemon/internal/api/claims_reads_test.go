@@ -21,18 +21,18 @@ import (
 )
 
 const pagedListSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+	launch_failures, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', 1000 + n), 'legion', 'LEGION-' || (1000 + n), 'LEGION-' || (1000 + n),
-	'implementer', 0, '', '', case n when 1500 then 'retired' when 1600 then 'failed' else 'idle' end, 0, 0, 0, 0
+	'implementer', 0, '', '', case n when 1500 then 'retired' when 1600 then 'failed' else 'idle' end, 0, 0
 from generate_series(1, 2498) as n;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-	('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0),
-	('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0);
+	launch_failures, uncertain_streak) values
+	('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0),
+	('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0);
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+	launch_failures, uncertain_streak)
 select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
-	'idle', 0, 0, 0, 0 from generate_series(1, 3000) as n;
+	'idle', 0, 0 from generate_series(1, 3000) as n;
 analyze claims`
 
 func seedClaims(t *testing.T, h *harness, seeds ...string) {

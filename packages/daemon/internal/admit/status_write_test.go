@@ -72,8 +72,8 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 					{"legion-legion-legion-9-implementer", "LEGION-9", "LEGION-9", "implementer", "ses-other"},
 				} {
 					if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-						launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-						values ($1, 'legion', $2, $3, $4, 1, $5, '/tmp/impl.jsonl', 'working', 0, 0, 0, 0)`, c.token, c.tree, c.issue, c.role, c.session); err != nil {
+						launch_failures, uncertain_streak)
+						values ($1, 'legion', $2, $3, $4, 1, $5, '/tmp/impl.jsonl', 'working', 0, 0)`, c.token, c.tree, c.issue, c.role, c.session); err != nil {
 						t.Fatalf("put claim: %v", err)
 					}
 				}

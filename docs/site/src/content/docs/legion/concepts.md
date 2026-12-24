@@ -1480,8 +1480,8 @@ once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
-was stale, its prompt retirements ran out, or a provider error ended its turn — with the sentence
-written beside that word, the moment, and the four counts against the limits above. The
+was stale, or a provider error ended its turn — with the sentence written beside that word, the
+moment, and the two counts against the limits above. The
 architect that owns the issue reads it on the claim, and the controller reads it with the limits
 beside it.
 

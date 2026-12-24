@@ -105,8 +105,8 @@ func TestAStepOfAnotherRoleThanTheRoleItsAgentFirstStartedOnStartsOnThatRolesCla
 	implK, err := claim.AgentToken("legion", key, "impl-k")
 	must(t, err)
 	_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses-k', '/sessions/k.jsonl', 'idle', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses-k', '/sessions/k.jsonl', 'idle', 0, 0)`,
 		string(implK), key, string(claim.RoleImplementer))
 	must(t, err)
 	want := map[string]struct {

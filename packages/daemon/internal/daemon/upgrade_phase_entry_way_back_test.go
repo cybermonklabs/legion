@@ -29,7 +29,9 @@ const handoffReportMigration = 20261217084902
 
 const envoyEventMigration = 20261221162418
 
-const phaseEntryWayBackCount = 10
+const claimPromptCountsRemovedMigration = 20261224093705
+
+const phaseEntryWayBackCount = 11
 
 func headerWayBack(t *testing.T, version int) string {
 	t.Helper()
@@ -47,7 +49,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, version := range []int{envoyEventMigration, noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
+	for _, version := range []int{claimPromptCountsRemovedMigration, envoyEventMigration, noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
 		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
 		}

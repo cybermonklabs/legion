@@ -387,8 +387,8 @@ func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, uncertain_streak, suspended_by)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 'daemon')`,
 		string(token), key, string(role)); err != nil {
 		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
 	}

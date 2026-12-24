@@ -136,8 +136,8 @@ func seedArchitectWorking(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		t.Fatalf("architect token: %v", err)
 	}
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, 'architect', $5, 'session-architect', '', 'working', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $4, 'architect', $5, 'session-architect', '', 'working', 0, 0)`,
 		string(token), root.Project, root.Tree, root.Key, int64(root.Generation)); err != nil {
 		t.Fatalf("seed the architect's claim: %v", err)
 	}

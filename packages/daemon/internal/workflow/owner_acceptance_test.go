@@ -34,8 +34,8 @@ func engineAt(now time.Time) *Engine {
 func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, step_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, 0, 0, 0, 0)`,
+		state, step_at, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, 0, 0)`,
 		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince()); err != nil {
 		t.Fatalf("seed the idle owner of %s: %v", key, err)
 	}

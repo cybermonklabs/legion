@@ -690,3 +690,67 @@ func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *te
 		})
 	}
 }
+
+func TestAForgetOfARecoveredTaskReopensOneEnvoySend(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	failPublishes(h, notify.ErrNoHolder)
+	h.must(askedDelivery)
+	h.tasks.answerWith(nil)
+	first := h.tasks.all()[0]
+	before := h.budgets()
+	got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || got.DeliveryID != askedDelivery.ID {
+		t.Fatalf("recovery of the refused publication returned %+v, %v; want task %s", got, err, askedDelivery.ID)
+	}
+	if err := h.m.ForgetAsk(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Wait()
+	if err := h.m.ForgetAsk(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.observe(runtime.Alive)
+	h.m.Wait()
+	sent := h.tasks.all()
+	if len(sent) != 2 || sent[1].DedupeKey != first.DedupeKey || sent[1].EventID == "" ||
+		sent[1].Answer.Duplicate || sent[1].Payload["delivery_id"] != got.DeliveryID {
+		t.Fatalf("after the forget sent %+v; want one new Envoy card under %s, with a fresh key", sent, got.DeliveryID)
+	}
+	if h.budgets() != before {
+		t.Fatalf("forget charged the worker: before %+v, after %+v", before, h.budgets())
+	}
+}
+
+func TestARefusedRecoveredTaskReopensOneEnvoySendWithAFreshKey(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	failPublishes(h, notify.ErrNoHolder)
+	h.must(askedDelivery)
+	h.tasks.answerWith(nil)
+	first := h.tasks.all()[0]
+	got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || got.DeliveryID != askedDelivery.ID {
+		t.Fatalf("recovery returned %+v, %v; want task %s", got, err, askedDelivery.ID)
+	}
+	if err := h.m.AskCarried(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	before := h.budgets()
+	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
+		HTTPStatus: 429, Message: "rate limited", Unprompted: true, Carried: got.DeliveryID})
+	h.must(StreamTurnEnd{Claim: h.token})
+	if err := h.fireNow(TimerPromptRetry); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Wait()
+	sent := h.tasks.all()
+	if len(sent) != 2 || sent[1].DedupeKey != first.DedupeKey || sent[1].EventID == "" ||
+		sent[1].Answer.Duplicate || sent[1].Payload["delivery_id"] != got.DeliveryID {
+		t.Fatalf("after the refused turn sent %+v; want one new Envoy card under %s, with a fresh key", sent, got.DeliveryID)
+	}
+	if h.budgets() != before {
+		t.Fatalf("republishing charged the worker: before %+v, after %+v", before, h.budgets())
+	}
+}

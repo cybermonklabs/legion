@@ -281,8 +281,8 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0, 0, 0)`,
+			state, serving_generation, launch_failures, uncertain_streak)
+			values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0)`,
 			string(held), token, redeliveredIssue, string(claim.RoleImplementer), string(supervise.StateWorking)); err != nil {
 			return err
 		}

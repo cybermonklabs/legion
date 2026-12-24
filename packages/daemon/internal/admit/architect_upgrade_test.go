@@ -631,8 +631,8 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 		t.Fatalf("queue the reviewer's start as this release writes it: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ('reviewer-claim', $1, $2, $2, 'reviewer', 1, 'ses-reviewer', '', 'working', 0, 0, 0, 0)`, testProject, key); err != nil {
+		state, launch_failures, uncertain_streak)
+		values ('reviewer-claim', $1, $2, $2, 'reviewer', 1, 'ses-reviewer', '', 'working', 0, 0)`, testProject, key); err != nil {
 		t.Fatalf("record the reviewer's claim: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, round_named)

@@ -7,7 +7,10 @@ body: >-
   a turn whose last answer failed, or that got no answer of a model, keeps the task and sends it
   again after the ladder's wait. A task that replaces one a turn took names it. A task whose text
   changes after a publication its session may still hold goes again under a key of its own and
-  says so. A compatible plugin can recover a task Envoy refused under the same delivery ID without
+  says so. A publish whose outcome is unknown goes again under the same key after 1 second, the
+  wait doubling up to `probe_interval_seconds`, so Envoy keeps one message; a publish the listener
+  refused is not repeated on a timer, and the next probe or the plugin's ask gives the task again.
+  A compatible plugin can recover a task Envoy refused under the same delivery ID without
   starting it twice. A plugin below the `envoy-task-delivery` task floor gets no task and is not
   charged. The existing boot
   relaunch can move the session to a compatible plugin; the task floor does not force pod
@@ -16,7 +19,11 @@ body: >-
   `pending_task_deliveries` and drops `marked_by` and `shim_record`. The daemon no longer charges
   or retires a worker for a task it left untaken, so `legion.yaml` accepts `prompt_failure_limit`
   and `prompt_retire_limit` and ignores them with a warning, and migration 20261224075233 takes
-  their budgets off each queued notice's failure record.
+  their budgets off each queued notice's failure record. The claim's prompt failure and prompt
+  retirement counts go too: migration 20261224093705 drops both columns, the operator claim
+  answer no longer has `promptFailures` or `promptRetires` in `budgets`, and the state and issue
+  record no longer have them in a failed claim's `failure.attempts`, except as 0 for a caller built
+  before this release.
 time: 2026-12-21T16:37:43Z
 custom:
     Issue: INFRA-3570

@@ -156,8 +156,8 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 			return err
 		}
 		_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'LEGION', $2, $2, 'architect', 1, 'session-architect', '', 'working', 0, 0, 0, 0)`, string(architect), root)
+			state, launch_failures, uncertain_streak)
+			values ($1, 'LEGION', $2, $2, 'architect', 1, 'session-architect', '', 'working', 0, 0)`, string(architect), root)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the held merged child: %v", err)

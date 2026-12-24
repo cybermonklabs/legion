@@ -305,11 +305,11 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	}
 	if _, err := r.pool.Exec(ctx, `insert into claims
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
-		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		 launch_failures, uncertain_streak)
 		values
-		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0,0,0),
-		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0,0,0),
-		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0,0,0)`); err != nil {
+		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0),
+		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0),
+		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0)`); err != nil {
 		t.Fatal(err)
 	}
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

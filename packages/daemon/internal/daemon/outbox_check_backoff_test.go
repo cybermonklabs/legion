@@ -70,8 +70,8 @@ func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	}{
 		{name: "launch failures at the limit", cause: supervise.CauseDied,
 			failed: supervise.Budgets{LaunchFailures: 2}, want: supervise.Budgets{LaunchFailures: 1}},
-		{name: "launch failures at the limit, a prompt failure beside them", cause: supervise.CauseNeverRegistered,
-			failed: supervise.Budgets{LaunchFailures: 2, PromptFailures: 1}, want: supervise.Budgets{LaunchFailures: 1, PromptFailures: 1}},
+		{name: "launch failures at the limit, a death beside them", cause: supervise.CauseNeverRegistered,
+			failed: supervise.Budgets{LaunchFailures: 2, Deaths: 1}, want: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "deaths at the launch failure limit", cause: supervise.CauseDied,
 			failed: supervise.Budgets{LaunchFailures: 1, Deaths: 2}, want: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
 	} {
@@ -98,7 +98,7 @@ func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T
 		cause  supervise.FailureCause
 		failed supervise.Budgets
 	}{
-		{name: "a provider error", cause: supervise.CauseProviderError, failed: supervise.Budgets{LaunchFailures: 1, PromptFailures: 1}},
+		{name: "a provider error", cause: supervise.CauseProviderError, failed: supervise.Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a prompt refused at launch", cause: supervise.CauseLaunchRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

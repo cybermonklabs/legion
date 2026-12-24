@@ -538,8 +538,8 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 			putClaim := func(token claim.Token, project, tree, state string, serving uint64, lastStart int64) {
 				t.Helper()
 				if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-					launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, last_start_row)
-					values ($1, $2, $3, 'LEGION-209', 'tester', 1, 'ses_tester', '', $4, 0, 0, 0, 0, $5, $6)`,
+					launch_failures, uncertain_streak, serving_generation, last_start_row)
+					values ($1, $2, $3, 'LEGION-209', 'tester', 1, 'ses_tester', '', $4, 0, 0, $5, $6)`,
 					string(token), project, tree, state, int64(serving), lastStart); err != nil {
 					t.Fatalf("record the %s claim %s: %v", state, token, err)
 				}

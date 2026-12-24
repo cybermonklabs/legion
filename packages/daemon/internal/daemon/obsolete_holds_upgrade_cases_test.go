@@ -607,7 +607,7 @@ func obsoleteHoldRuns(t *testing.T, pool *store.Pool, key string) string {
 func obsoleteHoldClaims(t *testing.T, pool *store.Pool, key string) string {
 	t.Helper()
 	var claims string
-	if err := pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(c) order by c.token), '[]'::jsonb)::text
+	if err := pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(c) - 'prompt_failures' - 'prompt_retires' order by c.token), '[]'::jsonb)::text
 		from claims c where c.issue=$1`, key).Scan(&claims); err != nil {
 		t.Fatalf("read the claims of %s: %v", key, err)
 	}

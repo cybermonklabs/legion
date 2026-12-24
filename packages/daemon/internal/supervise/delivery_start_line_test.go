@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -28,6 +29,62 @@ func nextChangeTask() RequestDeliver {
 }
 
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
+
+func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
+	implementer, tester := twoClaimsOfOneIssue(t)
+
+	failPublishes(implementer, errBoom)
+	implementer.must(nextChangeTask())
+	implementer.tasks.answerWith(nil)
+	implementer.advance(testRPC)
+	sends := implementer.wantPrompts(2)
+	implementer.take()
+	implementer.must(StreamTurnEnd{Claim: testToken})
+
+	tester.must(RequestDeliver{Claim: testerToken, Task: "test the next change", Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
+	if sent := tester.wantPrompts(1)[0].Message; sent != "test the next change" {
+		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
+	}
+	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
+	if prefix, body, _ := planner.message(Claim{Role: claim.RolePlanner}); prefix != "" || body != planner.Task {
+		t.Errorf("the planner was sent %q, want its task without a branch preparation command", prefix+body)
+	}
+	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
+	if prefix, body, _ := custom.message(Claim{Role: "coder"}); prefix != "" || body != custom.Task {
+		t.Errorf("the custom role was sent %q without a stored implementation mark", prefix+body)
+	}
+	custom.StartAt.ImplementationRole = true
+	if prefix, body, _ := custom.message(Claim{Role: "coder"}); !opensWith(prefix+body, startLine) {
+		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", prefix+body)
+	}
+
+	for name, sent := range map[string]string{
+		"the implementer's first publish": sends[0].Message,
+		"the implementer's retry":         sends[1].Message,
+	} {
+		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy --branch") != 1 {
+			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and one branch preparation command", name, sent, startLine)
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		deliver RequestDeliver
+	}{
+		{name: "a phase task that names no start", deliver: RequestDeliver{Claim: testToken, Task: "implement the change", Phase: phase.Implementing, Generation: 6}},
+		{name: "a task of no phase that names a start", deliver: RequestDeliver{Claim: testToken, Task: "a message", StartAt: nextChangeAt}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.restart()
+			h.reach(StateReady)
+			h.must(tc.deliver)
+			if sent := h.wantPrompts(1)[0]; sent.Message != tc.deliver.Task {
+				t.Fatalf("sent %q, want the task as it was queued, %q, with no start line", sent.Message, tc.deliver.Task)
+			}
+		})
+	}
+}
 
 func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	h := newHarness(t)

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -136,6 +138,25 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	}
 }
 
+func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	failPublishes(h, notify.ErrNoHolder)
+	const task = "the task"
+	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
+	wantTakeBackPending(h, task)
+
+	h.store.fail("PutDelivery", errBoom)
+	h.observe(runtime.Alive)
+	if p := h.pending(); p.SendFailures != 2 || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the re-send, pending = %+v, want two refused sends and no confirmation", p)
+	}
+	if p := h.store.load(h.token).Pending; p == nil || p.SendFailures != 1 {
+		t.Fatalf("after the re-send, stored pending = %+v, want only the first refusal recorded", p)
+	}
+	wantSuspensionWritesTheClaimAlone(h, task)
+}
+
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	t.Helper()
 	h := workingClaim(t)
@@ -182,6 +203,25 @@ func wantTakeBackPending(h *harness, task string) {
 	if p := h.pending(); p.Task != task || !p.ConfirmedAt.IsZero() {
 		h.t.Fatalf("pending = %+v, want task %q pending and unconfirmed", p, task)
 	}
+}
+
+func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
+	h.t.Helper()
+	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	stored := h.store.load(h.token)
+	if stored.State != StateSuspended || err != nil {
+		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)
+	}
+	h.m.mu.Lock()
+	carry := h.m.carriesPending()
+	h.m.mu.Unlock()
+	if carry {
+		h.t.Error("the claim still carries a delivery that was never confirmed")
+	}
+	if stored.Pending == nil || stored.Pending.Task != task || !stored.Pending.ConfirmedAt.IsZero() {
+		h.t.Errorf("stored pending = %+v, want task %q pending and unconfirmed", stored.Pending, task)
+	}
+	wantTakeBackPending(h, task)
 }
 
 func wantNoTakeBackRetirement(h *harness) {

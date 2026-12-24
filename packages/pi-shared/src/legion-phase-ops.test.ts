@@ -2293,7 +2293,7 @@ test("a failed claim carries its cause", async () => {
     cause: "died" as const,
     detail: "launch failures ran out",
     at: "2126-09-22T08:47:03Z",
-    attempts: { launchFailures: 4, deaths: 1, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 4, deaths: 1 },
   };
 
   const answered = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-210" })) as {
