@@ -68,7 +68,7 @@ type run struct {
 	until     func(out string) bool
 	untilHold time.Duration
 	// retryStore, where retryEvents names events that retry its open, is the store the run lacks;
-	// retryNames says a line or a persisted failure names it with its maker's message.
+	// retryNames says a line of output names it with its maker's message.
 	retryStore  string
 	retryNames  func(line string) bool
 	retryEvents []string
@@ -321,7 +321,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 				if retries == nil || namedAt.IsZero() {
 					return retries == nil
 				}
-				proof = retries.read(t, proof)
+				proof = retries.read(t, proof, s.Output.String())
 				return len(proof) > 0 && !slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() })
 			}
 		window:
@@ -342,8 +342,19 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 					if r.sample != nil && !s.exited() {
 						r.sample(t)
 					}
-					if retries != nil && !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.untilHold {
+					if retries == nil || namedAt.IsZero() {
+						continue
+					}
+					if pollRetries() && time.Since(namedAt) >= r.untilHold {
 						break window
+					}
+					// The driven event's next two retries come on the outbox's backoff from its
+					// naming attempt, which a restart inherits, so the start runs until they are due.
+					if len(proof) == 1 && proof[0].Initial > 0 {
+						if due := namedAt.Add(retryWindow(proof[0].Initial)); due.After(end) {
+							end = due
+							wait.Reset(time.Until(end))
+						}
 					}
 				case <-checks:
 					if !until() {
@@ -373,7 +384,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 			if retries != nil {
 				if namedAt.IsZero() {
-					proof = retries.read(t, []retryProgress{{EventID: retries.eventID}})
+					proof = retries.read(t, []retryProgress{{EventID: retries.eventID}}, s.Output.String())
 					report.Retries = proof
 					t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.retryStore, proof)
 				} else {

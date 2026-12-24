@@ -1386,11 +1386,9 @@ func withAnswer(errs []error, answer error) []error {
 // and returns the subjects it carries. A stream it finds missing ends it with js's answer, which
 // names the stream's maker, since the client's ensure reads through its own refusal reads
 // (ensureStreamReported, refusalReads). It writes nothing: no create, no reconcile, no role-lane
-// migration. The stream's configuration is its maker's, so cfg and defaultsAnUnsetCap, which
-// decide what a reconcile writes, are not read, nor the consumer-name pages the role-lane migration
-// reads. A start (atStart) that finds the stream with no leader, as a raise its maker just made
+// migration. A start (atStart) that finds the stream with no leader, as a raise its maker just made
 // leaves it, waits for one, as ensureStreamWithConfig does, since a write sent now draws no answer.
-func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, _ consumerNamesPages, _ *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)

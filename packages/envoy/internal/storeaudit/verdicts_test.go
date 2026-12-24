@@ -163,30 +163,54 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		const store = "KV_envoy_sessions"
 		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
 		names := func(line string) bool { return namesMissing(line, only) }
-		failure := "read role holder session: " + store + ": bucket is missing; only `" + bucketsCreate + "` creates it"
-		rowForm := store + notMadeByTheVariable + topologyJobRepair + " (stream not found)"
-		named := time.Date(2026, 12, 23, 17, 21, 23, 379000000, time.UTC)
+		// One attempt of the driven event as the head Dispatch binary writes it on a hub that lacks
+		// KV_envoy_sessions (storeaudit_test_shard_4 at 2ff783b2, test.log 82483-82491): the read of
+		// the role's holder names the store, and the publish then fails on the relay, which is the
+		// failure the outbox stores.
+		const failure = "read role holder session: KV_envoy_sessions: bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: nats: bucket not found"
+		attemptLines := func(at string, published string) string {
+			return `time=` + at + ` level=ERROR msg="dispatch outbox: a role's holder cannot be read while a store it needs is missing" role=reviewer error="` + failure + `"` + "\n" +
+				`time=` + published + ` level=ERROR msg="dispatch outbox: publish event" event_id=3 error="relay delivery intent \"c8cd4096-fb9a-4b9e-af73-9de1389b461a\": envoy listener: GET /v1/roles/reviewer: connection refused"` + "\n"
+		}
+		clock := func(at string) time.Time {
+			parsed, err := time.Parse(time.RFC3339Nano, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return parsed
+		}
+		first := attemptLines("2026-12-24T04:57:01.875Z", "2026-12-24T04:57:01.879Z")
+		second := attemptLines("2026-12-24T04:57:17.097Z", "2026-12-24T04:57:17.101Z")
+		third := attemptLines("2026-12-24T04:57:33.106Z", "2026-12-24T04:57:33.136Z")
+		written := []eventAttempt{
+			{4, clock("2026-12-24T04:57:01.883Z")},
+			{5, clock("2026-12-24T04:57:17.105Z")},
+			{6, clock("2026-12-24T04:57:33.140Z")},
+		}
 		for _, row := range []struct {
-			name                   string
-			initial, first, second int
+			name     string
+			output   string
+			attempts []eventAttempt
+			initial  int
+			ordinals []int
 		}{
-			{"first start", 1, 2, 3},
-			{"persisted restart", 4, 5, 6},
+			{"each retry names the store", first + second + third, written, 4, []int{5, 6}},
+			{"retries with no naming line of their own", first, written, 4, nil},
+			{"naming lines with no attempt", first + second + third, written[:1], 4, nil},
+			{"an attempt before the naming line", second + third, written, 5, []int{6}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				p := retryProgress{EventID: 42}
-				p.observe(row.initial, failure, named, names, named)
-				p.observe(row.first, strings.ReplaceAll(failure, store, "KV_other"), named.Add(time.Second), names, named)
-				p.observe(row.first, rowForm, named.Add(time.Second), names, named)
-				p.observe(row.first, failure, named.Add(-time.Millisecond), names, named)
-				if p.complete() || p.Failures != 0 || p.Initial != row.initial {
-					t.Fatalf("unrelated, other-message or pre-naming attempts counted: %+v", p)
+				named, err := namingMoments(row.output, names)
+				if err != nil {
+					t.Fatal(err)
 				}
-				p.observe(row.first, failure, named.Add(time.Second), names, named)
-				p.observe(row.second, failure, named.Add(3*time.Second), names, named)
-				p.Final = row.second
-				if !p.complete() || !slices.Equal(p.Ordinals, []int{row.first, row.second}) {
-					t.Fatalf("two retries missing: %+v", p)
+				p := retryProgress{EventID: 3, Final: row.attempts[len(row.attempts)-1].number}
+				p.count(row.attempts, named)
+				if p.Initial != row.initial || p.Failures != len(row.ordinals) || !slices.Equal(p.Ordinals, row.ordinals) {
+					t.Fatalf("counted %+v, want the naming attempt %d and the retries %v", p, row.initial, row.ordinals)
+				}
+				if want := len(row.ordinals) >= 2; p.complete() != want {
+					t.Fatalf("complete = %t for %+v, want %t", p.complete(), p, want)
 				}
 			})
 		}
@@ -195,15 +219,16 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatal("an unknown event counted as retry evidence")
 		}
 		for _, line := range []string{
-			`time=2026-12-23T17:21:23.379Z level=ERROR msg="dispatch: route the comment" error="` + failure + `"`,
-			`{"time":"2026-12-23T17:21:23.379Z","msg":"dispatch: route the comment","error":"` + failure + `"}`,
+			strings.TrimSuffix(second, "\n"),
+			`{"time":"2026-12-24T04:57:17.097Z","msg":"dispatch outbox: a role's holder cannot be read while a store it needs is missing","error":"` + failure + `"}`,
 		} {
 			at, err := namingMoment(line, store, names)
-			if err != nil || at.Format(time.RFC3339Nano) != "2026-12-23T17:21:23.379Z" {
+			if err != nil || at.Format(time.RFC3339Nano) != "2026-12-24T04:57:17.097Z" {
 				t.Fatalf("naming moment = %s (%v)", at, err)
 			}
 		}
-		if _, err := namingMoment(`time=2026-12-23T17:21:23.379Z level=ERROR error="`+rowForm+`"`, store, names); err == nil {
+		rowForm := store + notMadeByTheVariable + topologyJobRepair + " (stream not found)"
+		if _, err := namingMoment(`time=2026-12-24T04:57:17.097Z level=ERROR error="`+rowForm+`"`, store, names); err == nil {
 			t.Fatal("a line in another store's message form named the copied bucket")
 		}
 		if _, err := namingMoment(failure, store, names); err == nil {

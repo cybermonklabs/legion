@@ -21,9 +21,9 @@ type legacyContext struct{ nats.JetStreamContext }
 type jetStream struct{ jetstream.JetStream }
 
 // TestTheDefaultHooksReturnTheirHandle: a build without the storeaudit tag, production's, hands
-// back each handle as it was given, gives no trace option, allocates nothing and records nothing,
-// even with ENVOY_STOREAUDIT_SITES set. It fails under the tag, whose hooks wrap the handles,
-// give traces and write the file.
+// back each handle and each handle's options as it was given, gives no trace option, allocates
+// nothing and records nothing, even with ENVOY_STOREAUDIT_SITES set. It fails under the tag, whose
+// hooks wrap the handles, give traces and write the file.
 func TestTheDefaultHooksReturnTheirHandle(t *testing.T) {
 	// Not parallel: t.Setenv names the file the recorder would write.
 	sites := filepath.Join(t.TempDir(), "sites.jsonl")

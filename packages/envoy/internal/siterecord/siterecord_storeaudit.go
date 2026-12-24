@@ -221,21 +221,21 @@ func (j recordedContext) PurgeStream(name string, opts ...nats.JSOpt) (err error
 func (j recordedContext) StreamsInfo(opts ...nats.JSOpt) <-chan *nats.StreamInfo {
 	s, _ := legacyStreams.begin(legacyContext(opts))
 	detachedScope(s)
-	opts = append(opts, legacyTrace(connectionFor(j.conn), s))
+	opts = withLegacyTrace(connectionFor(j.conn), s, opts)
 	return forwardList(s.ctx, j.JetStreamContext.StreamsInfo(opts...), s)
 }
 
 func (j recordedContext) Streams(opts ...nats.JSOpt) <-chan *nats.StreamInfo {
 	s, _ := legacyStreams.begin(legacyContext(opts))
 	detachedScope(s)
-	opts = append(opts, legacyTrace(connectionFor(j.conn), s))
+	opts = withLegacyTrace(connectionFor(j.conn), s, opts)
 	return forwardList(s.ctx, j.JetStreamContext.Streams(opts...), s)
 }
 
 func (j recordedContext) StreamNames(opts ...nats.JSOpt) <-chan string {
 	s, _ := legacyStreams.begin(legacyContext(opts))
 	detachedScope(s)
-	opts = append(opts, legacyTrace(connectionFor(j.conn), s))
+	opts = withLegacyTrace(connectionFor(j.conn), s, opts)
 	return forwardList(s.ctx, j.JetStreamContext.StreamNames(opts...), s)
 }
 

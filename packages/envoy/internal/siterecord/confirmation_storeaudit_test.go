@@ -561,3 +561,38 @@ func TestAFenceConfirmsOnlyOnTheCandidatesSocket(t *testing.T) {
 		})
 	}
 }
+
+// TestAFenceTheCloseEndedWaitsForTheSocketsClose: nats.go's Close ends a fence's flush before it
+// writes its outbound buffer to the socket and shuts it, so the fence waits for the socket to
+// close, and a close with no failed write wrote what was published on it. It fails where a flush the
+// close ended drops its candidates.
+func TestAFenceTheCloseEndedWaitsForTheSocketsClose(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		close func(*Source)
+		want  bool
+	}{
+		{"a clean close", func(s *Source) { s.Closed = true }, true},
+		{"a close after a failed write", func(s *Source) { s.Closed, s.WriteFailed = true, true }, false},
+		{"a newer socket", func(s *Source) { s.Socket = new(int) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			socket := new(int)
+			source := Source{Socket: socket, LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
+			state := &connection{transport: Transport{Snapshot: func() Source {
+				mu.Lock()
+				defer mu.Unlock()
+				return source
+			}}}
+			cleanly := make(chan bool, 1)
+			go func() { cleanly <- closedCleanly(testwait.Context(t), state, socket) }()
+			mu.Lock()
+			row.close(&source)
+			mu.Unlock()
+			if got := testwait.Receive(t, "the fence's wait for the socket's close", cleanly); got != row.want {
+				t.Fatalf("closed cleanly = %t, want %t", got, row.want)
+			}
+		})
+	}
+}

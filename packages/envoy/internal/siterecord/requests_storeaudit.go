@@ -101,47 +101,44 @@ func (c *connection) source() Source {
 	return c.transport.Snapshot()
 }
 
-// LegacyTrace returns opts with the recorder's trace of conn's requests. nats.go keeps only the
-// last ClientTrace it is given, so the last ClientTrace of opts is folded into the one returned,
-// which calls the recorder's callbacks and then its own.
+// LegacyTrace returns opts with the recorder's trace of conn's requests (withLegacyTrace).
 func LegacyTrace(conn *nats.Conn, opts []nats.JSOpt) []nats.JSOpt {
 	if conn == nil {
 		return opts
 	}
-	var own nats.ClientTrace
+	return withLegacyTrace(connectionFor(conn), nil, opts)
+}
+
+// withLegacyTrace returns opts with their ClientTraces taken out and the recorder's trace of c's
+// requests, in scope s where it is set, added: nats.go keeps only the last ClientTrace it is given,
+// so the recorder's runs the last one of opts, the caller's, after its own callbacks.
+func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt) []nats.JSOpt {
+	var caller nats.ClientTrace
 	kept := make([]nats.JSOpt, 0, len(opts)+1)
 	for _, opt := range opts {
 		switch trace := opt.(type) {
 		case nats.ClientTrace:
-			own = trace
+			caller = trace
 		case *nats.ClientTrace:
-			own = *trace
+			caller = *trace
 		default:
 			kept = append(kept, opt)
 		}
 	}
-	recorder := legacyTrace(connectionFor(conn), nil)
 	return append(kept, nats.ClientTrace{
 		RequestSent: func(subject string, payload []byte) {
-			recorder.RequestSent(subject, payload)
-			if own.RequestSent != nil {
-				own.RequestSent(subject, payload)
+			openRequest(c, s, subject)
+			if caller.RequestSent != nil {
+				caller.RequestSent(subject, payload)
 			}
 		},
 		ResponseReceived: func(subject string, payload []byte, header nats.Header) {
-			recorder.ResponseReceived(subject, payload, header)
-			if own.ResponseReceived != nil {
-				own.ResponseReceived(subject, payload, header)
+			response(c, subject)
+			if caller.ResponseReceived != nil {
+				caller.ResponseReceived(subject, payload, header)
 			}
 		},
 	})
-}
-
-func legacyTrace(c *connection, s *scope) nats.ClientTrace {
-	return nats.ClientTrace{
-		RequestSent:      func(subject string, _ []byte) { openRequest(c, s, subject) },
-		ResponseReceived: func(subject string, _ []byte, _ nats.Header) { response(c, subject) },
-	}
 }
 
 func TypedTrace(conn *nats.Conn) []jetstream.JetStreamOpt {
@@ -433,8 +430,35 @@ func scheduleFence(c *connection, socket any, inspectParked bool) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), c.transport.Timeout)
 		defer cancel()
-		finishFence(c, batch, c.conn.FlushWithContext(ctx))
+		err := c.conn.FlushWithContext(ctx)
+		if errors.Is(err, nats.ErrConnectionClosed) && closedCleanly(ctx, c, socket) {
+			err = nil
+		}
+		finishFence(c, batch, err)
 	}()
+}
+
+// closedCleanly waits, within ctx, for socket to close, and reports whether it closed with no failed
+// write. nats.go's Close ends a fence's flush with ErrConnectionClosed, then writes its outbound
+// buffer to the socket and closes it, so a request published on a socket its connection's Close
+// shut with no failed write was written to it.
+func closedCleanly(ctx context.Context, c *connection, socket any) bool {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		source := c.source()
+		switch {
+		case source.Socket != socket:
+			return false
+		case source.Closed:
+			return !source.WriteFailed
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+	}
 }
 
 // finishFence reads the socket only after the PONG, since a flush begun while nats.go reconnects
