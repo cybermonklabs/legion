@@ -63,6 +63,7 @@ filegroup(
         exclude = _WEB_TEST_PATTERNS + ["web/dist/**"],
     ) + [
         "//packages/cipher-client:srcs",
+        "//packages/claude-envoy:reads_dispatch",
         "//packages/contracts:reads_dispatch_web",
         "//packages/contracts:srcs",
         "//packages/design:srcs",

@@ -135,7 +135,7 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	fake.Set(pause)
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, stored)
-	standIn.reply(probe[0], relayReplyReceived)
+	standIn.reply(probe[0], bus.RelayReplyReceived)
 	awaitCreateFailure(t, failed)
 	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
 

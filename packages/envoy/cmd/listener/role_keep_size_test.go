@@ -51,7 +51,7 @@ func TestAnOriginSizedKeptPublishReachesItsHolderAsANoticeWithoutBlockingTheLane
 	overhead := len(stored.Data) - len(text)
 	oldHeaderBytes := bus.MessageBytes(&natsgo.Msg{Header: oldHeader})
 	maxPayload := int(rig.harness.client.PayloadLimit())
-	standIn.reply(calibration, relayReplyDone)
+	standIn.reply(calibration, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, calibration.seq)
 
 	text = firstLine + strings.Repeat("m", maxPayload-1-oldHeaderBytes-overhead-len(firstLine))
@@ -86,7 +86,7 @@ func TestAnOriginSizedKeptPublishReachesItsHolderAsANoticeWithoutBlockingTheLane
 		t.Fatalf("second frame = %+v, want the next kept copy %s whole", frames[1].item, next.EventID)
 	}
 	for _, frame := range frames {
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, holder, frames[1].seq)
 	awaitKeptHandoversIdle(t, rig.deps.delivery, "bk-b")

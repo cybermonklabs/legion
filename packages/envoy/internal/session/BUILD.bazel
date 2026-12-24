@@ -92,6 +92,7 @@ go_test(
         "state_test.go",
         "stop_scope_test.go",
         "stopwatch_test.go",
+        "told_resume_gap_test.go",
     ],
     deadline = 60,  # keep
     embed = [":session"],

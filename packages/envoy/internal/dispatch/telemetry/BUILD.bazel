@@ -343,6 +343,7 @@ go_test(
         "reader_drop_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
+        "snapshot_update_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",

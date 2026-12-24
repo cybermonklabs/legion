@@ -574,8 +574,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 					item, data, seq := rig.store(t, own.lane, agent, listenerTestEnvelope(own.topic, "lane-rule-"+id.New()), own.form)
 					frame := client.next(listenerWaitBound(t))
 					rig.requireNotice(t, frame, agent, item, data, seq, "")
-					client.pub(frame.Reply, relayReplyReceived)
-					client.pub(frame.Reply, relayReplyDone)
+					client.pub(frame.Reply, bus.RelayReplyReceived)
+					client.pub(frame.Reply, bus.RelayReplyDone)
 				}
 			}
 			markerSeq := rig.requireMarkerNext(t, client, session)
@@ -775,7 +775,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				case <-time.After(listenerWaitBound(t)):
 					t.Fatal("the socket neither refused the lane notice nor delivered a frame")
 				}
-				if string(withheld.Data) != relayReplyDone || withheld.Header.Get(relayHeaderWithheld) != "true" {
+				if string(withheld.Data) != bus.RelayReplyDone || withheld.Header.Get(relayHeaderWithheld) != "true" {
 					t.Fatalf("the socket answered the notice of %s %q with %s %q, want done, withheld", answer.what, withheld.Data, relayHeaderWithheld, withheld.Header.Get(relayHeaderWithheld))
 				}
 				recorder := httptest.NewRecorder()
@@ -799,7 +799,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if got := natsgo.Header(next.Headers).Get(bus.RelayHeaderGap); (got == "true") != gap {
 					t.Fatalf("the next deliverable frame carries %s %q, want gap %t", bus.RelayHeaderGap, got, gap)
 				}
-				client.pub(next.Reply, relayReplyDone)
+				client.pub(next.Reply, bus.RelayReplyDone)
 				awaitAcked(t, rig.owner.consumers, session, markerSeq)
 				last, _ := rig.owner.storeEvent(t, agent)
 				final := client.next(listenerWaitBound(t))
@@ -810,7 +810,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if got := natsgo.Header(final.Headers).Get(bus.RelayHeaderGap); got == "true" {
 					t.Fatal("the socket carried the refused notice's gap more than once")
 				}
-				client.pub(final.Reply, relayReplyDone)
+				client.pub(final.Reply, bus.RelayReplyDone)
 			})
 		}
 	}
@@ -856,8 +856,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			}
 		}
 		standIn.silent.Store(false)
-		standIn.reply(probe, relayReplyReceived)
-		standIn.reply(probe, relayReplyDone)
+		standIn.reply(probe, bus.RelayReplyReceived)
+		standIn.reply(probe, bus.RelayReplyDone)
 
 		info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 		if err != nil {

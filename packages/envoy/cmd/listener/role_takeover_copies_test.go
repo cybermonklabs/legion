@@ -97,7 +97,7 @@ func newCopiesRigOn(t *testing.T, url string, options ...bus.ConnectOption) *cop
 	consumers.deps.delivery.known = consumers.deps.known
 	consumers.harness.config.known = consumers.deps.known
 	holdRigDeliveryBounds(t, consumers)
-	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery)
+	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -115,9 +115,9 @@ func newCopiesRigOn(t *testing.T, url string, options ...bus.ConnectOption) *cop
 
 func copiesHolderAnswer(frame relayedFrame) []string {
 	if strings.HasPrefix(frame.item.PayloadSummary, copiesReadMark) {
-		return []string{relayReplyReceived, relayReplyDone}
+		return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 	}
-	return []string{relayReplyReceived}
+	return []string{bus.RelayReplyReceived}
 }
 
 func startCopiesStandIn(t *testing.T, url, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
@@ -320,7 +320,7 @@ func (rig *relayRig) awaitHandoverReceived(t *testing.T, role, holder string, he
 func (rig *copiesRig) returnAndReceive(t *testing.T, sessionID string, want ...string) copiesReceived {
 	t.Helper()
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	standIn := startCopiesStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{relayReplyReceived} })
+	standIn := startCopiesStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
 	rig.register(t, sessionID, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-returned-" + sessionID}})
 	received := copiesReceived{}
 	for missing := received.missing(want); len(missing) > 0; missing = received.missing(want) {

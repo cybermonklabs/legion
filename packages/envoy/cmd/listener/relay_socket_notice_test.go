@@ -185,7 +185,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		for range 2 {
 			socket.forward(1, &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: honest, Data: altered})
 			answer, err := answers.NextMsgWithContext(testwait.Context(t))
-			if err != nil || string(answer.Data) != relayReplyNak {
+			if err != nil || string(answer.Data) != bus.RelayReplyNak {
 				t.Fatalf("the socket answered a held notice %v (%v), want nak", answer, err)
 			}
 		}
