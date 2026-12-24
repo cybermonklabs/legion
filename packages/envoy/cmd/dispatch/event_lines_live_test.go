@@ -428,7 +428,7 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 		})
 	}
 	var failures []string
-	if !testwait.Holds(eventLinesCopyBound, testwait.Poll, func() bool {
+	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool {
 		r.run.mu.Lock()
 		defer r.run.mu.Unlock()
 		failures = r.run.checkAnswers(r.keptLines(t))
@@ -470,7 +470,7 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 		if len(reads) == 0 || reads[0].index != 0 || slices.ContainsFunc(reads, func(read consumerInfoRequest) bool { return read.code != lane.code }) {
 			t.Fatalf("the CI lane of %s got not-found answers %q on a fresh server, want %d to its first read and no other code", lane.name, answers, lane.code)
 		}
-		if lane.binds && len(reads) != 1 {
+		if lane.binds() && len(reads) != 1 {
 			t.Fatalf("%d of the reads of %s got %d on a fresh server, want its first alone, before the CI lane creates the durable", len(reads), lane.name, lane.code)
 		}
 	}
@@ -742,31 +742,41 @@ func matchHeldLines(requests []consumerInfoRequest, lines []keptLine) []int {
 	for i, line := range lines {
 		stamps[i], _ = time.Parse(time.RFC3339Nano, fmt.Sprint(line.fields["time"]))
 	}
+	byStamp := make([]int, len(lines))
+	for j := range byStamp {
+		byStamp[j] = j
+	}
+	slices.SortStableFunc(byStamp, func(a, b int) int { return stamps[a].Compare(stamps[b]) })
 	order := make([]int, len(requests))
 	for i := range order {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(a, b int) int {
-		x, y := requests[a].before, requests[b].before
-		switch {
-		case x.IsZero() || y.IsZero():
-			return cmp.Compare(boolOrder(x.IsZero()), boolOrder(y.IsZero()))
-		default:
-			return x.Compare(y)
-		}
+		x, y := requests[a], requests[b]
+		return cmp.Or(
+			cmp.Compare(boolOrder(!x.required), boolOrder(!y.required)),
+			cmp.Compare(boolOrder(x.before.IsZero()), boolOrder(y.before.IsZero())),
+			x.before.Compare(y.before),
+		)
 	})
 	matched := slices.Repeat([]int{-1}, len(requests))
-	used := make([]bool, len(lines))
-	for _, i := range order {
-		best := -1
-		for j, stamp := range stamps {
-			if !used[j] && requests[i].holds(stamp) && (best < 0 || stamp.Before(stamps[best])) {
-				best = j
+	answering := slices.Repeat([]int{-1}, len(lines))
+	var take func(request int, tried []bool) bool
+	take = func(request int, tried []bool) bool {
+		for _, line := range byStamp {
+			if tried[line] || !requests[request].holds(stamps[line]) {
+				continue
+			}
+			tried[line] = true
+			if answering[line] < 0 || take(answering[line], tried) {
+				answering[line], matched[request] = request, line
+				return true
 			}
 		}
-		if best >= 0 {
-			used[best], matched[i] = true, best
-		}
+		return false
+	}
+	for _, request := range order {
+		take(request, make([]bool, len(lines)))
 	}
 	return matched
 }
@@ -819,7 +829,7 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	clickHouse := consumerName{bus.Stream, bus.ClickHouseDurable}
 	answered := consumerInfoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second), required: true}
 	late := consumerInfoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second)}
-	read, unknown := notFoundLine(t, clickHouseReadCaller, consumerNotFound), notFoundLine(t, "Client.OtherRead", consumerNotFound)
+	read, unknown := notFoundLine(t, clickHouseReadCaller, consumerNotFound, 5), notFoundLine(t, "Client.OtherRead", consumerNotFound, 5)
 	for _, row := range []struct {
 		name  string
 		held  []consumerInfoRequest
@@ -846,15 +856,19 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 
 // The CI lanes share a caller, and the rig's server answers the copy and receipt lanes 10059 and
 // the notification lane 10014. The clause matches a line only to a request whose answer has the
-// line's code, and to one request alone.
+// line's code, and to one request alone. A request answered before the capture bound takes a line
+// before any request answered after it, and a request answered after it takes a line that the
+// requests answered before it can spare.
 func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	request := func(lane ciIntakeLane) consumerInfoRequest {
-		return consumerInfoRequest{name: lane.name, caller: ciReadCaller, code: lane.code, after: start, before: start.Add(10 * time.Second), required: true}
+	read := func(lane ciIntakeLane, index, from, to int, required bool) consumerInfoRequest {
+		return consumerInfoRequest{name: lane.name, index: index, caller: ciReadCaller, code: lane.code,
+			after: start.Add(time.Duration(from) * time.Second), before: start.Add(time.Duration(to) * time.Second), required: required}
 	}
-	copies, receipts, notifications := request(ciLanes[0]), request(ciLanes[1]), request(ciLanes[2])
-	noStream, noDurable := notFoundLine(t, ciReadCaller, streamNotFound), notFoundLine(t, ciReadCaller, consumerNotFound)
+	copies, receipts, notifications := read(ciLanes[0], 0, 0, 10, true), read(ciLanes[1], 0, 0, 10, true), read(ciLanes[2], 0, 0, 10, true)
+	lateCopy := read(ciLanes[0], 0, 0, 8, false)
+	noStream, noDurable := notFoundLine(t, ciReadCaller, streamNotFound, 5), notFoundLine(t, ciReadCaller, consumerNotFound, 5)
 	for _, row := range []struct {
 		name  string
 		held  []consumerInfoRequest
@@ -867,6 +881,11 @@ func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 		{"one 10059 line for the copy and receipt lanes' answers", []consumerInfoRequest{copies, receipts}, []keptLine{noStream},
 			[]string{noHeldLine(receipts)}},
 		{"a 10059 line and no answer", nil, []keptLine{noStream}, []string{unansweredNotFoundLine(noStream)}},
+		{"one 10059 line for the copy lane's answer after the bound and the receipt lane's before it, whose window ends later",
+			[]consumerInfoRequest{lateCopy, receipts}, []keptLine{noStream}, nil},
+		{"two rounds of reads whose lines go to the receipt lane's answers before the bound and to the copy lane's after it that the receipt lane can spare",
+			[]consumerInfoRequest{lateCopy, receipts, read(ciLanes[0], 1, 20, 28, false), read(ciLanes[1], 1, 20, 40, true)},
+			[]keptLine{noStream, notFoundLine(t, ciReadCaller, streamNotFound, 25), notFoundLine(t, ciReadCaller, streamNotFound, 35)}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -878,11 +897,11 @@ func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 	}
 }
 
-func notFoundLine(t *testing.T, caller string, code int) keptLine {
+func notFoundLine(t *testing.T, caller string, code, second int) keptLine {
 	t.Helper()
 	fields := map[string]any{
 		"event": "envoy.jetstream_api_error", "family": "CONSUMER.INFO", "code": float64(code), "caller": caller,
-		"time": time.Date(2026, 12, 22, 12, 0, 5, 0, time.UTC).Format(time.RFC3339Nano),
+		"time": time.Date(2026, 12, 22, 12, 0, second, 0, time.UTC).Format(time.RFC3339Nano),
 	}
 	raw, err := json.Marshal(fields)
 	if err != nil {
@@ -974,6 +993,7 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 		want   []string
 	}
 	var codeControls []codeControl
+	var queryControls []queryControl
 	if len(answered) > 0 {
 		givenUp := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "give_up" })]
 		givingUp := slices.IndexFunc(lines, giveUp)
@@ -987,6 +1007,7 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 				[]string{acksBesideGiveUp(givenUp, 1)}},
 			codeControl{"a give_up line for the envelope kept for reconcile", edited(func(i int, _ keptLine) bool { return i == owing }, owing, &owedGivenUp),
 				[]string{answerLines(owed, nil)}})
+		queryControls = append(queryControls, givenUpCounted(answered, want.acks))
 	}
 	if held := ranOf("unclaimed", "echo", "invalid", "dropped", "skipped", "behind"); len(held) > 0 {
 		codeControls = append(codeControls, codeControl{"the role-send line only for a forward to a held role", without(func(_ int, line keptLine) bool {
@@ -1029,13 +1050,14 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 			}, marks["twin waiting"], &lines[firstRoleSend(lines, routes["twin"])]), []string{twinLate}})
 	}
 	if first := ranOf("echo", "invalid", "dropped", "skipped", "behind"); len(first) > 0 || ran("unresponsive") {
-		want := noLine(first...)
+		failures := noLine(first...)
 		if ran("unresponsive") {
-			want = append(want, unresponsiveLate)
+			failures = append(failures, unresponsiveLate)
+			queryControls = append(queryControls, everyLineCounted(lines, routes, want.sends))
 		}
 		codeControls = append(codeControls, codeControl{"the line only at a route's first forward or keep", without(func(i int, line keptLine) bool {
 			return isRoute(line, first...) || (ran("unresponsive") && isRoute(line, "unresponsive") && i < marks["unresponsive back"])
-		}), want})
+		}), failures})
 	}
 	for _, control := range codeControls {
 		t.Run(control.name, func(t *testing.T) {
@@ -1048,5 +1070,5 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 			}
 		})
 	}
-	r.queryControls(t, lines, want)
+	runQueryControls(t, queryControls, want.in)
 }

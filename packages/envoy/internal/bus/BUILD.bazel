@@ -353,10 +353,7 @@ go_test(
         "testdata/acks/*.json",
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
-    ]) + [
-        "testdata/consumer-names-v2.15.1.json",
-        "testdata/private-stream-subjects.json",
-    ],  # keep
+    ]) + ["testdata/private-stream-subjects.json"],  # keep
     deadline = 60,  # keep
     embed = [":bus"],
     race = "on",  # keep

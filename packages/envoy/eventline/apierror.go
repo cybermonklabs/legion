@@ -18,9 +18,10 @@ const directGetFamily = "DIRECT.GET"
 // found no message for with ErrMsgNotFound, whose code 10037 nats.go made itself from the
 // server's 404 status. An answer whose error tree holds nats.go's ErrJetStreamNotEnabled value
 // itself writes none, since nats.go returns that value, with its code 10076, in place of a request
-// no server answered, while it returns a 10076 a server sent as an error of its own.
+// no server answered, while it returns a 10076 a server sent as an error of its own. An answer
+// whose error tree holds an answer marked Written writes none: its line is written.
 func APIError(caller, family string, answer error) {
-	if answer == nil || family == directGetFamily || inTree(answer, isNotEnabledValue) {
+	if answer == nil || family == directGetFamily || inTree(answer, writesNone) {
 		return
 	}
 	var code int
@@ -33,6 +34,27 @@ func APIError(caller, family string, answer error) {
 
 func isNotEnabledValue(err error) bool {
 	return err == nats.ErrJetStreamNotEnabled || err == jetstream.ErrJetStreamNotEnabled
+}
+
+// Written marks answer as an answer whose line its caller wrote, so APIError writes none for it
+// again: a function that writes the line of a request it sent itself returns its error through
+// Written, and the line its caller writes, of the request it made of that function, holds only
+// answers the function did not write. errors.Is and errors.As reach answer through the mark. A nil
+// answer is nil.
+func Written(answer error) error {
+	if answer == nil {
+		return nil
+	}
+	return written{answer}
+}
+
+type written struct{ error }
+
+func (w written) Unwrap() error { return w.error }
+
+func writesNone(err error) bool {
+	_, marked := err.(written)
+	return marked || isNotEnabledValue(err)
 }
 
 func apiErrorCode(err error) int {

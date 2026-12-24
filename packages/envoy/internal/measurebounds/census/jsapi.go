@@ -57,13 +57,18 @@ type exception struct{ pkg, function, callee string }
 
 type candidate struct {
 	site
+	pos                token.Pos
+	arms               []branch
 	pkg, function      string
 	key, name          string
 	helper, iface, raw bool
 }
 
+type branch struct{ statement, arm token.Pos }
+
 type lineCall struct {
 	site
+	pos                           token.Pos
 	pkg, function, helper, caller string
 	constant, inner               bool
 }
@@ -133,11 +138,12 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	makes := m.grow(isJSRequest, sends, carriers)
 	type function struct{ pkg, name string }
 	var sites []candidate
-	sited := map[function]bool{}
+	siteAt := map[function][]candidate{}
 	for _, s := range m.candidates {
 		if isJSRequest(s.key) || (s.helper || s.iface) && makes[s.key] || s.raw && sends(s.key) {
 			sites = append(sites, s)
-			sited[function{s.pkg, s.function}] = true
+			f := function{s.pkg, s.function}
+			siteAt[f] = append(siteAt[f], s)
 		}
 	}
 	untraced := map[function]bool{}
@@ -146,7 +152,7 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 			untraced[function{call.pkg, call.function}] = true
 		}
 	}
-	written := map[function]bool{}
+	lineAt := map[function][]token.Pos{}
 	var inner, unread, stray []site
 	for _, l := range m.lines {
 		caller := "nonconstant"
@@ -158,19 +164,23 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 		switch {
 		case named && l.inner:
 			inner = append(inner, site{file: l.file, line: l.line, text: "INNER " + at})
-		case named && sited[f]:
-			written[f] = true
+		case named && len(siteAt[f]) > 0:
+			lineAt[f] = append(lineAt[f], l.pos)
 		case named && untraced[f]:
 			unread = append(unread, site{file: l.file, line: l.line, text: "UNTRACED " + at})
 		default:
 			stray = append(stray, site{file: l.file, line: l.line, text: "STRAY " + at})
 		}
 	}
+	written := map[token.Pos]bool{}
+	for f, at := range siteAt {
+		followed(at, lineAt[f], written)
+	}
 	var lines, excepted, missing []site
 	for _, s := range sites {
 		at := fmt.Sprintf("%s:%d %s %s", s.file, s.line, s.function, s.name)
 		lines = append(lines, site{file: s.file, line: s.line, text: "SITE " + at})
-		if written[function{s.pkg, s.function}] {
+		if written[s.pos] {
 			continue
 		}
 		if reason, ok := m.exceptions[exception{s.pkg, s.function, s.name}]; ok {
@@ -188,6 +198,50 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func followed(sites []candidate, lines []token.Pos, written map[token.Pos]bool) {
+	var open []candidate
+	for _, line := range lines {
+		for len(sites) > 0 && sites[0].pos < line {
+			open, sites = append(open, sites[0]), sites[1:]
+		}
+		end := len(open)
+		for end > 0 && !slices.ContainsFunc(open[end:], func(s candidate) bool { return !exclusive(s.arms, open[end-1].arms) }) {
+			end--
+			written[open[end].pos] = true
+		}
+		open = open[:end]
+	}
+}
+
+func exclusive(a, b []branch) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x.statement == y.statement && x.arm != y.arm {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func armsOf(path []ast.Node) []branch {
+	var arms []branch
+	for i := 1; i < len(path); i++ {
+		switch statement := path[i-1].(type) {
+		case *ast.IfStmt:
+			if path[i] == statement.Body || path[i] == statement.Else {
+				arms = append(arms, branch{statement.Pos(), path[i].Pos()})
+			}
+		case *ast.BlockStmt:
+			switch path[i].(type) {
+			case *ast.CaseClause, *ast.CommClause:
+				arms = append(arms, branch{statement.Pos(), path[i].Pos()})
+			}
+		}
+	}
+	return arms
 }
 
 func (c *census) loadPrograms() {
@@ -361,7 +415,13 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 				continue
 			}
 			raw := map[*ast.Ident]bool{}
+			var ancestors []ast.Node
 			ast.Inspect(decl, func(node ast.Node) bool {
+				if node == nil {
+					ancestors = ancestors[:len(ancestors)-1]
+					return true
+				}
+				ancestors = append(ancestors, node)
 				switch node := node.(type) {
 				case *ast.CallExpr:
 					callee, name := calleeOf(checked.info, node)
@@ -371,7 +431,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 						if !helperBody && len(node.Args) > 0 {
 							caller, constant := constantString(checked.info, node.Args[0])
 							file, line := c.position(checked.fset, name.Pos())
-							m.lines = append(m.lines, lineCall{site: site{file: file, line: line}, pkg: path, function: function, helper: calleeName(callee), caller: caller, constant: constant, inner: own})
+							m.lines = append(m.lines, lineCall{site: site{file: file, line: line}, pos: node.End(), pkg: path, function: function, helper: calleeName(callee), caller: caller, constant: constant, inner: own})
 						}
 					case slices.ContainsFunc(node.Args, subject):
 						raw[name] = true
@@ -386,12 +446,13 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 					if own || !ok {
 						break
 					}
-					s := candidate{pkg: path, function: function, key: funcKey(fn), helper: helperOf(fn) != nil || isWrapperMethod(fn), iface: m.isInterfaceMethod(fn), raw: raw[node]}
+					s := candidate{pos: node.Pos(), pkg: path, function: function, key: funcKey(fn), helper: helperOf(fn) != nil || isWrapperMethod(fn), iface: m.isInterfaceMethod(fn), raw: raw[node]}
 					if !isNats(fn) && !s.helper && !s.iface && !s.raw {
 						break
 					}
 					s.file, s.line = c.position(checked.fset, node.Pos())
 					s.name = calleeName(fn)
+					s.arms = armsOf(ancestors)
 					m.candidates = append(m.candidates, s)
 				}
 				return true

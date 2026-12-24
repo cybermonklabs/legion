@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
-# No Bazel test runs this file: EXCLUDED of bazel/test-inventory.sh says how it runs.
 # gazelle:exclude programs_test.go
 
 go_library(
@@ -30,9 +29,6 @@ go_test(
     name = "census_test",
     size = "small",
     srcs = ["jsapi_test.go"],
-    # The test runs the declared go (go mod edit and go list -export) over the modules under
-    # testdata/jsapi, whose nats.go is a stub module beside them, so it needs no network and no
-    # module cache.
     data = glob(["testdata/**"]),
     embed = [":census_lib"],
     tools = ["go"],  # keep
