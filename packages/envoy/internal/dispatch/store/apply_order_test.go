@@ -657,6 +657,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"delivery_intents.post_kind":   {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
+	"delivery_intents.reason":      {meets: "delivery_intents_reason_check", literal: "'mention'"},
+	"delivery_intents.state":       {meets: "delivery_intents_state_check", literal: "'pending'"},
 	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
 	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
 	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
@@ -671,13 +674,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
 	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"engine_requests.issue_key":    {meets: "the seed records an issue-scoped request", literal: "(select key from issues order by key limit 1)"},
+	"engine_requests.repository":   {meets: "engine_request_scope, an issue-scoped request names no repository", literal: "null"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
-	"events.engine_payload": {meets: "only engine producers supply engine_payload and take a project cursor", literal: "null"},
-	"events.engine_project": {meets: "only the engine append trigger supplies its project", literal: "null"},
-	"events.event_seq":      {meets: "only the engine append trigger assigns the project cursor", literal: "null"},
+	"events.engine_issue_key": {meets: "the seed's ordinary rows have no engine-only issue key", literal: "null"},
+	"events.engine_payload":   {meets: "only engine producers supply engine_payload and take a project cursor", literal: "null"},
+	"events.engine_project":   {meets: "only the engine append trigger supplies its project", literal: "null"},
+	"events.event_seq":        {meets: "only the engine append trigger assigns the project cursor", literal: "null"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
@@ -694,6 +700,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
+	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
+	"going_plans.state":                       {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{

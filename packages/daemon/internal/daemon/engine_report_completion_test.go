@@ -35,6 +35,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 			w, rt, request := newEngineRequestFixture(t)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
 			facts, turns := attachEngineFactSink(t, w, request.IssueKey)
+			retries := make(engineDeliveryRetries)
 
 			request.Payload.AgentKey = new("builder")
 			applyEngineRequestAndStart(t, ctx, w, request)
@@ -96,7 +97,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 					}
 				}
 				for range 2 {
-					if err := w.deliverEngineFirstTurns(ctx); err != nil {
+					if err := w.deliverEngineFirstTurns(ctx, retries); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -131,7 +132,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 				}
 				report(11, request.Payload.RequestID, reportedAttempt, tc.late)
 			}
-			if _, err := w.engineWaitPass(ctx); err != nil {
+			if _, err := w.engineWaitPass(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
 			if len(rt.CallsOf("Release")) != 0 || len(rt.CallsOf("Resume")) != 0 || len(rt.CallsOf("Spawn")) != 1 {
@@ -144,7 +145,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 			if tc.checkTurnEnd && len(rt.CallsOf("Release")) != 1 {
 				t.Fatal("ending the turn did not release the reported worker before another daemon pass")
 			}
-			if _, err := w.engineWaitPass(ctx); err != nil {
+			if _, err := w.engineWaitPass(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.publish || tc.late || tc.wrongAttempt {
@@ -189,7 +190,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.engineWaitPass(ctx); err != nil {
+			if _, err := w.engineWaitPass(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
 			if len(facts) != 1 {

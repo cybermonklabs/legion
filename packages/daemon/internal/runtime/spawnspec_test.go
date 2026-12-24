@@ -24,12 +24,7 @@ func spawnSpec() SpawnSpec {
 	}
 }
 
-// Every runtime refuses a spec it could not honour exactly, before anything touches its disk or its
-// cluster — above all one that would put a variable the runtime owns, or a credential, into the
-// agent's environment as a plain value.
 func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
-	// Every runtime owns the agent's gh configuration: the directory its gh reads the role's App
-	// token from, and the token variables it empties so nothing outranks that file.
 	owned := map[string]bool{"LEGION_TREE": true, "LEGION_BOOT_TOKEN_FILE": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true}
 	for _, tc := range []struct {
 		name   string
@@ -44,9 +39,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a role outside the role grammar", func(s *SpawnSpec) { s.Role = "Operator" }, `spawn legion-omp-legion-43-tester: "Operator" is not a role`},
 		{"the controller's role on an issue", func(s *SpawnSpec) { s.Role = claim.RoleController },
 			`spawn legion-omp-legion-43-tester: the controller's claim is on no issue and no tree (issue "LEGION-43", tree "LEGION-42")`},
-		// The token is the agent's claim on the issue, and every runtime names the agent's
-		// workspace, Secret and pod after it. A spec whose token is another issue's would run this
-		// issue's work under that one's name, with that one's credentials beside it.
 		{"a claim token of another issue", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-99-tester" },
 			`spawn legion-omp-legion-99-tester: the claim token of omp/LEGION-43/tester is legion-omp-legion-43-tester`},
 		{"a token that names no agent of an issue", func(s *SpawnSpec) { s.Claim = claim.ControllerToken("omp") },
@@ -54,6 +46,10 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a token naming a slot reserved for the pod", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-43-testpg" },
 			`spawn legion-omp-legion-43-testpg: the claim token names no agent of an issue`},
 		{"no role prompt", func(s *SpawnSpec) { s.Prompt.RolePromptPaths = nil }, "spawn legion-omp-legion-43-tester: no role prompt"},
+		{"A2 launch without its role prompt", func(s *SpawnSpec) {
+			s.Prompt.RolePromptPaths = nil
+			s.Session = SessionStart{Mode: "a2", RuntimeHandle: "rh_missing"}
+		}, "spawn legion-omp-legion-43-tester: no role prompt"},
 		{"an Env name that is not a variable name", func(s *SpawnSpec) { s.Env["BAD NAME"] = "x" }, `spawn legion-omp-legion-43-tester: Env name "BAD NAME" is not an environment variable name`},
 		{"a variable the runtime sets", func(s *SpawnSpec) { s.Env["LEGION_TREE"] = "OTHER-1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_TREE, which the runtime sets itself"},
 		{"the gh configuration directory the runtime sets", func(s *SpawnSpec) { s.Env["GH_CONFIG_DIR"] = "/home/me/.config/gh" }, "spawn legion-omp-legion-43-tester: Env sets GH_CONFIG_DIR, which the runtime sets itself"},
@@ -62,15 +58,13 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a secret name that is not a variable name", func(s *SpawnSpec) { s.Secrets["BAD NAME"] = "x" }, `spawn legion-omp-legion-43-tester: secret "BAD NAME" is not an environment variable name`},
 		{"a secret whose pointer the runtime owns", func(s *SpawnSpec) { s.Secrets["LEGION_BOOT_TOKEN"] = "x" }, "spawn legion-omp-legion-43-tester: secret LEGION_BOOT_TOKEN's pointer LEGION_BOOT_TOKEN_FILE is a variable the runtime sets itself"},
 		{"a secret whose pointer Env also sets", func(s *SpawnSpec) { s.Env["ENVOY_TOKEN_FILE"] = "/elsewhere" }, "spawn legion-omp-legion-43-tester: secret ENVOY_TOKEN's pointer ENVOY_TOKEN_FILE is also set in Env"},
-		// Every runtime provisions the issue's workspace at the repository's default branch, by
-		// name: a launch on a repository that names none has no base to start a new branch at.
 		{"a repository with no default branch", func(s *SpawnSpec) { s.DefaultBranch = "" },
 			"spawn legion-omp-legion-43-tester: no default branch for repository sjawhar/legion"},
 		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "codex" }, `spawn legion-omp-legion-43-tester: backend "codex" is not one of claude, omp`},
 		{"an architect on Claude Code", func(s *SpawnSpec) {
 			s.Role, s.Claim, s.Backend = claim.RoleArchitect, "legion-omp-legion-43-architect", BackendClaude
-		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger and each role of the deployment: " +
-			"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code, and none covers a role of the deployment's"},
+		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
+			"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := spawnSpec()
@@ -87,10 +81,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		"resuming a session":          func(s *SpawnSpec) { s.ResumeSessionFile = "/sessions/tester.jsonl" },
 		"on Oh My Pi by name":         func(s *SpawnSpec) { s.Backend = BackendOmp },
 		"on Claude Code":              func(s *SpawnSpec) { s.Backend = BackendClaude },
-		// A role of the deployment runs on Claude Code with the model its settings give it.
-		"a deployment role on Claude Code with its model": func(s *SpawnSpec) {
-			s.Role, s.Claim, s.Backend, s.Model = "checker", "legion-omp-legion-43-checker", BackendClaude, "checker-model"
-		},
 	} {
 		spec := spawnSpec()
 		mutate(&spec)
@@ -100,10 +90,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 	}
 }
 
-// A claim is one agent of an issue, and the agent can run a step of another role than the one it
-// is named for: the spec of its generation carries the step's role and the agent's own token. So
-// a token of any agent of the spec's issue is taken, whatever role the spec runs, and a token of
-// another issue is still refused.
 func TestASpecOfAnAgentOnItsSecondRoleIsValid(t *testing.T) {
 	owned := map[string]bool{"LEGION_BOOT_TOKEN_FILE": true}
 	for _, token := range []claim.Token{"legion-omp-legion-43-implementer", "legion-omp-legion-43-reviewer", "legion-omp-legion-43-implementer-2"} {
@@ -134,10 +120,6 @@ func controllerSpec() SpawnSpec {
 	}
 }
 
-// The project controller's launch, under `controller: daemon`, is a spec of its own shape: the
-// controller role, the project's controller token, and no issue, tree, repository or workspace —
-// the controller works Dispatch, never a checkout. Anything else on it is refused, as a workflow
-// claim's spec is, before a runtime touches anything.
 func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 	owned := map[string]bool{"LEGION_BOOT_TOKEN_FILE": true}
 	for name, mutate := range map[string]func(*SpawnSpec){
@@ -172,8 +154,8 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 		{"a credential as a value", func(s *SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "sk-x" },
 			"spawn legion-omp-controller: Env carries ANTHROPIC_API_KEY, a credential-shaped name; a secret travels in Secrets, as a file"},
 		{"on Claude Code", func(s *SpawnSpec) { s.Backend = BackendClaude },
-			"spawn legion-omp-controller: the controller does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger and each role of the deployment: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code, and none covers a role of the deployment's"},
+			"spawn legion-omp-controller: the controller does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := controllerSpec()

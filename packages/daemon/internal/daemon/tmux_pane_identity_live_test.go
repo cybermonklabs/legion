@@ -4,9 +4,7 @@
 // with dispatch_token_broker, the managing architect's pane runs `dispatch issue-update --status
 // todo` on a triage child of its Legion root, and Dispatch accepts the write as that pane's own
 // proven session, which is what Dispatch's child status gate (authorizeChildStatus) asks of an
-// architect. Before this change a tmux pane held only the shared bearer (DISPATCH_TOKEN_FILE),
-// which proves no session, so Dispatch refused the same write 403 STATUS_WRITE_NOT_PERMITTED and a
-// single-node deployment could release no child. scripts/e2e/dispatch-broker.sh runs it.
+// architect.
 //
 // What is real: the broker and Dispatch of dispatch_broker_live_test.go's rig, with Dispatch's
 // parent-status rule on P (DISPATCH_PARENT_STATUS_RULE_PROJECTS); the tmux runtime as boot builds
@@ -22,13 +20,10 @@
 // Three writes of the same move, each while the child is in triage:
 //   - another pane's key: pane A's environment with pane B's key directory trades nothing at the
 //     broker, so no write reaches Dispatch and the child stays triage;
-//   - the shared bearer: pane A's environment with DISPATCH_TOKEN_FILE in place of the broker
-//     variables, as every tmux pane was before, is refused 403 STATUS_WRITE_NOT_PERMITTED;
+//   - the shared bearer: replace pane A's broker variables with DISPATCH_TOKEN_FILE; Dispatch
+//     refuses the write with 403 STATUS_WRITE_NOT_PERMITTED;
 //   - pane A itself: its write is accepted, the child is todo, and the token that carried the write
 //     proves pane A's session.
-//
-// At main c9f4d550, before this change, the last write is refused 403 STATUS_WRITE_NOT_PERMITTED:
-// the pane holds the shared bearer, and no key of its own.
 package daemon
 
 import (
@@ -54,28 +49,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 )
 
-// tmuxPaneProject is the project token of the proof's tmux runtime: its server's socket
-// (legion-<token>) and every claim token's project.
 const tmuxPaneProject = "tmuxpane"
 
-// tmuxPaneProof is where a pane's Oh My Pi stand-in writes, under the pane's workspace.
 const tmuxPaneProof = "pane-proof"
 
-// tmuxPaneNoConns is a worker stream that knows no agent connection: no pane of the proof runs a
-// shim that dials one.
 type tmuxPaneNoConns struct{}
 
 func (tmuxPaneNoConns) Conn(claim.Token) (runtime.Conn, bool) { return nil, false }
 
-// tmuxPane is one pane the proof's runtime opened: its claim and the directory its Oh My Pi
-// stand-in writes in.
 type tmuxPane struct {
 	t     *testing.T
 	token claim.Token
 	dir   string
 }
 
-// file waits up to two minutes for the stand-in to write name, and answers what it holds.
 func (p tmuxPane) file(name string) string {
 	p.t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
@@ -94,7 +81,6 @@ func (p tmuxPane) file(name string) string {
 	}
 }
 
-// environment is the environment the pane's Oh My Pi runs in, as the stand-in recorded it.
 func (p tmuxPane) environment() []string {
 	p.t.Helper()
 	var env []string
@@ -106,7 +92,6 @@ func (p tmuxPane) environment() []string {
 	return env
 }
 
-// tmuxPaneListing names the files of dir, or why they could not be read.
 func tmuxPaneListing(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -119,7 +104,6 @@ func tmuxPaneListing(dir string) []string {
 	return names
 }
 
-// tmuxPaneVar is the value of name in env, and whether env names it.
 func tmuxPaneVar(env []string, name string) (string, bool) {
 	for _, entry := range env {
 		if key, value, ok := strings.Cut(entry, "="); ok && key == name {
@@ -129,8 +113,6 @@ func tmuxPaneVar(env []string, name string) (string, bool) {
 	return "", false
 }
 
-// tmuxPaneEnv is env with every variable drop names removed and then set's added, in place of any
-// of the same name: the environment a `dispatch` run of the test is given.
 func tmuxPaneEnv(env []string, drop func(name string) bool, set ...string) []string {
 	var out []string
 	for _, entry := range env {
@@ -143,18 +125,10 @@ func tmuxPaneEnv(env []string, drop func(name string) bool, set ...string) []str
 	return append(out, set...)
 }
 
-// tmuxPaneQuote is s as one single-quoted shell word.
 func tmuxPaneQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// tmuxPaneScripts writes the two stand-ins into dir and answers the shim's path and Oh My Pi's.
-// The shim runs the command after its `--` in the directory its --dir names, as the worker shim
-// does, with no stream. Oh My Pi records its arguments, its environment and its session (the
-// --session-id it was started with, or one of its own where none was given, as at main), waits
-// for the test to write the issue key into `go`, runs `dispatch issue-update --issue <key>
-// --status todo` with DISPATCH_HOST=omp and DISPATCH_SESSION_ID=<session>, records its output and
-// exit status, and then waits to be killed.
 func tmuxPaneScripts(t *testing.T, dir, bun, dispatchCLI string) (string, string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -216,8 +190,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	r := newDispatchBrokerRig(t, 15*time.Minute)
 	ctx := context.Background()
 
-	// Dispatch refuses to start with a key no project has in DISPATCH_PARENT_STATUS_RULE_PROJECTS,
-	// so the rule is set on P once the rig's setup has made P.
 	r.dispatch.stop()
 	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+rigP)
 	r.dispatch.start()
@@ -243,10 +215,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		t.Fatalf("the child %s is %s before the writes, want triage", child.Key, got)
 	}
 
-	// The box: its machine identity, a DaemonExchangeAccount subject token, which the daemon's
-	// own Dispatch client trades as well; the state directory; the shared bearer's file, which
-	// every pane was told before; and a tmux server of the proof's own, whose socket directory is
-	// short enough for a socket path.
 	subject, _ := r.daemonSubject()
 	stateDir := filepath.Join(r.dir, "state")
 	home := filepath.Join(r.dir, "pane-home")
@@ -317,8 +285,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	sessionA := paneA.file("session")
 	t.Logf("pane A %s runs session %s with %v; pane B %s", paneA.token, sessionA, dispatchNames(envA), paneB.token)
 
-	// What the pane is told: the broker and a key of its own, never the shared bearer or the
-	// box's machine token.
 	for name, want := range map[string]string{
 		"DISPATCH_TOKEN_BROKER": "1", cipherclient.IdentityVar: "pane", cipherclient.BrokerURLVar: r.broker.URL, "DISPATCH_URL": r.url,
 	} {
@@ -332,7 +298,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		}
 	}
 
-	// The project's daemon publishes the root's architect: pane A's session.
 	client, _ := r.daemonClient(subject)
 	if err := client.PutRoleHolders(ctx, root, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: sessionA, Claim: string(paneA.token)}}); err != nil {
 		t.Fatalf("publish pane A's session %s as the architect of %s: %v", sessionA, root, err)
@@ -353,8 +318,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		return out
 	}
 
-	// 1. Another pane's key: pane A's session proved with pane B's key is no registration the
-	// broker holds, so it trades nothing, and no write reaches Dispatch.
 	keyA, okA := tmuxPaneVar(envA, cipherclient.KeyDirVar)
 	keyB, okB := tmuxPaneVar(envB, cipherclient.KeyDirVar)
 	if !okA || !okB || keyA == keyB {
@@ -373,7 +336,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		t.Fatalf("the child is %s after the write with another pane's key, want triage", got)
 	}
 
-	// 2. The shared bearer, as every tmux pane held it before: Dispatch refuses the move.
 	var sharedRun rigRun
 	sharedRecords := r.during(func() {
 		sharedRun = r.command(caller, tmuxPaneEnv(envA, brokerVariable, append(host, "DISPATCH_TOKEN_FILE="+shared)...), "issue-update", "--issue", child.Key, "--status", "todo")
@@ -389,7 +351,6 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		t.Fatalf("the child is %s after the shared bearer's write, want triage", got)
 	}
 
-	// 3. Pane A itself runs the move, as its own session.
 	var stdout, stderr, exit string
 	paneRecords := r.during(func() {
 		if err := os.WriteFile(filepath.Join(paneA.dir, "go"), []byte(child.Key), 0o600); err != nil {

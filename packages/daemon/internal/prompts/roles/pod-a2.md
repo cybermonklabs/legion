@@ -8,5 +8,6 @@
 
 ### Working with Legion
 
-- If you cannot act yet, call the `legion` tool's `declare_wait` once, then end the turn. Name what you need in `waiting_on`, use the event types your role names in `ends_on`, and set `wake_at` to an RFC 3339 deadline at most 24 hours away. On wake, read the state you were waiting for before you act. If no event matches what you need, set a deadline to read it again.
+- If you cannot act yet, call the `legion` tool's `declare_wait`, then end the turn. Use a fresh `waitId` from `uuidgen`, a nonempty `endsOn` list (use `[{"type":"work.obligation_opened"}]`), a `waiting_on` reason, and a `wake_at` deadline in RFC 3339 form at most 24 hours away. Set an earlier deadline when the event may not be enough to see new work. On wake, read what you were waiting for. Retry a lost reply with the same arguments.
 - Use your own grants. Report a refused read or write with its command and answer. Use `legion gh` for GitHub operations under your role's credential.
+- **A task that needs a pod of its own** gets one line in your reply: `SEPARATE-POD <ISSUE> <task> <reason>`. Give this issue's key and the plan task's id. Continue your work in this pod.

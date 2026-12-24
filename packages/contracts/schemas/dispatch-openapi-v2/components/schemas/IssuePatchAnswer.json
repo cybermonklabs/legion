@@ -107,9 +107,6 @@
       "format": "int64",
       "type": "integer"
     },
-    "mode_state": {
-      "type": "string"
-    },
     "needs": {
       "items": {
         "type": "string"

@@ -6,6 +6,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheRuleHoldsOnlyInTheProjectsItLists(t *testing.T) {
@@ -52,6 +56,161 @@ func TestAnUnlistedChildsReopenMovesItsClosedListedParent(t *testing.T) {
 	requireTakenByTheRule(t, reopen, rig.send(t, reopen))
 	rig.requireIssue(t, child, "todo", parent)
 	rig.requireIssue(t, parent, "in_progress", "")
+	for key, status := range map[string]string{child: "todo", parent: "in_progress"} {
+		var count int
+		err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
+			where engine_issue_key=$1 and type='issue.status_changed'
+			and engine_payload->'payload'->>'old_status'='done'
+			and engine_payload->'payload'->>'new_status'=$2`, key, status).Scan(&count)
+		if err != nil || count != 1 {
+			t.Fatalf("%s: %d reopen facts (want one), error %v", key, count, err)
+		}
+	}
+}
+
+func TestCrossProjectReopenWaitsForTheLowerProjectBeforeTakingTheHigher(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	parent := rig.fileIn(t, ruleProject, "Closed parent in the lower project", "in_progress", "")
+	child := rig.fileIn(t, ruleUnlistedProject, "Closed child in the higher project", "done", parent)
+	setIssueStatus(t, rig.handler, parent, "done")
+	ctx := t.Context()
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	var cursor int64
+	if err := holder.QueryRow(ctx, `select last from project_event_seq where project=$1 for update`, ruleProject).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	reopen := patchOf(child, map[string]any{"status": "todo"})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- rig.send(t, reopen) }()
+	joined := false
+	defer func() {
+		_ = holder.Rollback(ctx)
+		if !joined {
+			testwait.Receive(t, "reopen finishes after release of its project counter", done)
+		}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	if err := holder.QueryRow(ctx, `select last from project_event_seq where project=$1 for update nowait`, ruleUnlistedProject).Scan(&cursor); err != nil {
+		t.Fatalf("the reopen took %s before it could take %s: %v", ruleUnlistedProject, ruleProject, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	response := testwait.Receive(t, "reopen after both counters are free", done)
+	joined = true
+	requireTakenByTheRule(t, reopen, response)
+	rig.requireIssue(t, parent, "in_progress", "")
+}
+
+func TestOpenStatusWriteDoesNotTakeTheDeploymentLock(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	parent := rig.fileIn(t, ruleProject, "Rule parent", "in_progress", "")
+	child := rig.fileIn(t, ruleUnlistedProject, "Open child", "todo", parent)
+	ctx := t.Context()
+	if _, err := rig.database.Pool.Exec(ctx, `update issues set mode='a2' where key=$1`, parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `insert into work_records(issue_key) values($1)`, parent); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(ctx)
+	if err := lockDeploymentIssueDependencies(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+	handler, pid := oneConnectionHandler(t, rig.deps)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "in_progress"}, "alice")
+	}()
+	response, finished := storetest.WaitForQueuedBehind(t, gate, pid, answer)
+	if !finished {
+		if err := gate.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "blocked open status write to finish", answer)
+		t.Fatal("a write between two open states waited on the deployment dependency lock")
+	}
+	requireTaken(t, "the open status write did not wait", response, http.StatusOK)
+	var facts int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key=$1 and type='issue.close_basis'`, parent).Scan(&facts); err != nil || facts != 0 {
+		t.Fatalf("open status write appended %d parent basis facts (%v)", facts, err)
+	}
+}
+
+func TestOpenStatusWriteReplansWhenTheIssueClosesBeforeItsOwnerLock(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	parent := rig.fileIn(t, ruleProject, "Rule parent before close", "in_progress", "")
+	child := rig.fileIn(t, ruleUnlistedProject, "Open child before close", "todo", parent)
+	ctx := t.Context()
+	closing, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closing.Rollback(ctx)
+	if err := store.LockOwners(ctx, closing, store.IssueOwner(parent), store.IssueOwner(child)); err != nil {
+		t.Fatal(err)
+	}
+	handler, pid := oneConnectionHandler(t, rig.deps)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "in_progress"}, "alice")
+	}()
+	if reply, finished := storetest.WaitForQueuedBehind(t, closing, pid, answer); finished {
+		t.Fatalf("open status write ignored the owner lock: %d %s", reply.Code, reply.Body)
+	}
+	if _, err := closing.Exec(ctx, `update issues set status='done',closed_at=now() where key in ($1,$2)`, parent, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := closing.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireTaken(t, "replanned status write", testwait.Receive(t, "replanned status write to finish", answer), http.StatusOK)
+	rig.requireIssue(t, child, "in_progress", parent)
+	rig.requireIssue(t, parent, "in_progress", "")
+}
+
+func TestCreateUnderRuleParentDoesNotInvertOutageJoinLocks(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	parent := rig.fileIn(t, ruleProject, "Outage issue", "in_progress", "")
+	ctx := t.Context()
+	join, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer join.Rollback(ctx)
+	if err := store.LockOwner(ctx, join, store.ProjectOwner(ruleProject)); err != nil {
+		t.Fatal(err)
+	}
+	handler, pid := oneConnectionHandler(t, rig.deps)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- createIssueUnder(t, handler, ruleProject, "New child", parent, nil) }()
+	if reply, finished := storetest.WaitForQueuedBehind(t, join, pid, answer); finished {
+		t.Fatalf("create did not wait on the project owner: %d %s", reply.Code, reply.Body)
+	}
+	if _, err := join.Exec(ctx, `set local lock_timeout = '250ms'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockOwner(ctx, join, store.IssueOwner(parent)); err != nil {
+		_ = join.Rollback(ctx)
+		testwait.Receive(t, "blocked create to finish", answer)
+		t.Fatalf("the create took the outage issue before its project: %v", err)
+	}
+	if err := join.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireTaken(t, "create after outage join's project and owner locks", testwait.Receive(t, "create to finish", answer), http.StatusCreated)
 }
 
 func TestACreateUnderAClosedListedParentRefusesAnUnlistedChild(t *testing.T) {

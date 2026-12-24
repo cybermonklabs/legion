@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -27,8 +28,29 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		return
 	}
 	id := req.WaitID
-	if id == "" {
+	if id == "" && req.EndsOn == nil {
 		id = uuid.NewString()
+	} else {
+		if !s.waitFields(w, r, held.Token, field{"waitId", id}) {
+			return
+		}
+		if len(req.EndsOn) == 0 {
+			s.refuseBadBody(w, r, errors.New("endsOn must contain at least one predicate"))
+			return
+		}
+		for _, predicate := range req.EndsOn {
+			switch predicate.Type {
+			case "work.obligation_opened":
+			case "ask.answered", "issue.status_changed":
+				if strings.TrimSpace(predicate.ID) == "" {
+					s.refuseBadBody(w, r, errors.New("endsOn needs the ask ID or child issue key"))
+					return
+				}
+			default:
+				s.refuseBadBody(w, r, errors.New("endsOn contains an unsupported predicate"))
+				return
+			}
+		}
 	}
 	declared := record.EngineWait{ID: id, Issue: held.Issue, SessionID: held.Session,
 		WaitingOn: text, EndsOn: req.EndsOn, Deadline: wakeAt, DeclaredAt: at}
@@ -45,7 +67,11 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		return
 	}
 	if !accepted {
-		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "the claim has no attempt in the current run; nothing was recorded")
+		message := "the claim has no attempt in the current run; nothing was recorded"
+		if stored.ID != "" {
+			message = "waitId is already taken; declare the wait with a new waitId"
+		}
+		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", message)
 		return
 	}
 	if s.engineWaitChanged != nil {

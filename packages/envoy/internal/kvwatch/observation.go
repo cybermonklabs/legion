@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Observation excludes Servable's stale-cache grace. Generation changes when a new read
-// installs, including a disconnect's recovery, so equal healthy samples can credit an interval.
 type Observation struct {
 	Generation uint64
 	CaughtUp   bool

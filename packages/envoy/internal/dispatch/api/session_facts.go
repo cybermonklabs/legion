@@ -29,7 +29,7 @@ func (s *server) postSessionFact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidJSON, "Name a request, an attempt, a role and a session state.")
 		return
 	}
-	req := engineRequest{ID: in.RequestID, Kind: "session_fact", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision}
+	req := engineRequest{ID: in.RequestID, Kind: "session_fact", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision, PublishEngineAnswer: true}
 	if !s.requireWorkFactDaemon(w, r, req) {
 		return
 	}
@@ -41,7 +41,6 @@ func (s *server) postSessionFact(w http.ResponseWriter, r *http.Request) {
 func (s *server) requireWorkFactDaemon(w http.ResponseWriter, r *http.Request, req engineRequest) bool {
 	caller, resolved := s.brokerCredentialActor(r)
 	key := r.PathValue("key")
-	// The recorded requester does not retain the daemon scope, so check the scope before replay.
 	if !resolved || caller.Project == nil || *caller.Project != legionProjectOf(key) ||
 		!provesIssueDaemon(caller.Credential, key) || caller.Credential.ReadOnly || caller.Credential.Delegated {
 		WriteJSON(w, http.StatusForbidden, engineRequesterRefusal(req, engineIssue{}, "writer_not_permitted"))
@@ -87,7 +86,7 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	`, issue.Key, fact.FactID, now, issue.RunEpoch, in.AgentKey, bound, fact); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
-	var recorded engineevent.SessionFactRecordedArchitect
+	recorded := engineevent.SessionFactRecordedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 	recorded.Payload.SessionAttempt = fact.SessionAttempt
 	recorded.Payload.RequestID = fact.RequestID
 	recorded.Payload.Role = fact.Role
@@ -105,7 +104,7 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 			recorded.Payload.AgentKey, recorded.Payload.TaskID = agentKey, taskID
 		}
 	}
-	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded); err != nil {
+	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, nil); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
 	if bound {
@@ -119,7 +118,6 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 }
 
 func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineSessionFactRequest) (bool, error) {
-	// A second running receipt for an earlier attempt cannot replace its successor.
 	updated, err := tx.Exec(ctx, `
 		update work_session_requests r
 		set current_attempt = $3::text::uuid, session_id = $4,

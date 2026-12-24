@@ -98,9 +98,10 @@ func attachEngineFactSink(t *testing.T, w *workflowRuntime, issue string) (<-cha
 		}
 	}))
 	t.Cleanup(s.Close)
-	w.dispatch = dispatch.New(s.URL, 1, nil)
+	client := dispatch.New(s.URL, 1, nil)
+	w.dispatch, w.engineFacts = client, client
 	sup := w.outbox.supervisor
-	sup.deps.Specs = engineTestSpecs{}
+	sup.deps.EngineSpecs = engineTestSpecs{}
 	w.attach(&supervision{cfg: config.Config{EnvoyURL: s.URL}, supervisor: sup, runtime: sup.deps.Runtime, log: w.log})
 	return facts, turns
 }
@@ -112,12 +113,12 @@ func (engineTestSpecs) EngineSpawnSpec(_ context.Context, _ supervise.Claim, sta
 }
 
 type engineReceiptInterposer struct {
-	dispatch.Client
+	engineSessionFactWriter
 	afterCommit func(engineevent.EngineSessionFactRequest) error
 }
 
 func (d engineReceiptInterposer) PostEngineSessionFact(ctx context.Context, issue string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
-	answer, err := d.Client.(engineSessionFactWriter).PostEngineSessionFact(ctx, issue, fact)
+	answer, err := d.engineSessionFactWriter.PostEngineSessionFact(ctx, issue, fact)
 	if err == nil && answer.Answer == "committed" {
 		err = d.afterCommit(fact)
 	}
@@ -157,7 +158,7 @@ func TestEngineReceiptAcceptsWhileCancellationIsPending(t *testing.T) {
 			if when == "before_write" {
 				cancel()
 			} else {
-				w.dispatch = engineReceiptInterposer{Client: w.dispatch, afterCommit: func(engineevent.EngineSessionFactRequest) error {
+				w.engineFacts = engineReceiptInterposer{engineSessionFactWriter: w.engineFacts, afterCommit: func(engineevent.EngineSessionFactRequest) error {
 					cancel()
 					return nil
 				}}
@@ -172,7 +173,7 @@ func TestEngineReceiptAcceptsWhileCancellationIsPending(t *testing.T) {
 				}
 				return err
 			})
-			if err := w.deliverEngineFirstTurns(ctx); err != nil || len(turns) != 0 {
+			if err := w.deliverEngineFirstTurns(ctx, make(engineDeliveryRetries)); err != nil || len(turns) != 0 {
 				t.Fatalf("pending cancellation let work reach the worker: %v, %d turns", err, len(turns))
 			}
 		})
@@ -196,7 +197,7 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	facts, _ := attachEngineFactSink(t, w, issue)
 	lostReply := errors.New("Dispatch committed the running receipt but lost its answer")
 	var receiptPosts []engineevent.EngineSessionFactRequest
-	w.dispatch = engineReceiptInterposer{Client: w.dispatch, afterCommit: func(fact engineevent.EngineSessionFactRequest) error {
+	w.engineFacts = engineReceiptInterposer{engineSessionFactWriter: w.engineFacts, afterCommit: func(fact engineevent.EngineSessionFactRequest) error {
 		if fact.State == "running" {
 			receiptPosts = append(receiptPosts, fact)
 			if len(receiptPosts) == 1 {
@@ -255,6 +256,10 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}
 	if running.RequestID != pending.RequestID || running.ExpectedRevision != pending.ExpectedRevision {
 		t.Fatalf("the receipt retry did not retain its identity and revision: first %+v, retry %+v", pending, running)
+	}
+	if pending.ExpectedRevision != running.ExpectedRevision {
+		t.Fatalf("a lost reply changed the fact body: initial revision %d, retried revision %d",
+			pending.ExpectedRevision, running.ExpectedRevision)
 	}
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
 		t.Fatal(err)
@@ -352,9 +357,9 @@ func testA2AgentKeyLostStartsFresh(t *testing.T, loseAnswer bool) {
 	}
 	c.Session, c.SessionLost = "", supervise.SessionLossGone
 	lostReply := errors.New("Dispatch committed the keyed loss but lost its answer")
-	client := w.dispatch
+	writer := w.engineFacts
 	if loseAnswer {
-		w.dispatch = engineReceiptInterposer{Client: client, afterCommit: func(fact engineevent.EngineSessionFactRequest) error {
+		w.engineFacts = engineReceiptInterposer{engineSessionFactWriter: writer, afterCommit: func(fact engineevent.EngineSessionFactRequest) error {
 			if fact.Cause == record.SessionKeyLost {
 				return lostReply
 			}
@@ -366,7 +371,7 @@ func testA2AgentKeyLostStartsFresh(t *testing.T, loseAnswer bool) {
 		if !errors.Is(err, lostReply) {
 			t.Fatalf("expected a lost answer after committing the loss notice, got %v", err)
 		}
-		w = &workflowRuntime{pool: w.pool, dispatch: client, dispatchProject: w.dispatchProject}
+		w = &workflowRuntime{pool: w.pool, dispatch: w.dispatch, engineFacts: writer, dispatchProject: w.dispatchProject}
 	} else if err != nil || fresh.SessionID == "" || fresh.SessionID == prior.SessionID || fresh.AttemptID != prior.AttemptID {
 		t.Fatalf("a missing keyed session did not reserve a fresh session for the same attempt: prior %+v, fresh %+v, error %v", prior, fresh, err)
 	}
@@ -466,5 +471,76 @@ func TestBootAdoptsAnUnreceiptedEngineLaunchBeforeOrphanReaping(t *testing.T) {
 	}
 	if len(rt.CallsOf("Spawn")) != 0 || len(rt.CallsOf("Resume")) != 0 {
 		t.Fatal("boot started a second process for an unreceipted engine attempt")
+	}
+}
+
+func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
+	w, rt, requested := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	c := supervise.Claim{Token: "legion-test-test-215-architect", Project: "test", Tree: requested.IssueKey,
+		Issue: requested.IssueKey, Role: claim.RoleArchitect, Generation: 4}
+	old := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000020", Issue: c.Issue,
+		Revision: 10, RunEpoch: 2, ModeEpoch: 1, Role: string(c.Role), Claim: string(c.Token), IntentAt: w.clockNow()}
+	const oldSession = "00000000-0000-4000-8000-000000000021"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := record.WantSessionAttempt(ctx, tx, old); err != nil {
+			return err
+		}
+		if _, _, err := record.StartSessionAttempt(ctx, tx, old.ID, c.Generation, oldSession); err != nil {
+			return err
+		}
+		_, _, err := record.RunSessionAttempt(ctx, tx, old.ID, c.Generation, oldSession, w.clockNow())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	posted, _ := attachEngineFactSink(t, w, c.Issue)
+	sup := w.outbox.supervisor
+	loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
+		Role: c.Role, Generation: c.Generation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Session, c.SessionFile, c.State, c.Locator = oldSession, t.TempDir()+"/architect.jsonl", supervise.StateWorking, &loc
+	machine, release, _, err := sup.Create(ctx, c, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: loc, Kind: runtime.Gone, At: w.clockNow(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	resumes := rt.CallsOf("Resume")
+	if len(resumes) != 1 {
+		t.Fatalf("runtime resumed %d times, want one", len(resumes))
+	}
+	start := resumes[0].Spec.Session
+	if start.AttemptID == "" || start.AttemptID == old.ID || start.SessionID != oldSession ||
+		resumes[0].Spec.ResumeSessionID != oldSession {
+		t.Fatalf("replacement did not reserve a new attempt in the resumed session: %+v", resumes[0].Spec)
+	}
+	if len(posted) != 2 {
+		t.Fatalf("relaunch posted %d facts, want failed then starting", len(posted))
+	}
+	lost, replacing := <-posted, <-posted
+	if lost.SessionAttempt != old.ID || lost.State != "failed" || lost.Cause != "process_lost" ||
+		lost.SessionID == nil || *lost.SessionID != oldSession || replacing.SessionAttempt != start.AttemptID || replacing.State != "starting" {
+		t.Fatalf("wrong replacement facts: lost %+v, replacement %+v", lost, replacing)
+	}
+	replacement := machine.Claim()
+	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: c.Token, Generation: replacement.Generation,
+		Session: oldSession, SessionFile: c.SessionFile, PluginContract: 24}); err != nil {
+		t.Fatalf("register resumed session: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: c.Token, Generation: replacement.Generation, Session: oldSession}); err != nil {
+		t.Fatalf("the replacement's existing session could not take ready: %v", err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("replacement ready posted %d facts, want one", len(posted))
+	}
+	if running := <-posted; running.State != record.SessionRunning || running.SessionAttempt != start.AttemptID {
+		t.Fatalf("wrong replacement ready: %+v", running)
 	}
 }

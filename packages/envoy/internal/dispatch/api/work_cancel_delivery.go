@@ -29,9 +29,8 @@ func (s *server) appendCancelDeliveryReceipt(ctx context.Context, tx pgx.Tx, del
 		return model.Event{}, err
 	}
 	actor := model.Actor{Kind: "system", ID: "envoy-delivery"}
-	row, err := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventWorkSessionCancelDelivered, actor, payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
-	if err != nil {
-		return model.Event{}, err
-	}
+	architect := engineevent.WorkSessionCancelDeliveredArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch, Payload: payload}
+	engine := engineevent.WorkSessionCancelDeliveredEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch, Payload: payload}
+	row := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventWorkSessionCancelDelivered, actor, nil), architect, engine)
 	return s.appendEvent(ctx, tx, row)
 }

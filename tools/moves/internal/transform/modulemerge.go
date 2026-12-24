@@ -24,8 +24,6 @@ import (
 
 func init() { Register(manifest.ModuleMerge, moduleMergeTree) }
 
-// moduleMergeTree rewrites imports in the object store, then lets Go construct and tidy
-// the root module in a disposable checkout. Only the resulting module files are read back.
 func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	tree, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -61,8 +59,6 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		folded = append(folded, f)
 		pairs = append(pairs, renamePair{oldImport: f.Module.Mod.Path, newImport: m.Module + "/" + source})
 	}
-	// The source module files are gone after a fold. In particular, a second application
-	// must not tidy a branch's already-folded root again or reinterpret its new imports.
 	if len(folded) == 0 {
 		return tree, nil
 	}
@@ -145,12 +141,9 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	if err := r.CheckoutTree(ctx, rewritten, scratch); err != nil {
 		return "", err
 	}
-	// go mod edit requires a file; it writes every directive into this empty one.
 	if err := os.WriteFile(filepath.Join(scratch, "go.mod"), nil, 0o666); err != nil {
 		return "", err
 	}
-	// Go parses the map's replacements on their own and prints them without writing. Each
-	// applies after the folded replacements, so the folded ones it supersedes are dropped.
 	overridden := map[module.Version]bool{}
 	if len(m.Replace) > 0 {
 		mapEdit := []string{"mod", "edit", "-print"}
@@ -182,8 +175,6 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	var moduleEdits []gitx.Edit
 	for _, name := range []string{"go.mod", "go.sum"} {
 		data, err := os.ReadFile(filepath.Join(scratch, name))
-		// go mod tidy writes no go.sum for a module with no dependencies, and the fold has
-		// already deleted the root's.
 		if errors.Is(err, os.ErrNotExist) && name == "go.sum" {
 			continue
 		}
@@ -199,10 +190,6 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	return r.EditTree(ctx, rewritten, moduleEdits)
 }
 
-// mergedModuleArgs retains the folded build lists as inputs to Go's own tidy. Go, not
-// this function, decides which requirements and checksums the rewritten source needs.
-// overridden holds the old side of each map replacement, which supersedes the folded
-// replacements of that module version, or of every version where it names none.
 func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Manifest, overridden map[module.Version]bool) ([]string, error) {
 	internal := make(map[string]bool, len(folded))
 	for _, f := range folded {
@@ -216,7 +203,6 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 		if f.Go != nil && version.Compare("go"+f.Go.Version, "go"+goVersion) > 0 {
 			goVersion = f.Go.Version
 		}
-		// The first toolchain is kept, even default, which is no version; a higher version replaces it.
 		if f.Toolchain != nil && (toolchain == "" || version.Compare(f.Toolchain.Name, toolchain) > 0) {
 			toolchain = f.Toolchain.Name
 		}
@@ -230,8 +216,6 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 			tools[mapped] = true
 		}
 		for _, rep := range f.Replace {
-			// Local directories cease to be module dependencies after the fold, and the map's
-			// replacements supersede the folded ones they match.
 			if rep.New.Version == "" || overridden[rep.Old] || overridden[module.Version{Path: rep.Old.Path}] {
 				continue
 			}
@@ -276,9 +260,6 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 func mergeGo(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
-	// Proxy, cache, checksum and toolchain settings are the caller's environment's. A workspace or
-	// -modfile from outside the scratch checkout must not select another module file. An empty
-	// GOFLAGS falls back to the go env file's, so that file is not read (GOENV=off).
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GO111MODULE=on", "GOFLAGS=", "GOENV=off")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

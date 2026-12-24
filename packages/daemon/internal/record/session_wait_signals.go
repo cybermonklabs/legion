@@ -18,12 +18,8 @@ func PutEngineWaitSignal(ctx context.Context, tx pgx.Tx, issue EngineIssue, even
 	return err
 }
 
-const engineWaitMatches = `exists (
-	select 1 from jsonb_array_elements(w.ends_on) p where
-	(p->>'type' = 'work.obligation_opened' and exists (
-		select 1 from engine_obligations o where o.issue_key = w.issue_key and o.state = 'open'
-		and (p->>'id' is null or p->>'id' = o.obligation_id::text)))
-	or exists (
+const engineWaitSignalMatches = `exists (
+	select 1 from jsonb_array_elements(w.ends_on) p where exists (
 		select 1 from engine_wait_signals s join engine_issues i on i.issue_key = w.issue_key and i.project = s.project
 		where s.event_type = p->>'type' and (
 		(s.event_type = 'issue.status_changed' and s.issue_key = p->>'id' and s.match_id = ''

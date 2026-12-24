@@ -42,7 +42,9 @@ go_library(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/handle",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
@@ -115,20 +117,15 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
         "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":tmux"],
-    # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
-    # Bazel builds them, with the host go in the checkout (testcheckout).
     env = {
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
-    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
-    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -169,10 +166,10 @@ go_test(
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
-# The stand-in OMP of the real-tmux tests (standins), as `omp`.
 # keep
 go_binary(
     name = "omp_standin",
@@ -182,15 +179,5 @@ go_binary(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

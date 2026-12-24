@@ -69,7 +69,7 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			keep = append(keep, requestID)
 		}
 	}
-	bound, err := bindWorkPullRequests(ctx, tx, issue.Key, bindings, false)
+	bound, err := bindPlannedPullRequests(ctx, tx, issue.Key, bindings)
 	if err != nil {
 		return err
 	}
@@ -99,10 +99,10 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			}
 			return planActionRefusal("unresolved_need")
 		}
-		payload := engineevent.WorkTaskTerminalArchitect{}.Payload
-		payload.DecisionID, payload.RecordRevision = decision.DecisionID, decision.RecordRevision
-		payload.TaskID, payload.Outcome, payload.Reason = item.TaskID, "cancelled", item.Reason
-		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkTaskTerminal, payload); err != nil {
+		architect := engineevent.WorkTaskTerminalArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		architect.Payload.DecisionID, architect.Payload.RecordRevision = decision.DecisionID, decision.RecordRevision
+		architect.Payload.TaskID, architect.Payload.Outcome, architect.Payload.Reason = item.TaskID, "cancelled", item.Reason
+		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkTaskTerminal, architect, nil); err != nil {
 			return err
 		}
 	}
@@ -120,11 +120,6 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 	}
 	for _, id := range dropped {
 		if err := s.cancelWorkSession(ctx, tx, issue, actor, decision, engineevent.EngineSessionCancelAction{RequestID: id, Reason: "The selected plan no longer asks for this child workflow."}); err != nil {
-			return err
-		}
-	}
-	for _, hook := range bindingHooks {
-		if err := hook(ctx, s, tx, issue, actor, bindings); err != nil {
 			return err
 		}
 	}

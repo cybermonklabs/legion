@@ -6,13 +6,15 @@ architect_a2_instructions() {
 
 Work only on the test issue and the branch Legion or your brief names. Make only the change the issue specifies.
 
-Architect: before you request the implementer, fetch the fixture base into the shared clone with `git fetch --no-tags origin refs/heads/legion/<issue-key>.overlay:refs/remotes/origin/legion/<issue-key>.overlay`. Use the issue's branch as `ref` and `legion/<issue-key>.overlay` as `base`. The implementer opens its pull request against `main`; the separate base only supplies role instructions.
-Do not copy the separate base's role instructions into the implementer brief. The driver checks that the runtime supplies those instructions separately.
-Architect: use task ID `build`. It has one planned step, the implementer. The implementer may begin once you request the session, but its brief must tell it to wait to report until `$LEGION_E2E_RUN/architect-a2-implementer-release` exists. Include `e1-implementer-handle-proof` in the brief so the driver can identify the handle on the session transcript. Open the PR through the implementer, not from your pane. Once its report passes, bind the pull request. Request one retro and one merger. Pass the pull request to the merger and give it the exact head and base. Set the merger brief to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the after-merge result.
+Architect: use the issue branch for the implementer and `legion/<issue-key>.overlay` as its checkout base. Include `e1-implementer-handle-proof` but not the overlay's text in its brief. Ask it to wait for `$LEGION_E2E_RUN/architect-a2-implementer-release` before reporting, and ask the merger to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the result.
 
-The driver releases the check after observing your verified close refused twice: once with the bound PR open (before requesting the merger), and once after Dispatch records the merge while the check is still pending. After each attempt, if the check is still pending, declare a wait for new owed items. Complete every opened owed item and close only when Dispatch says the basis holds.
+For the retry control, submit the first decision file twice unchanged using `dispatch work decide`. Save the JSON answers to `$LEGION_E2E_RUN/architect-a2-first-decision.json` and `$LEGION_E2E_RUN/architect-a2-replayed-decision.json`.
 
-Implementer and merger: a release file is a signal from the driver, not an agreed check. Wait for it before making the gated report or recording the agreed result. The driver will create it from the evidence it sees; leave the file alone.
+For each new `declare_wait` call, use a fresh `waitId` from `uuidgen` and `endsOn: [{"type":"work.obligation_opened"}]`; retry a lost reply with the same fields.
+
+Merger: the after-merge check reads one file and takes seconds. After Dispatch reports the protected merge, check for `$LEGION_E2E_RUN/architect-a2-check-release`. If the file is absent, call `declare_wait` with `waiting_on: "rig after-merge check"` and `wake_at` 30 seconds from now (`date -u -d '+30 seconds' +%FT%TZ`). End your turn. When Legion wakes you, check for the file again; when present, run and record the agreed check. The file itself sends no event.
+
+Request verified close with the pull request bound but still open, before giving the merger permission. Request verified close again after Dispatch records the merge, while the after-merge check is still pending. The driver releases that check only after the second refusal. Follow your role instructions from there.
 EOF
 }
 
@@ -47,7 +49,7 @@ architect_a2_approve() {
 }
 
 architect_a2_setup() {
-  local status
+  local status request_id body
   (umask 077 && dispatch_human POST me/agent-tokens '{"name":"architect-a2 setup","scopes":["person"]}' |
     jq -er .token >"$work/architect-a2-operator-token")
   if ! architect_a2_operator project-update --project "$project" --default-mode a2 >"$evidence/project-default-mode.txt" 2>&1; then
@@ -56,8 +58,11 @@ architect_a2_setup() {
     fi
     fail "could not set the rig's default mode to a2 (project-default-mode.txt)"
   fi
+  request_id=$(uuidgen) || fail "could not generate the protected-bases request ID"
+  body=$(jq -cn --arg request_id "$request_id" \
+    '{request_id: $request_id, run_epoch: 0, mode_epoch: 0, expected_revision: 0, authority_epoch: null, base_refs: ["main"]}')
   status=$(curl -sS --max-time 20 -o "$evidence/protected-bases.json" -w '%{http_code}' \
-    -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' -X PUT --data '{"base_refs":["main"]}' \
+    -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' -X PUT --data "$body" \
     "$dispatch_base/api/v2/repositories/$repo/protected-bases")
   [[ $status == 2* ]] || fail "could not set main as the protected base (HTTP $status, protected-bases.json)"
   jq -e '.base_refs | index("main") != null' "$evidence/protected-bases.json" >/dev/null
@@ -87,7 +92,22 @@ architect_a2_events() {
       >"$run_dir/engine-events.json.new" && mv "$run_dir/engine-events.json.new" "$run_dir/engine-events.json"
 }
 
+architect_a2_issue_events() {
+  local after=0 page page_size next
+  while true; do
+    page=$(dispatch_human GET "issues/$issue/events?after=$after&limit=200") || return
+    page_size=$(jq -er 'select(type == "array") | length' <<<"$page") || return
+    jq -c '.[]' <<<"$page" || return
+    if (( page_size < 200 )); then
+      return 0
+    fi
+    next=$(jq -er --argjson after "$after" '.[-1].seq | select(type == "number" and floor == . and . > $after)' <<<"$page") || return
+    after=$next
+  done
+}
+
 architect_a2_open_handle() {
+  [ -s "$work/architect-a2-first-decision.json" ] && [ -s "$work/architect-a2-replayed-decision.json" ] &&
   architect_a2_records && architect_a2_waits &&
     jq -e 'any(.[]; .state == "open")' "$run_dir/architect-waits.json" >/dev/null &&
     jq -er '
@@ -98,31 +118,61 @@ architect_a2_open_handle() {
 }
 
 architect_a2_waits() {
+  local role=${1:-architect}
   docker exec "$rig_postgres_id" psql -X -U legion -d legion -tAc "
     select coalesce(json_agg(w order by w.declared_at), '[]')
     from (select w.wait_id, w.attempt_id, w.state, w.ends_on, w.declared_event_seq, w.declared_at,
-                 w.deadline, w.delivered_at
+                 w.deadline, w.delivered_at, w.waiting_on,
+                 extract(epoch from w.deadline - w.declared_at) as seconds_until_deadline,
+                 w.deadline > now() as before_deadline,
+                 w.delivered_at >= w.deadline as delivered_at_deadline
           from declared_waits w join session_attempts a using (attempt_id)
-          where w.issue_key = '$issue' and a.role = 'architect') w" \
-    >"$run_dir/architect-waits.json.new" &&
-    mv "$run_dir/architect-waits.json.new" "$run_dir/architect-waits.json"
+          where w.issue_key = '$issue' and a.role = '$role') w" \
+    >"$run_dir/$role-waits.json.new" &&
+    mv "$run_dir/$role-waits.json.new" "$run_dir/$role-waits.json"
+}
+
+architect_a2_merger_wait_open() {
+  architect_a2_waits merger &&
+    jq -e 'map(select(.waiting_on == "rig after-merge check" and .state == "open" and
+      .before_deadline and .seconds_until_deadline > 0 and .seconds_until_deadline <= 45)) | last' \
+      "$run_dir/merger-waits.json" >"$run_dir/merger-wait-before-release.json"
 }
 
 architect_a2_check_still_pending() {
-  architect_a2_records && architect_a2_events &&
-    jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base)' "$run_dir/work-record.json" >/dev/null &&
-    jq -e '([.[] | select(.type == "pull_request.finalized") | .event_seq] | last) as $merged |
-      $merged != null and any(.[]; .type == "request.answered" and .payload.reason == "close_basis_unmet" and
-        .event_seq > $merged and any(.payload.result.unmet[]; .condition == "after_merge") and
-        all(.payload.result.unmet[]; .condition != "delivery"))' "$run_dir/engine-events.json" >/dev/null
+  architect_a2_records &&
+    jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base and .in_delivery_set)' \
+      "$run_dir/work-record.json" >/dev/null &&
+    architect_a2_issue_events >"$run_dir/issue-events-before-check.jsonl.new" &&
+    jq -es -L "$root/scripts/e2e/lib" '
+      include "architect-a2-close";
+      . as $page |
+      (issue_events($page; "pull_request.finalized") | last) as $merge |
+      if $merge != null and (post_merge_close_refusals($page; $merge) | length > 0) then $page else false end
+    ' "$run_dir/issue-events-before-check.jsonl.new" >"$run_dir/issue-events-before-check.json.new" &&
+    mv "$run_dir/issue-events-before-check.json.new" "$run_dir/issue-events-before-check.json"
+}
+
+architect_a2_audit() {
+  docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -tA -v ON_ERROR_STOP=1 -v issue="$issue" \
+    >"$run_dir/a1-audit.json" <<'SQL'
+select json_build_object(
+  'attempts', coalesce(json_agg(attempt_role order by attempt_role) filter (where effect = 'engine-attempt'), '[]'),
+  'legacy', coalesce(json_agg(distinct effect order by effect) filter (where effect <> 'engine-attempt'), '[]'))
+from a2_rig_activity where issue = :'issue';
+SQL
 }
 
 architect_a2_judge() {
-  jq -ner --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
+  jq -ner -L "$root/scripts/e2e/lib" --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
     --slurpfile waits "$run_dir/architect-waits.json" \
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
+    --slurpfile merger_waits "$run_dir/merger-waits.json" \
+    --slurpfile merger_wait_before "$run_dir/merger-wait-before-release.json" \
     --slurpfile before "$run_dir/work-record-before-report.json" \
+    --slurpfile live_state "$run_dir/state-with-implementer.json" \
+    --slurpfile a1_audit "$run_dir/a1-audit.json" \
     -f "$root/scripts/e2e/lib/architect-a2.jq"
 }
 
@@ -144,8 +194,7 @@ architect_a2_receipts() {
   jq -e --slurpfile pr "$run_dir/merged-pr.json" '
     any(.check_runs[]; .name == "gate" and .conclusion == "success" and (.completed_at | type == "string") and
       .completed_at <= $pr[0].merged_at)' "$run_dir/gate.json" >/dev/null
-  timeout 120 gh api "repos/$repo/compare/$merged...$tested" --jq .status >"$run_dir/tested-merge-ancestry"
-  [[ $(<"$run_dir/tested-merge-ancestry") =~ ^(identical|ahead)$ ]] || fail "check ran at a commit without the merge"
+  [[ "$tested" == "$merged" ]] || fail "check did not run at the finalized merge commit"
   timeout 120 gh api "repos/$repo/compare/$tested...main" --jq .status >"$run_dir/tested-main-ancestry"
   [[ $(<"$run_dir/tested-main-ancestry") =~ ^(identical|ahead)$ ]] || fail "check did not run at a commit on main"
   timeout 120 gh api "repos/$repo/contents/runs/$issue/build.txt?ref=$tested" --jq .content |
@@ -166,8 +215,11 @@ EOF
 
 :::check{#file-on-main run="Read runs/{{ISSUE}}/build.txt at the exact default branch commit you tested." when="after_merge"}
 The file holds exactly the issue key {{ISSUE}} and the tested commit contains the merge.
+Reading the file takes only a few seconds. If the rig has not released this check after the merge, wait 30 seconds and check again at the deadline.
 :::
 EOF
+  docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -v ON_ERROR_STOP=1 \
+    <"$root/scripts/e2e/lib/architect-a2-audit.sql" >/dev/null
   new_run architect-a2 "$work/spec.md" "$work/plan.md" "$work/verification.md"
   dispatch_get "issues/$issue/artifacts" >"$run_dir/artifacts.json"
   for name in spec.md verification.md; do
@@ -196,15 +248,29 @@ EOF
   cp "$run_dir/architect-waits.json" "$run_dir/architect-waits-before-report.json"
   cp "$run_dir/work-record.json" "$run_dir/work-record-before-report.json"
   daemon_state >"$run_dir/state-with-implementer.json"
+  jq -en --slurpfile first "$work/architect-a2-first-decision.json" \
+    --slurpfile replay "$work/architect-a2-replayed-decision.json" --slurpfile record "$run_dir/work-record.json" '
+      ($record[0].session_requests | map(select(.role == "implementer")) | .[0].request_id) as $request |
+      $request != null and $first == $replay and ($first | length) == 1 and $first[0].answer == "committed" and
+      [$first[0].result.actions[].request_id] == [$request]
+    ' >"$run_dir/decision-replay-holds.json" || fail "identical first decision did not replay its recorded implementer request"
+  cp "$work/architect-a2-first-decision.json" "$work/architect-a2-replayed-decision.json" "$run_dir/"
   : >"$work/architect-a2-implementer-release"
   until_true 1800 "the protected merge and the second refused close" architect_a2_check_still_pending
+  until_true 120 "the merger to declare its short after-merge check wait" architect_a2_merger_wait_open
   : >"$work/architect-a2-check-release"
   runner watch --until 'done' --timeout 1800 >"$run_dir/done.json"
-  runner capture --label end >/dev/null
   architect_a2_records
   architect_a2_events
   architect_a2_waits
+  architect_a2_waits merger
   architect_a2_receipts
+  dispatch_human GET "issues/$issue" >"$run_dir/issue-after-receipts.json"
+  jq -e --arg issue "$issue" '.key == $issue and .status == "done"' "$run_dir/issue-after-receipts.json" >/dev/null ||
+    fail "the issue was no longer done after reading its receipts"
+  runner capture --label end >/dev/null
+  architect_a2_events
+  architect_a2_audit
   jq '[.[] | select(.type != "work.task_terminal")]' "$run_dir/snapshots/end/events.json" >"$run_dir/without-task-terminal.json"
   if architect_a2_judge "$run_dir/without-task-terminal.json" >"$run_dir/judge-control.txt" 2>&1; then
     fail "the judge passed with the terminal event removed"

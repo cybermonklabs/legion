@@ -22,11 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The rig's stand-in roles load no session. Let their short settling timer run without
-// stepping a day, while clock changes for verification remain explicit.
 type closeWaitClock struct{ hourClock }
 
 func (c *closeWaitClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
@@ -36,8 +35,6 @@ func (c *closeWaitClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
 	return c.hourClock.AfterFunc(d, f)
 }
 
-// closeWaitPods shares the steps rig's process fake and models removal of each issue's pod.
-// Stopping one role leaves the pod readable until the daemon actually releases it.
 type closeWaitPods struct{ *releaseRuntime }
 
 func (p closeWaitPods) IssueSandbox(issue string) (string, bool) {
@@ -55,6 +52,7 @@ func (p closeWaitPods) ReleaseIssue(ctx context.Context, issue, pod string, auth
 
 func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, tt := range []struct {
 		name       string
 		production claim.Role
@@ -66,15 +64,13 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		{name: "production_check_ended", production: claim.RoleTester},
 		{name: "production_check_open", production: claim.RoleTester, open: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		run(tt.name, func(t *testing.T) {
 			mergedIssueWaitsForCheck(t, tt.production, tt.unowned, tt.open)
 		})
 	}
+	wait()
 }
 
-// mergedIssueWaitsForCheck runs v-check-wait. With production set, open keeps M's production check
-// open over the three days, its tester's next look named past them; otherwise the check ends
-// not_run at a short bound before the first day.
 func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open bool) {
 	t.Helper()
 	clock := &closeWaitClock{}
@@ -104,13 +100,11 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			}
 			o.runtime = fakeRuntime(pods, rig.built).runtime
 			o.podLoadSettle = tasksRigLoadSettle
-			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, doneByChecksOutboxSweep
+			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, 100*time.Millisecond
 		},
 	})
 	ctx := testwait.Context(t)
 	pool := r.st.Pool()
-	// The outbox uses wall time. After a jump, bring forward only the listed first attempts
-	// whose due time the test clock has reached, never retries or obligation points.
 	bringDue := func(issue string, kinds ...string) {
 		if _, err := pool.Exec(ctx, `update outbox set next_at = now()
 			where issue = $1 and kind = any($2) and attempts = 0 and lease_token = ''
@@ -133,8 +127,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
 		r.walkToMerging(pull, head)
-		// The merger completes and ends its turn, as a real one does, so no claim of the issue
-		// stays in a turn that would keep its pod whatever the verifying hold decides.
 		mergedAt, status, body := r.mergeAndComplete(pull, commit)
 		if issue == m {
 			launchMark = len(r.rt.Calls())
@@ -158,7 +150,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	}
 	mAt := merge(m, doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit)
 	nAt := merge(n, doneByChecksGadgetsPull, doneByChecksGadgetsHead, doneByChecksGadgetsMerge)
-	// endOwner ends the session of issue's owner by its own exit, as a real architect's ends.
 	endOwner := func(issue string) {
 		owner := r.claims[r.tokenOf(issue, claim.RoleArchitect)]
 		held := r.d.claim(owner.token)
@@ -188,8 +179,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		opened, lookID, _ = r.lookOf(checker, 1, stepRecordsWait)
 		check := readProductionCheck(t, pool, r.records, m)
 		if open {
-			// The tester names its next look after the third day and inside the bound, so the
-			// check stays open between looks over the days the test reads.
 			wake = clock.Now().Add(84 * time.Hour).Truncate(time.Second)
 			r.reportLook(checker, opened, 1, lookID, "pending", &wake)
 			checker.endTurn()
@@ -202,8 +191,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			clock.pass(check.BoundAt.Sub(clock.Now()))
 			reportListener()
 			bringDue(m, string(record.OutboxKindCheckBound))
-			// The bound opens the last look at the stepped time, so its start row is due on the
-			// test clock and not yet on the outbox's wall clock.
 			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
 				bringDue(m, string(record.OutboxKindSupervise))
 				var ran bool
@@ -214,8 +201,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 					and written.payload->>'op' = 'start' and (written.payload->>'checkLook')::int = 2`, m).Scan(&ran); err != nil {
 					t.Fatal(err)
 				}
-				return ran && readProductionCheck(t, pool, r.records, m).Looks == 2
+				last := readProductionCheck(t, pool, r.records, m)
+				return ran && last.Looks == 2 && last.LookOpen
 			})
+			bringDue(m, string(record.OutboxKindSupervise))
 			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
 			checker.endTurn()
@@ -228,12 +217,16 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		launchMark = len(r.rt.Calls())
 	}
-	testwait.Eventually(t, "the daemon to finish notices from before the owner's exit", func() bool {
-		var notices int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'`, m).Scan(&notices); err != nil {
+	testwait.Eventually(t, "the notice and worker lanes to finish "+m+"'s pre-exit messages", func() bool {
+		var drained bool
+		if err := pool.QueryRow(ctx, `select not exists (
+			select 1 from outbox where (kind = 'notice' and issue = $1)
+			or (kind = 'worker_event' and issue = $2
+				and payload->'events' @> jsonb_build_array(jsonb_build_object('issue', $1::text)))
+		)`, m, r.cfg.Project).Scan(&drained); err != nil {
 			t.Fatal(err)
 		}
-		return notices == 0
+		return drained
 	})
 	ended := 0
 	if production != "" && !open {
@@ -242,10 +235,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	if got := writtenNotices(t, pool, m, record.CloseWaitNoResultNotice); len(got) != ended {
 		t.Fatalf("%s's production-check-end notices = %+v, want %d", m, got, ended)
 	}
-	// Every notice for M after this point fails the test, whatever its kind. So does a session
-	// start, a controller notice or a role message queued under M's key: those rows run on the
-	// outbox's wall clock, which the stepped days do not reach, so the test counts what the daemon
-	// wrote rather than what ran.
 	noticeMark := len(writtenNotices(t, pool, m, ""))
 	queuedFor := func() (starts, controller, role, dispatch int) {
 		if err := pool.QueryRow(ctx, `select count(*) filter (where kind = $2 and payload->>'op' = 'start'),
@@ -292,9 +281,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatal("the project controller never registered")
 	}
 	points := outboxWrites(t, pool, m, record.OutboxKindCorePoint)
-	// writtenKinds counts each kind of row written under M's key. Over the days only the wait's own
-	// rows may grow: the daily read of its checks, the publication of its stored wait and its
-	// Dispatch status, the kinds a green run writes. Any other kind is the daemon acting on the wait.
 	writtenKinds := func() map[string]int {
 		rows, err := pool.Query(ctx, `select kind, count(*) from outbox_written where issue = $1 group by kind`, m)
 		if err != nil {
@@ -318,15 +304,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	waitKinds := map[string]bool{string(record.OutboxKindCloseRead): true, string(record.OutboxKindCloseWaitPublish): true,
 		string(record.OutboxKindDispatchStatus): true}
 	kindsMark := writtenKinds()
-	// A status row queued at a stepped day runs only once the outbox's wall clock reaches it, so
-	// the Dispatch read cannot see it: each one written over the days must hold testing.
 	var statusMark int64
 	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from outbox_written where issue = $1`, m).Scan(&statusMark); err != nil {
 		t.Fatal(err)
 	}
-	// silent fails the test on anything the daemon did for M's wait after its owner's exit: an
-	// obligation point, a notice, a queued start or message, an Envoy message to a session, a
-	// Dispatch message, or a session start or resume.
 	silent := func(when string) {
 		t.Helper()
 		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
@@ -361,10 +342,12 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
 		r.notices.mu.Unlock()
-		// The state topic carries record changes to Dispatch's own reader, never to a session.
-		stateTopic := notify.StateTopic(r.project)
+		stateTopic, workerTopic := notify.StateTopic(r.project), notify.WorkerTopic(r.project)
 		for _, message := range messages {
 			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
+				continue
+			}
+			if message.Topic == workerTopic && onlyEndsOf(message.Payload, m) {
 				continue
 			}
 			var notice record.Notice
@@ -446,8 +429,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if t.Failed() {
 			return
 		}
-		// The bound is the rig's for the running daemon. The failure names the hold last read,
-		// so a run that never records verifying shows the rule's actual answer for the pod.
 		var hold *api.PodHoldView
 		if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
 			hold = r.d.state().Issues[m].PodHold
@@ -476,8 +457,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Logf("%s closed after Dispatch recorded its pass: %s", n, result)
 		}
 	}
-	// Day 3's own rows run on the outbox's wall clock once due. Let every row due now finish, so
-	// that what they write is in the last reading.
 	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
 		var due int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and next_at <= now()`, m).Scan(&due); err != nil {
@@ -488,4 +467,22 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatalf("after day 3: %s's due outbox rows did not finish within %s", m, stepRecordsWait)
 	}
 	silent("after day 3")
+}
+
+func onlyEndsOf(payload, issue string) bool {
+	var message record.WorkerEvent
+	if json.Unmarshal([]byte(payload), &message) != nil {
+		return false
+	}
+	ends := 0
+	for _, event := range message.Events {
+		if event.Issue != issue {
+			continue
+		}
+		if event.Kind != workerevent.End {
+			return false
+		}
+		ends++
+	}
+	return ends > 0
 }

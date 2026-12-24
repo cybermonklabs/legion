@@ -59,6 +59,7 @@ func storedWorkerRun(t *testing.T, c liveClaim) record.Run {
 }
 
 func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	before := storedWorkerRun(t, worker)
 	wait := declareWorkerWait(t, worker, "  the check result  ")
@@ -79,13 +80,15 @@ func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *tes
 }
 
 func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, text, wake, session, code, message string
+		ahead                                    time.Duration
 		status                                   int
 	}{
 		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
 		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
-		{name: "too far", text: "the check", wake: time.Now().UTC().Add(24*time.Hour + time.Minute).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
+		{name: "too far", text: "the check", ahead: 24*time.Hour + time.Minute, code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
 		{name: "another session", text: "the check", session: "another-session", message: claim.SameAgentRefusal.Message, status: claim.SameAgentRefusal.Status},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +96,9 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 			wake, session := tc.wake, tc.session
 			if wake == "" {
 				wake = time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			}
+			if tc.ahead != 0 {
+				wake = time.Now().UTC().Add(tc.ahead).Format(time.RFC3339)
 			}
 			if session == "" {
 				session = worker.session
@@ -116,9 +122,6 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	}
 }
 
-// A wake time under a minute after the declaration is taken, and so is one that had passed by the
-// declaration: each is recorded on the worker's run with the wake time it names, and its timer is
-// due at that time, or at the declaration where the time had passed, so that its time comes at once.
 func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -163,6 +166,7 @@ func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
 }
 
 func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
+	t.Parallel()
 	h, engine, worker := newWaitWorker(t)
 	first := declareWorkerWait(t, worker, "the first result")
 	second := declareWorkerWait(t, worker, "the second result")
@@ -192,9 +196,8 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
-// A wait id is matched whole, whatever it holds, a slash among it: news of the id's part before its
-// slash, or of the id and more, ends nothing, and news of the whole id ends exactly that wait.
 func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	run := storedWorkerRun(t, worker)
 	const id = "news/for-the-check"
@@ -234,14 +237,8 @@ func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
 	}
 }
 
-// An update ask reaches a waiting worker under the key the daemon publishes it with
-// (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
-// holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
-// either form, and the route answers that it was the claim's own update ask without applying news:
-// the declared wait stays open on its stored run and in the owed answer. The forwarded key of
-// another claim, the role's second agent on the issue, is no update ask of this claim: the report
-// takes the ordinary news path, which ends the wait and answers no update ask.
 func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the remote check")
 	other, err := claim.AgentToken(testProject, worker.issue, "implementer-2")
@@ -261,8 +258,6 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		return answer
 	}
 
-	// The key names the claim, the row and the row's created_at, in microseconds since the epoch;
-	// an ask in flight across the upgrade to that form names the claim and the row alone.
 	own := "legion-update-ask:" + string(worker.token) + ":71:1797665400123456"
 	before := "legion-update-ask:" + string(worker.token) + ":71"
 	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before} {
@@ -290,6 +285,7 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 }
 
 func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T) {
+	t.Parallel()
 	h, engine, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the result")
 	run := storedWorkerRun(t, worker)
@@ -313,6 +309,7 @@ func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T
 }
 
 func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
 		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check",
@@ -327,6 +324,7 @@ func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
 }
 
 func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{
 		Project: testProject, Repositories: testRepositories,
@@ -350,9 +348,6 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 		from outbox where kind = 'supervise' and payload->>'waitId' = $1`, wait.ID).Scan(&branch, &text); err != nil {
 		t.Fatal(err)
 	}
-	// A start names a branch only where it is a task's own (record.SuperviseRequest.Branch, which
-	// validateOutboxPayload refuses for the issue's own branch): a start that names none works on
-	// the issue's own branch, so that is the branch it queues.
 	if branch == "" {
 		branch = claim.IssueBranch(worker.issue)
 	}
@@ -361,11 +356,8 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 	}
 }
 
-// A worker that declares a wait in the turn of a task of no entry, such as the task a wait's time
-// sends, still works the entry its role last served, and the declaration records that entry beside
-// the task it took. So the level resume a relaunch queues for that entry, and that task sent again,
-// hand the worker no new work, and neither ends the wait.
 func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
@@ -414,12 +406,8 @@ func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
 	standing("the level resume of the entry the role serves")
 }
 
-// A worker that declares a wait while the daemon has queued its claim a task of a newer entry
-// still works the entry its role last served: the claim was given the newer entry
-// (supervise.Claim.GivenEntry), but no turn of the worker confirmed it. The declaration takes the
-// served entry, so the send of the queued task is new work, which ends the wait rather than being
-// held by it as a repeat of the work the declaration took.
 func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
@@ -467,13 +455,10 @@ func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *t
 	}
 }
 
-// Each refusal of a wait route that no workflow judges writes one log line, which names the route,
-// the claim, and the refusal's code or sentence, and never the secret. The workflow logs each
-// refusal of a declaration it judges itself.
 func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	idle := newLiveClaim(t, h, worker.issue, claim.RoleTester)
-	// A daemon that runs no workflow (no Options.Handlers) records no wait.
 	plain := newHarness(t)
 	alone := newLiveClaim(t, plain, worker.issue, claim.RoleImplementer)
 	wake := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
@@ -522,9 +507,6 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 	}
 }
 
-// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
-// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
-// and attempt, and its claim.
 func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id string, run record.Run) {
 	t.Helper()
 	want := WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
@@ -539,14 +521,8 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id strin
 	}
 }
 
-// A merger in merging whose merge waits on a hold it cannot move, such as the merge window,
-// declares its wait, and the wait is recorded on the run the merger works: the merge run of the
-// task that merges, which is the claim's stored run (record.Store.RunOfClaim) as a step's run is
-// its worker's. The owed answer, which the plugin reads before it sends a reminder, carries that
-// wait. The issue and its task stand unheld in merging with the pull request open, so the merger
-// owes its merge before and after the declaration: the hold is the wait's text, not a hold the
-// daemon records.
 func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	recordPullRequest(t, h, record.PullRequestOpen)
@@ -581,6 +557,20 @@ func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", owed.Wait, wait.ID, run)
 }
 
+func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	const issue = "LEGION-208"
+	seedIssueAt(t, h, issue, phase.Planning)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	res := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: "worker report", WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	}, nil)
+	if got := refused(t, res, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "this claim works no stored phase run; nothing was recorded" {
+		t.Fatalf("A1 architect wait refusal: %q", got)
+	}
+}
+
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
@@ -609,7 +599,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
-		WaitingOn: "the person's answer", WaitID: "architect-answer", WakeAt: at.Add(time.Hour).Format(time.RFC3339),
+		WaitingOn: "the person's answer", WaitID: "architect-answer", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
 		EndsOn: []record.WaitPredicate{{Type: "ask.answered", ID: askID}}}
 	foreign := req
 	foreign.SessionID = "unrelated-session"
@@ -621,12 +611,31 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	far := req
 	far.WakeAt = at.Add(24*time.Hour + time.Minute).Format(time.RFC3339)
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", far, nil), http.StatusBadRequest, "WAIT_TOO_FAR")
+	for _, tc := range []struct {
+		name, id string
+		endsOn   []record.WaitPredicate
+	}{
+		{"missing wait ID", "", req.EndsOn},
+		{"missing predicates", req.WaitID, nil},
+		{"unsupported predicate", req.WaitID, []record.WaitPredicate{{Type: "issue.closed"}}},
+		{"missing ask ID", req.WaitID, []record.WaitPredicate{{Type: "ask.answered"}}},
+		{"missing child key", req.WaitID, []record.WaitPredicate{{Type: "issue.status_changed"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := req
+			invalid.WaitID, invalid.EndsOn = tc.id, tc.endsOn
+			if res := h.request(http.MethodPost, "/legion/v1/claims/wait", invalid, nil); res.Code != http.StatusBadRequest {
+				t.Fatalf("invalid A2 declaration: %d: %s", res.Code, res.Body)
+			}
+		})
+	}
 	var count int
 	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("a refusal recorded %d waits: %v", count, err)
 	}
 	deadlineOnly := req
 	deadlineOnly.WaitID, deadlineOnly.EndsOn = "", nil
+	deadlineOnly.WakeAt = at.Add(time.Hour).Format(time.RFC3339)
 	old := h.request(http.MethodPost, "/legion/v1/claims/wait", deadlineOnly, nil)
 	var legacy WaitResponse
 	decodeInto(t, old, &legacy)
@@ -648,11 +657,17 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		if woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, deadline); err != nil || !woke {
 			t.Fatalf("could not resolve the deadline-only wait: %t, %v", woke, err)
 		}
-		wake, found, err := record.PendingEngineWake(ctx, tx)
-		if err != nil || !found {
-			t.Fatalf("deadline-only wake was not owed: %t, %v", found, err)
+		wakes, err := record.PendingEngineWakes(ctx, tx)
+		if err != nil || len(wakes) != 1 {
+			t.Fatalf("deadline-only wake was not owed: %d, %v", len(wakes), err)
 		}
-		return record.DeliverEngineWake(ctx, tx, wake, deadline)
+		if started, err := record.BeginEngineWake(ctx, tx, wakes[0]); err != nil || !started {
+			t.Fatalf("could not start the deadline-only wake: %t, %v", started, err)
+		}
+		if err := record.DeliverEngineWake(ctx, tx, wakes[0], deadline); err != nil {
+			return err
+		}
+		return record.MarkEngineWakeFact(ctx, tx, key, deadline)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -674,6 +689,10 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if answer.Wait == nil || answer.Wait.ID != req.WaitID || answer.Wait.TakenEntry != 0 {
 		t.Fatalf("architect declaration should have no phase entry: %+v", answer.Wait)
 	}
+	deadline = at.Add(24 * time.Hour)
+	if !answer.Wait.WakeAt.Equal(deadline) {
+		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, deadline)
+	}
 	key := record.EngineWaitKey{AttemptID: attemptID, WaitID: req.WaitID}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.MarkEngineWaitFact(ctx, tx, key, at)
@@ -690,7 +709,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatalf("older client declaration: %d: %s", response.Code, response.Body)
 	}
 	decodeInto(t, response, &answer)
-	if answer.Wait == nil || answer.Wait.ID != req.WaitID || !answer.Wait.WakeAt.Equal(at.Add(time.Hour)) {
+	if answer.Wait == nil || answer.Wait.ID != req.WaitID || !answer.Wait.WakeAt.Equal(deadline) {
 		t.Fatalf("older client replaced the typed wait or changed its deadline: %+v", answer.Wait)
 	}
 	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
@@ -723,5 +742,20 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	replay := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+	if replay.Code != http.StatusOK {
+		t.Fatalf("exact retry of ended wait = %d: %s; want stored declaration", replay.Code, replay.Body)
+	}
+	var retried WaitResponse
+	decodeInto(t, replay, &retried)
+	if retried.Wait == nil || retried.Wait.ID != answer.Wait.ID || retried.Wait.WaitingOn != answer.Wait.WaitingOn ||
+		!retried.Wait.WakeAt.Equal(answer.Wait.WakeAt) || !retried.Wait.DeclaredAt.Equal(answer.Wait.DeclaredAt) {
+		t.Fatalf("exact retry returned %+v; want %+v", retried.Wait, answer.Wait)
+	}
+	req.WaitingOn = "a different report"
+	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
+		t.Fatalf("reused wait ID refusal: %q", got)
 	}
 }

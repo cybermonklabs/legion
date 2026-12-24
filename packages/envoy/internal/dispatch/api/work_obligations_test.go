@@ -44,10 +44,14 @@ func TestARunningFactSetsTheAttemptAndTheArchitectSeesTheFact(t *testing.T) {
 		answer.Projects = []string{legionOtherProject}
 	})
 	body := r.fact("running", reportWorkerSession)
-	for _, withoutDaemon := range []legionCredential{r.credential(t, "the shared token naming the daemon's session"), foreign, r.worker} {
+	for _, withoutDaemon := range []legionCredential{foreign, r.worker} {
 		if response := r.postFact(t, withoutDaemon, body); response.Code != http.StatusForbidden && response.Code != http.StatusNotFound {
 			t.Fatalf("%s: HTTP %d: %s", withoutDaemon.name, response.Code, response.Body.String())
 		}
+	}
+	spoof := r.credential(t, "the shared token naming the daemon's session")
+	if response := r.postFact(t, spoof, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("caller-supplied actor must fail the wire contract: HTTP %d %s", response.Code, response.Body)
 	}
 	r.factCount(t, 0)
 	r.storedRequestCount(t, body["request_id"], 0)

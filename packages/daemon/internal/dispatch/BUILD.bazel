@@ -28,6 +28,11 @@ go_library(
     ],
 )
 
+exports_files(
+    ["composed_previous_reader_test.go.in"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 go_test(
     name = "dispatch_test",
     srcs = [
@@ -39,7 +44,6 @@ go_test(
         "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
-        "composed_previous_reader_test.go",
         "credential_tail_test.go",
         "engine_test.go",
         "forward_merges_test.go",
@@ -66,7 +70,6 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":dispatch"],
     services = ["postgres"],
     tags = [
@@ -86,7 +89,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -97,7 +99,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -108,7 +109,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_resolved_any",
@@ -119,8 +119,6 @@ filegroup(
     ],
 )
 
-# The file packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
-# relative path by //packages/contracts's tests (its _GO_READS).
 # keep
 filegroup(
     name = "reads_contracts",
@@ -128,8 +126,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# Job test-arm64: the control patch of composed-workflows.sh that mutates this package, applied to
-# a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_composed_workflows_drop_client_issue",

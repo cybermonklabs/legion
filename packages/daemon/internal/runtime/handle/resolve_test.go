@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestResolveRefusesStaleEpoch(t *testing.T) {
@@ -34,10 +36,10 @@ func TestResolveRefusesStaleEpoch(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			resolver := Resolver{base: server.URL, client: *server.Client()}
-			start := Start{Issue: "TEST-1", Role: "implementer", RequestID: "e115361e-9b32-48bd-a1d2-15ffe72d7132", RuntimeHandle: key, RunEpoch: 5, ModeEpoch: 2}
+			start := runtime.SessionStart{Issue: "TEST-1", Role: "implementer", RequestID: "e115361e-9b32-48bd-a1d2-15ffe72d7132", RuntimeHandle: key, RunEpoch: 5, ModeEpoch: 2}
 			got, err := resolver.Resolve(t.Context(), start)
 			if row.wantStale {
-				if !errors.Is(err, ErrStale) {
+				if !errors.Is(err, runtime.ErrStaleHandle) {
 					t.Fatalf("Resolve = %v, want stale_handle", err)
 				}
 				return

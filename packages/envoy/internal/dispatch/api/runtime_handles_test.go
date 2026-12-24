@@ -37,7 +37,7 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 		token.Session, token.Scope, token.Projects = "legion-runtime:"+project, "legion-runtime", []string{project}
 		rig.broker.Says(project, token)
 	}
-	path := "/api/v2/runtime-handles/"+handle
+	path := "/api/v2/runtime-handles/" + handle
 	got := rig.serve(caller.presenting(t, http.MethodGet, path, "WORK", nil))
 	var resolved engineevent.EngineRuntimeHandle
 	if err := json.Unmarshal(got.Body.Bytes(), &resolved); got.Code != http.StatusOK || err != nil || resolved.Brief == nil || *resolved.Brief != "Use the provided checkout" || resolved.Checkout == nil || resolved.Checkout.CopyKey == nil || *resolved.Checkout.CopyKey != "shared" || resolved.Checkout.PodKey == nil || *resolved.Checkout.PodKey != "separate" || len(resolved.Inputs) != 1 {

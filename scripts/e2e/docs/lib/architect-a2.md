@@ -10,8 +10,12 @@ The implementer and merger use their own GitHub credentials for real writes, and
 
 The driver holds the implementer's report until it has read the open handle with the runtime diagnostic and observed the architect's wait.
 It then holds the after-merge result until Dispatch has finalized the protected merge and refused a second verified close for the pending check.
+The driver also waits for the merger to declare a short check deadline before it releases the file.
+The judge matches that wait to a wake at or after its deadline and to the reporting merger attempt.
 
 The judge joins requests, attempts, session facts, reports, obligations and decisions by their recorded identifiers.
 It requires the task terminal event before accepting the run, and runs against a copy with that event removed first.
+The scratch PostgreSQL audit retains committed legacy effects even if the daemon consumes their rows before close.
+The judge requires the four A2 session intents and rejects legacy worker starts or tasks, idle releases, default steps, close work, design gates, armed phase reminders, and every legacy notice except the architect's catch-up.
 The driver separately reads the merged pull request, its `gate` check, the recorded after-merge result and the fixture file at the result's tested commit.
 Read the output and scratch evidence before treating a failure as an agent failure: a source without the engine fact surface cannot prove these rows.

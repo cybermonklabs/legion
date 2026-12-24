@@ -1,20 +1,22 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func newRuntimeCommand(stdout io.Writer) *cobra.Command {
@@ -53,22 +55,22 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 			spec := runtime.SpawnSpec{Issue: work.IssueKey, Role: legionclaim.Role(work.Role), Session: runtime.SessionStart{
 				Issue: work.IssueKey, Role: work.Role, Mode: mode, RuntimeHandle: key,
 			}}
-			var checkout string
+			preparation := handle.SessionWork{Prompts: composer}
 			if work.Checkout != nil {
-				repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+				spec.Repository, err = ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
 				if err != nil {
 					return err
 				}
-				location, err := workspace.Location(cfg.StateDir, repo, work.IssueKey)
-				if err != nil {
-					return err
-				}
-				if info, err := os.Stat(location.Clone); err == nil && info.IsDir() {
-					checkout = location.Clone
+				if work.Checkout.Base != nil {
+					var closeReader func()
+					preparation.ReadRole, closeReader, err = runtimeDiagnosticRoleReader(cfg, appauth.Options{})
+					if err != nil {
+						return err
+					}
+					defer closeReader()
 				}
 			}
-			preparation := runtime.SessionWork{Prompts: composer, Models: cfg.ListedModels()}
-			if err := preparation.Compose(cmd.Context(), &spec, work, checkout); err != nil {
+			if err := preparation.Compose(cmd.Context(), &spec, work); err != nil {
 				return err
 			}
 			prompt, err := runtime.ComposePrompt(spec.Prompt)
@@ -87,4 +89,23 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	resolve.Flags().StringVar(&key, "handle", "", "Dispatch runtime handle")
 	_ = resolve.MarkFlagRequired("handle")
 	return group(&cobra.Command{Use: "runtime", Short: "Inspect workspace runtime work"}, resolve)
+}
+
+func runtimeDiagnosticRoleReader(cfg config.Config, options appauth.Options) (handle.RoleReader, func(), error) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return nil, nil, err
+	}
+	apps, err := config.ResolveGitHubApps(cfg.GitHubApps)
+	if err != nil {
+		return nil, nil, fmt.Errorf("configure the GitHub Review App read lease for role overlays: %w", err)
+	}
+	tokens := appauth.New(apps, options)
+	return handle.NewRoleReader(git, cfg.GitOrigin, func(ctx context.Context, repo ghrepo.Repository) (string, error) {
+		lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
+		if err != nil {
+			return "", fmt.Errorf("get the GitHub Review App read lease for role overlays in %s: %w", repo, err)
+		}
+		return lease.Token, nil
+	}), tokens.Close, nil
 }

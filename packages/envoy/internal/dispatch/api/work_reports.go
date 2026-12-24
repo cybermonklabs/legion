@@ -65,7 +65,6 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 	var requestState string
 	var current, ran bool
 	var runEpoch, modeEpoch int64
-	// The daemon's first bound receipt, not the report body, proves the launch identity.
 	err := tx.QueryRow(ctx, `
 		select r.task_id, r.state, r.run_epoch, r.mode_epoch,
 		       coalesce(r.current_attempt = $3::text::uuid and r.session_id = $4, false),
@@ -242,11 +241,14 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID, report.Outcome == "pass"); err != nil {
 		return err
 	}
-	return s.appendWorkReportRecorded(ctx, tx, issue, actor, *report)
+	if err := s.appendWorkReportRecorded(ctx, tx, issue, actor, *report); err != nil {
+		return err
+	}
+	return s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor)
 }
 
 func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport) error {
-	var recorded engineevent.WorkReportRecordedArchitect
+	recorded := engineevent.WorkReportRecordedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 	p := &recorded.Payload
 	p.ObligationID, p.RequestID, p.SessionAttempt = report.ObligationID, report.RequestID, report.SessionAttempt
 	p.Outcome, p.WorkRound, p.Late = report.Outcome, report.WorkRound, report.Late
@@ -271,7 +273,10 @@ func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue 
 	for i, pr := range report.Evidence.PullRequests {
 		p.Evidence.PullRequests[i] = pr
 	}
-	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkReportRecorded, recorded)
+	engine := engineevent.WorkReportRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	engine.Payload.ObligationID, engine.Payload.RequestID, engine.Payload.SessionAttempt = p.ObligationID, p.RequestID, p.SessionAttempt
+	engine.Payload.Outcome, engine.Payload.WorkRound, engine.Payload.Late = p.Outcome, p.WorkRound, p.Late
+	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkReportRecorded, recorded, engine)
 }
 
 func readWorkRecordReports(ctx context.Context, q queryer, key string) ([]engineevent.EngineWorkReport, error) {

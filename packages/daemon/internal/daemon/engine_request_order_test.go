@@ -79,6 +79,7 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	started, unblock, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	pass := make(chan error, 1)
+	retries := make(engineDeliveryRetries)
 	rt.OnSpawn = func(ctx context.Context) error {
 		close(started)
 		select {
@@ -93,7 +94,7 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 	}
 	go func() {
 		defer close(finished)
-		_, err := w.engineWaitPass(pg.Worker(t.Context(), pg.ClassFacts))
+		_, err := w.engineWaitPass(pg.Worker(t.Context(), pg.ClassFacts), retries)
 		pass <- err
 	}()
 	t.Cleanup(func() {
@@ -136,7 +137,7 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 	if err := testwait.ReceiveWithin(t, 3*time.Second, "the engine wait pass to return", "a blocked launch must not hold the pass", pass); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.engineWaitPass(ctx); err != nil {
+	if _, err := w.engineWaitPass(ctx, retries); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -6,9 +6,11 @@ go_library(
         "engine_events_generated.go",
         "engine_records_generated.go",
         "engine_requests_generated.go",
+        "request_validation.go",
     ],
     importpath = "github.com/sjawhar/envoy/engineevent",
     visibility = ["//visibility:public"],
+    deps = ["@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema"],
 )
 
 go_test(

@@ -38,7 +38,7 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 			issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
 			return err
 		}
-		if record.OutOfWorkflow(issue.Status) {
+		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
 			return nil
 		}
 		launch = runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation,
@@ -57,12 +57,14 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		return start, nil
 	}
 	var attempt record.SessionAttempt
+	var replacementRevision int64
+	var replacing bool
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
 		if err != nil || !found || issue.Mode != "a2" {
 			return err
 		}
-		if record.OutOfWorkflow(issue.Status) {
+		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -82,6 +84,10 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		}
 		if attempt.RunEpoch != issue.RunEpoch || attempt.ModeEpoch != issue.ModeEpoch {
 			return supervise.ErrStartLeft
+		}
+		if attempt.ReceiptAt != nil && attempt.LaunchGeneration < c.Generation {
+			replacing, replacementRevision = true, issue.Revision
+			return nil
 		}
 		if c.SessionLost != "" && attempt.State == record.SessionStarting && attempt.RequestID != "" &&
 			attempt.AgentKey != "" && attempt.Cause != record.SessionKeyLost {
@@ -111,6 +117,17 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	}
 	if attempt.ID == "" {
 		return start, nil
+	}
+	if replacing {
+		if err := w.postEngineSessionFact(ctx, attempt, record.SessionFailed, "process_lost"); err != nil {
+			return start, err
+		}
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.ReplaceSessionAttempt(ctx, tx, attempt, uuid.NewString(), replacementRevision, w.clockNow())
+		}); err != nil {
+			return start, err
+		}
+		return w.prepareEngineLaunch(ctx, c)
 	}
 	lossGeneration := attempt.KeyedLossGeneration
 	if lossGeneration != nil && !attempt.KeyedLossRecorded {
@@ -149,7 +166,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return claim.SameAgentRefusal
 	}
 	if attempt.AgentKey == "" {
-		attempt.AgentKey = "fresh:" + attempt.ID
+		attempt.AgentKey = record.FreshSessionKey(attempt.ID)
 	}
 	if err := w.postEngineSessionFact(ctx, attempt, record.SessionRunning, "running"); err != nil {
 		return err
@@ -164,6 +181,23 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		w.signalEngineWait()
 	}
 	return nil
+}
+
+func (w *workflowRuntime) recordClaimEnd(ctx context.Context, c supervise.Claim, kind supervise.ClaimEndKind) error {
+	switch kind {
+	case supervise.ClaimEndFailed:
+		cause := "process_lost"
+		if c.FailureCause == supervise.CauseNeverRegistered || c.FailureCause == supervise.CauseLaunchRefused {
+			cause = "start_timeout"
+		}
+		return w.recordEngineEnd(ctx, c, record.SessionFailed, cause)
+	case supervise.ClaimEndStopped:
+		return w.recordEngineEnd(ctx, c, record.SessionEnded, "cancelled")
+	case supervise.ClaimEndExited:
+		return w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary")
+	default:
+		return fmt.Errorf("unknown claim end kind %d", kind)
+	}
 }
 
 func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim, state, cause string) error {
@@ -196,8 +230,7 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 }
 
 func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {
-	writer, ok := w.dispatch.(engineSessionFactWriter)
-	if !ok {
+	if w.engineFacts == nil {
 		return fmt.Errorf("cannot record engine session fact without the Dispatch engine writer")
 	}
 	issue, err := w.dispatch.IssueRow(ctx, attempt.Issue)
@@ -229,7 +262,7 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 	if attempt.AgentKey != "" {
 		request.AgentKey = &attempt.AgentKey
 	}
-	answer, err := writer.PostEngineSessionFact(ctx, attempt.Issue, request)
+	answer, err := w.engineFacts.PostEngineSessionFact(ctx, attempt.Issue, request)
 	if err != nil {
 		return err
 	}

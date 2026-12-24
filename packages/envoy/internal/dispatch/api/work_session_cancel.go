@@ -49,8 +49,10 @@ func (s *server) cancelWorkSession(ctx context.Context, tx pgx.Tx, issue engineI
 			*pending = append(*pending, engineMessageDelivery{message: message, written: written})
 		}
 	}
-	payload := engineevent.WorkSessionCancelledArchitect{}.Payload
-	payload.RequestID, payload.RecordRevision, payload.DecisionID, payload.Reason = action.RequestID, decision.RecordRevision, decision.DecisionID, action.Reason
-	payload.TaskIssueKey = taskIssue
-	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionCancelled, payload)
+	architect := engineevent.WorkSessionCancelledArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	architect.Payload.RequestID, architect.Payload.RecordRevision = action.RequestID, decision.RecordRevision
+	architect.Payload.DecisionID, architect.Payload.Reason, architect.Payload.TaskIssueKey = decision.DecisionID, action.Reason, taskIssue
+	engine := engineevent.WorkSessionCancelledEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	engine.Payload.RequestID, engine.Payload.RecordRevision = action.RequestID, decision.RecordRevision
+	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionCancelled, architect, engine)
 }

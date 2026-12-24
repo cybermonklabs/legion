@@ -18,7 +18,7 @@ func TestTypedWaitFieldsStartAtTheirContract(t *testing.T) {
 		if !slices.Contains(paths, "wakeAt") {
 			t.Fatalf("contract %d has no wait deadline", contract)
 		}
-		for _, field := range []string{"ends_on", "ends_on.*", "ends_on.*.id", "ends_on.*.type", "wait_id"} {
+		for _, field := range []string{"endsOn", "endsOn.*", "endsOn.*.id", "endsOn.*.type", "waitId"} {
 			if got, want := slices.Contains(paths, field), contract == entry; got != want {
 				t.Errorf("contract %d carries %s: got %t, want %t", contract, field, got, want)
 			}

@@ -20,6 +20,10 @@ import (
 
 const engineFeedStream = "ENVOY_NOTIFICATIONS"
 
+type engineEventReader interface {
+	EngineEventsAfter(context.Context, string, int64) (engineevent.EngineEventsPage, error)
+}
+
 func openEngineFeed(ctx context.Context, js jetstream.JetStream, project string) (jetstream.Consumer, error) {
 	return js.CreateOrUpdateConsumer(ctx, engineFeedStream, jetstream.ConsumerConfig{
 		Durable:       "legion-go-" + project + "-engine",
@@ -48,21 +52,7 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 			return fmt.Errorf("read engine feed: %w", err)
 		}
 		work, cancel := context.WithTimeout(ctx, 25*time.Second)
-		var event intake.EngineEvent
-		event, err = applyEngineFeedEvent(work, w.pool, w.dispatchProject, message.Data())
-		if err == nil {
-			switch fact := event.Value.(type) {
-			case *engineevent.WorkObligationOpenedEngine, *engineevent.AskAnsweredEngine,
-				*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
-				w.signalEngineWait()
-			case *engineevent.WorkReportRecordedEngine:
-				if !fact.Payload.Late && fact.Payload.SessionAttempt != nil {
-					w.signalEngineWait()
-				}
-			case *engineevent.WorkSessionRequestedEngine:
-				err = w.applyA2SessionRequest(work, fact)
-			}
-		}
+		err = w.applyEngineDelivery(work, message.Data())
 		cancel()
 		var deliveryErr error
 		if err != nil {
@@ -78,24 +68,96 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 	return nil
 }
 
-func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string, wire []byte) (intake.EngineEvent, error) {
+func (w *workflowRuntime) applyEngineDelivery(ctx context.Context, wire []byte) error {
+	var hint struct {
+		EventSeq int64  `json:"event_seq"`
+		Project  string `json:"project"`
+	}
+	if payload, err := engineEventPayload(wire); err == nil {
+		_ = json.Unmarshal(payload, &hint)
+	}
+	target := int64(0)
+	if hint.Project == w.dispatchProject {
+		target = hint.EventSeq
+	}
+	if w.engineEvents == nil {
+		return errors.New("Dispatch engine replay has no reader")
+	}
+	after, err := record.EngineFeedCursor(ctx, w.pool, w.dispatchProject)
+	if err != nil {
+		return err
+	}
+	for target <= 0 || after < target {
+		page, err := w.engineEvents.EngineEventsAfter(ctx, w.dispatchProject, after)
+		if err != nil {
+			return err
+		}
+		if len(page.Events) == 0 {
+			return nil
+		}
+		if page.NextAfter <= after {
+			return fmt.Errorf("Dispatch replay page did not advance: cursor %d, next %d", after, page.NextAfter)
+		}
+		for _, fact := range page.Events {
+			if err := w.applySequencedEngineEvent(ctx, fact); err != nil {
+				return err
+			}
+		}
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.AdvanceEngineFeedCursor(ctx, tx, w.dispatchProject, page.NextAfter)
+		}); err != nil {
+			return err
+		}
+		after = page.NextAfter
+	}
+	return nil
+}
+
+func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []byte) error {
+	event, err := applyEngineFeedEvent(ctx, w.pool, w.dispatchProject, wire)
+	if err != nil {
+		return err
+	}
+	switch fact := event.Value.(type) {
+	case *engineevent.WorkObligationOpenedEngine, *engineevent.AskAnsweredEngine,
+		*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
+		w.signalEngineWait()
+	case *engineevent.WorkReportRecordedEngine:
+		if !fact.Payload.Late && fact.Payload.SessionAttempt != nil {
+			w.signalEngineWait()
+		}
+	case *engineevent.WorkSessionRequestedEngine:
+		return w.applyA2SessionRequest(ctx, fact)
+	}
+	return nil
+}
+
+func engineEventPayload(wire []byte) ([]byte, error) {
 	var outer struct {
 		Type    string          `json:"type"`
 		Source  string          `json:"source"`
 		Payload json.RawMessage `json:"payload"`
 	}
 	if err := json.Unmarshal(wire, &outer); err != nil {
-		return intake.EngineEvent{}, fmt.Errorf("decode engine feed message: %w", err)
+		return nil, fmt.Errorf("decode engine feed message: %w", err)
 	}
 	if outer.Type == "" && outer.Source == "dispatch" {
 		wire = outer.Payload
 		if len(wire) > 0 && wire[0] == '"' {
 			var body string
 			if err := json.Unmarshal(wire, &body); err != nil {
-				return intake.EngineEvent{}, fmt.Errorf("decode engine feed message payload: %w", err)
+				return nil, fmt.Errorf("decode engine feed message payload: %w", err)
 			}
 			wire = []byte(body)
 		}
+	}
+	return wire, nil
+}
+
+func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string, wire []byte) (intake.EngineEvent, error) {
+	wire, err := engineEventPayload(wire)
+	if err != nil {
+		return intake.EngineEvent{}, err
 	}
 	event, err := intake.DecodeEngineEvent(wire)
 	if errors.Is(err, intake.ErrUnknownEngineEvent) {

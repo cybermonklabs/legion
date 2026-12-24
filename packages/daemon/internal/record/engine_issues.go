@@ -78,11 +78,12 @@ type EngineObligation struct {
 
 func PutEngineObligation(ctx context.Context, tx pgx.Tx, obligation EngineObligation) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into engine_obligations
-		(obligation_id, issue_key, owed_since, deadline, state, applied_event_seq)
-		values ($1, $2, $3, $4, $5, $6)
+		(obligation_id, issue_key, owed_since, deadline, state, applied_event_seq, first_open_event_seq)
+		values ($1, $2, $3, $4, $5, $6::bigint, case when $5 = 'open' then $6::bigint end)
 		on conflict (obligation_id) do update set
 		owed_since = coalesce(excluded.owed_since, engine_obligations.owed_since),
 		deadline = coalesce(excluded.deadline, engine_obligations.deadline),
+		first_open_event_seq = coalesce(engine_obligations.first_open_event_seq, excluded.first_open_event_seq),
 		state = excluded.state, applied_event_seq = excluded.applied_event_seq
 		where excluded.issue_key = engine_obligations.issue_key
 		  and excluded.applied_event_seq > engine_obligations.applied_event_seq`,
@@ -117,4 +118,19 @@ func EngineOwnedIssues(ctx context.Context, db interface {
 		owned[id] = true
 	}
 	return owned, nil
+}
+
+func EngineFeedCursor(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, project string) (int64, error) {
+	var seq int64
+	err := db.QueryRow(ctx, `select coalesce((select event_seq from engine_watermarks where project = $1), 0)`, project).Scan(&seq)
+	return seq, err
+}
+
+func AdvanceEngineFeedCursor(ctx context.Context, tx pgx.Tx, project string, seq int64) error {
+	_, err := tx.Exec(ctx, `insert into engine_watermarks(project, event_seq) values ($1, $2)
+	on conflict (project) do update set event_seq = excluded.event_seq
+	where excluded.event_seq > engine_watermarks.event_seq`, project, seq)
+	return err
 }

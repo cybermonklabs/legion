@@ -38,7 +38,16 @@
       "answer": "refused",
       "reason": "close_basis_unmet",
       "current_revision": 12,
-      "result": { "unmet": [{ "condition": "delivery", "ref": "TEST-1" }] }
+      "result": {
+        "unmet": [
+          { "condition": "delivery", "ref": "acme/widgets#31" },
+          {
+            "condition": "after_merge",
+            "ref": "dispatch://TEST-1/artifact/verification#b-k1%2Estep"
+          },
+          { "condition": "open_child", "ref": "TEST-2" }
+        ]
+      }
     }
   ]
 }

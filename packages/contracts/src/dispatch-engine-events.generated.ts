@@ -18,9 +18,11 @@ type RepositoryKey = string;
 type EngineMode = ("a1" | "a2");
 
 type EngineCloseCondition = {
-  readonly "condition": ("check" | "after_merge" | "delivery_set" | "delivery" | "defect" | "request");
-  readonly "ref": RecordKey;
+  readonly "condition": ("check" | "after_merge" | "delivery_set" | "delivery" | "defect" | "request" | "open_child");
+  readonly "ref": CloseConditionRef;
 };
+
+type CloseConditionRef = string;
 
 type SessionKey = string;
 
@@ -446,7 +448,7 @@ export type ArchitectEngineEvent =
       readonly "session_proven"?: true & boolean;
       readonly "token_id"?: string;
       readonly "token_name"?: string;
-      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
       readonly "agent"?: string;
       readonly "run"?: string;
     };
@@ -459,7 +461,7 @@ export type ArchitectEngineEvent =
       readonly "session_proven"?: true & boolean;
       readonly "token_id"?: string;
       readonly "token_name"?: string;
-      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
       readonly "agent"?: string;
       readonly "run"?: string;
     };
@@ -508,7 +510,7 @@ export type ArchitectEngineEvent =
       readonly "session_proven"?: true & boolean;
       readonly "token_id"?: string;
       readonly "token_name"?: string;
-      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
       readonly "agent"?: string;
       readonly "run"?: string;
     };
@@ -525,7 +527,7 @@ export type ArchitectEngineEvent =
         readonly "session_proven"?: true & boolean;
         readonly "token_id"?: string;
         readonly "token_name"?: string;
-        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
         readonly "agent"?: string;
         readonly "run"?: string;
       };
@@ -538,7 +540,7 @@ export type ArchitectEngineEvent =
         readonly "session_proven"?: true & boolean;
         readonly "token_id"?: string;
         readonly "token_name"?: string;
-        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
         readonly "agent"?: string;
         readonly "run"?: string;
       };
@@ -583,7 +585,7 @@ export type ArchitectEngineEvent =
         readonly "session_proven"?: true & boolean;
         readonly "token_id"?: string;
         readonly "token_name"?: string;
-        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
         readonly "agent"?: string;
         readonly "run"?: string;
       };
@@ -596,7 +598,7 @@ export type ArchitectEngineEvent =
         readonly "session_proven"?: true & boolean;
         readonly "token_id"?: string;
         readonly "token_name"?: string;
-        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+        readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
         readonly "agent"?: string;
         readonly "run"?: string;
       };
@@ -640,7 +642,7 @@ export type ArchitectEngineEvent =
           readonly "session_proven"?: true & boolean;
           readonly "token_id"?: string;
           readonly "token_name"?: string;
-          readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+          readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
           readonly "agent"?: string;
           readonly "run"?: string;
         };
@@ -653,7 +655,7 @@ export type ArchitectEngineEvent =
           readonly "session_proven"?: true & boolean;
           readonly "token_id"?: string;
           readonly "token_name"?: string;
-          readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+          readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
           readonly "agent"?: string;
           readonly "run"?: string;
         };
@@ -727,7 +729,7 @@ export type ArchitectEngineEvent =
       readonly "session_proven"?: true & boolean;
       readonly "token_id"?: string;
       readonly "token_name"?: string;
-      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "issue-create") & string>;
+      readonly "scopes"?: ReadonlyArray<("person" | "approve" | "p0" | "settings" | "issue-create") & string>;
       readonly "agent"?: string;
       readonly "run"?: string;
     };

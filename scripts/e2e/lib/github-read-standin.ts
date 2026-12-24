@@ -83,9 +83,7 @@ if (import.meta.main) {
             headers: { "Content-Type": "application/json" },
           });
         }
-      } catch {
-        // No CLI output goes to evidence on an unrecognized upstream response.
-      }
+      } catch {}
       return Response.json(
         { message: "could not read the fixture repository from GitHub" },
         { status: 502 }
