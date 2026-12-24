@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  GitHub continuous integration webhook bodies and oversize markers expire after 12 hours in
+  `ENVOY_CI_COPIES`. Dispatch's body-free repair receipts expire after 72 hours in
+  `ENVOY_CI_RECEIPTS`. Only repositories with a registered `ci` follower generate references and
+  receipts on the notification stream. Their sessions keep the same topics and resume positions.
+  Dispatch keeps independent copy and receipt positions, and still receives repair answers on
+  the notification stream. Provision both streams and deploy the readers and grants before
+  turning copying on.
+time: 2026-12-23T20:49:32Z
+custom:
+  Issue: INFRA-3663

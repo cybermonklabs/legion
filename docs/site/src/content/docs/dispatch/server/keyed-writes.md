@@ -11,6 +11,7 @@ No route requires the header: a write without one runs as it always did, unkeyed
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
 The legacy-shaped delivery and Legion routes (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
+The privacy acknowledgement also runs unkeyed: a retry must check whether the project still has that open revision.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
@@ -22,6 +23,10 @@ For an array or bodiless success, `Prefer: return=representation; include="dispa
 A negotiated `204` becomes `200` with `value: null`.
 Without that preference, the status and body are unchanged, including an array's final newline.
 Object answers keep their existing optional `write_recipients` member without requiring the preference.
+For a limited member, a person's name appears in `write_recipients` only if the member can already
+see that person on a readable item in the write's project. An inbox subscription alone does not count.
+When the write records events, the limited member's snapshot reports that its audience is
+not complete (`known: false`), even if no recipient was removed.
 Changing `Prefer` on a retry neither changes the fingerprint nor runs the handler again.
 This build merges `Prefer` into `Vary` once without replacing existing members, and never answers `Dispatch-Canonical-Write-Value`.
 
@@ -144,7 +149,8 @@ A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte fo
 A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
 
 Define (`POST /api/v1/definitions`, and the same path under `/api/v2`) keeps the definition's id in its recovery point, in the transaction that commits the definition ([Rewrite and Define](/legion/dispatch/server/rewrite-and-define/)).
-A repeat answers `201` with `Idempotency-Replayed: ?1` and the current definition. It starts no new definition or use, but can resume an unfinished model call if its process stopped.
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the current definition.
+It starts no new definition or use, but can resume an unfinished model call if its process stopped.
 
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.

@@ -37,8 +37,7 @@ body: |-
   since clients of earlier releases still send it, and their request schemas keep declaring it;
   it moves no issue above any more. A status change
   that reopens an issue lists, in `changed` and in its dry run, each closed issue above it that the
-  reopen moves, but not one of a private project the caller's credential does not name. The component
-  `envoy-infra:gcp:Dispatch` takes
-  `parentStatusRuleProjects` in place of `parentStatusRule`, and refuses at preview an entry that
-  is not a project key as written, so a malformed key fails the preview rather than Dispatch's
-  start.
+  reopen moves, but not one of a private project the caller's credential does not name.
+  The component `envoy-infra:gcp:Dispatch` takes `parentStatusRuleProjects` in place of
+  `parentStatusRule`, and refuses at preview an entry that is not a project key as written,
+  so a malformed key fails the preview rather than Dispatch's start.
