@@ -7,13 +7,15 @@
 // the index itself each wait until a released build lists the index in no_longer_owed_indexes.txt
 // (store.ReleaseOrderRefusals).
 //
-//	LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations
+//	python3 bazel/stage-change-base.py --commit LEGION_PREVIOUS_RELEASE_SHA=<commit> <base> <dir>
+//	LEGION_BASE_SHA=<base> LEGION_BASE_SNAPSHOTS=<dir> LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations
 //	release-order --previous-release-state <state file>
 //
 // The previous release is the newest legion-envoy-v* release in the base's history. CI's targets
 // job resolves it (dispatch-build-prepare.sh resolve previous) and each test leg exports it as
 // LEGION_PREVIOUS_RELEASE_SHA. A change-base repository (bazel/change_base.bzl), MODULE.bazel's
-// previous_release_lists, reads that release's list at that commit, and --previous-release-state
+// previous_release_lists, reads that release's list at that commit, from the snapshot the targets
+// job stages beside the base's (bazel/stage-change-base.py --commit), and --previous-release-state
 // names its state file: under the state base, its files/ hold the list where the release holds
 // one. //packages/envoy:edited_migrations runs this command after edited-migrations
 // (scripts/edited-migrations-step.sh), in the sandbox, with no git and no network. It judges this

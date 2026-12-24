@@ -114,6 +114,8 @@ var stagingSetupSteps = [...]string{
 	"Resolve the earlier Dispatch builds",
 	"Resolve the previous release the release-order check reads",
 	"Download this run's selection",
+	"Give Bazel the staged change base",
+	"Stage the base files used by sandboxed tests",
 	"Read what this leg's part needs",
 	"Read whether this leg runs a test that reads the build graph",
 	"Write the build graph for this leg's tests that read it",
