@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "prclose_test",
+    size = "small",  # keep
     srcs = [
         "close_answer_test.go",
         "close_test.go",
@@ -37,6 +38,7 @@ go_test(
     ],
     embed = [":prclose"],
     services = ["postgres"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
