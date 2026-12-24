@@ -62,24 +62,11 @@ type Point struct {
 
 var ErrPointNotYetDue = errors.New("the point is not yet due at the runner's time")
 
-var ErrPointHeld = errors.New("the point's subject is held, and the core steps none of its events")
-
-var ErrSubjectHeld = errors.New("the core holds the subject of the event and applied nothing")
-
-type HeldSubject struct {
-	Words string
-}
-
-func (h *HeldSubject) Error() string {
-	return "the core holds its subject and steps none of its events: " + h.Words
-}
-
 type Result[F any] struct {
 	At      core.Time
 	Effects []F
 	Repeat  bool
 	Spent   bool
-	Held    string
 	Judged  bool
 }
 

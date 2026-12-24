@@ -10,39 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, pull taskPull, told func(Standing) string, freshSession bool) error {
-	if role == "" || role == claim.RoleArchitect {
-		return nil
-	}
-	issue, w := s.issue, s.walk
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
-		return err
-	}
-	at, err := e.standingPart(ctx, tx, s, rows, pull)
-	if err != nil {
-		return err
-	}
-	entry, err := e.entryRunOn(ctx, tx, issue, w, role)
-	if err != nil {
-		return err
-	}
-	work := told(at)
-	if entry.Entry.Entry != 0 {
-		if err := e.store.GiveRunTask(ctx, tx, entry.Ref, work, pull.snapshot()); err != nil {
-			return err
-		}
-	}
-	sent, err := e.withBaseMergeRun(ctx, tx, issue, s.workPhase(), work)
-	if err != nil {
-		return err
-	}
-	return e.started(ctx, tx, s, role, sent, entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
-}
-
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
 	if err := e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{}); err != nil {
 		return err
@@ -84,7 +51,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		}
 	}
 	if marks.retryReason != "" {
-		work = strings.TrimSpace(work) + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
+		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
 }

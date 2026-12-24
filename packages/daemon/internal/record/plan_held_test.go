@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -63,15 +64,6 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
 	second := TaskPlace{Kind: PlaceStep, Position: 2}
 	refusedEach(t, st, []refusedWrite{
-		{name: "a hold of a waiting task", task: "b", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID, HoldEscalated)
-		}},
-		{name: "a hold for the reason of a stop", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
-		}},
-		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "")
-		}},
 		{name: "a release of a running task", task: "a", write: func(tx pgx.Tx) error {
 			return NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID)
 		}},
@@ -85,26 +77,23 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.Place != second || a.HoldReason != HoldEscalated {
-			t.Fatalf("task a held as escalated reads %s at %+v for %q, want held at %+v for escalated", a.State, a.Place, a.HoldReason, second)
+			t.Fatalf("UNKNOWN: task a seeded held as escalated reads %s at %+v for %q, want held at %+v for escalated: the case's premise",
+				a.State, a.Place, a.HoldReason, second)
 		}
 		must(t, NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskRunning || a.Place != second || a.HoldReason != "" {
 			t.Fatalf("task a released reads %s at %+v for %q, want running at %+v for none", a.State, a.Place, a.HoldReason, second)
 		}
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, ""))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
-		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated {
-			t.Fatalf("task a held for a failed claim, then escalated, reads %s for %q, want held for escalated", a.State, a.HoldReason)
-		}
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it"))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" {
 			t.Fatalf("held task a stopped reads %s at %+v for %q, stopped for %q; want stopped at %+v, no hold reason, for the stop's reason",
 				a.State, a.Place, a.HoldReason, a.StoppedReason, second)
 		}
 
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldForChildren))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, second, TaskRunning))
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.Place != second || c.HoldReason != "" {
 			t.Fatalf("held task c moved reads %s at %+v for %q, want running at %+v with no hold reason", c.State, c.Place, c.HoldReason, second)
@@ -292,7 +281,7 @@ func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 	t0 := planGivenAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
 		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
 		must(t, NewStore().KeepWaitedStart(ctx, tx, planIssue, 1, "c", WaitedStart{StepWaitFrom: "implementing", StartReason: "the owner sends it back",
 			AgentWaitEffect: 7}))

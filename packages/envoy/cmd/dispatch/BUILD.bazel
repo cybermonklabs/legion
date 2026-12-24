@@ -230,6 +230,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
@@ -622,6 +623,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -691,6 +693,7 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
@@ -869,6 +872,7 @@ with_tools_test(
 _FULL_MARGIN_MEMORY = [
     "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
+    "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
 ]
 
 # keep
@@ -925,14 +929,6 @@ go_tagged_test(
     ]
 ]
 
-_FULL_MARGIN_OTHER_CASE = anchored(_FULL_MARGIN_MEMORY[1:])
-
-_FULL_MARGIN_OTHER_SECOND = _FULL_MARGIN_OTHER_CASE + "/" + anchored([
-    "empty_quotes",
-    "footnote_references",
-    "hard_breaks_of_a_backslash",
-])
-
 # keep
 go_test_part(
     name = "dispatch_full_margin_memory_other_test",
@@ -941,9 +937,7 @@ go_test_part(
     of = "dispatch_memory_test",
     args = [
         "-test.run",
-        _FULL_MARGIN_OTHER_CASE,
-        "-test.skip",
-        _FULL_MARGIN_OTHER_SECOND,
+        anchored(_FULL_MARGIN_MEMORY[1:2]),
     ],
     deadline = 60,
     shared_inner = True,
@@ -957,7 +951,7 @@ go_test_part(
     of = "dispatch_full_margin_memory_other_test",
     args = [
         "-test.run",
-        _FULL_MARGIN_OTHER_SECOND,
+        anchored(_FULL_MARGIN_MEMORY[2:]),
     ],
     deadline = 60,
     shared = True,

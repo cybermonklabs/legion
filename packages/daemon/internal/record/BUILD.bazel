@@ -29,6 +29,7 @@ go_library(
         "design_news.go",
         "design_news_store.go",
         "dispatch_issues.go",
+        "fact_mark.go",
         "fact_writes.go",
         "flow_boot.go",
         "flow_readings.go",
@@ -96,7 +97,6 @@ go_library(
         "record_store.go",
         "release_retries.go",
         "rename.go",
-        "resting_roots.go",
         "review_assignments.go",
         "run_entries.go",
         "run_retro.go",
@@ -376,6 +376,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],
     services = ["postgres"],

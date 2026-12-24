@@ -79,7 +79,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
   A controller may park merged verification and resume it without dropping checks.
@@ -158,6 +158,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
+  Supervision records that a role took its delivery before it asks admission to run another pass.
+  On a normal stop, supervision waits for this work before the daemon closes the store.
+  Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
 - The daemon sends no task on its own because an agent is silent.

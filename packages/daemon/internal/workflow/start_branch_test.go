@@ -116,7 +116,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "hand-on", "resume", "relaunch", "claim ready", "news only", "task joined"} {
+	for _, kind := range []string{"first start", "transition", "move back", "retry", "fresh retry", "hand-on", "resume", "relaunch", "claim ready", "news only", "task joined"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -180,7 +180,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "h"), stepPlace(1), record.TaskDone)
 				})
 			}
-			if kind == "claim ready" || kind == "relaunch" {
+			if kind == "claim ready" || kind == "relaunch" || kind == "retry" || kind == "fresh retry" {
 				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: position},
 					wakeTokenOf(t, key, role), record.RunEntry{Entry: 1}, stepClock, true)
 			}
@@ -202,6 +202,12 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					intake.ClaimReady{Issue: key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatal(err)
 				}
+			case "retry", "fresh retry":
+				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retry-reviewer",
+					intake.RestartPhase{Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), FreshSession: kind == "fresh retry"}, engine, admissionStub{})
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("the operator's retry = %+v, %v; want it taken", result.Refusal, err)
+				}
 			case "task joined":
 				joinWaits(t, pool, key, 1, "b")
 				joinEnds(t, pool, engine, key, "b")
@@ -212,10 +218,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
 					case "hand-on":
 						return engine.store.DeleteHandover(ctx, tx, key)
-					case "restart", "retry":
-						return engine.restart(ctx, tx, s, role, taskPull{}, func(at Standing) string {
-							return resumeText(s.issue, at)
-						}, kind == "retry")
 					case "resume":
 						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.Run{})
 						return err

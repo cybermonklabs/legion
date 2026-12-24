@@ -16,6 +16,8 @@ go_library(
 
 go_test(
     name = "clocktest_test",
+    size = "small",
+    timeout = "short",
     srcs = ["clocktest_test.go"],
     embed = [":clocktest"],
     deps = [

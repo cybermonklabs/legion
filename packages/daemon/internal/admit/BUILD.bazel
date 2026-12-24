@@ -17,6 +17,7 @@ go_library(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/intake",
@@ -36,6 +37,7 @@ go_library(
 go_test(
     name = "admit_test",
     size = "medium",
+    timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",

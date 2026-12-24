@@ -125,7 +125,6 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		seen[guid] = true
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
-	sortOpenRecords(open)
 	return open, scan.Puts, nil
 }
 

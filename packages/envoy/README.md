@@ -232,6 +232,8 @@ The clone's own objects are only what its fetches brought. What its comparisons,
 The landings and merges it keeps for a base, and the store's loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
 An answer from the cache counts as no work, so after every `storeCheckEvery` (128) units of work it also checks the clone's store, trash and packs. Where the store and `maintenance-trash` take more than `storeBudget` (2 GiB) or the store holds more than `storePackLimit` (1,024) packs, it runs a pass that also clears the kept landings and merges and deletes the whole store, packs too, and the trash; a base move deletes only the store's loose objects. Where the clone holds more than `clonePackLimit` (256) packs of its own, it runs a pass that rolls them.
 A forward-merge request moves no base, since its answer reads only the base it names.
+The worker refuses new Git work when the space available to it is at or below the smaller of one fifth of the cache volume and 4 GiB.
+The existing maintenance pass can still reclaim comparison data. The worker accepts new work when space returns.
 The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.

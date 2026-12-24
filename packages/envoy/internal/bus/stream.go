@@ -996,8 +996,8 @@ func consumerFilterSubjects(subjects []string) []string {
 // ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
 // any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
 // legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
-// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables', its
-// listener's and ClickHouse's durable's), fails the migration with its error.
+// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+// fails the migration with its error.
 func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
 	names, err := listConsumerNames(ctx, pages)
 	if err != nil {
