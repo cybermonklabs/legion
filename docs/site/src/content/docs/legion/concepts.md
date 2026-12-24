@@ -14,8 +14,7 @@ section can use the words without stopping to explain them.
   issue events and GitHub's pull request, review and CI events, decides which phase each issue is
   in, and starts and stops the agents that do the work. It keeps its own record in Postgres, so a
   restart picks up where it left off. Workers prepare and push branches for tasks with implementation steps.
-  The merger merges pull requests under the repository's rules and closes obsolete pull requests once their work reaches the issue's base.
-  The daemon does not open pull requests.
+  The merger merges the pull request assigned to its task under the repository's rules. The architect decides whether to close obsolete pull requests. The daemon opens no pull request.
 - **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the Kubernetes
   runtime each issue runs in one pod of its own, from one published worker image: every agent of
   the issue runs in that pod, each in Linux namespaces of its own, and talks to the daemon over a
@@ -915,8 +914,7 @@ repository setting or an App permission only a person can change.
 
 The merge of a task's own pull request counts as its merge regardless of the destination branch.
 The architect checks where the change went. The merge supplies the record for the issue's production check, if configured.
-The merger closes only sibling pull requests whose changes it confirms reached the issue's base.
-It leaves unconfirmed pull requests open and tells the architect. It lists the pull requests it closed in its merge report and in a Dispatch comment.
+The merger leaves other tasks' pull requests open and tells the architect if its merge delivered their work. The architect decides whether to close them.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its

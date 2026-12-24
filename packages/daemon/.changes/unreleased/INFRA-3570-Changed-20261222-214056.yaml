@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     The agent prepares the branch for a task with an implementation step and merges the input revisions in the task's brief. `legion working-copy --branch <branch> --from <revision>` creates a missing remote branch. For an issue's next change, `legion working-copy --branch <branch> --base <base> --merged-head <commit>` moves the remote branch to the base only if it has no later work.
 
-    The daemon no longer rejects an implementation report because its pull request targets a different base. Merging agents close obsolete sibling pull requests. Pull requests left open by discarded automatic close requests stay open until the issue's architect decides which to close.
+    The daemon no longer rejects an implementation report because its pull request targets a different base. The issue's architect decides which obsolete pull requests to close.
 
     For a task that needs a pull request but makes no code change, the architect adds a built-in `implementer` preparation step before the tester, reviewer, or owner's acceptance. That agent prepares the branch, pushes it, and opens the pull request. A new plan without the required step is refused. Before upgrading, run the task-preparation precheck. A nonzero count means the architect must re-plan the affected unstarted tasks on the earlier release.
 
