@@ -4,34 +4,21 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
 )
 
-// baseName names the change base in findings: the test holds the base's bytes and not its commit
-// id, which LEGION_BASE_SHA gives.
 const baseName = "LEGION_BASE_SHA"
 
-// TestList judges the list and the seed alone (testsleep.JudgeList): their form, and their lines
-// against the list and the seed at the change base, which TESTSLEEP_BASE_STATE names as the state
-// file of @testsleep_base (bazel/change_base.bzl) in the runfiles, through the maps since the base in
-// the order they apply, which TESTSLEEP_MOVES names (@moves_since_base's moves.json, moves.bzl).
-// Each package's go_sleep_test judges its files against its lines (defs.bzl). Under state base it
-// compares the list with the base's; under none, the no-base fact of a run that has no base, and
-// under unset, a run that named none, it judges the list against the seed alone, which proves no
-// shrink-only result, but where LEGION_BASE_REQUIRED is 1 (.bazelrc's ci configuration) unset
-// fails, naming LEGION_BASE_SHA. It prints the state it compared under and, last, its result, which
-// ends with the base state and the lines and sleeps of each category at the base and at the head,
-// and records the state, the sha256 of each file of the base it compared with and those totals as
-// test attributes, legion.base.state, legion.base.sha256.<path>, legion.classes.base and
-// legion.classes.head, which a passing test's test.xml keeps where its test.log is not kept.
 func TestList(t *testing.T) {
 	srcdir := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	workspace := os.Getenv("TEST_WORKSPACE")
@@ -53,27 +40,28 @@ func TestList(t *testing.T) {
 		notes = "; " + strings.Join(report.Notes, "; ")
 	}
 	atBase := "none, as the run has no base"
-	switch {
-	case report.BaseClasses != nil:
+	if report.BaseClasses != nil {
 		atBase = report.BaseClasses.String()
-	case base != nil:
-		atBase = "none, as the base holds #6934's list, which has no categories"
+	}
+	atHead := "none counted: " + strings.Join(report.Malformed, " and ") + " fails its form"
+	if len(report.Malformed) > 1 {
+		atHead = "none counted: " + strings.Join(report.Malformed, " and ") + " fail their form"
+	}
+	if report.HeadClasses != nil {
+		atHead = report.HeadClasses.String()
 	}
 	t.Attr("legion.classes.base", atBase)
-	t.Attr("legion.classes.head", report.HeadClasses.String())
-	totals := fmt.Sprintf("base state %s; per category, lines and sleeps at the base: %s; at the head: %s", state, atBase, report.HeadClasses)
+	t.Attr("legion.classes.head", atHead)
+	totals := fmt.Sprintf("base state %s; per category, lines and sleeps at the base: %s; at the head: %s", state, atBase, atHead)
 	for _, finding := range report.Findings {
 		fmt.Println(finding)
 	}
 	if len(report.Findings) > 0 {
 		t.Fatalf("%d findings, each a line above%s; %s", len(report.Findings), notes, totals)
 	}
-	fmt.Printf("testsleep: the list and the seed pass%s; %s\n", notes, totals)
+	fmt.Printf("testsleep: the lists and the seed pass%s; %s\n", notes, totals)
 }
 
-// changeBase reads @testsleep_base: the list and the seed at the change base under state base,
-// nil for a run with no base, the state, and a line that says which state the test compares under.
-// It records the state, and the sha256 of each base file it read, as attributes of t.
 func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string, string) {
 	t.Helper()
 	rel := os.Getenv("TESTSLEEP_BASE_STATE")
@@ -99,27 +87,55 @@ func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string, string) {
 	default:
 		t.Fatalf("@testsleep_base's state file %s holds %q, not base, none or unset", stateFile, state)
 	}
-	dir := filepath.Dir(stateFile)
-	want := testsleep.SeedPath + "\n" + testsleep.ListPath + "\n"
-	if paths, err := os.ReadFile(filepath.Join(dir, "paths")); err != nil || string(paths) != want {
-		t.Fatalf("@testsleep_base reads %q at the base (%v), and the test compares %q: name those paths in MODULE.bazel's testsleep_base", paths, err, want)
-	}
-	at := &testsleep.Base{Commit: baseName}
-	for _, each := range []struct {
-		file string
-		text *string
-		has  *bool
-	}{{testsleep.ListPath, &at.List, &at.HasList}, {testsleep.SeedPath, &at.Seed, &at.HasSeed}} {
-		content, err := os.ReadFile(filepath.Join(dir, "files", filepath.FromSlash(each.file)))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			t.Fatalf("read %s at the change base: %v", each.file, err)
-		default:
-			*each.text, *each.has = string(content), true
-			sum := sha256.Sum256(content)
-			t.Attr("legion.base.sha256."+each.file, hex.EncodeToString(sum[:]))
+	at := &testsleep.Base{Commit: baseName, Lists: map[string]string{}}
+	files := filepath.Join(filepath.Dir(stateFile), "files")
+	var digests []string
+	err = filepath.WalkDir(files, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if name == files && os.IsNotExist(err) {
+				return nil
+			}
+			return err
 		}
+		if entry.IsDir() {
+			return nil
+		}
+		relative, err := filepath.Rel(files, name)
+		if err != nil {
+			return err
+		}
+		file := filepath.ToSlash(relative)
+		content, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(content)
+		switch {
+		case file == testsleep.SeedPath:
+			at.Seed, at.HasSeed = string(content), true
+			t.Attr("legion.base.sha256."+file, hex.EncodeToString(sum[:]))
+		case file == testsleep.CentralList:
+			at.Central, at.HasCentral = string(content), true
+			t.Attr("legion.base.sha256."+file, hex.EncodeToString(sum[:]))
+			digests = append(digests, file+" "+hex.EncodeToString(sum[:]))
+		case path.Base(file) == testsleep.ListName:
+			at.Lists[file] = string(content)
+			digests = append(digests, file+" "+hex.EncodeToString(sum[:]))
+		default:
+			return fmt.Errorf("%s is no file @testsleep_base reads", file)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the lists and the seed at the change base: %v", err)
 	}
-	return at, state, "@testsleep_base's state is base: the list and the seed are compared with those at " + baseName
+	slices.Sort(digests)
+	var hashed strings.Builder
+	for _, line := range digests {
+		hashed.WriteString(line + "\n")
+	}
+	sum := sha256.Sum256([]byte(hashed.String()))
+	t.Attr("legion.base.lists.sha256", hex.EncodeToString(sum[:]))
+	t.Attr("legion.base.lists.count", strconv.Itoa(len(digests)))
+	return at, state, "@testsleep_base's state is base: the lists and the seed are compared with those at " + baseName
 }

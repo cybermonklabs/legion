@@ -46,6 +46,43 @@ debian_image_debs = repository_rule(
     },
 )
 
+def _merged_usr_layer_impl(ctx):
+    tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
+    layer = ctx.actions.declare_file(ctx.label.name + ".tar")
+    ctx.actions.run_shell(
+        command = r"""
+set -euo pipefail
+tar=$1
+layer=$2
+shift 2
+rewrite=(-s '|^\./||S')
+for dir in bin sbin lib lib32 lib64 libx32; do
+    rewrite+=(
+        -s "|^$dir/|usr/$dir/|S"
+        -s "|^$dir$|usr/$dir|S"
+    )
+done
+archives=()
+for package in "$@"; do
+    archives+=("@$package")
+done
+"$tar" -cf "$layer" "${rewrite[@]}" "${archives[@]}"
+""",
+        arguments = [tar.tarinfo.binary.path, layer.path] + [package.path for package in ctx.files.packages],
+        inputs = ctx.files.packages,
+        tools = tar.default.files,
+        outputs = [layer],
+        env = tar.tarinfo.default_env,
+        mnemonic = "DebianMergedUsrLayer",
+    )
+    return [DefaultInfo(files = depset([layer]))]
+
+_merged_usr_layer = rule(
+    implementation = _merged_usr_layer_impl,
+    attrs = {"packages": attr.label(allow_files = True, mandatory = True)},
+    toolchains = ["@tar.bzl//tar/toolchain:type"],
+)
+
 def debian_layers(name, base, repos):
     """Make the package payload, trust bundle and combined dpkg status layers."""
     for target in ["data", "controls", "ca"]:
@@ -53,9 +90,15 @@ def debian_layers(name, base, repos):
             name = name + "_" + target,
             actual = select({constraint: "@" + repos[arch] + "//:" + target for arch, constraint in _ARCHES.items()}),
         )
+
+    # Normalize before combining packages so the layer has one header per canonical path.
+    _merged_usr_layer(
+        name = name + "_packages_mapped",
+        packages = ":" + name + "_data",
+    )
     pkg_tar(
         name = name + "_packages",
-        deps = [":" + name + "_data"],
+        deps = [":" + name + "_packages_mapped"],
         create_parents = False,
     )
     cacerts(

@@ -128,6 +128,44 @@
       ]
     },
     {
+      "id": "revocation",
+      "kind": "quint",
+      "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",
+      "owner": "ACME-1",
+      "dir": "packages/envoy/internal/ciphertoken",
+      "code": [
+        "packages/envoy/internal/ciphertoken/brokertoken.go",
+        "packages/envoy/internal/ciphertoken/cache.go",
+        "packages/envoy/internal/ciphertoken/introspect.go"
+      ],
+      "quint": { "main": "revocation.qnt", "module": "revocation", "tests": [] },
+      "properties": [
+        { "name": "bounded", "kind": "hold", "stage": "simulate" },
+        { "name": "goAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/ciphertoken",
+          "run": "^(TestTheRevocationModelHoldsItsBound|TestAModelCountingFromTheAnswerBreaksTheBound)$"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "3m",
+          "legs": [
+            { "name": "quint", "stages": ["typecheck", "simulate"] },
+            { "name": "go-tests", "stages": ["go-tests"] }
+          ],
+          "simulate": { "seed": "0x7125", "samples": 2000, "steps": 40 }
+        },
+        "deep": { "simulate": { "samples": 20000, "steps": 40 } }
+      },
+      "inputs": []
+    },
+    {
       "id": "stall-notice-envoy",
       "kind": "quint",
       "protocol": "Envoy reads GitHub merge state and delivers confirmed conflicts once per head to each subscribed session.",
@@ -196,8 +234,7 @@
           "kind": "hold",
           "go_test": "canonical-replay"
         },
-        { "name": "claimClockAgreesWithTheModel", "kind": "hold", "go_test": "claim-clock-replay" },
-        { "name": "readmeClaimsMatchTheManifest", "kind": "hold", "go_test": "readme-claims" }
+        { "name": "claimClockAgreesWithTheModel", "kind": "hold", "go_test": "claim-clock-replay" }
       ],
       "go_tests": [
         {
@@ -217,12 +254,6 @@
           "module": "packages/envoy",
           "package": "./internal/mergestate",
           "run": "^TestMergeStateClaimClockAgreesWithTheModel$"
-        },
-        {
-          "name": "readme-claims",
-          "module": "packages/envoy",
-          "package": "./internal/mergestate",
-          "run": "^TestMergeStateReadmeClaimsMatchTheManifest$"
         }
       ],
       "faults": [

@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -28,6 +29,7 @@ go_test(
     size = "small",
     srcs = [
         "ci_lane_grant_test.go",
+        "ci_repairs_test.go",
         "clickhouse_test.go",
         "consumer_names_grant_test.go",
         "dispatch_ci_grant_test.go",
@@ -122,11 +124,6 @@ go_test(
 go_tagged_test(
     name = "natsgrant_natslive_test",
     of = "natsgrant_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
