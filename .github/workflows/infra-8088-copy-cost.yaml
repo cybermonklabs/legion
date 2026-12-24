@@ -1,0 +1,44 @@
+name: INFRA-8088 copy cost
+
+on:
+  push:
+    branches: [infra-8088/copy-cost]
+
+permissions:
+  contents: read
+
+jobs:
+  copy-cost:
+    # One reading: a re-run would measure a second runner into the same artifact name.
+    if: github.run_attempt == '1'
+    # The class of ci.yaml's test-arm64 legs, whose copies this measures.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As the test legs set it up, without the R2 inputs: no secret, so no remote cache, and Bazel
+      # builds pg_server on the runner.
+      - name: Set up Bazel and the host go
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+      - name: Measure the database copies on disk and on /dev/shm
+        timeout-minutes: 150
+        env:
+          COPY_COST_OUT: ${{ runner.temp }}/copy-cost
+        run: bash .github/infra-8088-copy-cost/run.sh
+      - name: Upload the measurement
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: infra-8088-copy-cost-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/copy-cost
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
