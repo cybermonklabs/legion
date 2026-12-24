@@ -322,7 +322,9 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 
 // insert writes the rows in (event_id, addressee_kind, addressee) order, the order of the
 // outbox's record of an event's rows (recordBatch), so two writers of one event's rows cannot
-// deadlock.
+// deadlock. It writes a row only for an event that still stands as the pass read it, by its id and
+// its created_at: the pass reads and inserts in statements of their own, and a reset or a truncate
+// between them would leave a row of no event, or hand it to a later event that reused the id.
 func (r catchUpRows) insert(ctx context.Context, db interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }) (int64, error) {
@@ -333,6 +335,7 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select r.event_id, 'session', r.addressee, 'published', r.place, true, false, r.event_at
 		  from unnest($1::bigint[], $2::text[], $3::bigint[], $4::timestamptz[]) as r(event_id, addressee, place, event_at)
+		  join events e on e.id = r.event_id and e.created_at = r.event_at
 		 order by r.event_id, r.addressee
 		on conflict (event_id, addressee_kind, md5(addressee)) do nothing
 	`, r.eventIDs, r.addressees, r.places, r.eventAts)

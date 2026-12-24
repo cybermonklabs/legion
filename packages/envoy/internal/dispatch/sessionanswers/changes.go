@@ -400,9 +400,11 @@ func renderStatement(commandOutcomes bool) string {
 // name that a person wrote, whatever the list renders of it, since the list renders a person's
 // words alone (itemRows), and each touched comment or message with a delivery intent to the
 // session in any state, since a pending intent listed it and one that ended failed or refused no
-// longer does. Answers and declines are a person's already (a row of a person's words); a comment
-// or a message is read by its id through comments_id_text or messages_id_text for its author.
-// A reached item the caller may read, but the list does not render, is one it no longer holds.
+// longer does - but no command a person sent to the session itself, which no intent lists
+// (noDirectCommand). Answers and declines are a person's already (a row of a person's words); a
+// comment or a message is read by its id through comments_id_text or messages_id_text for its
+// author. A reached item the caller may read, but the list does not render, is one it no longer
+// holds.
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
 	select x.kind, x.id
@@ -431,7 +433,7 @@ func reachStatement(commandOutcomes bool) string {
 		union all
 		select i.post_id::text from delivery_intents i
 		where i.target = 'session:' || $1 and i.post_kind in ('` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `')
-		  and i.post_id = any($7::uuid[]) and i.created_at >= $2 - interval '1 hour'
+		  and i.post_id = any($7::uuid[]) and i.created_at >= $2 - interval '1 hour'` + noDirectCommand + `
 	) x join messages m on m.id::text = x.id
 	left join issues i on i.key = m.issue_key
 	where m.author->>'kind' = 'user' and ` + readableMessage("$8", false)

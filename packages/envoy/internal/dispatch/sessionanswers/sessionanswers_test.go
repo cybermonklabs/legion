@@ -689,7 +689,9 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 // (noDirectCommand), and a message whose attempt the session accepted and then failed is not listed
 // from its intent (noFailedAcceptance): a failed command only through its failed receipt or its
 // recorded outcome, which only a reader of command outcomes takes. So it is in the read, in a read
-// at a cut, and in an after read, which names changed only the ordinary message.
+// at a cut, and in an after read, which names changed only the ordinary message and removed only
+// the ordinary message whose attempt failed, which its intent listed before the failure: no intent
+// ever lists a command (reachStatement).
 func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -767,5 +769,8 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	}
 	if !slices.Equal(changed, []string{cases[0].id}) {
 		t.Errorf("the after read names %v changed, want only %s, %s", changed, cases[0].name, cases[0].id)
+	}
+	if want := []model.SessionAnswerRef{{Kind: model.SessionAnswerKindMessage, ID: cases[2].id}}; !slices.Equal(change.Removed, want) {
+		t.Errorf("the after read names %v removed, want only %s, %v", change.Removed, cases[2].name, want)
 	}
 }
