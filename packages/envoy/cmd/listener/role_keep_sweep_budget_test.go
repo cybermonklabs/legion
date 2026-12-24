@@ -3,8 +3,13 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -13,44 +18,105 @@ import (
 
 const sweepSlowReadLine = "listener kept role sweep read a lane slowly, so it spaces the rest of this pass's stretch reads further apart"
 
-// TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd holds a pass's first read of a
-// lane by subject at a proxy for 1.2 s. The pass must space its later reads further apart, log
-// the lane, the read's duration and the new spacing, and still end both of the lane's copies.
-func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T) {
-	t.Parallel()
-	proxy := testnats.StartProxy(t, testnats.URL(t))
-	rig := newHourRigOn(t, proxy.URL())
-	const role, sender = "sweep-slow-read", "ses_sweep_slow_read_sender"
-	stuck := []laneCopy{
-		rig.keep(role, listenerCopy(role, sender, "the first copy no drain ended")),
-		rig.keep(role, listenerCopy(role, sender, "the second copy no drain ended")),
-	}
-	rig.moveClock(roleKeepWindow + time.Minute)
+// laneReadStarts records when the server receives each read by role's lane subject.
+func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
+	t.Helper()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
 	subject, err := json.Marshal(bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subject))
-	t.Cleanup(read.Release)
-	cfg := rig.listeners[0].cfg
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		sweepPassEnded(rig.ctx, cfg, newKeptRoleSweep())
-	}()
-	testwait.Receive(t, "the pass's first read of role "+role+"'s lane by subject", read.Held())
-	time.Sleep(roleKeepSlowRead + 200*time.Millisecond)
-	read.Release()
-	testwait.Receive(t, "the pass to end", ended)
-	lines := linesIn(rig.listeners[0].harness.logs.String(), sweepSlowReadLine, map[string]any{"role": role})
-	if len(lines) == 0 {
-		t.Fatalf("the pass whose read of role %s's lane took over %v logged no line that it spaces its reads further apart", role, roleKeepSlowRead)
+	var mu sync.Mutex
+	var starts []time.Time
+	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		if strings.Contains(string(msg.Data), `"next_by_subj":`+string(subject)) {
+			mu.Lock()
+			starts = append(starts, time.Now())
+			mu.Unlock()
+		}
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if spacing := fmt.Sprint(lines[0]["spacing"]); spacing != fmt.Sprint(float64(roleKeepReadSpacing)) && spacing != roleKeepReadSpacing.String() {
-		t.Errorf("the first slow read set the spacing to %s, want %v", spacing, roleKeepReadSpacing)
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
 	}
-	for _, held := range stuck {
-		rig.waitDeadLetter(held)
+	return func() []time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(starts)
+	}
+}
+
+// TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd holds a pass's first read of a
+// lane by subject at a proxy for 1.2 s. The server must receive the pass's next read of the lane
+// at least twice the base spacing later, the pass must log the lane, the read's duration and the
+// new spacing, and both of the lane's copies must still end. The control row, with no read held,
+// shows the server receives the two reads closer together than that.
+func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		slow bool
+	}{
+		{name: "control: no read held, the two reads arrive close together"},
+		{name: "the first read held 1.2 s", slow: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			rig := newHourRigOn(t, proxy.URL())
+			const role, sender = "sweep-slow-read", "ses_sweep_slow_read_sender"
+			stuck := []laneCopy{
+				rig.keep(role, listenerCopy(role, sender, "the first copy no drain ended")),
+				rig.keep(role, listenerCopy(role, sender, "the second copy no drain ended")),
+			}
+			rig.moveClock(roleKeepWindow + time.Minute)
+			starts := laneReadStarts(t, url, role)
+			subject, err := json.Marshal(bus.KeptRoleSubject(role))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := rig.listeners[0].cfg
+			if row.slow {
+				read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subject))
+				t.Cleanup(read.Release)
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					sweepPassEnded(rig.ctx, cfg, newKeptRoleSweep())
+				}()
+				testwait.Receive(t, "the pass's first read of role "+role+"'s lane by subject", read.Held())
+				time.Sleep(roleKeepSlowRead + 200*time.Millisecond)
+				read.Release()
+				testwait.Receive(t, "the pass to end", ended)
+			} else {
+				sweepAgain(t, cfg, newKeptRoleSweep())
+			}
+			got := starts()
+			if len(got) < 2 {
+				t.Fatalf("the server received %d reads of role %s's lane by subject, want two, one for each copy", len(got), role)
+			}
+			gap := got[1].Sub(got[0])
+			t.Logf("the server received the lane's second read %v after its first", gap)
+			lines := linesIn(rig.listeners[0].harness.logs.String(), sweepSlowReadLine, map[string]any{"role": role})
+			if !row.slow {
+				if gap >= 2*roleKeepReadSpacing || len(lines) != 0 {
+					t.Fatalf("with no read held the second read came %v after the first and the pass logged %v, want under %v and no line", gap, lines, 2*roleKeepReadSpacing)
+				}
+				return
+			}
+			if gap < 2*roleKeepReadSpacing {
+				t.Errorf("after a read that took over %v the pass's next read reached the server %v later, want at least %v", roleKeepSlowRead, gap, 2*roleKeepReadSpacing)
+			}
+			if len(lines) == 0 {
+				t.Fatalf("the pass whose read of role %s's lane took over %v logged no line that it spaces its reads further apart", role, roleKeepSlowRead)
+			}
+			for _, held := range stuck {
+				rig.waitDeadLetter(held)
+			}
+		})
 	}
 }
 

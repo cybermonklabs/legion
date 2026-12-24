@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
-  The listener's kept-role sweep and its kept-lane drains no longer make the stream leader walk
-  the notification stream block by block. A filtered stored-message read (`next_by_subj`) loads
+  The listener's kept-role sweep no longer walks the kept copies of the notification stream from
+  the oldest copy a lane holds on every pass, nor from the stream's start on a first pass. A
+  filtered stored-message read (`next_by_subj`) loads
   every block from its start to the next match under the stream's read lock, and every publish to
   the stream waits behind it: on 2026-12-24 one such read held `ENVOY_NOTIFICATIONS` for 23 s and
   read about 6 GB, and the webhook listener's GitHub publishes failed meanwhile.

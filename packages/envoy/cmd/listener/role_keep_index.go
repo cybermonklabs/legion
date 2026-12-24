@@ -60,7 +60,35 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64, throughAt tim
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.published, x.stream, x.through, x.throughAt, x.walk, x.found = true, stream, through, throughAt, copied, nil
+	if x.stream != stream {
+		x.found = nil
+	}
+	// What drains found since the sweep last took it still holds: the new state keeps it, and the
+	// next pass takes it (takeFound).
+	applyFound(&copied, x.found)
+	x.published, x.stream, x.through, x.throughAt, x.walk = true, stream, through, throughAt, copied
+}
+
+// applyFound moves each open stretch of walk past the copies drains found in it (found), naming
+// them.
+func applyFound(walk *keptCopyWalk, found map[keptLane]keptFound) {
+	for lane, noted := range found {
+		open, ok := walk.open[lane]
+		if !ok || open.unseen || noted.from <= open.from {
+			continue
+		}
+		for _, walked := range noted.copies {
+			if walked.seq >= open.from {
+				walk.add(lane, walked)
+			}
+		}
+		slices.SortFunc(walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+		if noted.from > open.through {
+			delete(walk.open, lane)
+		} else {
+			walk.open[lane] = keptOpenRange{from: noted.from, through: open.through}
+		}
+	}
 }
 
 // noteFound records that a drain's read by subject of lane from start found stored inside the
@@ -115,7 +143,7 @@ func (x *keptLaneIndex) clear() {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.published, x.stream, x.through, x.throughAt, x.walk = false, "", 0, time.Time{}, keptCopyWalk{}
+	x.published, x.stream, x.through, x.throughAt, x.walk, x.found = false, "", 0, time.Time{}, keptCopyWalk{}, nil
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
@@ -209,7 +237,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		if !found {
 			// No pass named this lane's copies: the read by subject from after walks to its next
 			// copy, so it waits its turn with the sweep's stretch reads (keptReadPacer).
-			if err := cfg.keptReads.wait(ctx); err != nil {
+			if err := cfg.keptReads.wait(ctx, 0); err != nil {
 				return bus.StoredMessage{}, err
 			}
 			return cfg.client.NextStoredMessage(ctx, subject, after+1)
@@ -252,7 +280,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 // later copy of the lane (later) is no proof the lane is drained, so it fails rather than reading
 // as drained.
 func heldLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, later []uint64) (bus.StoredMessage, error) {
-	if err := cfg.keptReads.wait(ctx); err != nil {
+	if err := cfg.keptReads.wait(ctx, 0); err != nil {
 		return bus.StoredMessage{}, err
 	}
 	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
