@@ -1,0 +1,4 @@
+exports_files(
+    ["plant_other_test.go"],
+    visibility = ["//packages/envoy/internal/zzmeasplant:__pkg__"],
+)
