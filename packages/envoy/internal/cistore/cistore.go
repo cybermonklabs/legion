@@ -1757,6 +1757,7 @@ func (st *State) keepRun(key string, run Check) bool {
 			kept = run
 			kept.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		}
+		kept.AppID = cmp.Or(kept.AppID, held.AppID)
 		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
 		if kept == held {
 			return false
