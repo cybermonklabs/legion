@@ -93,6 +93,9 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
+	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
+	RequestKeyMalformed = Condition{"request key malformed"}
 )
 
 // The conditions of a request's headers.
@@ -108,6 +111,12 @@ var (
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
 	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
+var (
+	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
+	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
 var (
@@ -205,6 +214,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// RequestKeyNotReceiving is the caller's key under which this process reads no body
+	// (receivingBodies).
+	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 
 // The conditions of a request body's members.

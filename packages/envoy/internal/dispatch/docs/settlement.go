@@ -51,6 +51,7 @@ type settlement struct {
 	renamed        []stampedAsk
 	carried        map[string]model.Actor
 	reconciled     *pmdoc.Node
+	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
 	reconciliation settlementReconciliation
 	readHead       int64
@@ -279,11 +280,23 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
-	st.reconciled = st.read
+	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
+		// The stamp's read, as each read of the settlement, loads the credit sequence before it
+		// reads, and takes the room's commit position in the same transaction as the tree: the
+		// callback runs under the document's write lock, which the room's commit note, the one
+		// writer of rendering.seq, runs under too. A room that lists no rendering state gives the
+		// stamp's read no position, and the settlement then keeps its first read and its credit.
+		rendering := s.renderingOf(st.doc)
+		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
+		positioned := false
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin)
+			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, func() {
+				if rendering != nil {
+					read.point.seq, positioned = rendering.seq, true
+				}
+			})
 			return stampErr
 		})
 		st.keep(slot, update)
@@ -295,6 +308,11 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		}
 		if slot != nil {
 			st.stamp = update
+		}
+		if positioned {
+			if err := st.stampRead(ctx, read, rendering); err != nil {
+				return settleDone, st.abandon(err)
+			}
 		}
 	}
 
@@ -323,6 +341,19 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		return settleDone, st.abandon(err)
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) stampRead(ctx context.Context, read settlementRead, rendering *roomRendering) error {
+	s := st.service
+	if st.stamp == nil {
+		s.drainReadPoint(st.room, rendering, read.point.seq)
+	}
+	credit, err := s.settlementCredit(ctx, st.tx, st.state, st.room, read)
+	if err != nil {
+		return err
+	}
+	st.credit, st.reconciledAt = credit, read
+	return nil
 }
 
 func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
@@ -381,7 +412,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
-	if err := ledger.flushThrough(ctx, tx, room, st.first.point); err != nil {
+	if err := ledger.flushThrough(ctx, tx, room, st.reconciledAt.point); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's read: %w", err))
 	}
 	if st.stamp != nil {
@@ -403,7 +434,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	}
 
 	st.versioned = st.reconciled
-	versionRead := st.first
+	versionRead := st.reconciledAt
 	if len(st.slots) > 0 {
 		update, err := mergeUpdates(st.updates)
 		if err != nil {
@@ -420,7 +451,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 		st.versioned = versionRead.tree
 	}
-	credit, err := settlementCredit(ctx, tx, st.state, room, versionRead)
+	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
