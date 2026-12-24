@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -219,16 +220,42 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		rig.controllerMoves("backlog", 2)
 		rig.ranOut(waitChild, "supervise")
 		check := rig.check(waitChild)
-		token := seedPhaseWorker(t, rig.pool, waitChild, check.Role, "")
-		if _, err := rig.pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
-			check_look, check_opened_at, look_id, queued_at) values ($1, 'outbox:1', 'Production check of LEGION-209.', '', $2, $3, $4, $5, now())`,
-			string(token), int64(waitGeneration), check.Looks, check.OpenedAt, check.LookID); err != nil {
-			t.Fatalf("seed the %s's look task: %v", check.Role, err)
-		}
+		seedLiveChecker(t, rig, check)
 		rig.controllerMoves("todo", 3)
 		rig.stands(waitChild, phase.Verifying, "testing")
 		if starts := rig.lookStarts(waitChild); len(starts) != 0 {
 			t.Fatalf("look starts of %s after its resume while its checker runs look %d = %+v, want none: no second checker", waitChild, check.Looks, starts)
 		}
 	})
+
+	t.Run("a look whose checker the park's end has not stopped yet", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		if _, err := rig.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, waitChild); err != nil {
+			t.Fatalf("drop %s's queued starts as the park gate does: %v", waitChild, err)
+		}
+		check := rig.check(waitChild)
+		if stops := superviseRowsOf(t, rig.pool, waitChild, "end_session"); !slices.ContainsFunc(stops, func(stop record.SuperviseRequest) bool { return stop.Role == check.Role }) {
+			t.Fatalf("end_session rows of %s after the park = %+v, want one for its %s", waitChild, stops, check.Role)
+		}
+		seedLiveChecker(t, rig, check)
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		starts := rig.lookStarts(waitChild)
+		if len(starts) != 1 || starts[0].CheckLook != check.Looks || starts[0].LookID != check.LookID {
+			t.Fatalf("look starts of %s after its resume while the park's end of its %s is still queued = %+v, want look %d's start queued again: that end stops the checker",
+				waitChild, check.Role, starts, check.Looks)
+		}
+	})
+}
+
+func seedLiveChecker(t *testing.T, rig *waitRig, check record.ProductionCheck) {
+	t.Helper()
+	token := seedPhaseWorker(t, rig.pool, waitChild, check.Role, "")
+	if _, err := rig.pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
+		check_look, check_opened_at, look_id, queued_at) values ($1, 'outbox:1', 'Production check of LEGION-209.', '', $2, $3, $4, $5, now())`,
+		string(token), int64(waitGeneration), check.Looks, check.OpenedAt, check.LookID); err != nil {
+		t.Fatalf("seed the %s's look task: %v", check.Role, err)
+	}
 }
