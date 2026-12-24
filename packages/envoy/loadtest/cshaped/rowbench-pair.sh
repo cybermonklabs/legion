@@ -1,21 +1,23 @@
 # rowbench-pair.sh (after lib.sh, corpus.sh, copy.sh, gcs.sh, copy-restore.sh, copy-tools-h6.sh,
 # copy-restore-serial.sh, kept-settle.sh, copy-templates-h6.sh and evidence.sh; prepare-attribution.sh
-# rowbench-pair writes the run script): rowbench.py's pair study, the issue row statement of three
-# builds timed with pgbench -M prepared on the attribution Job's saved copy, in two states of its
-# stored count. A diagnostic, not a reading.
+# rowbench-pair writes the run script): rowbench.py's pair study, the issue row statement of each
+# build, as each of two readers reads it, timed with pgbench -M prepared on the attribution Job's
+# saved copy, in two states of its stored count. A diagnostic, not a reading.
 #
-# The builds: the fixed head (SOURCE), the head before the fix (PREV) and the base (BASE). One
-# Postgres, with the attribution Job's settings. The copy is restored as the attribution Job restores
-# it (rb) and cloned twice before any server migrates it: rb_base, and rb_prev, since PREV cannot
-# boot on a database SOURCE migrated (the fix changes a migration PREV applied). SOURCE's server, its
-# worker off, warms rb as rowbench.sh warms it, and the base's server rb_base; rb is then put back in
-# a cutover's state (reset.sql). With every statement logged, one start of each build, its worker
-# off, reads each of the three issues in each form once: SOURCE's over rb, the base's over rb_base,
-# and PREV's over rb_prev, which that start migrates. rowbench.py capture takes each build's row
-# statement and its parameters from the log, rb_prev is dropped at once, and rowbench.py build writes
-# each build's statement as its unit (head, prev, base), with no variant and no function copy. head
-# and prev run on rb, prev bound with head's definition id as $2; base runs on rb_base. Then, for
-# each state in turn, rowbench.py gate, run and judge:
+# The builds: the fixed head (SOURCE), the base (BASE) and, where PREV is given, the head before the
+# fix. The readers: A, alice, who sees every row; B, SCOPED_READER. One Postgres, with the
+# attribution Job's settings. The copy is restored as the attribution Job restores it (rb), reader B
+# is added to it, and it is cloned before any server migrates it: rb_base, and rb_prev where PREV is
+# given, since PREV cannot boot on a database SOURCE migrated (the fix changes a migration PREV
+# applied). SOURCE's server, its worker off, warms rb as rowbench.sh warms it, and the base's server
+# rb_base; rb is then put back in a cutover's state (reset.sql). With every statement logged, one
+# start of each build, its worker off, reads each of the three issues in each form once as each
+# reader: SOURCE's over rb, the base's over rb_base, and PREV's over rb_prev, which that start
+# migrates. rowbench.py capture takes each build's row statement for each reader and its parameters
+# from the log, rb_prev is dropped at once, and rowbench.py build writes each as its unit (head,
+# prev, base; reader B's head_scoped, prev_scoped, base_scoped), with no variant and no function
+# copy. head and prev run on rb, prev bound with head's definition id as $2; base runs on rb_base.
+# Then, for each state in turn, rowbench.py gate, run and judge:
 #   miss  before any fill, no stored count: the state c-shaped's timed reads are in;
 #   hit   after SOURCE's own server, its worker on, filled the whole copy, until its definition
 #         records fill_ended_at and nothing is owed (c-shaped's settle copy_head fill), at most
@@ -25,7 +27,11 @@
 : "${ROWBENCH_STUDY:?ROWBENCH_STUDY names the study: pair}"
 [ "$ROWBENCH_STUDY" = pair ] || fail "ROWBENCH_STUDY=$ROWBENCH_STUDY: rowbench-pair.sh runs the pair study alone"
 : "${ROWBENCH_SEED:?ROWBENCH_SEED draws the order of each block}"
-: "${PREV:?PREV names the head before the fix}"
+# PREV is optional: without it the study times the base and head alone.
+PREV=${PREV:-}
+# Reader B: a restricted member whom the three issues' projects list, so viewerSeesEveryRow is
+# false for it and every build reads its row through its statement for a viewer.
+SCOPED_READER=rowbench-scoped
 : "${CSHAPED_SCRIPT_COMMIT:?prepare-attribution.sh names the commit this script came from}"
 [ "$HARNESS" = "$CSHAPED_SCRIPT_COMMIT" ] ||
   fail "HARNESS $HARNESS is not $CSHAPED_SCRIPT_COMMIT, the commit this script came from: its rowbench.py and SQL would not be this script's"
@@ -38,7 +44,7 @@ PREV_DB=rb_prev
 KEPT_SETTLE_SECONDS=${KEPT_SETTLE_SECONDS:-1800}
 # c-shaped's bound of a whole fill of the copy, which took 52 to 81 s there.
 ROWBENCH_FILL_SECONDS=${ROWBENCH_FILL_SECONDS:-1800}
-say "RUN rowbench study=pair seed=$ROWBENCH_SEED harness=$HARNESS head=$SOURCE prev=$PREV base=$BASE blocks=${ROWBENCH_BLOCKS:-30} steady_tx=${ROWBENCH_STEADY_TX:-5000} steady_drop=${ROWBENCH_STEADY_DROP:-500} fresh_conns=${ROWBENCH_FRESH_CONNS:-40} fill_seconds=$ROWBENCH_FILL_SECONDS (a diagnostic, not a reading)"
+say "RUN rowbench study=pair seed=$ROWBENCH_SEED harness=$HARNESS head=$SOURCE prev=${PREV:-none} base=$BASE readers=alice,$SCOPED_READER blocks=${ROWBENCH_BLOCKS:-30} steady_tx=${ROWBENCH_STEADY_TX:-5000} steady_drop=${ROWBENCH_STEADY_DROP:-500} fresh_conns=${ROWBENCH_FRESH_CONNS:-40} fill_seconds=$ROWBENCH_FILL_SECONDS (a diagnostic, not a reading)"
 
 # rowbench_small_evidence: rowbench.py's records, uploaded on their own before the evidence archive,
 # as the attribution Job uploads its small archive: its EVIDENCE-SMALL line names the object, its
@@ -69,10 +75,10 @@ say "POSTGRES settings: $(paste -sd' ' /work/rowbench-pg-settings.txt)"
 say "MACHINE type=$(curl -fsS -m 5 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/machine-type 2> /dev/null | sed 's|.*/||' || echo unknown) node=${NODE_NAME:-?} nproc=$(nproc) cpu.max=$(cat /sys/fs/cgroup/cpu.max 2> /dev/null) cpu='$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')' pgbench=$(pgbench --version)"
 checkout /work/head "$SOURCE"
 checkout /work/base "$BASE"
-checkout /work/prev "$PREV"
+[ -z "$PREV" ] || checkout /work/prev "$PREV"
 build_server /work/base /work/dispatch-base
 build_server /work/head /work/dispatch-head
-build_server /work/prev /work/dispatch-prev
+[ -z "$PREV" ] || build_server /work/prev /work/dispatch-prev
 build_copy_tools
 for f in reset.sql reset-state.sql rowbench.py; do
   [ -f "$CSHAPED_DIR/$f" ] || fail "no $f at $HARNESS"
@@ -85,8 +91,8 @@ q postgres 'create extension if not exists pg_stat_statements' > /dev/null || fa
 # names none.
 rowbench_read() {
   local query='' out
-  [ "$3" = base ] || [ "$5" = noform ] || query="?referenced_by_count=$5"
-  out=$(curl -sS -A "rowbench-$1-$4-$5-$6" -H 'X-Dispatch-User: alice' -H 'Dispatch-Trees: 1' -o /dev/null -w '%{http_code} %{time_total}' \
+  [ "${3%_scoped}" = base ] || [ "$5" = noform ] || query="?referenced_by_count=$5"
+  out=$(curl -sS -A "rowbench-$1-$4-$5-$6" -H "X-Dispatch-User: ${7:-alice}" -H 'Dispatch-Trees: 1' -o /dev/null -w '%{http_code} %{time_total}' \
     "http://127.0.0.1:$2/api/v1/issues/$4$query" 2> /dev/null)
   printf '%s\t%s\t%s\t%s\t%s\n' "$4" "$5" "$6" "${out%% *}" "${out#* }" >> "/work/client-$1.tsv"
   echo "${out%% *}"
@@ -123,11 +129,14 @@ rowbench_capture() {
   start_server "$name" "$binary" "$db" "$port" "$@"
   for k in $THREE; do
     for f in $FORMS; do
-      from=$(stat -c %s /work/pg.log)
-      status=$(rowbench_read "$name" "$port" "$side" "$k" "$f" capture)
-      to=$(stat -c %s /work/pg.log)
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$side" "$k" "$f" "$db" "$from" "$to" "$status" >> /work/rowbench-capture-reads.tsv
-      [ "$status" = 200 ] || fail "capture: $name read $k|$f answered $status"
+      for reader in "$side alice" "${side}_scoped $SCOPED_READER"; do
+        set -- $reader
+        from=$(stat -c %s /work/pg.log)
+        status=$(rowbench_read "$name" "$port" "$1" "$k" "$f" capture "$2")
+        to=$(stat -c %s /work/pg.log)
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$k" "$f" "$db" "$from" "$to" "$status" >> /work/rowbench-capture-reads.tsv
+        [ "$status" = 200 ] || fail "capture: $name read $k|$f as $2 answered $status"
+      done
     done
   done
   stop_server "$name"
@@ -166,8 +175,13 @@ schema=$(q "$DB" 'select max(version) from schema_migrations')
 q "$DB" "update issues set route = 'session:00000000-0000-4000-8000-0000000c5aed',
   claimed_by = '{\"kind\":\"session\",\"id\":\"00000000-0000-4000-8000-0000000c5aed\"}', claimed_at = now()
   where key in ($(printf "'%s'," $THREE | sed 's/,$//'))" > /dev/null || fail "route the issues in $DB"
+# Reader B, in the copy before any clone, so every build's database holds it alike.
+q "$DB" "insert into people (email, member_kind) values ('$SCOPED_READER', 'restricted');
+  insert into project_access (project_key, principal_kind, principal, added_by)
+  select distinct i.project_key, 'person', '$SCOPED_READER', jsonb_build_object('kind', 'user', 'id', 'rowbench') from issues i where i.key in ($(printf "'%s'," $THREE | sed 's/,$//'))" > /dev/null ||
+  fail "make reader B, the restricted member $SCOPED_READER, in $DB"
 clone "$DB" "$BASE_DB"
-clone "$DB" "$PREV_DB"
+[ -z "$PREV" ] || clone "$DB" "$PREV_DB"
 copy_gate "$DB"
 rowbench_warmup h-warmup /work/dispatch-head "$DB" 8875 head DISPATCH_TEST_BACKLINK_WORKER=0
 rowbench_warmup b-warmup /work/dispatch-base "$BASE_DB" 8876 base
@@ -181,10 +195,10 @@ export PGOPTIONS='-c log_min_duration_statement=-1'
 : > /work/rowbench-capture-reads.tsv
 rowbench_capture h-capture /work/dispatch-head "$DB" 8873 head DISPATCH_TEST_BACKLINK_WORKER=0
 rowbench_capture b-capture /work/dispatch-base "$BASE_DB" 8874 base
-rowbench_capture p-capture /work/dispatch-prev "$PREV_DB" 8872 prev DISPATCH_TEST_BACKLINK_WORKER=0
+[ -z "$PREV" ] || rowbench_capture p-capture /work/dispatch-prev "$PREV_DB" 8872 prev DISPATCH_TEST_BACKLINK_WORKER=0
 say "STATE $DB after the capture start $(psql -X -q -tA -h 127.0.0.1 -U postgres -d "$DB" -f "$CSHAPED_DIR/reset-state.sql")"
 python3 "$CSHAPED_DIR/rowbench.py" capture /work/pg.log /work/rowbench-capture-reads.tsv /work || fail "capture the row statements"
-q postgres "drop database $PREV_DB" > /dev/null || fail "drop $PREV_DB"
+[ -z "$PREV" ] || q postgres "drop database $PREV_DB" > /dev/null || fail "drop $PREV_DB"
 python3 "$CSHAPED_DIR/rowbench.py" build /work || fail "build the units"
 
 # ---- each state: the fill before the hit state, the gate, the timed blocks, the judgement

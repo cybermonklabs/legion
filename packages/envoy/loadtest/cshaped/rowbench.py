@@ -16,10 +16,12 @@ calling a copy of the fingerprint function that has a SET clause both steady and
 base and one_lookup_and_g2_function; combine, on the primary set alone, times that statement with
 its key expressions in one function, with a twin of user_threads_login that has a SET clause, and
 with one more part taken out at a time, against the base, one_lookup_and_g2_function, the SET-clause
-statement and the key function; pair, on the primary set alone, times three builds' own statements
-as their servers sent them, with no variant built: the fixed head (head), the head before the fix
-(prev) and the base, steady and fresh, against the base and prev, in each ROWBENCH_STATE of the
-copy (miss, then hit), each state with its own gate, files (rowbench-<state>-*) and judgement.
+statement and the key function; pair, on the primary set alone, times each build's own statement
+as its server sent it, with no variant built, for two readers: the fixed head (head), the head
+before the fix (prev, where it was captured) and the base, as a reader who sees every row reads
+them, and as a restricted reader (<unit>_scoped), steady and fresh, each against the base and prev
+of its own reader, in each ROWBENCH_STATE of the copy (miss, then hit), each state with its own
+gate, files (rowbench-<state>-*) and judgement.
 Every file is <dir>/rowbench-*. Lines start with $P-.
 """
 import array
@@ -78,10 +80,15 @@ BASE_PARAMS = ('base', 'base_on_head_schema', 'plain')
 # stored count, so none of them can ever be a fix.
 ROLES = {'base': 'reference', 'base_on_head_schema': 'figure', 'full': 'head', 'plain': 'diagnostic',
          'without_g2': 'ablation', **{c: 'candidate' for c in CANDIDATES}, **{a: 'ablation' for a in ABLATIONS + list(FP_SET_ABLATIONS)},
-         'prev': 'reference', 'head': 'head'}
+         'prev': 'reference', 'head': 'head', 'base_scoped': 'reference', 'base_on_head_schema_scoped': 'figure',
+         'prev_scoped': 'reference', 'head_scoped': 'head'}
 # The pair study's units, each a build's own statement as its server sent it: the base, the head
 # before the fix and the fixed head.
-PAIR = ['base', 'prev', 'head']
+# Reader A sees every row (viewerSeesEveryRow); reader B, a restricted member the three issues'
+# projects list, does not, so each build reads its row through its statement for a viewer. Reader
+# B's units are reader A's with this suffix, judged against reader B's base and prev.
+SCOPED = '_scoped'
+PAIR = ['base', 'prev', 'head', 'base' + SCOPED, 'prev' + SCOPED, 'head' + SCOPED]
 # The pair study's states of the copy, in the order the Job times them: before any fill, no stored
 # count; after the fixed head's own fill.
 STATES = ['miss', 'hit']
@@ -106,8 +113,9 @@ STUDIES = {
                 'readings': {'steady': ['base', 'full', FINGERPRINT_SET, KEYS_FN, LOGIN_TWIN], 'fresh': COMBINE_TIMED},
                 'references': ['base', REFERENCE, FINGERPRINT_SET, KEYS_FN], 'required': ['full', REFERENCE, FINGERPRINT_SET],
                 'primary_only': True, 'shape_only': list(FP_SET_ABLATIONS), 'explain': [FINGERPRINT_SET, KEYS_FN, LOGIN_TWIN]},
-    'pair': {'checked': ['base', 'base_on_head_schema', 'prev', 'head'], 'timed': PAIR, 'readings': {'steady': PAIR, 'fresh': PAIR},
-             'references': ['base', 'prev'], 'required': ['head'], 'primary_only': True, 'shape_only': [], 'explain': []},
+    'pair': {'checked': ['base', 'base_on_head_schema', 'prev', 'head', 'base' + SCOPED, 'base_on_head_schema' + SCOPED, 'prev' + SCOPED, 'head' + SCOPED],
+             'timed': PAIR, 'readings': {'steady': PAIR, 'fresh': PAIR},
+             'references': ['base', 'prev'], 'required': ['head', 'head' + SCOPED], 'primary_only': True, 'shape_only': [], 'explain': []},
 }
 FRESH_EXECUTIONS = 6
 TAG = 'rowbench-measured'
@@ -205,8 +213,9 @@ def capture(log, reads_tsv, d):
         reads.append({'side': side, 'issue': issue, 'form': form, 'db': db, 'status': status, **b})
         say(f'CAPTURE side={side} set={issue}|{form} db={db} backend={b["pid"]} statement={b["name"]} (its text\'s sha256) '
             f'bind_ms={b["bind_ms"]} params={len(b["params"])}')
-    # The pair study's capture also holds the head before the fix (prev), which carries the count.
-    sides = ['head', 'base'] + (['prev'] if any(r['side'] == 'prev' for r in reads) else [])
+    # The pair study's capture also holds the head before the fix (prev), which carries the count,
+    # and reader B's reads of each build (<side>_scoped).
+    sides = ['head', 'base'] + [side for side in ('prev', 'head' + SCOPED, 'base' + SCOPED, 'prev' + SCOPED) if any(r['side'] == side for r in reads)]
     texts = {}
     for side in sides:
         seen = {r['text'] for r in reads if r['side'] == side}
@@ -215,16 +224,47 @@ def capture(log, reads_tsv, d):
         texts[side] = seen.pop()
         with open(path(d, f'{side}-row.sql'), 'w') as f:
             f.write(texts[side])
-    if 'public.issue_backlink_counts' not in texts['head'] or 'issue_backlink_counts' in texts['base']:
-        fail('capture: the head text must carry the stored count column and the base text must not')
-    if 'prev' in texts and 'public.issue_backlink_counts' not in texts['prev']:
-        fail('capture: the prev text must carry the stored count column')
+    for side in sides:
+        if side.startswith('base') == ('public.issue_backlink_counts' in texts[side]):
+            fail(f'capture: the {side} text must {"not " if side.startswith("base") else ""}carry the stored count column')
+    viewers = {side: viewer_parameter(next(r['params'] for r in reads if r['side'] == side)) for side in sides}
+    for side in sides:
+        say(f'CAPTURE-STATEMENT side={side} text_sha256={sha(texts[side])} binds_viewer={f"${viewers[side]}" if viewers[side] else "no"} '
+            f'stored_count_column={str("public.issue_backlink_counts" in texts[side]).lower()}')
+    # Reader B's statements must be the ones for a viewer: main's visible statement, the viewer at
+    # $2, on the base; the visible stored-count statement, the viewer at $7, on the head.
+    for side, want, what in (('base' + SCOPED, 2, "main's visible statement"), ('head' + SCOPED, 7, 'the visible stored-count statement')):
+        if side in texts and viewers[side] != want:
+            fail(f'capture: reader B on the {side[:4]} sent a statement that binds {f"its viewer at ${viewers[side]}" if viewers[side] else "no viewer"}, '
+                 f'not {what} (its viewer at ${want}): text_sha256={sha(texts[side])}')
+    # A prev whose read for reader B binds no viewer predates main's visible statement: it sends reader
+    # B the statement for every row, so its time beside head_scoped would be main's visibility change
+    # and not the fix's, and reader B has no prev unit.
+    no_unit = {}
+    if 'prev' + SCOPED in texts and not viewers['prev' + SCOPED]:
+        no_unit['prev' + SCOPED] = ('the head before the fix sends reader B the statement for every row, binding no viewer '
+                                    f'(same_as_reader_A_prev={str(texts["prev" + SCOPED] == texts["prev"]).lower()}), so it predates main\'s '
+                                    'visible statement and reader B has no prev of its kind')
+        say(f'CAPTURE-UNIT side=prev{SCOPED} reader=B none: {no_unit["prev" + SCOPED]}')
     for r in reads:
         del r['text']
     with open(path(d, 'capture.json'), 'w') as f:
-        json.dump({'texts_sha256': {k: sha(v) for k, v in texts.items()}, 'reads': reads}, f, indent=1)
+        json.dump({'texts_sha256': {k: sha(v) for k, v in texts.items()}, 'viewers': viewers, 'no_unit': no_unit, 'reads': reads}, f, indent=1)
     say(f'CAPTURED reads={len(reads)} head_text_sha256={sha(texts["head"])} base_text_sha256={sha(texts["base"])}'
-        + (f' prev_text_sha256={sha(texts["prev"])}' if 'prev' in texts else ''))
+        + ''.join(f' {side}_text_sha256={sha(texts[side])}' for side in sides[2:]))
+
+
+def viewer_parameter(params):
+    """The number of the parameter that binds a viewer (access.VisibilityArgument's JSON, which
+    names the projects it sees), or None."""
+    for i, value in enumerate(params, 1):
+        try:
+            got = json.loads(value)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and 'sees' in got:
+            return i
+    return None
 
 
 # ---- build
@@ -530,33 +570,51 @@ def g2_of(text, name):
 
 
 def build_pair(d):
-    """The pair study's units, each build's own captured text as it is: base, prev and head, and the
+    """The pair study's units, each build's own captured text as it is, for each reader the capture
+    holds: base, prev (where PREV was captured and the capture left reader B one) and head, and the
     base's also as base_on_head_schema, which the gate runs on the fixed head's database and does not
-    time; and the G2 of prev and head, which the hit state's gate evaluates."""
-    texts = {side: open(path(d, f'{side}-row.sql')).read() for side in ('head', 'prev', 'base')}
-    variants = {'base': texts['base'], 'base_on_head_schema': texts['base'], 'prev': texts['prev'], 'head': texts['head']}
+    time; and the G2 of each count text, which the hit state's gate evaluates."""
+    captured = json.load(open(path(d, 'capture.json')))
+    sides = [side for side in captured['texts_sha256'] if side not in captured['no_unit']]
+    variants = {}
+    for reader in ('', SCOPED):
+        if 'base' + reader not in sides:
+            continue
+        base = open(path(d, f'base{reader}-row.sql')).read()
+        variants.update({'base' + reader: base, 'base_on_head_schema' + reader: base})
+        for side in ('prev' + reader, 'head' + reader):
+            if side in sides:
+                variants[side] = open(path(d, f'{side}-row.sql')).read()
     orders = {name: compact(text)[1] for name, text in variants.items()}
     for name, used in orders.items():
         if used != list(range(1, len(used) + 1)):
             fail(f'build: {name} uses parameters {used}, want each of $1 to ${len(used)}')
-    for name in ('prev', 'head'):
+    counted = [name for name in variants if name.startswith(('prev', 'head'))]
+    for name in counted:
         if 'd.id = $2' not in variants[name]:
             fail(f"build: the {name} text holds no 'd.id = $2', which the study binds to head's definition id")
-    g2 = {name: g2_of(variants[name], name) for name in ('prev', 'head')}
+    g2 = {name: g2_of(variants[name], name) for name in counted}
     write_units(d, variants, orders)
-    say(f'VARIANT prev_equals_head={str(texts["prev"] == texts["head"]).lower()} (the head before the fix against the fixed head)')
-    sets = group_sets(json.load(open(path(d, 'capture.json')))['reads'], ['head', 'prev', 'base'])
+    for reader in ('', SCOPED):
+        if 'prev' + reader in variants:
+            say(f'VARIANT prev{reader}_equals_head{reader}={str(variants["prev" + reader] == variants["head" + reader]).lower()} '
+                '(the head before the fix against the fixed head)')
+    sets = group_sets([r for r in captured['reads'] if r['side'] in sides], sides)
     with open(path(d, 'sets.json'), 'w') as f:
-        json.dump({'orders': orders, 'g2': g2, 'sets': sets}, f, indent=1)
+        json.dump({'orders': orders, 'g2': g2, 'units': list(variants), 'no_unit': captured['no_unit'], 'sets': sets}, f, indent=1)
 
 
 def variant_params(s, name, orders, extras):
     """The values set s binds for name, in the order of its parameters: the base's captured ones for
     the base's statement and the plain one; the head before the fix's own, but the fixed head's
     definition id as $2, for prev; else the head's, then the ablation's own that the gate computed
-    (extras)."""
-    if name == 'prev':
-        values = s['prev_params'][:1] + s['head_params'][1:2] + s['prev_params'][2:]
+    (extras). A pair unit of reader B binds reader B's captures of its build."""
+    reader = SCOPED if name.endswith(SCOPED) else ''
+    unit = name[:-len(SCOPED)] if reader else name
+    if unit == 'prev':
+        values = s['prev' + reader + '_params'][:1] + s['head' + reader + '_params'][1:2] + s['prev' + reader + '_params'][2:]
+    elif reader:
+        values = s[('base' if unit == 'base_on_head_schema' else unit) + reader + '_params']
     else:
         values = s['base_params'] if name in BASE_PARAMS else s['head_params'] + extras.get(name, [])
     return [values[i - 1] for i in orders[name]]
@@ -834,18 +892,19 @@ def plan_problems(plan, reads):
 
 
 def pair_gate(d, db, base_db):
-    """The pair study's gate of ROWBENCH_STATE, before that state's timing. On the copy's own rows on
-    db, prev answers head's row, its stored count included, and the base's statement head's row less
-    that count; on base_db the base's statement answers one row as wide, and the columns whose values
-    differ from its row on db are a figure. head's count is null in the miss state and a stored count
-    in the hit state, or the copy is not in that state and nothing is timed in it. In the hit state
-    prev and head each take G2's fast path: its G2, over its own captured $4, $5, $6, answers
-    d.catalog_rows of head's definition ($2). head's statement is explained in both plan modes on db;
-    in the hit state each of its reads of issue_backlink_counts must be an Index Scan using
-    issue_backlink_counts_pkey whose index condition, in the generic plan, calls the keys function
-    and, in the custom plan, holds the folded constant array. With ROWBENCH_DRY_RUN=1, a run on a
-    stand-in for the saved copy, the plans are recorded and gate nothing. A unit that fails is left
-    out of the state's timing; head, which every comparison needs, stops it."""
+    """The pair study's gate of ROWBENCH_STATE, before that state's timing, for each reader's units
+    against that reader's head. On the copy's own rows on db, prev answers head's row, its stored
+    count included, and the base's statement head's row less that count; on base_db the base's
+    statement answers one row as wide, and the columns whose values differ from its row on db are a
+    figure. head's count is null in the miss state and a stored count in the hit state, or the copy is
+    not in that state and nothing is timed in it. In the hit state prev and head each take G2's fast
+    path: its G2, over its own captured $4, $5, $6, answers d.catalog_rows of head's definition ($2).
+    head's statement is explained in both plan modes on db; in the hit state each of its reads of
+    issue_backlink_counts must be an Index Scan using issue_backlink_counts_pkey whose index
+    condition, in the generic plan, calls the keys function and, in the custom plan, holds the folded
+    constant array. With ROWBENCH_DRY_RUN=1, a run on a stand-in for the saved copy, the plans are
+    recorded and gate nothing. A unit that fails is left out of the state's timing; either reader's
+    head, which every comparison of its reader needs, stops it."""
     study = os.environ.get('ROWBENCH_STUDY', '')
     if study != 'pair':
         fail(f'gate: rowbench.py gate is the pair study\'s, not ROWBENCH_STUDY={study}\'s')
@@ -855,14 +914,16 @@ def pair_gate(d, db, base_db):
     dry = os.environ.get('ROWBENCH_DRY_RUN', '') == '1'
     st = STUDIES[study]
     meta = json.load(open(path(d, 'sets.json')))
-    orders, checked = meta['orders'], st['checked']
+    checked = [name for name in st['checked'] if name in meta['units']]
+    orders = meta['orders']
     variants = {name: open(path(d, f'variant-{name}.sql')).read() for name in checked}
-    databases = {name: base_db if name == 'base' else db for name in checked}
+    databases = {name: base_db if name in ('base', 'base' + SCOPED) else db for name in checked}
     sets = [s for s in meta['sets'] if s['primary']]
     out = {'study': study, 'state': state, 'sets': [s['id'] for s in sets], 'databases': databases, 'extras': {s['id']: {} for s in sets},
            'copy_rows': {}, 'base_across_databases': {}, 'fast_path': {}, 'plans': {}, 'fixtures': {}}
     excluded = {}
     explained = open(state_path(d, 'explain.txt'), 'w')
+    gated = state == 'hit' and not dry
     for s in sets:
         sid = s['id']
         params = {name: variant_params(s, name, orders, {}) for name in checked}
@@ -873,40 +934,44 @@ def pair_gate(d, db, base_db):
                 headers[name], rows[name] = (got[0], got[1:]) if got else ([], [])
             except RuntimeError as e:
                 rows[name], errors[name] = None, f'error {e}'
-        head = rows['head']
-        if not head or len(head) != 1:
-            fail(f'gate {state} {sid}: head on {db} answered {errors.get("head") or f"{len(head)} rows"}, want one row, so nothing is timed in the {state} state')
-        count = head[0][-1]
-        say(f'CHECK state={state} set={sid} variant=head role=head db={db} stored_count={count or "null"}')
-        if (count == '') != (state == 'miss'):
-            fail(f'gate {state} {sid}: head\'s stored count on {db} is {count or "null"}, so the copy is not in the {state} state '
-                 '(miss: null, before any fill; hit: a count, after the fill), and nothing is timed in it')
-        for name, unit, want, label in (('prev', 'prev', head, 'same_as_head'),
-                                        ('base_on_head_schema', 'base', [head[0][:-1]], 'same_as_head_less_its_count')):
-            got = rows[name]
-            same = got == want
-            out['copy_rows'][f'{sid}/{name}'] = {'db': db, 'same': same, 'rows': got}
-            say(f'CHECK copy-rows state={state} set={sid} variant={name} role={ROLES[name]} db={db} {label}={str(same).lower()} '
-                f'columns={len(got[0]) if got else 0}')
-            if not same:
-                why = errors.get(name) or ('; '.join(differing(headers['head'], got[0], want[0], name, 'head'))
-                                           if len(got) == 1 and len(got[0]) == len(want[0])
-                                           else f'{len(got)} rows of {len(got[0]) if got else 0} columns, want 1 of {len(want[0])}')
-                excluded.setdefault(unit, []).append(f'{sid} {name} on {db} answers otherwise than head'
-                                                     f'{"" if name == "prev" else " less its stored count"}: {why}')
-        base, figure, width = rows['base'], rows['base_on_head_schema'], len(head[0]) - 1
-        why = errors.get('base') or (f'{len(base)} rows, want 1' if len(base) != 1 else
-                                     f'{len(base[0])} columns, want {width}' if len(base[0]) != width else '')
-        out['copy_rows'][f'{sid}/base'] = {'db': base_db, 'rows': base}
-        if why:
-            excluded.setdefault('base', []).append(f'{sid} base on {base_db}: {why}')
-        elif figure and len(figure) == 1 and len(figure[0]) == width:
-            differ = differing(headers['base'], base[0], figure[0], base_db, db)
-            out['base_across_databases'][sid] = differ
-            say(f'CHECK base-across-databases state={state} set={sid} a figure that gates nothing: base on {base_db} against base_on_head_schema on {db} '
-                f'differing_columns={len(differ)}{": " + "; ".join(differ) if differ else ""}')
-        if state == 'hit':
-            for name in ('prev', 'head'):
+        for reader in [r for r in ('', SCOPED) if 'head' + r in checked]:
+            u = {name: name + reader for name in ('base', 'base_on_head_schema', 'prev', 'head')}
+            head = rows[u['head']]
+            if not head or len(head) != 1:
+                fail(f'gate {state} {sid}: {u["head"]} on {db} answered {errors.get(u["head"]) or f"{len(head)} rows"}, want one row, '
+                     f'so nothing is timed in the {state} state')
+            count = head[0][-1]
+            say(f'CHECK state={state} set={sid} variant={u["head"]} role=head db={db} stored_count={count or "null"}')
+            if (count == '') != (state == 'miss'):
+                fail(f'gate {state} {sid}: {u["head"]}\'s stored count on {db} is {count or "null"}, so the copy is not in the {state} state '
+                     '(miss: null, before any fill; hit: a count, after the fill), and nothing is timed in it')
+            for name, unit, want, label in ((u['prev'], u['prev'], head, 'same_as_head'),
+                                            (u['base_on_head_schema'], u['base'], [head[0][:-1]], 'same_as_head_less_its_count')):
+                if name not in checked:
+                    continue
+                got = rows[name]
+                same = got == want
+                out['copy_rows'][f'{sid}/{name}'] = {'db': db, 'same': same, 'rows': got}
+                say(f'CHECK copy-rows state={state} set={sid} variant={name} role={ROLES[name]} db={db} {label}={str(same).lower()} '
+                    f'columns={len(got[0]) if got else 0}')
+                if not same:
+                    why = errors.get(name) or ('; '.join(differing(headers[u['head']], got[0], want[0], name, u['head']))
+                                               if len(got) == 1 and len(got[0]) == len(want[0])
+                                               else f'{len(got)} rows of {len(got[0]) if got else 0} columns, want 1 of {len(want[0])}')
+                    excluded.setdefault(unit, []).append(f'{sid} {name} on {db} answers otherwise than {u["head"]}'
+                                                         f'{"" if unit == u["prev"] else " less its stored count"}: {why}')
+            base, figure, width = rows[u['base']], rows[u['base_on_head_schema']], len(head[0]) - 1
+            why = errors.get(u['base']) or (f'{len(base)} rows, want 1' if len(base) != 1 else
+                                            f'{len(base[0])} columns, want {width}' if len(base[0]) != width else '')
+            out['copy_rows'][f'{sid}/{u["base"]}'] = {'db': base_db, 'rows': base}
+            if why:
+                excluded.setdefault(u['base'], []).append(f'{sid} {u["base"]} on {base_db}: {why}')
+            elif figure and len(figure) == 1 and len(figure[0]) == width:
+                differ = differing(headers[u['base']], base[0], figure[0], base_db, db)
+                out['base_across_databases'][f'{sid}/{u["base"]}'] = differ
+                say(f'CHECK base-across-databases state={state} set={sid} variant={u["base"]} a figure that gates nothing: {u["base"]} on {base_db} '
+                    f'against {u["base_on_head_schema"]} on {db} differing_columns={len(differ)}{": " + "; ".join(differ) if differ else ""}')
+            for name in [n for n in (u['prev'], u['head']) if state == 'hit' and n in checked]:
                 sql, used = compact(f'select coalesce(({meta["g2"][name]}) = d.catalog_rows, false), ({meta["g2"][name]}), d.catalog_rows\n'
                                     'from public.issue_backlink_count_definitions d where d.id = $2')
                 try:
@@ -920,34 +985,34 @@ def pair_gate(d, db, base_db):
                 if not fast:
                     excluded.setdefault(name, []).append(f'{sid} its G2 over its captured $4, $5, $6 does not answer d.catalog_rows of head\'s '
                                                          f'definition on {db}, so it would not take the fast path: {shown}')
-        gated = state == 'hit' and not dry
-        for plan in ('custom', 'generic'):
-            script = bound(variants['head'], params['head']) if plan == 'custom' else variants['head'] + '\n\\g\n'
-            generic = 'generic_plan, ' if plan == 'generic' else ''
-            try:
-                text = [one_line(r[0]) for r in psql(db, f'explain ({generic}costs on) ' + script)]
-                reads = counts_reads(json.loads(psql(db, f'explain ({generic}format json) ' + script)[0][0]))
-                problems = plan_problems(plan, reads)
-            except RuntimeError as e:
-                text, reads, problems = [f'error {e}'], [], [f'error {e}']
-            out['plans'][f'{sid}/{plan}'] = {'reads': reads, 'problems': problems, 'gated': gated}
-            explained.write(f'== state={state} set={sid} variant=head plan={plan} db={db}\n' + '\n'.join(text) + '\n')
-            say(f'CHECK plan state={state} set={sid} variant=head role=head db={db} plan={plan} reads_of_issue_backlink_counts='
-                + (' | '.join(f'{n.get("Node Type")} using {n.get("Index Name", "-")} cond={one_line(n.get("Index Cond", n.get("Filter", "-")))}' for n in reads)
-                   or 'none')
-                + f' index_scan_as_the_design_says={str(not problems).lower()}'
-                + ('' if gated else ' (recorded, gates nothing: ' + ('ROWBENCH_DRY_RUN=1, a stand-in copy' if dry else 'the plan gate is the hit state\'s') + ')'))
-            if problems and gated:
-                excluded.setdefault('head', []).append(f'{sid} its {plan} plan on {db}: ' + '; '.join(problems))
+            for plan in ('custom', 'generic'):
+                script = bound(variants[u['head']], params[u['head']]) if plan == 'custom' else variants[u['head']] + '\n\\g\n'
+                generic = 'generic_plan, ' if plan == 'generic' else ''
+                try:
+                    text = [one_line(r[0]) for r in psql(db, f'explain ({generic}costs on) ' + script)]
+                    reads = counts_reads(json.loads(psql(db, f'explain ({generic}format json) ' + script)[0][0]))
+                    problems = plan_problems(plan, reads)
+                except RuntimeError as e:
+                    text, reads, problems = [f'error {e}'], [], [f'error {e}']
+                out['plans'][f'{sid}/{u["head"]}/{plan}'] = {'reads': reads, 'problems': problems, 'gated': gated}
+                explained.write(f'== state={state} set={sid} variant={u["head"]} plan={plan} db={db}\n' + '\n'.join(text) + '\n')
+                say(f'CHECK plan state={state} set={sid} variant={u["head"]} role=head db={db} plan={plan} reads_of_issue_backlink_counts='
+                    + (' | '.join(f'{n.get("Node Type")} using {n.get("Index Name", "-")} cond={one_line(n.get("Index Cond", n.get("Filter", "-")))}' for n in reads)
+                       or 'none')
+                    + f' index_scan_as_the_design_says={str(not problems).lower()}'
+                    + ('' if gated else ' (recorded, gates nothing: ' + ('ROWBENCH_DRY_RUN=1, a stand-in copy' if dry else 'the plan gate is the hit state\'s') + ')'))
+                if problems and gated:
+                    excluded.setdefault(u['head'], []).append(f'{sid} its {plan} plan on {db}: ' + '; '.join(problems))
     explained.close()
-    timed = [name for name in st['timed'] if name not in excluded]
+    timed = [name for name in st['timed'] if name in checked and name not in excluded]
     for name, why in excluded.items():
         say(f'CHECK excluded state={state} variant={name} (not timed in the {state} state): {"; ".join(why)}')
-    if 'head' not in timed:
-        fail(f'gate {state}: head, which every comparison of the pair study needs, did not pass, so nothing is timed in the {state} state: '
-             + '; '.join(excluded['head']))
-    if timed == ['head']:
-        fail(f'gate {state}: neither base nor prev passed, so head has nothing to be judged against and nothing is timed in the {state} state')
+    for head in [h for h in ('head', 'head' + SCOPED) if h in checked]:
+        if head not in timed:
+            fail(f'gate {state}: {head}, which every comparison of its reader needs, did not pass, so nothing is timed in the {state} state: '
+                 + '; '.join(excluded[head]))
+        if not {head.replace('head', 'base'), head.replace('head', 'prev')} & set(timed):
+            fail(f'gate {state}: neither base nor prev of {head}\'s reader passed, so it has nothing to be judged against and nothing is timed in the {state} state')
     out['timed'] = timed
     out['excluded'] = excluded
     with open(state_path(d, 'equivalence.json'), 'w') as f:
@@ -1203,8 +1268,10 @@ def summarize(entry, samples, name, references):
         entry[stat_name + '_us'] = float(stat(pooled)) if pooled else None
         entry[stat_name + '_by_block_us'] = [float(per_block[b][name]) for b in sorted(per_block) if name in per_block[b]]
         for ref in references:
-            if name != ref:
-                entry[f'{stat_name}_vs_{ref}'] = compare(per_block, name, ref)
+            # A pair unit of reader B is judged against reader B's base and prev.
+            unit = ref + SCOPED if name.endswith(SCOPED) else ref
+            if name != unit:
+                entry[f'{stat_name}_vs_{ref}'] = compare(per_block, name, unit)
 
 
 def comparison_lines(kind, subject, entry, references):
@@ -1225,7 +1292,8 @@ def subject(sid, name, databases, fixtures, state=None):
     """A line's state where the study has states, its set, variant, role and database; for an
     ablation the gate gave fixture cases, the set's cases where it answers otherwise than full, which
     keep it from ever being a fix."""
-    text = (f'state={state} ' if state else '') + f'set={sid} variant={name} role={ROLES[name]} db={databases[name]}'
+    text = (f'state={state} reader={"B" if name.endswith(SCOPED) else "A"} ' if state else '') \
+        + f'set={sid} variant={name} role={ROLES[name]} db={databases[name]}'
     answered = [(key.split('/', 1)[1], f['answers']) for key, f in sorted(fixtures.items()) if key.startswith(sid + '/') and name in f['answers']]
     if ROLES[name] == 'ablation' and answered:
         differ = [f'{case}:{name}={a[name]},full={a["full"]}' for case, a in answered if a[name] != a['full']]
@@ -1233,33 +1301,39 @@ def subject(sid, name, databases, fixtures, state=None):
     return text
 
 
-def pair_verdicts(state, sid, res, timed):
-    """The pair study's verdict lines of one state and set, figures that decide nothing. SLOWER: the
-    95% intervals of head minus prev, on the median, at steady state and at each fresh position, that
-    lie wholly above 0 µs. WORKS, the architect's bar, in the miss state alone: head minus base at
-    steady state above about +25 µs, or at one of positions 3 to 6 above about +200 µs, marks head
-    for the architect."""
-    head = [('steady', res['steady'].get('head', {}))] + [(f'position={p}', res['fresh'].get('head', {}).get(str(p), {}))
-                                                          for p in range(1, FRESH_EXECUTIONS + 1)]
+def pair_verdicts(state, sid, res, timed, built, no_unit):
+    """The pair study's verdict lines of one state and set, for each reader, figures that decide
+    nothing. SLOWER, where PREV was built: the 95% intervals of head minus prev, on the median, at
+    steady state and at each fresh position, that lie wholly above 0 µs; a reader whose prev the
+    capture left no unit (no_unit) has the reason. WORKS, the architect's bar, in the miss state
+    alone: head minus base at steady state above about +25 µs, or at one of positions 3 to 6 above
+    about +200 µs, marks head for the architect."""
     lines = []
-    if 'prev' in timed:
-        intervals = [(at, e['median_vs_prev']['ci95_us']) for at, e in head if e.get('median_vs_prev')]
-        above = [f'{at} [{us(low)}, {us(high)}]' for at, (low, high) in intervals if low is not None and low > 0]
-        lines.append(f'VERDICT-SLOWER state={state} set={sid} head_minus_prev stat=median intervals_wholly_above_0_us={len(above)}_of_{len(intervals)}'
-                     + (': ' + '; '.join(above) if above else '') + ' (figures; the Job decides nothing)')
-    else:
-        lines.append(f'VERDICT-SLOWER state={state} set={sid} none: prev was not timed in the {state} state')
-    if state != 'miss':
-        return lines
-    if 'base' not in timed:
-        return lines + [f'VERDICT-WORKS state={state} set={sid} none: base was not timed in the {state} state']
-    bars = [(at, e.get('median_vs_base'), 25 if at == 'steady' else 200) for at, e in head
-            if at in ('steady', 'position=3', 'position=4', 'position=5', 'position=6')]
-    shown = [f'{at} {c["hl_us"]:+.1f} [{us(c["ci95_us"][0])}, {us(c["ci95_us"][1])}]' if c else f'{at} none' for at, c, _ in bars]
-    over = [at for at, c, bar in bars if c and c['hl_us'] > bar]
-    lines.append(f'VERDICT-WORKS state={state} set={sid} head_minus_base stat=median hl_us_ci95: {"; ".join(shown)}; '
-                 f'bars_us: steady +25, positions 3 to 6 +200; marked_for_the_architect={str(bool(over)).lower()}'
-                 + (f' ({", ".join(over)} over)' if over else '') + ' (figures; the Job decides nothing)')
+    for reader in [r for r in ('', SCOPED) if 'head' + r in built]:
+        tag = f'state={state} reader={"B" if reader else "A"} set={sid}'
+        head = [('steady', res['steady'].get('head' + reader, {}))] + [(f'position={p}', res['fresh'].get('head' + reader, {}).get(str(p), {}))
+                                                                       for p in range(1, FRESH_EXECUTIONS + 1)]
+        if 'prev' + reader in timed:
+            intervals = [(at, e['median_vs_prev']['ci95_us']) for at, e in head if e.get('median_vs_prev')]
+            above = [f'{at} [{us(low)}, {us(high)}]' for at, (low, high) in intervals if low is not None and low > 0]
+            lines.append(f'VERDICT-SLOWER {tag} head_minus_prev stat=median intervals_wholly_above_0_us={len(above)}_of_{len(intervals)}'
+                         + (': ' + '; '.join(above) if above else '') + ' (figures; the Job decides nothing)')
+        elif 'prev' + reader in built:
+            lines.append(f'VERDICT-SLOWER {tag} none: prev was not timed in the {state} state')
+        elif 'prev' + reader in no_unit:
+            lines.append(f'VERDICT-SLOWER {tag} none: {no_unit["prev" + reader]}')
+        if state != 'miss':
+            continue
+        if 'base' + reader not in timed:
+            lines.append(f'VERDICT-WORKS {tag} none: base was not timed in the {state} state')
+            continue
+        bars = [(at, e.get('median_vs_base'), 25 if at == 'steady' else 200) for at, e in head
+                if at in ('steady', 'position=3', 'position=4', 'position=5', 'position=6')]
+        shown = [f'{at} {c["hl_us"]:+.1f} [{us(c["ci95_us"][0])}, {us(c["ci95_us"][1])}]' if c else f'{at} none' for at, c, _ in bars]
+        over = [at for at, c, bar in bars if c and c['hl_us'] > bar]
+        lines.append(f'VERDICT-WORKS {tag} head_minus_base stat=median hl_us_ci95: {"; ".join(shown)}; '
+                     f'bars_us: steady +25, positions 3 to 6 +200; marked_for_the_architect={str(bool(over)).lower()}'
+                     + (f' ({", ".join(over)} over)' if over else '') + ' (figures; the Job decides nothing)')
     return lines
 
 
@@ -1269,7 +1343,8 @@ def judge(d):
     state = gate.get('state')
     st = STUDIES[gate['study']]
     references = st['references']
-    sets = [s for s in json.load(open(path(d, 'sets.json')))['sets'] if s['id'] in gate['sets']]
+    meta = json.load(open(path(d, 'sets.json')))
+    sets = [s for s in meta['sets'] if s['id'] in gate['sets']]
     timed, databases, fixtures = gate['timed'], gate['databases'], gate['fixtures']
     # pgbench numbers a connection's transactions from 1. steady[sid][block][variant]: the kept
     # latencies, the first steady_drop and the probe's last transaction left out;
@@ -1334,7 +1409,7 @@ def judge(d):
             lines.append(f'FRESH-PLANS {subject(sid, name, databases, fixtures, state)} after={FRESH_EXECUTIONS + 1} executions '
                          f'(statements, generic_plans, custom_plans, plan_cache_mode): ' + ' '.join(f'{k}x{v}' for k, v in sorted(counts.items())))
         if gate['study'] == 'pair':
-            lines += pair_verdicts(state, sid, res, timed)
+            lines += pair_verdicts(state, sid, res, timed, gate['databases'], meta['no_unit'])
     with open(state_path(d, 'judgement.json'), 'w') as f:
         json.dump(result, f, indent=1)
     with open(state_path(d, 'judgement.txt'), 'w') as f:

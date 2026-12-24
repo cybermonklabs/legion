@@ -11,8 +11,9 @@
 # runs rowbench.py's variants study. With rowbench-parts and rowbench-combine, the same Job runs its
 # parts or combine study (job-rowbench-parts.json and run-rowbench-parts.sh, or the combine ones).
 # With rowbench-pair, the pieces followed by rowbench-pair.sh (job-rowbench-pair.json and
-# run-rowbench-pair.sh): the pair study of three builds, PREV and SOURCE (40-hex commits, given in
-# the environment) against the base main 68a3032b, on the same copy and node shape.
+# run-rowbench-pair.sh): the pair study of the fixed head SOURCE and, where PREV is given, the head
+# before the fix (40-hex commits, given in the environment) against the base main 661f4488, for two
+# readers, on the same copy and node shape.
 #
 # The run script is the count Jobs' pieces followed by cshaped-v26.sh at the harness commit, with
 # the stub's source spliced in, as the record's make-run.sh builds it. The pieces, make-job.py and
@@ -40,10 +41,10 @@ case ${3:-} in
   rowbench-combine) name=rowbench-combine-not-a-reading file=rowbench-combine deadline=7200 tail=rowbench.sh study=combine ;;
   rowbench-pair)
     name=rowbench-pair-not-a-reading file=rowbench-pair deadline=7200 tail=rowbench-pair.sh study=pair
-    for v in PREV SOURCE; do
-      [[ ${!v:-} =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: rowbench-pair needs $v, the full commit id of the $([ "$v" = PREV ] && echo 'head before the fix' || echo 'fixed head'), not '${!v:-}'" >&2; exit 1; }
-    done
-    source=$SOURCE base=68a3032b93333057fb2d3261fbbd5d5308287e4f extra=(--env "PREV=$PREV") ;;
+    [[ ${SOURCE:-} =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: rowbench-pair needs SOURCE, the full commit id of the fixed head, not '${SOURCE:-}'" >&2; exit 1; }
+    [[ ${PREV:-} =~ ^([0-9a-f]{40})?$ ]] || { echo "prepare-attribution.sh: PREV, the head before the fix, is optional but must be a full commit id, not '$PREV'" >&2; exit 1; }
+    source=$SOURCE base=661f4488c11ead22747c944c60f69a0f1e25e5e8
+    [ -z "${PREV:-}" ] || extra=(--env "PREV=$PREV") ;;
   *) echo "prepare-attribution.sh: '$3' is none of smoke, rowbench, rowbench-parts, rowbench-combine and rowbench-pair" >&2; exit 1 ;;
 esac
 : "${DISPATCH_SESSION_ID:?the Job names the session its failures report to}"

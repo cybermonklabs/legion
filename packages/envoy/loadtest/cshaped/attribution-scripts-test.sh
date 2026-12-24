@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # attribution-scripts-test.sh: submit-attribution.sh's and follow-attribution.sh's argument handling
-# and their parses, with a stand-in kubectl first on PATH, so nothing reaches a cluster:
+# and their parses, with a stand-in kubectl first on PATH, so nothing reaches a cluster; and the pair
+# study's reader rules in rowbench.py, over a stand-in Postgres log and stand-in judgements:
 #   submit  no manifest, a manifest that is no Job, a dry run that names another manager, a Job that
 #           lost CPU request = limit (deleted, exit 1), and a kept Job printed as place-attribution.sh
 #           reads it; job_of and cpu_guaranteed on kubectl's outputs;
 #   follow  no Job, a name that is no Job's, FOLLOW_OUT unset or no directory; ended on the manager's
 #           conditions; evidence_lines on the run script's EVIDENCE-SMALL and EVIDENCE lines, bare,
-#           after kubectl's timestamps and after another prefix, beside lines it must not take.
+#           after kubectl's timestamps and after another prefix, beside lines it must not take;
+#   capture reader B's base statement binding its viewer elsewhere than $2, its head statement
+#           without the stored count or binding its viewer elsewhere than $7, each refused; a prev
+#           that sends reader B no statement for a viewer leaves reader B no prev unit;
+#   verdicts without a prev no SLOWER line, with one a SLOWER line for each reader.
 # Prints PASS or each FAIL; exits non-zero on any.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -115,8 +120,92 @@ $got
 want
 $want"
 
+# ---- rowbench.py capture: each reader's statement
+# capture <side>:<db>:<count|nocount>:<the viewer's parameter number|none>...: rowbench.py capture
+# over a log that holds, for each side, one read's bind of a row statement on db, with the stored
+# count column or without, binding a viewer (access.VisibilityArgument's JSON) there or none.
+capture() {
+  rm -rf "$T/capture" && mkdir "$T/capture" &&
+    python3 - "$T/capture" "$@" << 'PY' && P=ROWBENCH python3 "$here/rowbench.py" capture "$T/capture/pg.log" "$T/capture/reads.tsv" "$T/capture" > "$T/out" 2>&1
+import hashlib, sys
+d, log, tsv = sys.argv[1], b'', ''
+for pid, spec in enumerate(sys.argv[2:], 100):
+    side, db, count, viewer = spec.split(':')
+    text = ('with recursive subjects as (select $1::text as key) select s.key'
+            + (', (select c.count from public.issue_backlink_counts c where c.issue_key = s.key and c.definition_id = $2)' if count == 'count' else '')
+            + (f', ${viewer}::jsonb' if viewer != 'none' else '') + ' from subjects s')
+    params = [f"'{i}'" for i in range(1, 8)]
+    params[0] = "'PRJC-1'"
+    if viewer != 'none':
+        params[int(viewer) - 1] = '\'{"sees": ["PRJC"], "person": "rowbench-scoped"}\''
+    at = f'2026-12-24 08:00:00.{pid:03d} UTC [{pid}] {db} 00000 '
+    record = (f'{at}LOG:  duration: 0.100 ms  bind stmtcache_{hashlib.sha256(text.encode()).hexdigest()[:48]}: {text}\n'
+              f'{at}DETAIL:  Parameters: ' + ', '.join(f'${i} = {v}' for i, v in enumerate(params, 1)) + '\n').encode()
+    tsv += f'{side}\tPRJC-1\tnoform\t{db}\t{len(log)}\t{len(log) + len(record)}\t200\n'
+    log += record
+open(f'{d}/pg.log', 'wb').write(log)
+open(f'{d}/reads.tsv', 'w').write(tsv)
+PY
+}
+readers='head:rb:count:none base:rb_base:nocount:none'
+capture $readers head_scoped:rb:count:7 base_scoped:rb_base:nocount:2
+[ "$?" = 0 ] && grep -q '^ROWBENCH-CAPTURE-STATEMENT side=base_scoped .* binds_viewer=\$2 stored_count_column=false$' "$T/out" &&
+  grep -q '^ROWBENCH-CAPTURE-STATEMENT side=head_scoped .* binds_viewer=\$7 stored_count_column=true$' "$T/out" ||
+  f "capture of both readers' statements: $(cat "$T/out")"
+for viewer in none 3; do
+  capture $readers head_scoped:rb:count:7 base_scoped:rb_base:nocount:$viewer
+  [ "$?" = 1 ] && grep -q "^ROWBENCH-FAILED capture: reader B on the base sent a statement that binds .*, not main's visible statement (its viewer at \$2)" "$T/out" ||
+    f "capture of reader B's base statement with viewer $viewer: $(cat "$T/out")"
+done
+capture $readers head_scoped:rb:nocount:7 base_scoped:rb_base:nocount:2
+[ "$?" = 1 ] && grep -q '^ROWBENCH-FAILED capture: the head_scoped text must carry the stored count column' "$T/out" ||
+  f "capture of reader B's head statement without the stored count: $(cat "$T/out")"
+for viewer in none 2; do
+  capture $readers head_scoped:rb:count:$viewer base_scoped:rb_base:nocount:2
+  [ "$?" = 1 ] && grep -q '^ROWBENCH-FAILED capture: reader B on the head sent a statement that binds .*, not the visible stored-count statement (its viewer at \$7)' "$T/out" ||
+    f "capture of reader B's head statement with viewer $viewer: $(cat "$T/out")"
+done
+capture $readers head_scoped:rb:count:7 base_scoped:rb_base:nocount:2 prev:rb_prev:count:none prev_scoped:rb_prev:count:none
+[ "$?" = 0 ] && grep -q '^ROWBENCH-CAPTURE-UNIT side=prev_scoped reader=B none: .*same_as_reader_A_prev=true.* reader B has no prev of its kind$' "$T/out" &&
+  [ "$(jq -c '.no_unit | keys' "$T/capture/rowbench-capture.json")" = '["prev_scoped"]' ] ||
+  f "capture of a prev that sends reader B the statement for every row: $(cat "$T/out")"
+capture $readers head_scoped:rb:count:7 base_scoped:rb_base:nocount:2 prev:rb_prev:count:none prev_scoped:rb_prev:count:7
+[ "$?" = 0 ] && ! grep -q 'CAPTURE-UNIT' "$T/out" && [ "$(jq -c .no_unit "$T/capture/rowbench-capture.json")" = '{}' ] ||
+  f "capture of a prev that sends reader B a statement for a viewer: $(cat "$T/out")"
+
+# ---- rowbench.py pair_verdicts: the SLOWER line of each reader
+# verdicts <state> <prev units> [<reader B's no-unit reason>]: pair_verdicts' lines for both readers'
+# base and head, and the prev units given, each head 2 µs over its prev and its base everywhere.
+verdicts() {
+  python3 - "$here" "$@" << 'PY' > "$T/out" 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import rowbench
+state, prevs = sys.argv[2], sys.argv[3].split(',') if sys.argv[3] else []
+no_unit = {'prev_scoped': sys.argv[4]} if len(sys.argv) > 4 else {}
+units = ['base', 'base_on_head_schema', 'head', 'base_scoped', 'base_on_head_schema_scoped', 'head_scoped'] + prevs
+timed = [u for u in units if not u.startswith('base_on')]
+entry = {'median_vs_base': {'hl_us': 2.0, 'ci95_us': [1.0, 3.0]}, **({'median_vs_prev': {'hl_us': 2.0, 'ci95_us': [1.0, 3.0]}} if prevs else {})}
+heads = [u for u in units if u.startswith('head')]
+res = {'steady': {h: entry for h in heads}, 'fresh': {h: {str(p): entry for p in range(1, 7)} for h in heads}}
+print('\n'.join(rowbench.pair_verdicts(state, 's0', res, timed, {u: 'rb' for u in units}, no_unit)))
+PY
+}
+verdicts miss ''
+[ "$?" = 0 ] && ! grep -q SLOWER "$T/out" && [ "$(grep -c '^VERDICT-WORKS state=miss reader=[AB] set=s0 head_minus_base' "$T/out")" = 2 ] ||
+  f "verdicts without a prev: $(cat "$T/out")"
+for state in miss hit; do
+  verdicts $state prev,prev_scoped
+  [ "$?" = 0 ] && [ "$(grep -c "^VERDICT-SLOWER state=$state reader=[AB] set=s0 head_minus_prev stat=median intervals_wholly_above_0_us=7_of_7" "$T/out")" = 2 ] &&
+    grep -q "^VERDICT-SLOWER state=$state reader=B " "$T/out" || f "verdicts with both readers' prev in the $state state: $(cat "$T/out")"
+done
+verdicts miss prev 'the head before the fix sends reader B the statement for every row'
+[ "$?" = 0 ] && grep -q '^VERDICT-SLOWER state=miss reader=A set=s0 head_minus_prev stat=median intervals_wholly_above_0_us=7_of_7' "$T/out" &&
+  grep -q '^VERDICT-SLOWER state=miss reader=B set=s0 none: the head before the fix sends reader B the statement for every row$' "$T/out" ||
+  f "verdicts with a prev that left reader B no unit: $(cat "$T/out")"
+
 if [ "${#fails[@]}" = 0 ]; then
-  echo "PASS attribution-scripts-test: submit (6 calls, job_of, cpu_guaranteed), follow (5 refused calls, ended, evidence_lines)"
+  echo "PASS attribution-scripts-test: submit (6 calls, job_of, cpu_guaranteed), follow (5 refused calls, ended, evidence_lines), capture (5 refused, 3 kept), verdicts (4)"
   rm -rf "$T"
   exit 0
 fi
