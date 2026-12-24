@@ -54,6 +54,7 @@ go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainIsRepla
 go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainAfterItsTaskWentBackIsAlreadyRecorded$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestATestersCompletionIsTakenWhateverItsCommitAndItsResendIsAlreadyRecorded$ packages/daemon/internal/api/handoff_tester_commit_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType$ packages/daemon/internal/api/handoff_deployment_role_test.go packages/daemon/internal/api/architect_test.go
+go packages/daemon/internal/api ^TestADeploymentRolesLateReportOfARemovedStep$ packages/daemon/internal/api/place_zero_step_role_test.go packages/daemon/internal/api/architect_test.go
 # These tests send a tester's completion again after a move, or of a step its task has left: a
 # resend after the check states moved the task is answered by the key the release before stored, a
 # completion of a step the task left is refused before any test record is written, and a new fail
@@ -111,7 +112,6 @@ go packages/daemon/internal/corerun/workflowcore ^TestTheSerialChangesNoJudgment
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialTableNamesEveryTesterRefusal$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheCoreTellsTheVerdictOfEveryStepButATestingStep$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
-go packages/daemon/internal/corerun/workflowcore ^TestATestingFailOfAnInputOnMainStandsAfterAReload$ packages/daemon/internal/corerun/workflowcore/merged_failure_reload_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 
 # The testing move's wiring, its head-read and wait-bound outbox rows, their runner and their place
 # in a project's release, a boot catch-up that holds a tester's serials and decides its testing
