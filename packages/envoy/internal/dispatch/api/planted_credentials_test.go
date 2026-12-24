@@ -200,6 +200,7 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 		})
 	}
 	t.Run("architecture and delivery access", plantedSourceAccess)
+	t.Run("delivery workflow read", plantedDeliveryWorkflowRead)
 	t.Run("merge bot shadow report", plantedMergeBotShadow)
 }
 
@@ -388,6 +389,30 @@ func plantedSourceAccess(t *testing.T) {
 		}, "alice")
 		refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", githubapp.ErrNoContentsRead.Error())
 	})
+}
+
+func plantedDeliveryWorkflowRead(t *testing.T) {
+	for _, row := range []struct {
+		name                   string
+		upstreamStatus, status int
+		code, says             string
+	}{
+		{"no Actions read", http.StatusForbidden, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", "acme/widgets"},
+		{"GitHub unavailable", http.StatusServiceUnavailable, http.StatusBadGateway, "GITHUB_UNREADABLE", "deploy_workflow_path"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := deliverySettingsGitHub()
+			fake.workflowStatus, fake.workflowMessage = row.upstreamStatus, plantedUpstreamText
+			handler, _ := newArchitectureSourceServer(t, fake)
+			logged := captureDefaultLog(t)
+			response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+				"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
+				"production_job_names":    []string{"widgets-release / widgets-release"},
+				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
+			}, "alice")
+			refusalWithoutPlantedText(t, response, logged, row.status, row.code, row.says)
+		})
+	}
 }
 
 func servePlantedListenerOutage(w http.ResponseWriter) {
