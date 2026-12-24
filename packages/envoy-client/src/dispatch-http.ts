@@ -2158,19 +2158,24 @@ export class DispatchClient {
   async acceptMessageDelivery(
     id: string,
     attempt: number,
-    input: { readonly actor: Actor },
+    input: {
+      readonly actor: Actor;
+      readonly firstHandling?: { readonly token: string; readonly key: string };
+    },
     beforeFirstSend?: () => void,
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
     }
   ): Promise<AcceptedMessageDelivery> {
+    const proof = input.firstHandling;
+    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? input : { ...input, ...timing },
-      { beforeFirstSend }
+      timing === undefined ? body : { ...body, ...timing },
+      { beforeFirstSend, key: proof?.key }
     );
   }
 
@@ -3021,8 +3026,31 @@ export class DispatchClient {
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
-    const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
+    const target = new URL(path.slice(1), `${this.#baseUrl}/`);
+    const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
+    if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
+      let response: Response;
+      try {
+        ({ answer: response } = await this.#sendOnce(
+          method,
+          url,
+          encoded,
+          "application/json",
+          undefined,
+          undefined,
+          false
+        ));
+      } catch {
+        throw new Error(
+          "Dispatch session move reservation got no HTTP response; it may have taken effect"
+        );
+      }
+      void response.body?.cancel().catch(() => undefined);
+      const message = "Dispatch session move reservation response body omitted";
+      if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
+      return { status: response.status, payload: { message, status: response.status } };
+    }
     const {
       answer: response,
       presented,

@@ -1,8 +1,5 @@
 package notify
 
-// capturedAnswersDir holds the answers of the listener's publish route to a role publish request,
-// one <id>.json each (testdata/publish/README.md says the layout and how each fixture was captured
-// from a live listener).
 const capturedAnswersDir = "testdata/publish"
 
 // capturedAnswerRule is how Publish reads a captured answer of the publish route.
@@ -10,9 +7,6 @@ type capturedAnswerRule struct {
 	reading capturedReading
 }
 
-// capturedAnswerRules are the captured answers of the publish route to a role publish request,
-// keyed by fixture id, used by TestPublishSendsTheCapturedRequest and
-// TestPublishAnswersTheHolderTheListenerForwardedTo.
 var capturedAnswerRules = map[string]capturedAnswerRule{
 	"503-starting":                            {reading: readRetried},
 	"401-unauthorized":                        {reading: readFinal},

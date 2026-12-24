@@ -70,6 +70,7 @@ test("the real listener decides each role publisher live row", () =>
             work: "the live publisher proof",
             architect: active.role,
           }),
+          readTask: async () => ({ task: "" }),
           reportNews: async () => {
             throw new Error("the live publisher proof declares no wait");
           },

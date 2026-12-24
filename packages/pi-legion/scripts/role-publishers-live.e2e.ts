@@ -264,6 +264,7 @@ test("the real listener decides the Oh My Pi reminder auth row", () =>
             work: "the live publisher proof",
             architect: live.active.role,
           }),
+          readTask: async () => ({ task: "" }),
           reportNews: async () => {
             throw new Error("the live publisher proof declares no wait");
           },

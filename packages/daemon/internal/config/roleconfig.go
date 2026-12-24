@@ -14,23 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// RoleConfigRoles are the roles `role_config_files` and `worker_stall_backstop_hours` may name, in
-// claim.Roles' order (the default steps' order): every issue role, then the controller, which only
-// `controller: daemon` launches. The loader's checks of both keys walk it, and so does the daemon's
-// boot, which reads each role's overlays (internal/daemon's checkRoleConfigFiles and
-// checkPaneRoleOverlays).
 var RoleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
 
-// readRoleConfigFiles is `role_config_files`: a mapping of a role (RoleConfigRoles) to the
-// absolute paths of the Oh My Pi settings overlays that role alone names in
-// PI_CONFIG_FILES, after every role's own (runtime.tmux.pi_config_files, or PI_CONFIG_FILES in
-// runtime.kubernetes.pod.env). A name that fits neither the key grammar nor the role grammar
-// (nameShape), which a token's run (tokenShaped) fails, is refused by its line; a role named
-// twice, a list that is empty or not a list of strings, and an entry that is relative, unclean,
-// holds PI_CONFIG_FILES' separator `:` or repeats another of the role's are each refused naming
-// the entry: a relative path would resolve against wherever the role's Oh My Pi starts, which is
-// no file of the operator's. Whether a name is a role of RoleConfigRoles is
-// checkDeploymentRoleKeys', once the file is read: it is the one refusal of a name that is none.
 func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -58,16 +43,6 @@ func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string,
 	return files, nil
 }
 
-// readOverlayFiles is one key's list of Oh My Pi settings overlays, the shape `role_config_files`
-// gives a role and a `memory` block gives a project: at least one clean absolute path, each named
-// once, none holding PI_CONFIG_FILES' separator `:`. An empty list is refused rather than taken as
-// no overlay, since a key that wants none is left out; a relative or unclean path would resolve
-// against wherever the Oh My Pi that loads it starts, which is no file of the operator's. An entry
-// that is no clean absolute path, or holds `:`, is named by its number alone, never as written: it
-// fits no grammar of the key, and need not be a path at all. A path named twice is named as written
-// only where it has a path's shape (pathShape), and by the two entries' numbers otherwise. reader
-// names that Oh My Pi and owner whom the key belongs to, the two words the two keys' refusals
-// differ in.
 func readOverlayFiles(value *yaml.Node, key, reader, owner string) ([]string, error) {
 	files, err := readStrings(value, key)
 	if err != nil {
@@ -92,15 +67,6 @@ func readOverlayFiles(value *yaml.Node, key, reader, owner string) ([]string, er
 	return files, nil
 }
 
-// checkRoleConfigFiles refuses what `role_config_files` names that no role could load as named,
-// once the rest of the file is settled: the controller's entry when the daemon launches no
-// controller (controller: operator); a role on a harness other than Oh My Pi (worker_backends),
-// which reads no PI_CONFIG_FILES; an overlay every role already names (the operator's own); and,
-// under runtime kubernetes, an overlay outside every runtime.kubernetes.pod mount
-// (checkRoleConfigMount), since a pod sees only the image and the operator's mounts, and a file the
-// image ships is no operator's. Under tmux a file the host lacks is refused at boot and by
-// `legion config check`, which read the host (internal/daemon, readBoot); under kubernetes
-// the image probe reads every role's overlays in the mounts a role sees.
 func checkRoleConfigFiles(cfg Config) error {
 	everyRole := operatorOverlays(cfg)
 	for _, role := range RoleConfigRoles {
@@ -129,14 +95,11 @@ func checkRoleConfigFiles(cfg Config) error {
 	return nil
 }
 
-// everyRoleOverlays are the overlays every role names before its own, and the key they come from.
 type everyRoleOverlays struct {
 	key   string
 	files []string
 }
 
-// operatorOverlays is the operator's overlays every role names: runtime.tmux.pi_config_files under
-// tmux, and PI_CONFIG_FILES in runtime.kubernetes.pod.env under kubernetes.
 func operatorOverlays(cfg Config) everyRoleOverlays {
 	if k := cfg.Runtime.Kubernetes; k != nil {
 		const key = podKey + ".env PI_CONFIG_FILES"
@@ -152,24 +115,6 @@ func operatorOverlays(cfg Config) everyRoleOverlays {
 	return everyRoleOverlays{}
 }
 
-// checkDeclaredOverlays refuses the overlays one declaration names that no role of a unit drawn
-// into it could load as named, once the rest of the file is settled: overlays while
-// worker_backends puts an issue role the declaration reaches on a harness other than Oh My Pi,
-// which reads no PI_CONFIG_FILES; and, under runtime kubernetes, an overlay outside every
-// runtime.kubernetes.pod mount (checkRoleConfigMount), since a pod sees only the image and the
-// operator's mounts, and a file the image ships is no operator's. A declaration that names no
-// overlay is refused nothing here. roles is the issue roles the declaration reaches, an
-// experiment's `roles` (Experiment.Roles), nil for every issue role: a role it leaves out never
-// starts on its overlays, so that role's harness is no concern of it, while the mount check
-// stays whole, since every issue pod mounts every declared arm's files.
-//
-// field is the `config_files` key the overlays stand under, whole, which a declared arm carries
-// (Variant.ConfigFilesField) and the `memory` block names beside its own refusals; owner is what
-// an operator takes the overlays out of — `the block` for a project's `memory`, `the variant`
-// for one arm of one declared experiment — which closes the first refusal. That first refusal
-// is about the key having overlays at all, so it names the mapping they stand in rather than the
-// key itself. checkMemory and checkExperiments are the two callers, so the two keys are refused
-// alike and the block keeps the texts the documentation's refusal table quotes.
 func checkDeclaredOverlays(cfg Config, field, owner string, files []string, roles []claim.Role) error {
 	if len(files) == 0 {
 		return nil
@@ -197,10 +142,6 @@ func checkDeclaredOverlays(cfg Config, field, owner string, files []string, role
 	return nil
 }
 
-// overlayEntry is the entry at index (from 0) of the overlays of field, file, as a refusal names it:
-// `field entry <file>` where the path has a path's shape (pathShape), and `field entry n`
-// otherwise, since the reader holds an overlay to a clean absolute path alone, which "/" and a
-// token pasted after it fit.
 func overlayEntry(field string, index int, file string) string {
 	if pathShape(file) {
 		return field + " entry " + file
@@ -208,17 +149,6 @@ func overlayEntry(field string, index int, file string) string {
 	return fmt.Sprintf("%s entry %d", field, index+1)
 }
 
-// checkRoleConfigMount refuses file, the overlay at index of role_config_files' field, unless a
-// mount of the operator's pod block (runtime.kubernetes.pod.volume_mounts), which every role's
-// pod and the image probe's carry, holds it: the deepest mount at or above it, as the kernel
-// resolves the path. A mount at the file itself must be a sub_path mount, since a whole volume
-// mounts as a directory; and under a whole ConfigMap or Secret volume that projects items, the
-// file must be one of them, since the kubelet writes nothing else there. Whether the ConfigMap or
-// Secret holds the key is the cluster's to say, which the image probe reads. The overlay is named
-// as overlayEntry names it, and the mount's path and the item's path it is short of with it only
-// where the overlay has a path's shape; a volume's name only where it has a name's shape
-// (nameShape, volumeNamed) and an item's path only where it has a path's shape, each by its place
-// otherwise, since the reader holds neither to a grammar of its own.
 func checkRoleConfigMount(pod PodConfig, field string, index int, file string) error {
 	var holder *corev1.VolumeMount
 	for i, mount := range pod.VolumeMounts {
@@ -262,8 +192,6 @@ func checkRoleConfigMount(pod PodConfig, field string, index int, file string) e
 	return fmt.Errorf("%s is not among the items volume %s projects at %s (%s): add an item with path %s", entry, volume, holder.MountPath, strings.Join(paths, ", "), rel)
 }
 
-// volumeNamed is the volume of pod.volumes named name as a refusal names it: its name where it has
-// a name's shape (nameShape), and its place (`runtime.kubernetes.pod.volumes[2]`) otherwise.
 func volumeNamed(volumes []corev1.Volume, name string) string {
 	if nameShape(name) {
 		return name
@@ -271,8 +199,6 @@ func volumeNamed(volumes []corev1.Volume, name string) string {
 	return fmt.Sprintf("%s.volumes[%d]", podKey, slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == name }))
 }
 
-// projectedItems are the items the pod block's ConfigMap or Secret volume named name projects, nil
-// when it is another kind of volume or projects every key.
 func projectedItems(volumes []corev1.Volume, name string) []corev1.KeyToPath {
 	for _, v := range volumes {
 		if v.Name != name {

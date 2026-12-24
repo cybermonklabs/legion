@@ -90,6 +90,7 @@ test("the real listener decides the Claude channel reminder auth row", () =>
             work: "the live publisher proof",
             architect: live.active.role,
           }),
+          readTask: async () => ({ task: "" }),
           reportNews: async () => {
             throw new Error("the live publisher proof declares no wait")
           },

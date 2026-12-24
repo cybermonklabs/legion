@@ -1,0 +1,24 @@
+# proxy-carried-read-per-call: the watch keeps one entry for each carried call rather than one for
+# each grant, so each call reads its grant once per interval for itself, as every call did before
+# the reads were shared: a hundred calls on two grants cost a hundred reads at one interval, and the
+# grants count reads the calls count.
+# must fail: TestOneGrantsCarriedCallsShareOneRead
+# must fail: TestTheCarriedGaugesCountCallsAndGrants
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -149,10 +149,11 @@
+ 	defer w.mu.Unlock()
+ 	w.seq++
+ 	call.joined = w.seq
+-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
++	// MUTANT: one watch entry for each carried call, which reads its grant for that call alone.
++	call.presented = s.joinLocked(now, presented.GrantID+"\x00"+id, info.password, presented.Operator, call)
+ 	call.handled = call.presented
+ 	if info.handledBy != "" {
+-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
++		call.handled = s.joinLocked(now, info.grant.GrantID+"\x00"+id, info.handledBy, info.grant.Operator, call)
+ 	}
+ 	call.handled.carrying++
+ 	w.open++

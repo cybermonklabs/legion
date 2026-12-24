@@ -1000,4 +1000,44 @@ check "  reports deploy.yaml's env key repeated after upper-casing, after the li
   "$(contains "$out" "^::error file=.github/workflows/deploy.yaml,line=5::.github/workflows/deploy.yaml:5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again after upper-casing")"
 check "  and exits 1" "$(is "$status" 1)"
 
+echo "case: each PostgreSQL service requires SCRAM authentication on TCP"
+pg_command=$(bash "$script_dir/postgres-service-settings.sh" --command)
+for auth in missing trust scram; do
+  root=$(fixture "pg-host-auth-$auth")
+  {
+    cat <<'YAML'
+name: PostgreSQL fixture
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci
+YAML
+    case "$auth" in
+      trust) printf '          POSTGRES_INITDB_ARGS: --auth-host=trust\n';;
+      scram) printf '          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256\n';;
+    esac
+    printf '        command: %s\n' "$pg_command"
+    cat <<'YAML'
+    steps:
+      - env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+YAML
+  } > "$root/.github/workflows/postgres.yaml"
+  run_check "$root"
+  if [ "$auth" = scram ]; then
+    check "accepts the service with SCRAM host authentication" "$(is "$status" 0)"
+  else
+    check "rejects $auth host authentication" "$(is "$status" 1)"
+    check "names the service and the required option" \
+      "$(contains "$out" "job test runs the Postgres service 'postgres'.*POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256")"
+  fi
+done
+
 summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"

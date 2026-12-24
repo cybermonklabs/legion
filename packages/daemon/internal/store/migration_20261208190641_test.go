@@ -54,7 +54,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]
-			// Each issue holds a distinct pull request under the repository-and-number key.
 			pr.Number = 42 + at
 			if pr.ForwardRead != nil {
 				read := *pr.ForwardRead

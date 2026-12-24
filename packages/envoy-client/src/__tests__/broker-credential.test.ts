@@ -79,6 +79,7 @@ test("told to hold its credential at the broker, a session reads no bearer varia
   expect(resolution.credential.scheme).toBe("DPoP");
 });
 
+// If this test fails because it is brittle, delete it.
 test("told to hold a credential it cannot trade for, a session writes Dispatch with nothing", async () => {
   const broker = stubBroker(600);
   const env = {
