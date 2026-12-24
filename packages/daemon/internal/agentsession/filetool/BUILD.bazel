@@ -42,3 +42,11 @@ go_test(
     deadline = 60,
     embed = [":filetool"],
 )
+
+go_test(
+    name = "filetool_matcher_test",
+    size = "small",  # keep
+    srcs = ["patch_memory_fuzz_test.go"],
+    deadline = 60,
+    embed = [":filetool"],
+)

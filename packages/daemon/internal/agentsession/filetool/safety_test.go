@@ -22,6 +22,12 @@ func TestPatchDoesNotChangeOtherBytes(t *testing.T) {
 		{"crlf", "a\r\nb\r\nc\r\nd\r\n", "@@\n a\n-b\n+B\n c", "a\r\nB\r\nc\r\nd\r\n"},
 		{"fuzzy-context", "def f():\n\tx = 1\n\ty = 2\n", "@@\n def f():\n     x = 1\n-    y = 2\n+\ty = 3", "def f():\n\tx = 1\n\ty = 3\n"},
 		{"duplicates", "same\nsame\n", "@@\n-same\n+new", ""},
+		{"overlapping-hunks", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@\n a\n-b\n+B", ""},
+		{"overlapping-anchor", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@ a\n-b\n+B", ""},
+		{"adjacent-hunks", "h\na\nb\nc\n", "@@\n h\n-a\n+A\n@@\n b\n-c\n+C", "h\nA\nb\nC\n"},
+		{"overlapping-nonadjacent-hunks", "h\na\nb\nmid\na\nb\n", "@@\n h\n-a\n+A\n@@\n-mid\n+MID\n@@\n a\n-b\n+B", ""},
+		{"explicit-anchor-selects-later-hunk", "h\na\nb\nk\nb\n", "@@\n h\n-a\n+A\n@@ k\n-b\n+B", "h\nA\nb\nk\nB\n"},
+		{"eof-selects-later-hunk", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@\n a\n-b\n+B\n*** End of File", "h\nA\nb\na\nB\n"},
 		{"mixed-invalid-bytes", "\xff\r\nleft\nold\r\nlast\xff", "@@\n left\n-old\n+new", "\xff\r\nleft\nnew\r\nlast\xff"},
 		{"no-final-newline", "before\r\nold", "@@\n-old\n+new", "before\r\nnew"},
 	} {
