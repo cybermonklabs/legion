@@ -32,23 +32,25 @@ One end of the cycle.
 The other end of the cycle.
 :::
 `, parentLink(grand, "cycle-b"), parentLink(grand, "cycle-a")))
-	childPlan := createIssueDocument(t, handler, child, "plan.md", fmt.Sprintf(`:::plan_task{#same needs=%q}
+	// A schema-24 writer can record cross-issue needs. This server can read
+	// them but cannot create them yet, so seed those two indexed links below.
+	childPlan := createIssueDocument(t, handler, child, "plan.md", `:::plan_task{#same}
 Child's shared task.
 :::
 
 :::plan_task{#overtaken}
 This branch of work is overtaken.
 :::
-`, parentLink(grand, "same")))
+`)
 	var rootWords strings.Builder
-	fmt.Fprintf(&rootWords, `:::plan_task{#same needs=%q}
+	rootWords.WriteString(`:::plan_task{#same}
 Root's shared task.
 :::
 
 :::plan_role{#prober type="testing" model="test-model"}
 Probe the Plan.
 :::
-`, parentLink(child, "same"))
+`)
 	for n := range 52 {
 		fmt.Fprintf(&rootWords, "\n:::plan_task{#padding-%02d}\nIndependent task %d.\n:::\n", n, n)
 	}
@@ -59,6 +61,11 @@ Probe the Plan.
 	childRef := qmArtifactRefKey(t, database, childPlan.ID)
 	grandRef := qmArtifactRefKey(t, database, grandPlan.ID)
 	closedRef := qmArtifactRefKey(t, database, closedPlan.ID)
+	seedExec(t, database, "record two schema-24 cross-issue plan links", `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		values ($1::uuid, 'same', $2, 'block', $3, 'needs', 1),
+		       ($4::uuid, 'same', $3, 'block', $5, 'needs', 1)`,
+		rootPlan.ID, rootRef+"#same", childRef+"#same", childPlan.ID, grandRef+"#same")
 	seedExec(t, database, "mark the superseded task overtaken", `update graph_nodes set state='overtaken' where kind='block' and id=$1`, childRef+"#overtaken")
 
 	type projectedNode struct {
