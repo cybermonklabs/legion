@@ -383,7 +383,7 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
     ],
-    env = {},
+    env = _DAEMON_TEST_ENV,
     services = [],
     shared = True,
     tags = ["x86_64"],
