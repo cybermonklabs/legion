@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,6 +44,7 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"a_failed_start_raise_holds_every_answer", aFailedStartRaiseHoldsEveryAnswer},
 		{"every_answer_path_keeps_its_rules_alone", everyAnswerPathKeepsItsRulesAlone},
 		{"a_raised_write_answer_reads_its_project_again", aRaisedWriteAnswerReadsItsProjectAgain},
+		{"a_held_read_answers_the_sight_after_its_wait", aHeldReadAnswersTheSightAfterItsWait},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -382,6 +384,52 @@ func aRaisedWriteAnswerReadsItsProjectAgain(t *testing.T) {
 		newDispatchRequest(t, http.MethodPut, "/api/v2/projects/PRIV/access", map[string]any{"owner": accessOwner}, accessOwner),
 		`update projects set visibility = 'public' where key = $1`)
 	wantVisibility(t, "step 2", published, model.ProjectPublic)
+}
+
+func aHeldReadAnswersTheSightAfterItsWait(t *testing.T) {
+	const narrowed = "narrowed@example.com"
+	f := newPathFixture(t, "AA")
+	seedMember(t, f.database, f.deps, narrowed, "full", "")
+	f.listWithNoAnswer(t, "PRIV", accessFull)
+	f.listWithNoAnswer(t, "PRIV", narrowed)
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
+	b := f.startServerB(t, true)
+	const target = "/api/v2/projects/PRIV/access"
+	removedRead := startResultRequest(b, newDispatchRequest(t, http.MethodGet, target, nil, accessFull))
+	narrowedRead := startResultRequest(b, newDispatchRequest(t, http.MethodGet, target, nil, narrowed))
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", removedRead); ok {
+		t.Fatalf("step 1: B's GET %s as %s answered (%d %.400s) before B's start raise waited on AA's owner lock", target, accessFull, early.Code, early.Body.String())
+	}
+	testwait.Span(t, time.Second, "B authenticates both reads and holds them on its start raise inside its own process, "+
+		"whose wait the test reads no state of; the span lets each read take its caller's sight before the test changes it")
+	for _, read := range []<-chan *httptest.ResponseRecorder{removedRead, narrowedRead} {
+		select {
+		case early := <-read:
+			t.Fatalf("step 1: a GET %s answered (%d %.400s) while B's start raise waits on AA's owner lock", target, early.Code, early.Body.String())
+		default:
+		}
+	}
+
+	for _, change := range []struct{ what, statement, login string }{
+		{"take " + accessFull + " off PRIV's list", `delete from project_access where project_key = 'PRIV' and principal_kind = 'person' and principal = $1`, accessFull},
+		{"narrow " + narrowed + " to a restricted member", `update people set member_kind = 'restricted' where email = $1`, narrowed},
+	} {
+		if tag, err := f.database.Pool.Exec(context.Background(), change.statement, change.login); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("step 2: %s: %d rows (%v), want one", change.what, tag.RowsAffected(), err)
+		}
+	}
+	hold.Release()
+
+	wantAccess(t, "step 3: B's GET "+target+" as "+accessFull+", taken off PRIV's list while the read waited", awaitResponse(t, removedRead),
+		http.StatusNotFound, apicode.ProjectNotFound)
+	response := awaitResponse(t, narrowedRead)
+	if _, ok := visibilityAnswerOf(t, "step 3: B's GET "+target+" as "+narrowed, response); ok {
+		record := decodeBody[model.ProjectAccess](t, response)
+		if !slices.Equal(record.People, []string{narrowed}) || len(record.Groups) != 0 {
+			t.Errorf("step 3: B's GET %s as %s, narrowed to restricted while the read waited, answered people %v and groups %v; want the limited record, people [%s] and no group",
+				target, narrowed, record.People, record.Groups, narrowed)
+		}
+	}
 }
 
 func (f visibilityFieldsFixture) writeBehindAStateWrite(t *testing.T, step, key string, write *http.Request, change string) []visibilityFieldsAnswer {

@@ -19,34 +19,47 @@ type projectAccessInput struct {
 	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release."`
 }
 
+type projectAccessRead struct {
+	record     model.ProjectAccess
+	restricted bool
+}
+
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.actingViewer(w, r)
+	caller, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if s.adminReaches(r, viewer, key) {
-		viewer = *model.ServerViewer
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	visibility := access.VisibilityArgument(viewer)
+	read := func(ctx context.Context) (projectAccessRead, error) {
+		record, err := access.ReadProject(ctx, pool, key, access.VisibilityArgument(*model.ServerViewer))
+		return projectAccessRead{record: record}, err
+	}
+	if !s.adminReaches(r, viewer, key) {
+		credential, err := access.CredentialArgument(caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read = func(ctx context.Context) (projectAccessRead, error) {
+			record, restricted, err := access.ReadProjectForCredential(ctx, pool, key, credential)
+			return projectAccessRead{record: record, restricted: restricted}, err
+		}
+	}
 	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
-		func(answer model.ProjectAccess) int64 { return answer.VisibilityRevision },
-		func(ctx context.Context) (model.ProjectAccess, error) {
-			return access.ReadProject(ctx, pool, key, visibility)
-		})
+		func(answer projectAccessRead) int64 { return answer.record.VisibilityRevision }, read)
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	if viewer.Restricted {
-		answer = limitedAccessRecord(answer, viewer.Person)
+	if answer.restricted {
+		answer.record = limitedAccessRecord(answer.record, viewer.Person)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, answer.record)
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {

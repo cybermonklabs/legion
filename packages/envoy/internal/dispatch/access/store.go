@@ -194,21 +194,41 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 // the visibility argument every read binds (refs.VisibilityArg), and a project it does not see
 // answers ErrProjectNotFound, exactly as a key no project holds.
 func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (model.ProjectAccess, error) {
-	return readProject(ctx, q, key, `p.key = $1 and `+ProjectClause("p.key", "$2"), key, viewer)
+	access, _, err := readProject(ctx, q, key, "$2::jsonb", key, viewer)
+	return access, err
+}
+
+// ReadProjectForCredential is ReadProject for the credential CredentialArgument binds, whose sight
+// the statement resolves in its own snapshot (ResolveArgumentSQL), and answers whether that sight is
+// a restricted member's. A wait before the read, such as on the start raise, then answers what the
+// credential sees at the read: a person taken off the project's list during it is refused, and one
+// narrowed to restricted is answered as restricted.
+func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, credential []byte) (model.ProjectAccess, bool, error) {
+	return readProject(ctx, q, key, ResolveArgumentSQL("$2"), key, credential)
 }
 
 // readProjectWritten is ReadProject for an access write's own answer: it runs inside the write,
 // after the owner's check under the project's lock, and answers what the write left whoever may
 // see the project now, so a writer who gave the project away is still told what they wrote.
 func readProjectWritten(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
-	return readProject(ctx, q, key, `p.key = $1`, key)
+	access, _, err := readProject(ctx, q, key, "", key)
+	return access, err
 }
 
-// readProject reads the access of the one project where names, with args, or ErrProjectNotFound,
-// and ErrProjectVisibilityStateMissing where the project has no state row.
-func readProject(ctx context.Context, q store.Queryer, key, where string, args ...any) (model.ProjectAccess, error) {
+// readProject reads the access of project key as the visibility argument viewer computes sees it,
+// with whether that argument is a restricted member's, or ErrProjectNotFound, and
+// ErrProjectVisibilityStateMissing where the project has no state row. An empty viewer reads the
+// project whoever may see it.
+func readProject(ctx context.Context, q store.Queryer, key, viewer string, args ...any) (model.ProjectAccess, bool, error) {
+	where := `p.key = $1`
+	if viewer == "" {
+		viewer = `'{"open": true}'::jsonb`
+	} else {
+		where += ` and ` + ProjectClause("p.key", "viewer.arg")
+	}
 	var access model.ProjectAccess
 	var state visibilityStateColumns
+	var restricted bool
 	err := q.QueryRow(ctx, `
 		select p.key, coalesce(p.owner, ''), p.visibility,
 			array(select principal from project_access where project_key = p.key and principal_kind = 'person' order by principal collate "C"),
@@ -218,21 +238,22 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 				where listed.project_key = p.key and listed.principal_kind = 'person'
 					and not exists (select 1 from people where email = listed.principal)
 				order by listed.principal collate "C"),
-			s.closing, s.visibility_revision
+			s.closing, s.visibility_revision, not `+ViewerFlag("viewer.arg", "open")+`
 		from projects p
+		cross join (select `+viewer+` as arg) viewer
 		left join project_visibility_states s on s.project_key = p.key
-		where `+where, args...).Scan(append([]any{&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
-		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn}, state.targets()...)...)
+		where `+where, args...).Scan(append(append([]any{&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
+		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn}, state.targets()...), &restricted)...)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
+		return model.ProjectAccess{}, false, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
-		return model.ProjectAccess{}, fmt.Errorf("read the access of project %s: %w", key, err)
+		return model.ProjectAccess{}, false, fmt.Errorf("read the access of project %s: %w", key, err)
 	}
 	if err := state.into(key, &access.Closing, &access.VisibilityRevision); err != nil {
-		return model.ProjectAccess{}, err
+		return model.ProjectAccess{}, false, err
 	}
-	return access, nil
+	return access, restricted, nil
 }
 
 // OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
