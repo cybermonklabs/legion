@@ -104,9 +104,8 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     expect(printedCounts(project.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
 
     const page = await bob.newPage();
-    await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Conversation" }).click();
-    const card = page.locator("#issue-conversation-panel").getByTestId(`ask-${issueAsk}`);
+    await page.goto(`/issues/${issue.key}/threads/${issueAsk}`);
+    const card = page.getByTestId(`ask-${issueAsk}`);
     const turn = card.getByTestId(`turn-${issueAsk}`);
     await expect(turn).toContainText("Waiting on alice");
     await handTo(card, "bob");

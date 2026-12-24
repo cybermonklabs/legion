@@ -935,19 +935,17 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
 
     await page.goto(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+    await expect(page.getByRole("tab", { name: /^Threads(?: |$)/ })).toHaveAttribute(
       "aria-selected",
       "true"
     );
-    await expect(
-      page.locator("#issue-conversation-panel").getByTestId(`ask-${unanchoredAsk.id}`)
-    ).toContainText("Ship it?");
+    await expect(page.getByTestId(`ask-${unanchoredAsk.id}`)).toContainText("Ship it?");
   } finally {
     await alice.close();
   }
 });
 
-test("an open approval ask's document link reaches the issue's Conversation, and a project document's own approval link reaches its document, while the margin omits the link on both", async ({
+test("an open approval ask's document link reaches its issue's document, and a project approval reaches its document, while the margin omits the link on both", async ({
   browser,
 }) => {
   await createProject({ key: "GATE", name: "Gate" });
@@ -969,11 +967,8 @@ test("an open approval ask's document link reaches the issue's Conversation, and
   try {
     const page = await alice.newPage();
 
-    await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${requested.ask.id}`);
+    await page.goto(`/issues/${issue.key}/threads/${requested.ask.id}`);
+    const conversationCard = page.getByTestId(`ask-${requested.ask.id}`);
     const conversationLink = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(conversationLink).toBeVisible();
     await conversationLink.click();
@@ -1026,11 +1021,8 @@ test("an approval ask keeps its document link and the version it asked about onc
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${requested.ask.id}`);
+    await page.goto(`/issues/${issue.key}/threads/${requested.ask.id}`);
+    const conversationCard = page.getByTestId(`ask-${requested.ask.id}`);
     await expect(conversationCard).toContainText("Answered by");
     const link = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(link).toBeVisible();

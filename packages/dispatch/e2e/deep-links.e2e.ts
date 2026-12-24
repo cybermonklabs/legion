@@ -67,15 +67,6 @@ async function seedIssue() {
   return { issue, secondary };
 }
 
-async function leaveThreadOverlay(page: Page, project: string): Promise<void> {
-  if (project !== "iphone") {
-    return;
-  }
-  const thread = page.getByRole("dialog", { name: "Thread" });
-  await thread.getByRole("button", { name: "Back" }).click();
-  await expect(thread).toHaveCount(0);
-}
-
 async function seedLongDocument(quote = "Unique faraway quotation.") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -960,8 +951,7 @@ test("an item link the SPA cannot resolve names what is missing, inside the shel
 
 test("every item link lands on exactly one marked card, and a reply link marks its row too @phone", async ({
   browser,
-}, testInfo) => {
-  const isPhone = testInfo.project.name === "iphone";
+}) => {
   const { issue } = await seedIssue();
   const otherIssue = await createIssue({ project: "CORE", title: "Another issue" });
 
@@ -988,10 +978,7 @@ test("every item link lands on exactly one marked card, and a reply link marks i
   const elsewhere = await createComment(otherIssue.key, { body: "Belongs to another issue." });
   await searchable("quadrant", "comment", found.id);
 
-  const marked = (page: Page) =>
-    page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator('li[data-turn][aria-current="true"]');
+  const marked = (page: Page) => page.locator('[data-thread-entry][aria-current="true"]');
 
   const context = await asUser(browser, "alice");
   try {
@@ -1000,34 +987,25 @@ test("every item link lands on exactly one marked card, and a reply link marks i
 
     await page.goto(`/issues/${issue.key}/comments/${askReply.id}`);
     await expect(marked(page)).toHaveCount(1);
-    await expect(marked(page)).toHaveAttribute("data-turn", `ask:${ask.id}`);
-    await expect(marked(page).locator('[data-reply][aria-current="true"]')).toHaveCount(1);
+    await expect(marked(page)).toHaveAttribute("data-thread-entry", askReply.id);
+    await expect(marked(page)).toBeFocused();
 
     await navigateInApp(page, `/issues/${issue.key}/asks/${retracted.id}`);
     await expect(marked(page)).toHaveCount(1);
-    await expect(marked(page)).toHaveAttribute("data-turn", `ask:${retracted.id}`);
+    await expect(marked(page)).toHaveAttribute("data-thread-entry", retracted.id);
 
     await navigateInApp(page, `/issues/${issue.key}/comments/${resolvedReply.id}`);
-    const resolvedThread = page.getByRole("dialog", { name: "Thread" });
-    await expect(
-      (isPhone ? resolvedThread : marked(page)).locator('[data-reply][aria-current="true"]')
-    ).toHaveCount(1);
-    await leaveThreadOverlay(page, testInfo.project.name);
     await expect(marked(page)).toHaveCount(1);
-    await expect(marked(page)).toHaveAttribute("data-turn", `comment:${resolvedRoot.id}`);
+    await expect(marked(page)).toHaveAttribute("data-thread-entry", resolvedReply.id);
+    await expect(marked(page)).toBeFocused();
 
     const hits = await search("quadrant");
     const hit = (hits.results ?? []).find((result) => result.id === found.id);
     expect(hit?.href).toBe(`/issues/${issue.key}/comments/${found.id}`);
     await navigateInApp(page, hit?.href ?? "");
-    if (isPhone) {
-      await expect(page.getByRole("dialog", { name: "Thread" })).toContainText(
-        "Search me: quadrant note."
-      );
-    }
-    await leaveThreadOverlay(page, testInfo.project.name);
     await expect(marked(page)).toHaveCount(1);
-    await expect(marked(page)).toHaveAttribute("data-turn", `comment:${found.id}`);
+    await expect(marked(page)).toHaveAttribute("data-thread-entry", found.id);
+    await expect(marked(page)).toContainText("Search me: quadrant note.");
 
     await navigateInApp(page, `/issues/${issue.key}/comments/${elsewhere.id}`);
     await expect(page).toHaveURL(`/issues/${otherIssue.key}/comments/${elsewhere.id}`);
