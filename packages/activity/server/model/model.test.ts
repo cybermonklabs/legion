@@ -655,7 +655,10 @@ test("a points load yields between every two slices, so a read that arrives mean
         });
         events.push("read answered");
       };
-      await reader.loadPoints({ yieldTurn, limits: { sessions: 3, budgetMs: 1_000 } });
+      const load = reader.loadPoints({ yieldTurn, limits: { sessions: 3, budgetMs: 1_000 } });
+      // A second call while the load runs gets the same load, not a second one.
+      expect(reader.loadPoints({ yieldTurn })).toBe(load);
+      await load;
       // Four slices of at most three sessions; a turn, and so a read, between each two.
       expect(events).toEqual([
         "turn",

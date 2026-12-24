@@ -293,7 +293,11 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
 // How often a model worker checks for a newer generation's points to load.
 const pointsCheckMs = 1_000;
 
-async function read(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[], lane: string) {
+async function read(
+  env: NodeJS.ProcessEnv,
+  surfaces: readonly SurfaceModule[],
+  lane: "model" | "store"
+) {
   const settings = config.parse(env);
   const store = createReader(env);
   const registry = registerSurfaces(surfaces, store);
@@ -349,7 +353,11 @@ export async function runService(
   if (argv[2] === "--refresh") {
     await refresh(env, entry.surfaces);
   } else if (argv[2] === "--read") {
-    await read(env, entry.surfaces, argv[3] ?? "model");
+    const lane = argv[3];
+    // A typo must not start a worker in the wrong lane.
+    if (lane !== "model" && lane !== "store")
+      throw new Error(`A read worker's lane is "model" or "store", not ${JSON.stringify(lane)}.`);
+    await read(env, entry.surfaces, lane);
   } else if (argv[2] === "--surface") {
     await surfaceChild(env, entry.surfaces, argv[3] ?? "");
   } else {

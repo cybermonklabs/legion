@@ -46,20 +46,27 @@ export type ReadPoolOptions = {
   /** How many reads of the read model run at the same time. */
   size: number;
   spawn(receive: (message: unknown) => void, lane: ReadLane): ReadProcess;
-  /** Stops the workers and rejects the start while no worker has loaded the read model. */
+  /** Stops the workers and rejects the start while no model-lane worker has loaded the read model. */
   signal?: AbortSignal;
-  /** Called each time a worker stops before it loaded the read model, with the count in a row. */
+  /**
+   * Called each time a model-lane worker stops before it loaded the read model while no other
+   * model-lane worker is still loading, with the lane's count in a row.
+   */
   onLoadFailure?(failures: number): void;
 };
 export interface ReadPool extends RouteRunner {
   /**
-   * Warming until every model-lane worker and one store-lane worker have loaded the read model;
-   * then ready while every worker has, and degraded while some have not.
+   * Unavailable while no worker, or no worker of a lane whose last start failed, has loaded the
+   * read model; warming until every model-lane worker and one store-lane worker have loaded; then
+   * ready while every worker has, and degraded while some have not.
    */
   health(): Health;
   /** A worker serves the request's route and it reads the read model, not the transcript store. */
   readsModel(request: Request): boolean;
-  /** Why the request may have passed its deadline: `warming` while a worker of its lane loads. */
+  /**
+   * Why the request may have passed its deadline: `unavailable` while its lane is failing,
+   * `warming` while a worker of its lane loads, else `busy`.
+   */
   overdue(request: Request): OverdueReason;
   close(): Promise<void>;
 }
@@ -97,13 +104,15 @@ export function restartDelayMs(failures: number): number {
 const killGraceMs = 100;
 
 /**
- * Starts the read workers and resolves when the first one has loaded the read model.
+ * Starts the read workers and resolves when the first model-lane worker has loaded the read model:
+ * a store-lane worker loads no activity points, so it cannot serve a read of the read model.
  * The model lane has `size + 1` workers and runs at most `size` reads at once, so a loaded worker
  * is idle when another is killed. The store lane has `max(1, size - 1)` workers, each holding up
  * to eight reads that wait on the transcript store, so a slow store never takes a worker from
  * reads of the read model, and two transcript pages do not wait for each other.
  * A worker that stops is started again in its lane, after a doubling delay if it never loaded, and
  * the others keep serving: one worker that cannot open the read model never stops the service.
+ * Each lane counts its own failed starts.
  */
 export async function startReadPool({
   size,
@@ -123,13 +132,18 @@ export async function startReadPool({
   const routeKey = (method: string, path: string) => `${method} ${path}`;
   const requestKey = (request: Request) => routeKey(request.method, new URL(request.url).pathname);
   let nextId = 0;
-  // Workers in a row that stopped before they loaded the read model.
-  let loadFailures = 0;
+  // Per lane, workers in a row that stopped before they loaded the read model.
+  const failures: Record<ReadLane, number> = { model: 0, store: 0 };
   // Every model-lane worker and a store-lane worker have loaded at the same time once.
   let fullyStarted = false;
 
   function loadedIn(lane: ReadLane) {
     return [...readers].filter((one) => one.lane === lane && one.ready && !one.stopping).length;
+  }
+
+  // The lane has no loaded worker and its last start failed: its reads cannot be served soon.
+  function failing(lane: ReadLane) {
+    return loadedIn(lane) === 0 && failures[lane] > 0;
   }
 
   function launch(lane: ReadLane) {
@@ -148,7 +162,7 @@ export async function startReadPool({
     if (message.type === "ready") {
       if (reader.ready) return;
       reader.ready = true;
-      loadFailures = 0;
+      failures[reader.lane] = 0;
       fullyStarted ||= loadedIn("model") >= lanes.model && loadedIn("store") >= 1;
       operations = message.operations;
       storeRoutes = new Set(
@@ -161,7 +175,7 @@ export async function startReadPool({
           .filter(({ readsStore }) => !readsStore)
           .map(({ method, path }) => routeKey(method, path))
       );
-      started.resolve();
+      if (reader.lane === "model") started.resolve();
       dispatch();
       return;
     }
@@ -230,9 +244,13 @@ export async function startReadPool({
         console.error("An Activity read worker stopped.", code);
         launch(reader.lane);
       } else {
-        const restartInMs = restartDelayMs(++loadFailures);
-        // The start is failing only when no other worker is still loading.
-        if (![...readers].some(({ stopping }) => !stopping)) onLoadFailure?.(loadFailures);
+        const restartInMs = restartDelayMs(++failures[reader.lane]);
+        // The start is failing only when no other model-lane worker is still loading.
+        if (
+          reader.lane === "model" &&
+          ![...readers].some(({ lane, stopping }) => lane === "model" && !stopping)
+        )
+          onLoadFailure?.(failures.model);
         console.error("An Activity read worker stopped before it loaded the read model.", {
           code,
           restartInMs,
@@ -249,7 +267,7 @@ export async function startReadPool({
 
   function health(): Health {
     const expected = lanes.model + lanes.store;
-    const loaded = [...readers].filter(({ ready, stopping }) => ready && !stopping).length;
+    const loaded = loadedIn("model") + loadedIn("store");
     fullyStarted ||= loadedIn("model") >= lanes.model && loadedIn("store") >= 1;
     if (loaded >= expected) return { state: "ready" };
     const readWorkers = { loaded, expected };
@@ -258,6 +276,13 @@ export async function startReadPool({
         state: "unavailable",
         readWorkers,
         detail: "No read worker has loaded the read model. The service is starting them again.",
+      };
+    const down = (["model", "store"] as const).filter(failing);
+    if (down.length > 0)
+      return {
+        state: "unavailable",
+        readWorkers,
+        detail: `No ${down.join(" or ")}-lane read worker has loaded the read model, and the last start failed. The service is starting them again.`,
       };
     // Until the spare has loaded, a killed read would leave the next one waiting, so the pod is
     // not ready yet.
@@ -312,8 +337,11 @@ export async function startReadPool({
         : modelRoutes.has(key)
           ? "model"
           : undefined;
+      if (lane === undefined) return "busy";
+      // A lane whose last start failed and that has no loaded worker will not serve soon.
+      if (failing(lane)) return "unavailable";
       // A read that waited while a worker of its lane was still loading is warming, not slow.
-      return lane !== undefined && loadedIn(lane) < lanes[lane] ? "warming" : "busy";
+      return loadedIn(lane) < lanes[lane] ? "warming" : "busy";
     },
     close,
     async run(request, caller, signal) {

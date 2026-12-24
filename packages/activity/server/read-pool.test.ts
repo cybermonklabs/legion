@@ -5,7 +5,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler, routeRunner } from "./http";
-import { start } from "./index";
+import { runService, start } from "./index";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
 import { restartDelayMs, startReadPool } from "./read-pool";
@@ -587,6 +587,106 @@ processRow(
       // The first worker stopped long before the others loaded, and the start still went through.
       expect(errors.mock.calls.length).toBeGreaterThan(0);
       expect(failures).toEqual([]);
+    } finally {
+      errors.mockRestore();
+      await pool.close();
+    }
+  }
+);
+
+const exitAtStart = () =>
+  Bun.spawn({
+    cmd: [process.execPath, "-e", "process.exit(3)"],
+    stdio: ["ignore", "ignore", "ignore"],
+    ipc: () => undefined,
+  });
+
+test("a read worker refuses a lane other than model or store", async () => {
+  await expect(
+    runService(await serviceEntry(), [process.execPath, "entry.ts", "--read", "modle"], {})
+  ).rejects.toThrow('A read worker\'s lane is "model" or "store", not "modle".');
+});
+
+processRow(
+  "the start waits for a model-lane worker, and reports a failing start when only the model lane cannot load",
+  async () => {
+    const directory = temp();
+    const fixture = fixtureReader({ directory });
+    const failures: number[] = [];
+    const controller = new AbortController();
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    let resolved = false;
+    // The store lane loads at once; every model-lane worker stops before it loads.
+    const starting = startReadPool({
+      size: 1,
+      signal: controller.signal,
+      spawn: (receive, lane) => (lane === "store" ? fixture(receive, lane) : exitAtStart()),
+      onLoadFailure: (count) => failures.push(count),
+    }).then((pool) => {
+      resolved = true;
+      return pool;
+    });
+    try {
+      await until("the store-lane worker to load", () =>
+        readdirSync(directory).some((name) => name.startsWith("lane-store-"))
+      );
+      await until("a failing start to be reported", () => failures.length > 0);
+      // A store-lane worker cannot read the read model, so the start has not gone through.
+      expect(resolved).toBe(false);
+      controller.abort();
+      expect(
+        await starting.then(
+          () => "started",
+          () => "stopped"
+        )
+      ).toBe("stopped");
+    } finally {
+      controller.abort();
+      errors.mockRestore();
+      await starting.then((pool) => pool.close()).catch(() => undefined);
+    }
+  }
+);
+
+processRow(
+  "when the store lane cannot load, health and its reads past their deadline say unavailable, while reads of the read model are served",
+  async () => {
+    const fixture = fixtureReader({ directory: temp() });
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const pool = await startReadPool({
+      size: 1,
+      spawn: (receive, lane) => (lane === "model" ? fixture(receive, lane) : exitAtStart()),
+    });
+    try {
+      const handle = createHandler(pool, {
+        deadlineMs: 1_000,
+        health: () => pool.health(),
+        overdue: (request) => pool.overdue(request),
+      });
+      await until("the store lane's start to fail with both model-lane workers loaded", () => {
+        const health = pool.health();
+        return (
+          health.state === "unavailable" &&
+          "readWorkers" in health &&
+          health.readWorkers.loaded === 2
+        );
+      });
+      const health = await handle(new Request("http://localhost/healthz"));
+      expect([health.status, await health.json()]).toEqual([
+        503,
+        {
+          state: "unavailable",
+          readWorkers: { loaded: 2, expected: 3 },
+          detail:
+            "No store-lane read worker has loaded the read model, and the last start failed. The service is starting them again.",
+        },
+      ]);
+      const store = await handle(
+        new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers })
+      );
+      expect([store.status, (await store.json()).error.code]).toEqual([503, "unavailable"]);
+      const read = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+      expect(read.status).toBe(200);
     } finally {
       errors.mockRestore();
       await pool.close();

@@ -79,6 +79,18 @@ processRow(
       expect((await Promise.all(reads)).every(({ status }) => status === 200)).toBe(true);
       expect(mostAtOnce(directory, "store-")).toBe(16);
       expect(workers()).toBe(2);
+      // The reads queue in the order sent: the first eight fill one worker, the next eight the
+      // other, and the last waits for a free place.
+      const worker = new Map(
+        started().map((name) => {
+          const [, id, pid] = name.split("-");
+          return [Number(id), pid] as const;
+        })
+      );
+      const of = (ids: number[]) => new Set(ids.map((id) => worker.get(id)));
+      const [first, second] = [of([0, 1, 2, 3, 4, 5, 6, 7]), of([8, 9, 10, 11, 12, 13, 14, 15])];
+      expect([first.size, second.size]).toEqual([1, 1]);
+      expect(first).not.toEqual(second);
     } finally {
       await pool.close();
     }
