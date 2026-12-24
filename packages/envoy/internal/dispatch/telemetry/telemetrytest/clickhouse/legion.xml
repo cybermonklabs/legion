@@ -48,14 +48,6 @@
     <query_cache>
         <max_size_in_bytes>16777216</max_size_in_bytes>
     </query_cache>
-    <!--
-      A merge into a wide query_log part writes its ~180 column streams at once, and without
-      adaptive buffers each stream takes full-size write and compression buffers up front: one
-      such merge holds over half of this server's memory cap.
-    -->
-    <query_log>
-        <settings>min_columns_to_activate_adaptive_write_buffer = 1</settings>
-    </query_log>
     <trace_log remove="1"/>
     <metric_log remove="1"/>
     <asynchronous_metric_log remove="1"/>

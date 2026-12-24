@@ -162,14 +162,11 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 		defer close(done)
 		intake.Run(ctx)
 	}()
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			defer client.Close()
-			cancel()
-			testwait.Receive(r.t, "the CI intake to stop", done)
-		})
-	}
+	stop := sync.OnceFunc(func() {
+		cancel()
+		testwait.Receive(r.t, "the CI intake to stop", done)
+		client.Close()
+	})
 	r.t.Cleanup(stop)
 	return intake, stop
 }
