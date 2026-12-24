@@ -350,6 +350,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (storetest)",
 			reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
 	}
+	rows = append(rows, ownDismissRow{name: "issue list seed's board asks", site: "store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
+		route:  "no HTTP route (storetest)",
+		reason: "the issue list seed inserts generated open asks into an issue-list test's or the load stack's database before the reads they measure, not a person's own write"})
 	return rows
 }
 

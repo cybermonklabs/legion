@@ -31,6 +31,7 @@ var AskOpeningWriterCensus = map[string]string{
 	"writeAsks":           "cmd/dispatch-seed/write_items.go",
 	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
 	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
+	"writeBoard":          "internal/dispatch/store/storetest/issuelistseed/issuelistseed.go",
 	"writeEvalAsks":       "going/eval/write.go",
 }
 

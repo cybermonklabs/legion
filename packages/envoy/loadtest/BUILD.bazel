@@ -268,7 +268,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$$",
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep

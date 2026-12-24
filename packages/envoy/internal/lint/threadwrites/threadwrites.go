@@ -57,6 +57,7 @@ var Sites = []string{
 	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
 	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
 	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
+	"store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
 	"store/storetest/listseed/listseed.go#answersAgainStatement insert messages",
 	"store/storetest/listseed/listseed.go#answersStatement insert messages",
 	"store/storetest/listseed/listseed.go#asksStatement insert asks",
