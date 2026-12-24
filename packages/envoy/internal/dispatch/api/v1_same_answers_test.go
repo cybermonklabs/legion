@@ -384,6 +384,8 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/projects/{key}/results":                         {"commit": "commit of the selected project"},
 	"/api/v1/artifacts/{id}/spec-form":                       {"version": "version of the selected artifact"},
 	"/api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {"wait": "test hook wait"},
+	"/api/v1/artifacts/{id}/_test/socket-pauses/{point}":     {"wait": "test hook wait"},
+	"/api/v1/artifacts/{id}/_test/write-pauses/{point}":      {"wait": "test hook wait"},
 	"/api/v1/agents/pods":                                    {"id": "the drive session whose pod is read"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
 	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},
@@ -394,13 +396,8 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 }
 
 var v1AnswerLeftOut = map[string]string{
-	"/api/v1/artifacts/{id}/_test/hold-verdicts":         "a document test hook added after main 51ca960d; this change reaches neither its handler nor the docs service hooks it reads",
-	"/api/v1/artifacts/{id}/_test/socket-pauses/{point}": "a document test hook added after main 51ca960d; this change reaches neither its handler nor the docs service hooks it reads",
-	"/api/v1/artifacts/{id}/_test/write-pauses/{point}":  "a document test hook added after main 51ca960d; this change reaches neither its handler nor the docs service hooks it reads",
-	"/api/v1/definitions/{id}/stream":                    "added after main 51ca960d; this change reaches neither streamDefinition nor the definition reads it calls (checkDefinitionAccess, viewerOf)",
-	"/api/v1/me/push":                                    "added after main 51ca960d; getPush answers the deployment's public key from memory behind the browser gate, neither of which this change reaches",
-	"/api/v1/projects/{key}/privacy-state":               "added after main 51ca960d; this change reaches neither getProjectPrivacyState nor the one statement it reads",
-	"/api/v1/request-keys/{key}/received":                "added after main 51ca960d; getRequestKeyReceived answers this process's count of a keyed body from memory, which this change does not reach",
+	"/api/v1/me/push":                     "a browser row: its drive's status is the browser gate's refusal of tokens, and the dump does not model what the gate answers a header identity, or a token that sends as_of",
+	"/api/v1/request-keys/{key}/received": "its {key} is an Idempotency-Key, not a seeded object, so the dump cannot select it; the drive names a literal key",
 }
 
 var v1AnswerPathParts = map[string]string{
@@ -474,6 +471,7 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 	// A definition answers its own person alone, and seedSample writes each sample's $definition
 	// as its $person, so the definition is read as that person.
 	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
+		pattern == "/api/v1/definitions/{id}/stream" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")
