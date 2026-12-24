@@ -180,13 +180,16 @@ write_files:
       # only once the insert, with every view under it, has returned, so the bus delivers again what a
       # failed or unanswered insert did not store.
       #
-      # It reads these environment variables; each is required, and only the HTTP address has a default:
+      # It reads these environment variables; each is required but the HTTP address and the two durables,
+      # which have defaults:
       #   LEGION_READER_NATS_URLS             the NATS servers, comma-separated (nats://host:4222,...)
       #   LEGION_READER_NATS_NKEY_FILE        the path of a file holding its NATS user's nkey seed
       #   LEGION_READER_CLICKHOUSE_ADDRESS    ClickHouse's native interface, host:port
       #   LEGION_READER_CLICKHOUSE_USER       a ClickHouse user of the role legion_bus_writer
       #   LEGION_READER_CLICKHOUSE_PASSWORD   that user's password, URL-safe: it goes into a DSN as it is
       #   LEGION_READER_HTTP_ADDRESS          where it answers /ping, /ready and /metrics (0.0.0.0:4195)
+      #   LEGION_READER_NOTIFICATIONS_DURABLE the durable of ENVOY_NOTIFICATIONS it binds (clickhouse-notifications)
+      #   LEGION_READER_CI_DURABLE            the durable of ENVOY_CI_EVENTS it binds (clickhouse-ci)
       #
       # A durable that does not exist yet, such as clickhouse-ci before a deployment switches its CI lane
       # on, fails that input's connect, which Redpanda Connect tries again at a pause that doubles from
@@ -202,7 +205,7 @@ write_files:
                 urls: [ "${LEGION_READER_NATS_URLS}" ]
                 max_reconnects: -1
                 stream: ENVOY_NOTIFICATIONS
-                durable: clickhouse-notifications
+                durable: "${LEGION_READER_NOTIFICATIONS_DURABLE:clickhouse-notifications}"
                 bind: true
                 auth:
                   nkey_file: "${LEGION_READER_NATS_NKEY_FILE}"
@@ -213,7 +216,7 @@ write_files:
                 urls: [ "${LEGION_READER_NATS_URLS}" ]
                 max_reconnects: -1
                 stream: ENVOY_CI_EVENTS
-                durable: clickhouse-ci
+                durable: "${LEGION_READER_CI_DURABLE:clickhouse-ci}"
                 bind: true
                 auth:
                   nkey_file: "${LEGION_READER_NATS_NKEY_FILE}"

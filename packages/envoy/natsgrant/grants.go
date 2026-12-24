@@ -13,20 +13,22 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
-		"SessionPattern()":    SessionPattern(),
-		"Daemon()":            Daemon(),
-		"Measure()":           Measure(),
-		"IntakeReceiver()":    IntakeReceiver(),
-		"JSRead()":            JSRead(),
-		"StepDown()":          StepDown(),
-		"OSSVFind()":          OSSVFind(),
-		"OSSVFindConsumers()": OSSVFindConsumers(),
-		"Topology()":          Topology(),
-		"ClickHouse()":        ClickHouse(),
-		"ConsumerAge()":       ConsumerAge(),
-		"ConsumerDrill()":     ConsumerDrill(),
-		"CaptureRead()":       CaptureRead(),
-		"HoldProbe()":         HoldProbe(),
+		"SessionPattern()":             SessionPattern(),
+		"Daemon()":                     Daemon(),
+		"Measure()":                    Measure(),
+		"IntakeReceiver()":             IntakeReceiver(),
+		"JSRead()":                     JSRead(),
+		"StepDown()":                   StepDown(),
+		"OSSVFind()":                   OSSVFind(),
+		"OSSVFindConsumers()":          OSSVFindConsumers(),
+		"Topology()":                   Topology(),
+		"ClickHouse()":                 ClickHouse(),
+		"ClickHouseStaging()":          ClickHouseStaging(),
+		"ClickHouseStagingConsumers()": ClickHouseStagingConsumers(),
+		"ConsumerAge()":                ConsumerAge(),
+		"ConsumerDrill()":              ConsumerDrill(),
+		"CaptureRead()":                CaptureRead(),
+		"HoldProbe()":                  HoldProbe(),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier

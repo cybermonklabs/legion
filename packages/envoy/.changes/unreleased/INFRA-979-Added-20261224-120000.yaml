@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  A staging event store can copy production's NATS events through durables and a NATS identity of
+  its own. Production's durables `clickhouse-notifications` and `clickhouse-ci`, its reader's
+  CONNECT user `clickhouse`, `BROKER_NATS_CLICKHOUSE_ISSUER` and `natsgrant.ClickHouse` do not
+  change.
+
+  - The staging durables are `clickhouse-notifications-staging` on `ENVOY_NOTIFICATIONS` and
+    `clickhouse-ci-staging` on `ENVOY_CI_EVENTS` (`bus.ClickHouseStagingDurables`). Each has the
+    settings of production's durable of its stream, but delivers from a start time
+    (`by_start_time`).
+  - The broker's NATS auth service admits the CONNECT user `clickhouse-staging` whose password is
+    a NATS user JWT signed by the account key the new setting
+    `BROKER_NATS_CLICKHOUSE_STAGING_ISSUER` names, with the same checks as production's reader,
+    and answers it with `natsgrant.ClickHouseStaging`: the info, pull and acknowledgements of the
+    two staging durables, and `_INBOX.>`. The decision is named `clickhouse-staging/<user key>`,
+    and `broker_nats_callout_decisions_total` counts it under the kind `clickhouse-staging`. A JWT
+    signed by the other reader's key is refused. Unset, no `clickhouse-staging` user is admitted.
+    The broker refuses to start when the setting holds no account public key, or names the key of
+    `BROKER_NATS_ISSUER_SEED_FILE` or of `BROKER_NATS_CLICKHOUSE_ISSUER`.
+  - A `BROKER_NATS_SERVICES` entry of the new kind `clickhouse-staging-consumers`
+    (`clickhouse-staging-consumers/-/*=<account>`) is answered with
+    `natsgrant.ClickHouseStagingConsumers`: the create, info and delete of the two staging durables,
+    and the inbox `_INBOX_envoy._clickhouse_staging_consumers.>`. A create can name any filter and,
+    while the durable is absent, a push deliver subject, so run that kind only in the Job that makes
+    the durables. A broker older than this release refuses to start on such an entry.
+  - `envoy-infra clickhouse-staging create --servers <urls> --token-file <path> --start <RFC3339>
+    [--admit-wait <duration>] [--replace]` makes each staging durable that is absent, leaves one
+    that equals the declaration, and prints each setting of one that differs and exits 1, or, with
+    `--replace`, deletes it and makes it again.
+  - The event store's reader configuration takes the durable of each stream from
+    `LEGION_READER_NOTIFICATIONS_DURABLE` and `LEGION_READER_CI_DURABLE`, which default to
+    `clickhouse-notifications` and `clickhouse-ci`. The configuration's text changes, so an
+    `aws:EventStore`'s user data changes, and the first apply of this release replaces its
+    instance: the store is down for those minutes, and the reader's durables keep what it has not
+    read.
+time: 2026-12-24T12:00:00Z
+custom:
+    Issue: INFRA-979

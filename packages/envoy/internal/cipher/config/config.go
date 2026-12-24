@@ -1375,6 +1375,7 @@ type NATSCallout struct {
 	HoldPoolSize                           int
 	Account                                string
 	ClickHouseIssuer                       string
+	ClickHouseStagingIssuer                string
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }

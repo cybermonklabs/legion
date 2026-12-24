@@ -50,6 +50,18 @@ func ParseNATSClickHouseIssuer(raw string) (string, error) {
 	return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseIssuerVariable)
 }
 
+const NATSClickHouseStagingIssuerVariable = "BROKER_NATS_CLICKHOUSE_STAGING_ISSUER"
+
+func ParseNATSClickHouseStagingIssuer(raw, clickHouseIssuer string) (string, error) {
+	if raw != "" && !nkeys.IsValidPublicAccountKey(raw) {
+		return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseStagingIssuerVariable)
+	}
+	if raw != "" && raw == clickHouseIssuer {
+		return "", fmt.Errorf("%s names the key %s names; the staging reader's JWTs need an account key of their own, so name another", NATSClickHouseStagingIssuerVariable, NATSClickHouseIssuerVariable)
+	}
+	return raw, nil
+}
+
 func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
 	services, err := ParseNATSServices(getenv(NATSServicesVariable), identities)
 	if err != nil {
@@ -64,13 +76,18 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	clickHouseStagingIssuer, err := ParseNATSClickHouseStagingIssuer(strings.TrimSpace(getenv(NATSClickHouseStagingIssuerVariable)), clickHouseIssuer)
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	settings := NATSCallout{
-		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
-		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
-		XKeySeedFile:     strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
-		Services:         services,
-		Account:          account,
-		ClickHouseIssuer: clickHouseIssuer,
+		SeedFile:                strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
+		IssuerSeedFile:          strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
+		XKeySeedFile:            strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
+		Services:                services,
+		Account:                 account,
+		ClickHouseIssuer:        clickHouseIssuer,
+		ClickHouseStagingIssuer: clickHouseStagingIssuer,
 	}
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
 		entry = strings.TrimSpace(entry)
@@ -83,7 +100,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && clickHouseStagingIssuer == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)

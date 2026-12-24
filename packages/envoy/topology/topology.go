@@ -154,6 +154,19 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
+func ClickHouseCIConfig() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       ClickHouseCIDurable,
+		AckPolicy:     nats.AckExplicitPolicy,
+		DeliverPolicy: nats.DeliverAllPolicy,
+		ReplayPolicy:  nats.ReplayInstantPolicy,
+		MaxDeliver:    -1,
+		MaxAckPending: 10_000,
+		AckWait:       60 * time.Second,
+		FilterSubject: CIEventsSubjects,
+	}
+}
+
 // Declared returns the hub's ordered topology, including the private-projects bucket and intake's
 // stream and body store. Every row uses file storage at 3 replicas. Each call returns fresh values
 // callers may change.
@@ -216,16 +229,7 @@ func Declared() []Store {
 				MaxBytes:   ciEventsMaxBytes,
 			},
 			Consumers: []Consumer{{
-				Config: nats.ConsumerConfig{
-					Durable:       ClickHouseCIDurable,
-					AckPolicy:     nats.AckExplicitPolicy,
-					DeliverPolicy: nats.DeliverAllPolicy,
-					ReplayPolicy:  nats.ReplayInstantPolicy,
-					MaxDeliver:    -1,
-					MaxAckPending: 10_000,
-					AckWait:       60 * time.Second,
-					FilterSubject: CIEventsSubjects,
-				},
+				Config: ClickHouseCIConfig(),
 				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
 			}},

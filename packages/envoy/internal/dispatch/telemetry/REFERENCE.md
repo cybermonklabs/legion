@@ -14,7 +14,8 @@ Every copy of an event the bus carries holds one payload, so those columns hold 
 ## The reader
 
 The reader is Redpanda Connect 4.123.0 on `reader/redpanda-connect.yaml` (`telemetry.ReaderConfig`), which the envoy image ships at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`.
-It binds the JetStream durables `clickhouse-notifications` (stream `ENVOY_NOTIFICATIONS`) and `clickhouse-ci` (stream `ENVOY_CI_EVENTS`) as they are; it makes and changes no stream and no durable.
+It binds the JetStream durables `clickhouse-notifications` (stream `ENVOY_NOTIFICATIONS`) and `clickhouse-ci` (stream `ENVOY_CI_EVENTS`) as they are, unless `LEGION_READER_NOTIFICATIONS_DURABLE` or `LEGION_READER_CI_DURABLE` names another durable of that stream; it makes and changes no stream and no durable.
+A staging store that copies production's events sets them to `clickhouse-notifications-staging` and `clickhouse-ci-staging`, which `envoy-infra clickhouse-staging create` makes, and reads them as the NATS user `clickhouse-staging` (`natsgrant.ClickHouseStaging`).
 It inserts one batch at a time, of at most 100 messages or 100 ms of them, and acknowledges a message only once the insert, with every view under it, has returned, so the bus delivers again what a failed or unanswered insert did not store.
 An insert unanswered for 60 s fails (the DSN's `read_timeout`, which bounds clickhouse-go's wait for the server's answer).
 A durable that does not exist yet fails its input's connect, which Redpanda Connect tries again at a pause that doubles from 100 ms to at most 1 s, logging `Failed to connect to ...` at each try; the other input reads on, and the stream is read with no restart once the durable appears.
@@ -27,7 +28,7 @@ It reads the bus in one of two forms, each a configuration of its own:
 
 One file cannot hold both forms: Redpanda Connect refuses at its start an auth block whose `user` and `password` are both empty, even beside `nkey_file`, and one that sets `nkey_file` beside a user or a password (`auth.go`, `AuthFromParsedConfig` lines 208-226 and 229-251).
 
-It reads its settings from the environment; each that its form reads is required, and only the HTTP address has a default:
+It reads its settings from the environment; each that its form reads is required, but the HTTP address and the two durables, which have defaults:
 
 | Variable | Meaning |
 | --- | --- |
@@ -39,6 +40,8 @@ It reads its settings from the environment; each that its form reads is required
 | `LEGION_READER_CLICKHOUSE_USER` | A ClickHouse user of the role `legion_bus_writer`, or one granted that role's grants (`telemetry.BusWriterGrants`) itself. |
 | `LEGION_READER_CLICKHOUSE_PASSWORD` | That user's password, URL-safe: it goes into a DSN as it is. |
 | `LEGION_READER_HTTP_ADDRESS` | Where it answers `/ping`, `/ready` and `/metrics`; `0.0.0.0:4195` by default. |
+| `LEGION_READER_NOTIFICATIONS_DURABLE` | The durable of `ENVOY_NOTIFICATIONS` it binds; `clickhouse-notifications` by default. |
+| `LEGION_READER_CI_DURABLE` | The durable of `ENVOY_CI_EVENTS` it binds; `clickhouse-ci` by default. |
 
 The reader inserts into `events.bus_in`, a Null table, and not into `events.bus`, because Redpanda Connect's `sql_insert` output, with the `clickhouse` driver, selects the columns of the table it inserts into, `LIMIT 0`, when it connects, and fails the connect if the select is refused (connect v4.123.0 `internal/impl/sql/output_sql_insert.go` lines 218-219, `util.go` lines 164-166).
 A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select from it and insert into it, and may read nothing of the bus.

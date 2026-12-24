@@ -20,6 +20,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/infra/buckets"
+	"github.com/sjawhar/envoy/infra/clickhousestaging"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -54,6 +55,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "topology" {
 		return topology.Command(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "clickhouse-staging" {
+		return clickhousestaging.Command(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
 	}
@@ -66,7 +70,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology or roles, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, clickhouse-staging or roles, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -74,6 +78,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
+	clickhousestaging.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	if help {
 		return 0

@@ -265,7 +265,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, clickhouse-staging-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -476,6 +476,27 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 		"ossv-find-consumers/host-a/*=" + consumers: "names a machine id, which a ossv-find-consumers's grant does not take",
 		"ossv-find-consumers/-/-=" + consumers:      "holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, " + heldBy,
 		"ossv-find-consumers/-/ACME=" + consumers:   form,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+func TestParseNATSServicesReadsTheClickHouseStagingConsumersKind(t *testing.T) {
+	const (
+		account = "system:serviceaccount:event-store:clickhouse-staging-consumers"
+		text    = "clickhouse-staging-consumers/-/*=" + account
+	)
+	services, err := ParseNATSServices(text, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSClickHouseStagingConsumers, Account: inCluster(account), AllProjects: true, Text: text}}, services)
+	require.Equal(t, "clickhouse-staging-consumers/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	for raw, why := range map[string]string{
+		"clickhouse-staging-consumers/host-a/*=" + account: "names a machine id, which a clickhouse-staging-consumers's grant does not take",
+		"clickhouse-staging-consumers/-/-=" + account:      "holds the Job that makes the staging event store's durables to its exchange projects",
+		"clickhouse-staging-consumers/-/ACME=" + account:   "must be <kind>/<machine id or ->/<scope>=<account> entries",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

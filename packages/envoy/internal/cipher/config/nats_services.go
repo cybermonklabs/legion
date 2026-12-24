@@ -21,24 +21,25 @@ const NATSServicesVariable = "BROKER_NATS_SERVICES"
 type NATSServiceKind string
 
 const (
-	NATSDispatch          NATSServiceKind = "dispatch"
-	NATSListener          NATSServiceKind = "listener"
-	NATSWebhookListener   NATSServiceKind = "webhook-listener"
-	NATSIntakeReceiver    NATSServiceKind = "intake-receiver"
-	NATSDaemon            NATSServiceKind = "daemon"
-	NATSMeasure           NATSServiceKind = "measure"
-	NATSJSRead            NATSServiceKind = "jsread"
-	NATSProofFrontier     NATSServiceKind = "proof-frontier"
-	NATSStepDown          NATSServiceKind = "stepdown"
-	NATSOSSVFind          NATSServiceKind = "ossv-find"
-	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
-	NATSOperator          NATSServiceKind = "operator"
-	NATSProbe             NATSServiceKind = "probe"
-	NATSEdgeListener      NATSServiceKind = "edge-listener"
-	NATSTopology          NATSServiceKind = "topology"
-	NATSConsumerAge       NATSServiceKind = "consumer-age"
-	NATSConsumerDrill     NATSServiceKind = "consumer-drill"
-	NATSCaptureRead       NATSServiceKind = "capture-read"
+	NATSDispatch                   NATSServiceKind = "dispatch"
+	NATSListener                   NATSServiceKind = "listener"
+	NATSWebhookListener            NATSServiceKind = "webhook-listener"
+	NATSIntakeReceiver             NATSServiceKind = "intake-receiver"
+	NATSDaemon                     NATSServiceKind = "daemon"
+	NATSMeasure                    NATSServiceKind = "measure"
+	NATSJSRead                     NATSServiceKind = "jsread"
+	NATSProofFrontier              NATSServiceKind = "proof-frontier"
+	NATSStepDown                   NATSServiceKind = "stepdown"
+	NATSOSSVFind                   NATSServiceKind = "ossv-find"
+	NATSOSSVFindConsumers          NATSServiceKind = "ossv-find-consumers"
+	NATSOperator                   NATSServiceKind = "operator"
+	NATSProbe                      NATSServiceKind = "probe"
+	NATSEdgeListener               NATSServiceKind = "edge-listener"
+	NATSTopology                   NATSServiceKind = "topology"
+	NATSConsumerAge                NATSServiceKind = "consumer-age"
+	NATSConsumerDrill              NATSServiceKind = "consumer-drill"
+	NATSCaptureRead                NATSServiceKind = "capture-read"
+	NATSClickHouseStagingConsumers NATSServiceKind = "clickhouse-staging-consumers"
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -46,7 +47,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSCaptureRead: false,
+	NATSConsumerDrill: false, NATSCaptureRead: false, NATSClickHouseStagingConsumers: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -119,7 +120,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, clickhouse-staging-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -175,6 +176,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFindConsumers:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSClickHouseStagingConsumers:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the staging event store's durables to its exchange projects, which its grant cannot be held to: it names consumers of the notification and CI streams, which serve every project, so write *", NATSServicesVariable, text)
 		case NATSTopology:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSConsumerAge, NATSConsumerDrill:

@@ -735,14 +735,17 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
-entries configures a static user. List `operator` and
+`ossv-find-consumers`, `clickhouse-staging-consumers`, `topology`, `consumer-age`, `consumer-drill`,
+`capture-read` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth
+callout, none of those entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
 `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
-OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
+OSS Verify find-index runner and of the Job that makes its consumer. List
+`clickhouse-staging-consumers/-/*=<account>` for the account of the Job that runs
+`envoy-infra clickhouse-staging create` ([ClickHouse staging durables](#clickhouse-staging-durables)).
+List `topology/-/*=<account>`
 once for each account of the provisioning Job that runs `envoy-infra topology apply`; that account
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
@@ -769,7 +772,11 @@ that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 da
 answered with `natsgrant.ClickHouse`. A hub with static users admits the reader without the auth
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
-by that user's seed. The CONNECT user selects the grant for the account's
+by that user's seed. A staging event store's reader is no entry either: it presents the CONNECT
+user `clickhouse-staging` and a NATS user JWT that the account key
+`BROKER_NATS_CLICKHOUSE_STAGING_ISSUER` names signed, and is answered with
+`natsgrant.ClickHouseStaging` ([ClickHouse staging durables](#clickhouse-staging-durables)); no
+hub renders a static user for it. The CONNECT user selects the grant for the account's
 verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
 `service` for the other service entries.
 
@@ -954,6 +961,63 @@ a list of projects at its start, naming the entry. One account is named in one o
 both are asked for by the user `service`, and two entries of one account for that user are
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
+
+### ClickHouse staging durables
+
+A staging event store copies production's events through two durables of its own:
+`clickhouse-notifications-staging` on `ENVOY_NOTIFICATIONS` and `clickhouse-ci-staging` on
+`ENVOY_CI_EVENTS` (`bus.ClickHouseStagingDurables`). Each has the settings of production's durable
+of the same stream, `clickhouse-notifications` or `clickhouse-ci`, except the deliver policy: it
+delivers from a start time the operator chooses (`by_start_time` with `opt_start_time`).
+Production's durables, its reader's CONNECT user `clickhouse`, `BROKER_NATS_CLICKHOUSE_ISSUER` and
+`natsgrant.ClickHouse()` do not change.
+
+`natsgrant.ClickHouseStaging()` is the staging reader's grant. It publishes, for
+`clickhouse-notifications-staging` and then `clickhouse-ci-staging`, the durable's info
+(`$JS.API.CONSUMER.INFO.<stream>.<durable>`), its pull (`$JS.API.CONSUMER.MSG.NEXT.<stream>.<durable>`)
+and its acknowledgements (`$JS.ACK.<stream>.<durable>.>`). It subscribes `_INBOX.>`, as
+`natsgrant.ClickHouse()` does, since Redpanda Connect sets no inbox prefix, and it has no deny
+list. It reaches no durable of production's reader. The auth service answers with it a connection
+that presents the CONNECT user `clickhouse-staging` and, as the password, a NATS user JWT signed by
+the account key `BROKER_NATS_CLICKHOUSE_STAGING_ISSUER` names. The JWT must name a user key, an
+issue time and an expiry at most 30 days after its issue and after the decision, as production's
+must. Each reader is refused the other's JWT: a `clickhouse` user's JWT signed by the staging key,
+and a `clickhouse-staging` user's JWT signed by production's key, are refused as
+`user_jwt_invalid`. While `BROKER_NATS_CLICKHOUSE_STAGING_ISSUER` is unset, no `clickhouse-staging`
+user is admitted. The broker refuses to start when that setting holds no account public key, or
+names the key of `BROKER_NATS_ISSUER_SEED_FILE`'s seed or the key `BROKER_NATS_CLICKHOUSE_ISSUER`
+names. Each decision is named `clickhouse-staging/<user key>`, and
+`broker_nats_callout_decisions_total` counts it under the kind `clickhouse-staging`. The reader
+binds the two durables through `LEGION_READER_NOTIFICATIONS_DURABLE` and `LEGION_READER_CI_DURABLE`
+([The reader](../../internal/dispatch/telemetry/REFERENCE.md#the-reader)).
+
+`natsgrant.ClickHouseStagingConsumers()` is the grant of the Job that makes those durables, an
+entry of kind `clickhouse-staging-consumers`. It publishes, for each staging durable,
+`$JS.API.CONSUMER.CREATE.<stream>.<durable>`, `$JS.API.CONSUMER.INFO.<stream>.<durable>` and
+`$JS.API.CONSUMER.DELETE.<stream>.<durable>`, and it subscribes
+`_INBOX_envoy._clickhouse_staging_consumers.>` (`natsgrant.ClickHouseStagingConsumersInbox`, under
+the reply root) alone. The delete lets an operator move a durable to a new start after a new
+restore. It holds no pull, no acknowledgement, no stream info, no stored-message get and no direct
+get, and nothing of production's durables; it has no deny list. As with `ossv-find-consumers`, a
+create's body can name any filter subject and, while the durable is absent, a deliver subject of
+the holder's choosing, so a holder can have every notification and CI event a filter admits
+delivered to a subject it picks; with the delete it can make that absence at any time. So the
+deployment runs that kind only in the Job that makes the durables. The entry takes no machine id
+and `*` alone, as `clickhouse-staging-consumers/-/*=system:serviceaccount:<namespace>:<name>` or
+`clickhouse-staging-consumers/-/*=google:<service account email>`; the broker refuses one with a
+machine id, with `-` or with a list of projects at its start, naming the entry. A broker older than
+this release refuses to start on it, as an entry of an unknown kind.
+
+That Job runs `envoy-infra clickhouse-staging create --servers <urls> --token-file <path> --start
+<RFC3339> [--admit-wait <duration>] [--replace]`. It connects as the CONNECT user `service` with
+the token as the password and the inbox prefix above, makes each staging durable that is absent,
+and leaves one that equals the declaration. For one that differs it prints each setting that
+differs and exits 1, unless `--replace` is given: then it deletes that durable and makes it again.
+It prints one line for each durable with its name, stream, start and outcome.
+
+As production's `clickhouse-notifications` is, `clickhouse-notifications-staging` is in reach of
+each grant whose consumer calls name every consumer of `ENVOY_NOTIFICATIONS` (`Daemon()` and the
+listener kinds' session consumer calls); no deny list holds either back.
 
 ### Topology provisioning grant
 

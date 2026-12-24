@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -1280,8 +1281,12 @@ func clickHouseDurables() []clickHouseDurable {
 // that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
 // subject of its choosing; operatorReleased's comment says what that reaches. It has no deny list.
 func ClickHouse() Permissions {
+	return durableReads(clickHouseDurables())
+}
+
+func durableReads(durables []clickHouseDurable) Permissions {
 	var publish []string
-	for _, d := range clickHouseDurables() {
+	for _, d := range durables {
 		durable := d.stream + "." + d.durable
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+durable,
@@ -1290,6 +1295,33 @@ func ClickHouse() Permissions {
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{inboxes}}
+}
+
+func clickHouseStagingDurables() []clickHouseDurable {
+	var durables []clickHouseDurable
+	for _, d := range bus.ClickHouseStagingDurables(time.Time{}) {
+		durables = append(durables, clickHouseDurable{d.Stream, d.Config.Durable})
+	}
+	return durables
+}
+
+func ClickHouseStaging() Permissions {
+	return durableReads(clickHouseStagingDurables())
+}
+
+const ClickHouseStagingConsumersInbox = ReplyRoot + "._clickhouse_staging_consumers"
+
+func ClickHouseStagingConsumers() Permissions {
+	var publish []string
+	for _, d := range clickHouseStagingDurables() {
+		durable := d.stream + "." + d.durable
+		publish = append(publish,
+			jsAPI+"CONSUMER.CREATE."+durable,
+			jsAPI+"CONSUMER.INFO."+durable,
+			jsAPI+"CONSUMER.DELETE."+durable,
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{ClickHouseStagingConsumersInbox + ".>"}}
 }
 
 // ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of

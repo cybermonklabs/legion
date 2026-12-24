@@ -31,6 +31,8 @@ const StepDownUser = "stepdown"
 // password reaches the auth service.
 const ClickHouseUser = "clickhouse"
 
+const ClickHouseStagingUser = "clickhouse-staging"
+
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a
 // projected Kubernetes token is rewritten by the kubelet at 80% of its life, a Google identity

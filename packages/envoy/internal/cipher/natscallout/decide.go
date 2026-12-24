@@ -24,14 +24,15 @@ import (
 )
 
 type Deps struct {
-	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
-	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
-	Now              func() time.Time
-	Clock            clock.Clock
-	Log              *slog.Logger
-	Metrics          *Metrics
-	Hold             *HoldView
-	ClickHouseIssuer string
+	Introspect              func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	ServiceToken            func(ctx context.Context, raw string) (identity.Caller, error)
+	Now                     func() time.Time
+	Clock                   clock.Clock
+	Log                     *slog.Logger
+	Metrics                 *Metrics
+	Hold                    *HoldView
+	ClickHouseIssuer        string
+	ClickHouseStagingIssuer string
 }
 
 func (d Deps) now() time.Time {
@@ -63,10 +64,11 @@ type Decision struct {
 }
 
 const (
-	credentialSession    = "session"
-	credentialService    = "service"
-	credentialClickHouse = "clickhouse"
-	credentialNone       = "none"
+	credentialSession           = "session"
+	credentialService           = "service"
+	credentialClickHouse        = "clickhouse"
+	credentialClickHouseStaging = "clickhouse-staging"
+	credentialNone              = "none"
 )
 
 type Refusal struct {
@@ -119,6 +121,8 @@ func credentialKind(req Request) string {
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
+	case req.User == natscred.ClickHouseStagingUser && req.Password != "":
+		return credentialClickHouseStaging
 	}
 	return credentialNone
 }
@@ -154,6 +158,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFind()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumers()
+	case config.NATSClickHouseStagingConsumers:
+		return natsgrant.ClickHouseStagingConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
@@ -222,27 +228,38 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	case credentialService:
 		return decideService(ctx, deps, services, req)
 	case credentialClickHouse:
-		decision, err := decideClickHouse(deps, req)
-		if err != nil {
-			return Decision{}, err
-		}
-		return outsideTheHold(ctx, deps, decision)
+		return decideReader(ctx, deps, req, readerJWT{credentialClickHouse, deps.ClickHouseIssuer, "the ClickHouse issuer", natsgrant.ClickHouse})
+	case credentialClickHouseStaging:
+		return decideReader(ctx, deps, req, readerJWT{credentialClickHouseStaging, deps.ClickHouseStagingIssuer, "the ClickHouse staging issuer", natsgrant.ClickHouseStaging})
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 }
 
 const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 
-func decideClickHouse(deps Deps, req Request) (Decision, error) {
-	if deps.ClickHouseIssuer == "" {
+type readerJWT struct {
+	kind, issuer, signer string
+	grant                func() natsgrant.Permissions
+}
+
+func decideReader(ctx context.Context, deps Deps, req Request, reader readerJWT) (Decision, error) {
+	decision, err := decideClickHouse(deps, req, reader)
+	if err != nil {
+		return Decision{}, err
+	}
+	return outsideTheHold(ctx, deps, decision)
+}
+
+func decideClickHouse(deps Deps, req Request, reader readerJWT) (Decision, error) {
+	if reader.issuer == "" {
 		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 	}
 	user, err := jwt.DecodeUserClaims(req.Password)
 	if err != nil {
 		return Decision{}, refuse(labelUserJWTInvalid, "user JWT invalid").because(err)
 	}
-	if user.Issuer != deps.ClickHouseIssuer || user.IssuerAccount != "" {
-		return Decision{}, refuse(labelUserJWTInvalid, "user JWT not signed by the ClickHouse issuer")
+	if user.Issuer != reader.issuer || user.IssuerAccount != "" {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT not signed by "+reader.signer)
 	}
 	if !nkeys.IsValidPublicUserKey(user.Subject) {
 		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no user key")
@@ -261,7 +278,7 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
-	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
+	return Decision{Name: reader.kind + "/" + user.Subject, Grant: reader.grant(), Expires: expires}, nil
 }
 
 func guard(grant natsgrant.Permissions) *Refusal {

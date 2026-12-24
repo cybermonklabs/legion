@@ -587,11 +587,12 @@ func main() {
 	}()
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
-			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
+			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "clickhouse_staging", cfg.NATS.ClickHouseStagingIssuer != "")
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			ClickHouseIssuer:        cfg.NATS.ClickHouseIssuer,
+			ClickHouseStagingIssuer: cfg.NATS.ClickHouseStagingIssuer,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := openHoldPool(st, cfg.NATS.HoldPoolSize)

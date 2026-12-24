@@ -208,7 +208,10 @@ It refuses:
   Its seed belongs only to the reader. The set holds no consumer create, so the reader binds only
   durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
   `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
-  `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
+  `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`. A
+  staging event store's reader, which reads `clickhouse-notifications-staging` and
+  `clickhouse-ci-staging` (`natsgrant.ClickHouseStaging`), has no user of this kind: only the auth
+  service admits it ([ClickHouse staging durables](nats-permissions.md#clickhouse-staging-durables)).
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 

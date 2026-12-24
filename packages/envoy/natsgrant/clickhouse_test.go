@@ -1,6 +1,8 @@
 package natsgrant_test
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +28,75 @@ func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 		},
 		Subscribe: []string{"_INBOX.>"},
 	}, natsgrant.ClickHouse())
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClickHouseStagingGrantIsItsDurablesAlone(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications-staging",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications-staging",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications-staging.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci-staging",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci-staging",
+			"$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci-staging.>",
+		},
+		Subscribe: []string{"_INBOX.>"},
+	}, natsgrant.ClickHouseStaging())
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClickHouseStagingConsumersGrantMakesTheStagingDurablesAlone(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "_INBOX_envoy._clickhouse_staging_consumers", natsgrant.ClickHouseStagingConsumersInbox)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications-staging",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications-staging",
+			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications-staging",
+			"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci-staging",
+			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci-staging",
+			"$JS.API.CONSUMER.DELETE.ENVOY_CI_EVENTS.clickhouse-ci-staging",
+		},
+		Subscribe: []string{"_INBOX_envoy._clickhouse_staging_consumers.>"},
+	}, natsgrant.ClickHouseStagingConsumers())
+}
+
+func TestNoClickHouseGrantReachesTheOtherStoresDurables(t *testing.T) {
+	t.Parallel()
+	production := []string{"ENVOY_NOTIFICATIONS.clickhouse-notifications", "ENVOY_CI_EVENTS.clickhouse-ci"}
+	staging := []string{"ENVOY_NOTIFICATIONS.clickhouse-notifications-staging", "ENVOY_CI_EVENTS.clickhouse-ci-staging"}
+	reaches := func(grant natsgrant.Permissions, durables []string) []string {
+		var found []string
+		for _, durable := range durables {
+			for _, verb := range []string{"CREATE", "INFO", "DELETE", "MSG.NEXT"} {
+				if subject := "$JS.API.CONSUMER." + verb + "." + durable; admits(grant.Publish, subject) {
+					found = append(found, subject)
+				}
+			}
+			if subject := "$JS.ACK." + durable + ".1.1.1.1.0"; admits(grant.Publish, subject) {
+				found = append(found, subject)
+			}
+		}
+		return found
+	}
+	for name, grant := range map[string]natsgrant.Permissions{"ClickHouse()": natsgrant.ClickHouse(), "ConsumerAge()": natsgrant.ConsumerAge()} {
+		require.Empty(t, reaches(grant, staging), "%s reaches a staging durable", name)
+	}
+	for name, grant := range map[string]natsgrant.Permissions{"ClickHouseStaging()": natsgrant.ClickHouseStaging(), "ClickHouseStagingConsumers()": natsgrant.ClickHouseStagingConsumers()} {
+		require.Empty(t, reaches(grant, production), "%s reaches a production durable", name)
+		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
+		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)
+	}
+	consumers := natsgrant.ClickHouseStagingConsumers()
+	require.False(t, slices.ContainsFunc(consumers.Publish, func(entry string) bool {
+		return strings.Contains(entry, ".MSG.") || strings.HasPrefix(entry, "$JS.ACK.") || strings.HasPrefix(entry, "$JS.API.STREAM.") || strings.HasPrefix(entry, "$JS.API.DIRECT.")
+	}), "ClickHouseStagingConsumers() pulls, acknowledges or reads a stream: %q", consumers.Publish)
+	t.Run("control: each staging grant reaches its own durables", func(t *testing.T) {
+		require.Len(t, reaches(natsgrant.ClickHouseStaging(), staging), 6)
+		require.Len(t, reaches(natsgrant.ClickHouseStagingConsumers(), staging), 6)
+	})
 }
 
 // The listener that creates ClickHouse's notification durable at its start, under either grant a

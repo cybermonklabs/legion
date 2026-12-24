@@ -427,6 +427,7 @@ type readerFile struct {
 // its header, REFERENCE.md and the deployment name them.
 var readerVariables = map[string][]string{
 	"ReaderConfig": {
+		"LEGION_READER_CI_DURABLE",
 		"LEGION_READER_CLICKHOUSE_ADDRESS",
 		"LEGION_READER_CLICKHOUSE_PASSWORD",
 		"LEGION_READER_CLICKHOUSE_USER",
@@ -434,14 +435,17 @@ var readerVariables = map[string][]string{
 		"LEGION_READER_NATS_PASSWORD",
 		"LEGION_READER_NATS_URLS",
 		"LEGION_READER_NATS_USER",
+		"LEGION_READER_NOTIFICATIONS_DURABLE",
 	},
 	"ReaderNkeyConfig": {
+		"LEGION_READER_CI_DURABLE",
 		"LEGION_READER_CLICKHOUSE_ADDRESS",
 		"LEGION_READER_CLICKHOUSE_PASSWORD",
 		"LEGION_READER_CLICKHOUSE_USER",
 		"LEGION_READER_HTTP_ADDRESS",
 		"LEGION_READER_NATS_NKEY_FILE",
 		"LEGION_READER_NATS_URLS",
+		"LEGION_READER_NOTIFICATIONS_DURABLE",
 	},
 }
 
@@ -469,7 +473,10 @@ func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 					t.Errorf("the input of %s tags its messages with %+v, want %q", stream, input.Processors, want)
 				}
 			}
-			if want := map[string]string{"ENVOY_NOTIFICATIONS": "clickhouse-notifications", "ENVOY_CI_EVENTS": "clickhouse-ci"}; !maps.Equal(bound, want) {
+			if want := map[string]string{
+				"ENVOY_NOTIFICATIONS": "${LEGION_READER_NOTIFICATIONS_DURABLE:clickhouse-notifications}",
+				"ENVOY_CI_EVENTS":     "${LEGION_READER_CI_DURABLE:clickhouse-ci}",
+			}; !maps.Equal(bound, want) {
 				t.Errorf("the reader binds %v, want %v", bound, want)
 			}
 			insert := file.Output.SQLInsert

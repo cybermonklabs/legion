@@ -37,6 +37,8 @@ func TestConsumerDrillServiceCanRunOnlyItsDrillThroughTheHub(t *testing.T) {
 		{stream, "clickhouse-drill-2"},
 		{stream, "clickhouse-notifications"},
 		{ciStream, "clickhouse-ci"},
+		{stream, "clickhouse-notifications-staging"},
+		{ciStream, "clickhouse-ci-staging"},
 	}
 	for _, d := range foreign {
 		_, err := hub.js.AddConsumer(d.stream, &nats.ConsumerConfig{Durable: d.durable, AckPolicy: nats.AckExplicitPolicy})

@@ -159,6 +159,12 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if deps.ClickHouseIssuer == issuer.public {
 		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_ISSUER is the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, which signs every answer; name the key whose seed the deployment holds for ClickHouse's JWTs")
 	}
+	if deps.ClickHouseStagingIssuer == issuer.public {
+		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_STAGING_ISSUER is the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, which signs every answer; name the key whose seed the deployment holds for the staging reader's JWTs")
+	}
+	if deps.ClickHouseStagingIssuer != "" && deps.ClickHouseStagingIssuer == deps.ClickHouseIssuer {
+		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_STAGING_ISSUER is BROKER_NATS_CLICKHOUSE_ISSUER; the staging reader's JWTs need an account key of their own")
+	}
 	curvePair, err := config.ReadSeedFile("BROKER_NATS_XKEY_SEED_FILE", settings.XKeySeedFile, nkeys.PrefixByteCurve)
 	if err != nil {
 		return nil, err
