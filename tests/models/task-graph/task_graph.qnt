@@ -11,10 +11,12 @@ module task_graph {
 
   def on(rule: str): bool = RULES.contains(rule)
 
-  pure val TASK_LIST = ["Y", "MX", "A", "B", "J", "T", "R", "M"]
-  pure val ALL_TASKS = Set("Y", "MX", "A", "B", "J", "T", "R", "M")
+  pure val TASK_LIST = ["Y", "MX", "A", "B", "J", "T", "U", "R", "M"]
+  pure val ALL_TASKS = Set("Y", "MX", "A", "B", "J", "T", "U", "R", "M")
   pure val IMPLS = Set("A", "B")
-  pure val CHECKS = Set("T", "R")
+  /// The checks of J's work, and the task attempts each attests: T attests A, U attests B, R both.
+  pure val CHECKS = Set("T", "U", "R")
+  pure def attests(c: str): Set[str] = if (c == "T") Set("A") else if (c == "U") Set("B") else Set("A", "B")
   pure val NO_TASKS: Set[str] = Set()
   /// The issues, each named by itself in a need, and the merge task that finishes each.
   pure val ISSUES = Set("I", "X")
@@ -24,8 +26,8 @@ module task_graph {
   /// Version 1 of both plans, in one map from task to needs. ref is what A waits for: the task "Y"
   /// or the issue "X".
   pure def plan1(ref: str): str -> Set[str] = Map("Y" -> NO_TASKS, "MX" -> Set("Y"),
-    "A" -> Set(ref), "B" -> NO_TASKS, "J" -> Set("A", "B"), "T" -> Set("J"), "R" -> Set("J"),
-    "M" -> Set("T", "R"))
+    "A" -> Set(ref), "B" -> NO_TASKS, "J" -> Set("A", "B"), "T" -> Set("J"), "U" -> Set("J"),
+    "R" -> Set("J"), "M" -> Set("T", "U", "R"))
 
   type Key = (str, int)
   /// R1: a report names its task and round.
@@ -44,7 +46,8 @@ module task_graph {
     saved: Key -> (str -> int),    // durable starts, with the rounds of the upstream tasks they began on
     inflight: Set[Key],            // R2 removed only: started, not saved yet (memory)
     settled: Set[Key],             // check rounds whose failure the daemon has handled
-    briefs: Key -> Set[Report],    // failures a task's round has been given
+    waiting: Set[Set[Key]],        // R3: the sets of checks the daemon waits for, each fixed at a first failure
+    briefs: Key -> Set[Report],    // the reports a task's reopened round has been given
     applied: Set[Report],          // reports the daemon has read into task status
     // processes
     procs: Set[Proc],
@@ -152,11 +155,13 @@ module task_graph {
   // ---- the daemon's and agents' own steps (no fault) ----
 
   type Move = { kind: str, task: str }
-  pure val KINDS = Set("boot", "read", "settle", "save", "saveAfter", "launch", "pass", "advance", "architect")
+  pure val KINDS = Set("boot", "read", "settle", "open", "close", "save", "saveAfter", "launch", "pass", "advance",
+    "architect")
 
   def startable(st: State, t: str): bool =
     st.up and inPlan(st, t) and not(t == "M" and st.merged) and readyD(st, t) and
-    not(st.saved.keys().contains(cur(st, t))) and not(st.inflight.contains(cur(st, t)))
+    not(st.saved.keys().contains(cur(st, t))) and not(st.inflight.contains(cur(st, t))) and
+    not(blocked(st, t))
 
   def fresh(st: State): Set[Report] =
     st.reports.filter(r => inPlan(st, r.task) and r.round == rnd(st, r.task)).exclude(st.applied)
@@ -169,10 +174,12 @@ module task_graph {
     if (mv.kind == "boot") not(st.up) and t == "A"
     else if (mv.kind == "read") st.up and t == "A" and fresh(st) != Set()
     else if (mv.kind == "settle")
-      st.up and CHECKS.contains(t) and inPlan(st, t) and not(st.settled.contains(cur(st, t))) and
-      (if (on("R3")) roundChecks(st).forall(c => reported(st, c)) and
-                     roundChecks(st).exists(c => failsOf(st, c) != Set())
-       else failsOf(st, t) != Set())
+      st.up and not(on("R3")) and CHECKS.contains(t) and inPlan(st, t) and
+      not(st.settled.contains(cur(st, t))) and failsOf(st, t) != Set()
+    else if (mv.kind == "open")
+      st.up and on("R3") and CHECKS.contains(t) and inPlan(st, t) and failsOf(st, t) != Set() and
+      not(st.settled.contains(cur(st, t))) and not(st.waiting.exists(w => w.contains(cur(st, t))))
+    else if (mv.kind == "close") st.up and on("R3") and readySets(st, t) != Set()
     else if (mv.kind == "save") startable(st, t)
     else if (mv.kind == "saveAfter") st.up and not(on("R2")) and st.inflight.contains(cur(st, t))
     else if (mv.kind == "launch")
@@ -188,40 +195,71 @@ module task_graph {
     else false
   }
 
-  /// The checks of the current plan: T, and R unless an edit removed it.
+  /// The checks of the current plan: T, U, and R unless an edit removed it.
   pure def roundChecks(st: State): Set[str] = CHECKS.filter(c => inPlan(st, c))
+  pure def keyBase(st: State, k: Key): str -> int = getOr(st.saved, k, Map())
+  pure def runningKey(st: State, k: Key): bool =
+    st.saved.keys().contains(k) and not(st.sent.exists(r => r.task == k._1 and r.round == k._2))
+  /// Whether check rounds k and d attest at least one of the same task attempts.
+  pure def shares(st: State, k: Key, d: Key): bool =
+    attests(k._1).intersect(attests(d._1)).exists(x => getOr(keyBase(st, k), x, -1) == getOr(keyBase(st, d), x, -2))
+  /// R3: while a set waits, the daemon starts no new check on the attempts it attests.
+  pure def blocked(st: State, d: str): bool =
+    CHECKS.contains(d) and st.waiting.exists(w => w.exists(k =>
+      attests(k._1).intersect(attests(d)).exists(x => getOr(keyBase(st, k), x, -1) == rnd(st, x))))
+  /// The waiting sets holding t's current round whose checks have all reported (or left the plan).
+  pure def readySets(st: State, t: str): Set[Set[Key]] =
+    st.waiting.filter(w => w.contains(cur(st, t)) and
+      w.forall(k => not(inPlan(st, k._1)) or st.sent.exists(r => r.task == k._1 and r.round == k._2)))
 
-  /// R3: when T or R fails, the daemon waits for the other's report on the same work, then reopens
-  /// each task the failures name once and gives its new round both reports. Without R3 the first
-  /// failure reopens what it names at once, and a later failure of the same round naming the same
-  /// task goes to that task's reopened round without reopening it again.
+  /// R3, at the first failure: the daemon fixes the set of checks to wait for, the failed check and
+  /// those running that attest at least one of the same task attempts. Two sets that share a check
+  /// become one (MERGE); without MERGE they stay apart.
+  def openSet(st: State, c: str): State = {
+    val k = cur(st, c)
+    val w = Set(k).union(roundChecks(st).map(d => cur(st, d)).filter(d =>
+      d != k and runningKey(st, d) and shares(st, k, d)))
+    val overlap = st.waiting.filter(v => v.intersect(w) != Set())
+    { ...st, waiting:
+        if (on("MERGE")) st.waiting.exclude(overlap).union(Set(overlap.flatten().union(w)))
+        else st.waiting.union(Set(w)) }
+  }
+
+  /// R3, when every check of a set has reported: the daemon reopens each task the set's failures
+  /// name once and gives its new round every report of the set.
+  def closeSet(st: State, t: str): State = {
+    val w = readySets(st, t).fold(Set(), (a, v) => if (a == Set()) v else a)
+    val rs = st.reports.filter(r => w.contains((r.task, r.round)))
+    val named = rs.filter(r => not(r.pass)).map(f => f.names).flatten()
+    tellRunning({ ...st,
+      round: named.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
+      briefs: named.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), rs)),
+      settled: st.settled.union(w),
+      waiting: st.waiting.exclude(Set(w)) })
+  }
+
+  /// Without R3: the first failure reopens what it names at once, and a later failure of the same
+  /// round naming the same task goes to that task's reopened round without reopening it again.
+  def settle(st: State, c: str): State = {
+    val fs = failsOf(st, c)
+    val base = getOr(st.saved, cur(st, c), Map())
+    val named = fs.map(f => f.names).flatten()
+    val reopen = named.filter(x => rnd(st, x) == getOr(base, x, -1))
+    val told = named.exclude(reopen)
+    val briefs1 = reopen.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), fs))
+    tellRunning({ ...st,
+      round: reopen.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
+      briefs: told.fold(briefs1, (m, x) => {
+        val k = (x, getOr(base, x, -1) + 1)
+        m.put(k, getOr(m, k, Set()).union(fs))
+      }),
+      settled: st.settled.union(Set(cur(st, c))) })
+  }
+
   /// R7: a dependent already started when its input reopens keeps running; it runs again later
   /// because its saved start no longer matches the upstream rounds. Without R7 the daemon tells it
   /// of the new round by moving its saved start onto the new rounds.
-  def settle(st: State, c: str): State = {
-    val st1 = if (on("R3")) {
-      val cs = roundChecks(st)
-      val rs = cs.map(x => seen(st, x)).flatten()
-      val named = rs.filter(r => not(r.pass)).map(f => f.names).flatten()
-      { ...st,
-        round: named.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
-        briefs: named.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), rs)),
-        settled: st.settled.union(cs.map(x => cur(st, x))) }
-    } else {
-      val fs = failsOf(st, c)
-      val base = getOr(st.saved, cur(st, c), Map())
-      val named = fs.map(f => f.names).flatten()
-      val reopen = named.filter(x => rnd(st, x) == getOr(base, x, -1))
-      val told = named.exclude(reopen)
-      val briefs1 = reopen.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), fs))
-      { ...st,
-        round: reopen.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
-        briefs: told.fold(briefs1, (m, x) => {
-          val k = (x, getOr(base, x, -1) + 1)
-          m.put(k, getOr(m, k, Set()).union(fs))
-        }),
-        settled: st.settled.union(Set(cur(st, c))) }
-    }
+  def tellRunning(st1: State): State =
     if (on("R7")) st1
     else {
       ...st1,
@@ -230,13 +268,14 @@ module task_graph {
           m.set(cur(st1, t), snapshot(st1, t))
         else m),
     }
-  }
 
   def applyMove(st: State, mv: Move): State = {
     val t = mv.task
     if (mv.kind == "boot") { ...st, up: true }
     else if (mv.kind == "read") { ...st, applied: st.applied.union(fresh(st)) }
     else if (mv.kind == "settle") settle(st, t)
+    else if (mv.kind == "open") openSet(st, t)
+    else if (mv.kind == "close") closeSet(st, t)
     else if (mv.kind == "save")
       if (on("R2"))
         { ...st, saved: st.saved.put(cur(st, t), snapshot(st, t)), began: st.began.put(cur(st, t), snapshot(st, t)) }
@@ -266,7 +305,9 @@ module task_graph {
 
   pure val MOVE_LIST: List[Move] =
     [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "read", task: "A" },
-     { kind: "settle", task: "T" }, { kind: "settle", task: "R" }]
+     { kind: "settle", task: "T" }, { kind: "settle", task: "U" }, { kind: "settle", task: "R" },
+     { kind: "open", task: "T" }, { kind: "open", task: "U" }, { kind: "open", task: "R" },
+     { kind: "close", task: "T" }, { kind: "close", task: "U" }, { kind: "close", task: "R" }]
       .concat(TASK_LIST.foldl([], (acc, t) => acc.concat([
         { kind: "advance", task: t }, { kind: "saveAfter", task: t }, { kind: "save", task: t },
         { kind: "launch", task: t }, { kind: "pass", task: t }])))
@@ -295,7 +336,7 @@ module task_graph {
   /// T or R fails, naming A, B or both.
   action failCheck = {
     nondet c = CHECKS.oneOf()
-    nondet names = Set(Set("A"), Set("B"), Set("A", "B")).oneOf()
+    nondet names = Set(Set("A"), Set("B"), Set("A", "B")).filter(n => n.subseteq(attests(c))).oneOf()
     all { procsOf(s, c) != Set(), s' = { ...finish(s, pick(procsOf(s, c)), false, names), faults: s.faults + 1 } }
   }
 
@@ -322,7 +363,7 @@ module task_graph {
       inPlan(s, "R"), not(s.merged), valid or not(on("R5")),
       s' = { ...s,
         needs: s.needs.keys().exclude(Set("R")).mapBy(t =>
-          if (valid and t == "M") Set("T") else s.needs.get(t)),
+          if (valid and t == "M") Set("T", "U") else s.needs.get(t)),
         version: s.version + 1,
         procs: s.procs.filter(p => p.task != "R"),
         faults: s.faults + 1 },
@@ -371,7 +412,7 @@ module task_graph {
   pure def initState(ref: str): State = {
     needs: plan1(ref), version: 1, reports: Set(), voided: Set(),
     up: true, round: ALL_TASKS.mapBy(t => 0), saved: Map(), inflight: Set(), settled: Set(),
-    briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
+    waiting: Set(), briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
     began: Map(), sent: Set(), accepted: Set(), merged: false, notices: Set(), mergeOk: true, faults: 0,
   }
 
@@ -448,11 +489,14 @@ module task_graph {
   /// The J round the check report r's round began on.
   pure def jRound(st: State, r: Report): int = getOr(getOr(st.began, (r.task, r.round), Map()), "J", -1)
 
-  /// P6: a reopened round of A or B, once started, holds a report of every check of the plan (T's
-  /// and R's), and a task reopens at most once for the check reports of one J round.
+  /// P6: a reopened round of A or B, once started, holds every counted failure that names it and
+  /// checked the same J round, and a task reopens at most once for the check reports of one J round.
   val p6 =
-    s.saved.keys().forall(k => (IMPLS.contains(k._1) and k._2 > 0) implies
-      roundChecks(s).forall(c => getOr(s.briefs, k, Set()).exists(r => r.task == c))) and
+    s.saved.keys().forall(k => (IMPLS.contains(k._1) and k._2 > 0) implies {
+      val b = getOr(s.briefs, k, Set())
+      val js = b.map(r => jRound(s, r))
+      s.accepted.forall(f => (not(f.pass) and f.names.contains(k._1) and js.contains(jRound(s, f))) implies b.contains(f))
+    }) and
     s.briefs.keys().forall(k1 => s.briefs.keys().forall(k2 =>
       (k1._1 == k2._1 and k1._2 < k2._2) implies
         s.briefs.get(k1).map(r => jRound(s, r)).intersect(s.briefs.get(k2).map(r => jRound(s, r))) == Set()))
