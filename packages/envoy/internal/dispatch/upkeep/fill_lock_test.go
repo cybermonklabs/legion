@@ -1,0 +1,83 @@
+package upkeep_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The activation's counts fill takes its input tables' lock before its repeatable-read snapshot:
+// a writer that holds embeddings access exclusive, deletes a window's row and inserts two, and
+// commits after the fill queued behind it leaves the fill counting the two rows it committed, not
+// the one before it, which a snapshot taken before the lock would count.
+func TestTheCountsFillLocksItsInputsBeforeItsSnapshot(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	w, _ := f.worker(t)
+	must(t, w.Activate(t.Context()))
+	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		values ('comment_block', 'FILL-0#b1', 'Before the writer.', 'h0')`)
+
+	holder := begin(t, f, pgx.ReadCommitted)
+	exec(t, holder, `lock table embeddings in access exclusive mode`)
+	exec(t, holder, `delete from embeddings where kind = 'comment_block'`)
+	exec(t, holder, `insert into embeddings (kind, id, text_snapshot, content_hash) values
+		('comment_block', 'FILL-1#b1', 'Committed by the writer.', 'h1'),
+		('comment_block', 'FILL-2#b1', 'Committed by the writer too.', 'h2')`)
+	filled := make(chan error, 1)
+	go func() { filled <- w.FillCounts(context.WithoutCancel(t.Context())) }()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	must(t, holder.Commit(t.Context()))
+	must(t, testwait.Receive(t, "the counts fill to answer once the writer committed", filled))
+
+	if got := number(t, f, `select coalesce(sum(items), 0)::int from search_upkeep_counts where kind = 'comment_block'`); got != 2 {
+		t.Fatalf("the counts fill counted %d comment windows, want the 2 the writer committed before the fill took its lock", got)
+	}
+}
+
+// The activation's counts fill waits for its input tables past the role's default
+// statement_timeout, under its own bound (upkeep.RecountTimeout): behind a writer that holds a
+// table LockWaitPastTheDefault after the fill queued, under a role default of LockWaitRoleDefault,
+// the fill answers nil.
+//
+//nolint:paralleltest // it runs the fill under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
+	f := openFixture(t, false)
+	leases := storetest.RawLeases(t, f.Pool)
+	id := uuid.New()
+	hold, err := duty.TryHold(t.Context(), leases, upkeep.HoldName, id, duty.HoldOptions{
+		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
+	})
+	must(t, err)
+	if hold == nil {
+		t.Fatal("search upkeep hold was not available")
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	must(t, upkeep.NewTestWorker(leases, id).Activate(t.Context()))
+
+	storetest.SetRoleDefault(t, f.Store, storetest.LockWaitRoleDefault)
+	slow := storetest.Reopened(t, f.Store, func(*pgxpool.Config) {})
+	w := upkeep.NewTestWorker(storetest.RawLeases(t, slow.Pool), id)
+
+	holder := begin(t, f, pgx.ReadCommitted)
+	exec(t, holder, `set local statement_timeout = 0`)
+	exec(t, holder, `lock table handoffs in access exclusive mode`)
+	filled := make(chan error, 1)
+	go func() { filled <- w.FillCounts(context.WithoutCancel(t.Context())) }()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	storetest.HoldPastTheDefault(t)
+	must(t, holder.Commit(t.Context()))
+	if err := testwait.Receive(t, "the counts fill to answer once the writer let go", filled); err != nil {
+		t.Fatalf("the counts fill answered %v after waiting %s past the role's default of %s, want nil: it waits under its own bound",
+			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
+	}
+}
