@@ -94,6 +94,9 @@ const (
 )
 
 var readsWithoutAViewer = map[string]string{
+	"AskBlockHeld": serverWork + " - a writer of an ask's own edges reads whether the block index of the document " +
+		"the ask names still holds that block as an ask block; it is a fact of that index, it answers no reader, and the " +
+		"caller then writes edges with their own predicates, which every read of the graph binds",
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",

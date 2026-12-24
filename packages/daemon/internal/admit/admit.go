@@ -2130,9 +2130,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 					}
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
-					return admitted, released, err
-				}
 				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
@@ -2711,11 +2708,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	owed := owedStartsByIssue(owedRows)
 	for _, standing := range members {
 		member := standing.issue
-		if member.Key != root.Key {
-			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {
-				return err
-			}
-		}
 		var held, started bool
 		var err error
 		for _, owner := range standing.owners {
@@ -2832,12 +2824,8 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if len(owed) > 0 {
 		return true, nil
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil || len(stalls) == 0 {
-		return false, err
-	}
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
 		return false, err
 	}
 	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
@@ -3106,19 +3094,13 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
+// Reissuing owed work does not reset the tree's quiet time.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {
 	owed, read, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
 	if err != nil {
 		return err
-	}
-	var sent map[string]bool
-	startedArchitect := func(root string) {
-		if sent == nil {
-			sent = map[string]bool{}
-		}
-		sent[root] = true
 	}
 	for _, role := range owed {
 		current := role.Step.Phase
@@ -3134,7 +3116,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			if err := a.engine.StartArchitect(ctx, tx, role.Issue); err != nil {
 				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", role.Issue.Key, err)
 			}
-			startedArchitect(role.Issue.Key)
 			pg.OnCommit(ctx, func() {
 				a.log.Warn("admission: a root architect's phases row named no entry, so the pass raised one and sent its work",
 					"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "given", role.Given)
@@ -3143,7 +3124,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			if err := a.engine.SendArchitectStart(ctx, tx, role.Issue, role.Row); err != nil {
 				return fmt.Errorf("start the architect of slotted root %s again: %w", role.Issue.Key, err)
 			}
-			startedArchitect(role.Issue.Key)
 			pg.OnCommit(ctx, behind)
 		case resendOpenStepEntry:
 			repair := role.Repair
@@ -3166,11 +3146,11 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		}
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, sent)
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil {
 		return err
 	}
-	return a.wakeStalledArchitects(ctx, tx, stalls)
+	return a.remindOverdueDesigns(ctx, tx, stalls)
 }
 
 func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {

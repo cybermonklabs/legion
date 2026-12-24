@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents describe `GET /projects/{key}/privacy-state` and
+  `PUT /projects/{key}/privacy-state/acks/{store}` at both API versions.
+time: 2026-12-23T09:09:59Z
+custom:
+  Issue: INFRA-7414

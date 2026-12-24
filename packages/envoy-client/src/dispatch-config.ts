@@ -127,7 +127,7 @@ export async function dispatchSettings(
   env: DispatchEnvironment,
   config: EnvoyConfig,
   options: {
-    readonly commands?: CommandMode | undefined;
+    readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly session?: BrokerSessionName | undefined;
     readonly tokenFiles?: boolean | undefined;
   } = {}
