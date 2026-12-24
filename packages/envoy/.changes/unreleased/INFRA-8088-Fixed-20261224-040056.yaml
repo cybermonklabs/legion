@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The broker's `requests_test` shards and `approval_test` fit their give-up when CI makes each
+  test database copy slow. The 63 requests tests whose copies carried their shards past it run in
+  four parts of their own, `requests_part1_test` to `requests_part4_test`, and the approval
+  page's changed-scope table runs in `approval_scope_test`. The secret-type table in `kind_test.go`
+  makes one database copy for its nine types instead of nine.
+time: 2026-12-24T04:00:56Z
+custom:
+  Issue: INFRA-8088

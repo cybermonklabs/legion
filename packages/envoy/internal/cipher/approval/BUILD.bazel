@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "approval",
@@ -36,6 +36,8 @@ go_library(
     ],
 )
 
+_SCOPE = ["TestADecisionOfAScopeThatChangedAfterThePageIsRefused"]
+
 go_test(
     name = "approval_test",
     size = "small",
@@ -63,6 +65,10 @@ go_test(
         "status_test.go",
         "unreadable_key_set_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_SCOPE),
+    ],  # keep
     embed = [":approval"],
     services = ["postgres"],
     shards = 4,
@@ -100,4 +106,16 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "approval_scope_test",
+    of = "approval_test",
+    args = [
+        "-test.run",
+        anchored(_SCOPE),
+    ],
+    deadline = 60,
+    shared = True,
 )
