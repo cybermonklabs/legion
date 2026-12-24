@@ -861,7 +861,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 	t.Parallel()
 	measure := topology.MeasureStream
-	var cases []hubRow
+	var cases []declaredRow
 	for _, row := range []struct {
 		name, field string
 		plant       func(t *testing.T, h *hub)
@@ -869,7 +869,10 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 		{"a source", "sources", updated(measure, func(c *nats.StreamConfig) {
 			c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
 		})},
-		{"a mirror", "mirror", func(t *testing.T, h *hub) { h.measureMirror(t, 3) }},
+		{"a mirror", "mirror", func(t *testing.T, h *hub) {
+			h.measureMirror(t, 3)
+			t.Cleanup(func() { h.deleteStream(t, measureOrigin.Name) })
+		}},
 		{"a republish", "republish", updated(measure, func(c *nats.StreamConfig) {
 			c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
 		})},
@@ -877,8 +880,7 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			c.SubjectTransform = &nats.SubjectTransformConfig{Source: "envoy-measure.>", Destination: "envoy-measure.moved.>"}
 		})},
 	} {
-		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			h.applied(t, topology.Declared())
+		cases = append(cases, declaredRow{name: row.name, store: measure, run: func(t *testing.T, h *hub) {
 			row.plant(t, h)
 			watch := h.watchWrites(t)
 			differences := h.check(t, topology.Declared())
@@ -890,7 +892,7 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			}
 		}})
 	}
-	onHubs(t, 2, cases)
+	onDeclaredHubs(t, 2, cases)
 }
 
 func withStream(row topology.Store, change func(*nats.StreamConfig)) topology.Store {
