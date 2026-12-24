@@ -300,7 +300,7 @@ func applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit(t *tes
 		h.cluster.CreateKeyValue(t, h.api.(*nats.Conn), &older)
 		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: hold})
 		got := findingsOf(err)
-		want := []reconcile.Difference{{Stream: row.Name(), Field: "max_bytes", Declared: "67108864", Deployed: "-1"}}
+		want := []reconcile.Difference{{Stream: row.Name(), Field: "max_bytes", Declared: fmt.Sprint(row.Config().MaxBytes), Deployed: "-1"}}
 		if !slices.Equal(got.refused, want) || len(got.rooms)+len(got.missing)+len(got.other) > 0 {
 			t.Fatalf("hold %t: apply returned %v, want the byte limit refused alone", hold, err)
 		}
