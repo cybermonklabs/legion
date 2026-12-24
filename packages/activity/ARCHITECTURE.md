@@ -19,19 +19,21 @@ Read workers run in two lanes.
 The model lane has `ACTIVITY_READ_WORKERS + 1` workers; each holds one read of the read model, at most `ACTIVITY_READ_WORKERS` run at once, other requests wait in a queue, and the wait counts against their deadline.
 The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that wait on the transcript store (`readsStore`, such as the transcript page); each holds up to eight such reads, because a store read leaves its worker's event loop free, and keeps no activity points.
 So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
-At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads, and the lane's idle worker takes the next request.
-A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries such a read again at most three times.
+At the deadline the request ends; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads, and the lane's idle worker takes the next request.
+A request past its deadline never answers 504: it answers 503 with `Retry-After` and a reason, `warming` (a worker of its lane is still loading, or the read model is being read into memory again), `unavailable` (the last re-read could not keep the file in memory), or `busy` (the data is in memory and the read itself was slow); main-process routes follow the same rule.
+A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries `unavailable` and `busy` reads again at most three times, and `warming` reads until warming ends.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.
-The service serves once one worker has loaded the read model.
-`/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
+The service serves once one worker has loaded the read model, but `/healthz` answers 503 `warming` until every model-lane worker and one store-lane worker have loaded, so a pod takes traffic only with its spare ready.
+After that, `/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
 When workers stop before any has loaded, the start answers `/healthz` and data requests with 503 `unavailable` and the count of tries, so nothing waits for a load that keeps failing.
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
 Every `ACTIVITY_RESIDENCY_CHECK_SECONDS` (10 by default), and after a read of the read model past its deadline, the service asks the kernel (`mincore`) how much of the file is in the page cache (`residencyWatch` in `server/residency.ts`).
 A read needs only the pages it touches (the all-projects day reads about 6 % of the file), and the kernel keeps hot pages, so the service reads the file in order again when less than 25 % is resident, or when a read of the read model passed its deadline and less than 90 % is resident.
-The re-read runs in the background while the service serves: reads the page cache can serve answer at once, a read of the read model that passes its deadline answers 503 `warming` with `Retry-After` instead of 504, and `/healthz` answers 200 `degraded` with the re-read's progress.
-A store read's or a main-process route's 504 says nothing about the file and starts no re-read.
-If the file is still below 90 % after a re-read, the memory limit is too small to hold it: the service serves as it is, `/healthz` answers 200 `degraded` with the resident share, a read of the read model that passes its deadline answers 503 `unavailable` with a plain reason instead of 504, and the next re-read waits 10 minutes, doubling to an hour.
+The re-read runs in the background while the service serves: reads the page cache can serve answer at once, a read of the read model that passes its deadline answers 503 `warming`, and `/healthz` answers 200 `degraded` with the re-read's progress.
+A store read's or a main-process route's deadline says nothing about the file and starts no re-read.
+If the file is still below 90 % after a re-read, the memory limit is too small to hold it: the service serves as it is, `/healthz` answers 200 `degraded` with the resident share, and a read of the read model that passes its deadline answers 503 `unavailable`.
+That outcome holds until a later re-read reaches 90 %, also while that re-read runs; no read past its deadline starts a re-read meanwhile, and the next re-read runs when the back-off ends (10 minutes, doubling to an hour), whatever the residency then.
 The kernel can also reclaim the file's pages for the whole node while the pod is far below its own limit, so a deployment that must never evict it puts the read model on a memory-backed volume.
 After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in the page cache.
 Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
@@ -55,7 +57,7 @@ The Timeline indexes hold packed activity timestamps.
 They carry the generation ID so a rollback writer cannot leave stale indexes active.
 The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
 At startup each model-lane worker loads the saved generation's compact activity timestamps before it takes a request.
-After a new generation publishes, each model-lane worker loads its timestamps in slices of 2,000 sessions, each in its own transaction that checks the generation, while it keeps serving: a request waits at most one slice (a few milliseconds), and a load gives up when a newer generation is published meanwhile.
+After a new generation publishes, each model-lane worker loads its timestamps in slices, each in its own transaction that checks the generation, while it keeps serving: a slice stops after 2,000 sessions or 8 ms, whichever comes first (within one session), the worker's event loop turns between slices so a request that arrived meanwhile runs before the next slice, and a load gives up when a newer generation is published meanwhile.
 A read never loads timestamps itself: until its worker has them, it reads the activity rows from SQLite.
 A store-lane worker and a surface child process open the read model without timestamps and read SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.

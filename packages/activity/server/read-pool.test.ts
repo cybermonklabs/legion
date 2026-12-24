@@ -205,7 +205,7 @@ processRow(
 );
 
 processRow(
-  "a read past its deadline gets 504, its worker process is killed, and a warm worker answers the next read",
+  "a read past its deadline gets 503 busy, its worker process is killed, and a warm worker answers the next read",
   async () => {
     const directory = temp();
     const { pool, spawned } = await recordedPool(1, { directory, startupMs: 1_000 });
@@ -214,10 +214,11 @@ processRow(
       const warm = spawned.map(({ pid }) => pid);
       expect(warm).toHaveLength(2);
       const stuck = await handle(new Request("http://localhost/api/fixture/stuck", { headers }));
-      expect(stuck.status).toBe(504);
-      expect(await stuck.json()).toEqual({
-        error: { code: "deadline", message: "The activity request took too long." },
-      });
+      expect([
+        stuck.status,
+        stuck.headers.get("Retry-After"),
+        (await stuck.json()).error.code,
+      ]).toEqual([503, "2", "busy"]);
       const marker = readdirSync(directory).find((name) => name.startsWith("stuck-")) ?? "";
       const killed = spawned.find(({ pid }) => `stuck-${pid}` === marker);
       if (!killed) throw new Error("No worker ran the stuck read.");
@@ -235,6 +236,72 @@ processRow(
       await pool.close();
     }
     expect(spawned.every(({ killed }) => killed)).toBe(true);
+  }
+);
+
+processRow(
+  "while the spare still loads, a killed read and the next read answer 503 warming, never 504, and readiness waits for the spare",
+  async () => {
+    const directory = temp();
+    const [spare, later] = [join(directory, "spare"), join(directory, "later")];
+    const loaded = fixtureReader({ directory });
+    // The second model-lane worker (the spare) and the stuck worker's replacement wait for
+    // `spare`; workers after them wait for `later`.
+    const [early, late] = [
+      fixtureReader({ directory, gate: spare }),
+      fixtureReader({ directory, gate: later }),
+    ];
+    const model: Bun.Subprocess[] = [];
+    const pool = await startReadPool({
+      size: 1,
+      spawn(receive, lane) {
+        if (lane === "store") return loaded(receive, lane);
+        const reader = (model.length === 0 ? loaded : model.length < 3 ? early : late)(
+          receive,
+          lane
+        );
+        model.push(reader);
+        return reader;
+      },
+    });
+    try {
+      const handle = createHandler(pool, {
+        deadlineMs: 1_000,
+        health: () => pool.health(),
+        overdue: (request) => pool.overdue(request),
+      });
+      const get = (path: string) => handle(new Request(`http://localhost${path}`, { headers }));
+      const answer = async (response: Response) => [
+        response.status,
+        response.headers.get("Retry-After"),
+        (await response.json()).error.code,
+      ];
+      await until("the first model-lane and the store-lane worker to load", () => {
+        const health = pool.health();
+        return "readWorkers" in health && health.readWorkers.loaded === 2;
+      });
+      const notReady = await get("/healthz");
+      expect([notReady.status, (await notReady.json()).state]).toEqual([503, "warming"]);
+      // The only loaded model-lane worker is killed at the deadline, and the spare still loads.
+      expect(await answer(await get("/api/fixture/stuck"))).toEqual([503, "5", "warming"]);
+      const [stuckWorker] = model;
+      if (!stuckWorker) throw new Error("No model-lane worker started.");
+      await settled("the stuck worker to exit", stuckWorker.exited);
+      expect(await answer(await get("/api/fixture/fast"))).toEqual([503, "5", "warming"]);
+
+      await Bun.write(spare, "");
+      await until("every worker to load", () => pool.health().state === "ready");
+      expect((await get("/api/fixture/fast")).status).toBe(200);
+      // Once every worker has loaded, a lost worker leaves the pod serving: degraded, not warming.
+      model[1]?.kill("SIGKILL");
+      await until("the killed worker to leave", () => pool.health().state !== "ready");
+      const degraded = await get("/healthz");
+      expect([degraded.status, (await degraded.json()).state]).toEqual([200, "degraded"]);
+      await Bun.write(later, "");
+      await until("its replacement to load", () => pool.health().state === "ready");
+    } finally {
+      await pool.close();
+    }
   }
 );
 
@@ -326,12 +393,12 @@ processRow(
 );
 
 processRow(
-  "a worker that cannot load the read model at start leaves the others serving, with degraded health until its restart loads",
+  "a worker that cannot load the read model at start leaves the others serving, and readiness says warming until its restart loads",
   async () => {
     const directory = temp();
     const release = join(directory, "release");
     const fixture = fixtureReader({ directory });
-    // The restart waits for `release`, so the health check reads the degraded state however long
+    // The restart waits for `release`, so the health check reads the warming state however long
     // the first worker takes to load on a busy machine.
     const restart = fixtureReader({ directory, gate: release });
     let spawns = 0;
@@ -360,14 +427,17 @@ processRow(
         const health = pool.health();
         return "readWorkers" in health && health.readWorkers.loaded === 2;
       });
-      const degraded = await handle(new Request("http://localhost/healthz"));
-      expect([degraded.status, await degraded.json()]).toEqual([
-        200,
+      // Until every model-lane worker has loaded once, the pod is not ready: a killed read would
+      // have no spare.
+      const warming = await handle(new Request("http://localhost/healthz"));
+      expect([warming.status, warming.headers.get("Retry-After"), await warming.json()]).toEqual([
+        503,
+        "5",
         {
-          state: "degraded",
+          state: "warming",
           readWorkers: { loaded: 2, expected: 3 },
           detail:
-            "2 of 3 read workers have loaded the read model. The service is starting the others again.",
+            "2 of 3 read workers have loaded the read model. The service is starting the others.",
         },
       ]);
       await Bun.write(release, "");
@@ -476,8 +546,8 @@ processRow(
       const queuedAt = performance.now();
       const second = await stuck(1_600);
       expect(performance.now() - queuedAt).toBeLessThan(2_000);
-      expect((await first).status).toBe(504);
-      expect(second.status).toBe(504);
+      expect((await first).status).toBe(503);
+      expect(second.status).toBe(503);
       await until("the queued stuck read to start", () => started("stuck").length === 2);
       const queuedReader = spawned.find(
         ({ pid }) => started("stuck").includes(`stuck-${pid}`) && `stuck-${pid}` !== firstMarker
@@ -655,14 +725,14 @@ processRow(
 );
 
 processRow(
-  "a read worker that cannot open the read model leaves the service serving, with degraded health until it loads",
+  "a read worker that cannot open the read model leaves the service serving, and readiness says warming until it loads",
   async () => {
     const directory = temp();
     const release = join(directory, "release");
     const entryPath = join(await entries(), "entry.ts");
     // serviceSettings starts one read of the read model at once: two model-lane workers and one
     // store-lane worker. The first model-lane worker to start stops as one that cannot open the
-    // read model does; its restart waits for `release`, so the health check reads the degraded
+    // read model does; its restart waits for `release`, so the health check reads the warming
     // state however long the starts take on a busy machine. The store lane loads at once.
     await Bun.write(
       entryPath,
@@ -691,7 +761,7 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
         expect([answer.status, await answer.json()]).toEqual([200, 1]);
       }
       const health = await service.get("/healthz");
-      expect([health.status, (await health.json()).state]).toEqual([200, "degraded"]);
+      expect([health.status, (await health.json()).state]).toEqual([503, "warming"]);
       await Bun.write(release, "");
       await until(
         "the restarted worker to load",

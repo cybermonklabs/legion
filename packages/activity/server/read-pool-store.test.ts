@@ -130,7 +130,7 @@ processRow(
       await until("the stuck read to start", () => started("stuck-").length === 1);
       // Two reads of the read model run, so this one waits for one of them.
       const next = handle(10_000, "/api/fixture/fast");
-      expect((await stuck).status).toBe(504);
+      expect((await stuck).status).toBe(503);
       const killedAt = performance.now();
       expect((await next).status).toBe(200);
       // The model lane's spare takes it at once, not the killed worker's replacement.

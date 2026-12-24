@@ -3,13 +3,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
-import {
-  createHandler,
-  memoryShortResponse,
-  routeRunner,
-  warmingHandler,
-  warmingResponse,
-} from "./http";
+import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { fileResidency, residencyWatch } from "./residency";
@@ -102,8 +96,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   let writer: Promise<void> | undefined;
   // Reads need the pages they touch in the page cache: a cold read of the all-projects day takes
   // longer than the request deadline. When memory pressure evicts the file, the service reads it
-  // again in the background and keeps serving; a read of the read model that passes its deadline
-  // meanwhile answers 503 "warming", which the browser tries again, not 504.
+  // again in the background and keeps serving; a read past its deadline answers 503 with the
+  // reason and Retry-After, which the browser tries again, never 504.
   const residency = residencyWatch({
     residency: () => fileResidency(dbPath),
     warm: (onProgress, signal) => warmFile(dbPath, onProgress, signal),
@@ -167,23 +161,17 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
           };
         return workers;
       },
-    });
-    server.reload({
-      async fetch(request) {
-        const response = await serving(request);
-        // A read of the read model past its deadline can be the first sign that the file left the
-        // page cache: then the browser tries again while the file is read back. A store read's or
-        // a main-process route's 504 says nothing about the file.
-        if (response.status !== 504 || !pool.readsModel(request)) return response;
-        residency.check(true);
-        const memory = residency.state();
-        if (memory.state === "rereading") return warmingResponse(memory.progress);
-        // The memory limit cannot hold the file, so a re-read would not help: say so plainly,
-        // and the browser tries a few times, instead of a bare 504.
-        if (memory.state === "short") return memoryShortResponse();
-        return response;
+      overdue: (request) => {
+        // A read of the read model past its deadline can be the first sign that the file left
+        // the page cache. A store read's or a main-process route's says nothing about the file.
+        if (pool.readsModel(request)) {
+          const memory = residency.overdue();
+          if (memory !== "busy") return memory;
+        }
+        return pool.overdue(request);
       },
     });
+    server.reload({ fetch: serving });
     residencyTimer = setInterval(
       () => residency.check(),
       settings.ACTIVITY_RESIDENCY_CHECK_SECONDS * 1000

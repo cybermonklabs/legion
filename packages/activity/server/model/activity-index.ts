@@ -122,33 +122,56 @@ function addPoints(
   sessions.set(session, unpack({ origin, last_at, points }));
 }
 
+export type SliceLimits = {
+  /** At most this many sessions. */
+  sessions: number;
+  /** Stop after the session that brings the slice's time to this many milliseconds. */
+  budgetMs: number;
+  /** The clock; `performance.now` unless a test drives it. */
+  now?: () => number;
+};
+
 /**
- * Adds the next `limit` sessions after `after` (in key order) to `cache` and returns the last
- * key read, or null when no session is left. A caller that reads a whole generation this way
- * checks its generation in the same transaction as each slice.
+ * Adds the sessions after `after` (in key order) to `cache` until the slice reaches either limit,
+ * and returns the last key read, or null when no session is left. Rows are read one at a time, so
+ * a slice stops within one session of its time budget, however large the sessions are. A caller
+ * that reads a whole generation this way checks its generation in the same transaction as each
+ * slice.
  */
 export function loadActivityPointsSlice(
   db: Database,
   cache: ActivityPointCache,
   after: readonly [string, string] | null,
-  limit: number
+  { sessions, budgetMs, now = () => performance.now() }: SliceLimits
 ): [string, string] | null {
-  const rows = (
+  const started = now();
+  const rows =
     after === null
       ? db
           .query<unknown, [number]>(
             "SELECT host, session_id, origin, last_at, points FROM activity_index ORDER BY host, session_id LIMIT ?"
           )
-          .values(limit)
+          .iterate(sessions)
       : db
           .query<unknown, [string, string, number]>(
             "SELECT host, session_id, origin, last_at, points FROM activity_index WHERE (host, session_id) > (?, ?) ORDER BY host, session_id LIMIT ?"
           )
-          .values(after[0], after[1], limit)
-  ) as [string, string, number, number, Uint8Array][];
-  for (const row of rows) addPoints(cache, row);
-  const last = rows.at(-1);
-  return rows.length < limit || last === undefined ? null : [last[0], last[1]];
+          .iterate(after[0], after[1], sessions);
+  let read = 0;
+  let last: [string, string] | null = null;
+  for (const row of rows as Iterable<{
+    host: string;
+    session_id: string;
+    origin: number;
+    last_at: number;
+    points: Uint8Array;
+  }>) {
+    addPoints(cache, [row.host, row.session_id, row.origin, row.last_at, row.points]);
+    read++;
+    last = [row.host, row.session_id];
+    if (now() - started >= budgetMs) return last;
+  }
+  return read < sessions ? null : last;
 }
 
 // The first index at or after `start` whose stored value is at least `value`.

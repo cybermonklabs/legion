@@ -15,11 +15,13 @@ export function isStaleGeneration(error: Error | null) {
 }
 
 // The service answers 503 "warming" while it reads its data into memory (after it starts, or after
-// the data left memory), and 503 "unavailable" when the read worker for a request stopped, the
-// transcript store refused a read, or the pod's memory cannot hold the data. The read stays
+// the data left memory) or while a read worker loads; 503 "unavailable" when the read worker for a
+// request stopped, the transcript store refused a read, or the pod's memory cannot hold the data;
+// and 503 "busy" when the data is in memory and a read passed its deadline anyway. The read stays
 // pending, so the page keeps its loading state, and tries again after the time the server names:
-// while warming, until it ends; when unavailable, at most `unavailableTries` times.
+// while warming, until it ends; when unavailable or busy, at most `unavailableTries` times.
 const unavailableTries = 3;
+const limitedTries = new Set(["unavailable", "busy"]);
 
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -48,7 +50,7 @@ async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
       .catch(() => null);
     const error = errorSchema.safeParse(body);
     const code = error.success ? error.data.error.code : undefined;
-    if (code !== "warming" && (code !== "unavailable" || ++unavailable > unavailableTries))
+    if (code !== "warming" && (!limitedTries.has(code ?? "") || ++unavailable > unavailableTries))
       return response;
     const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
     await wait(seconds * 1000, signal);

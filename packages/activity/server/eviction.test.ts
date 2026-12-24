@@ -191,17 +191,18 @@ await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] }
       ACTIVITY_RESIDENCY_CHECK_SECONDS: "1",
     };
     const entry = await serviceEntry();
-    // Main routes are built in this process, from the entry `start` gets.
+    // Main routes are built in this process, from the entry `start` gets. This one answers only
+    // when its request's deadline aborts it.
     const coldMain: SurfaceModule = {
       routes: () => [],
       mainRoutes: () => [
         defineRoute({
           path: "/api/cold-main",
           schema: z.int(),
-          async handle() {
-            await Bun.sleep(6_000);
-            return 1;
-          },
+          handle: ({ signal }) =>
+            new Promise<number>((resolve) =>
+              signal.addEventListener("abort", () => resolve(1), { once: true })
+            ),
         }),
       ],
     };
@@ -215,9 +216,16 @@ await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] }
       await service.ready;
       await until("two timer checks", () => resident.mock.calls.length >= 2);
       expect(warms).toBe(1);
-      // A store read's or a main-process route's 504 says nothing about the file.
-      expect((await get("/api/cold-store")).status).toBe(504);
-      expect((await get("/api/cold-main")).status).toBe(504);
+      // A store read's or a main-process route's deadline says nothing about the file: it answers
+      // 503 busy and starts no re-read.
+      for (const path of ["/api/cold-store", "/api/cold-main"]) {
+        const answer = await get(path);
+        expect([
+          answer.status,
+          answer.headers.get("Retry-After"),
+          (await answer.json()).error.code,
+        ]).toEqual([503, "2", "busy"]);
+      }
       expect(warms).toBe(1);
       const slow = await get("/api/cold");
       expect([
@@ -303,17 +311,73 @@ await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] }
         async () => (await (await get("/healthz")).json()).resident !== undefined
       );
       const health = await get("/healthz");
-      expect([health.status, (await health.json()).resident]).toEqual([200, 0.1]);
+      const memory = await health.json();
+      expect([health.status, memory.state, memory.resident]).toEqual([200, "degraded", 0.1]);
       const second = await get("/api/cold");
-      const body = await second.json();
-      expect([second.status, second.headers.get("Retry-After"), body.error.code]).toEqual([
-        503,
-        "5",
-        "unavailable",
-      ]);
-      expect(body.error.message).toContain("memory");
+      expect([
+        second.status,
+        second.headers.get("Retry-After"),
+        (await second.json()).error.code,
+      ]).toEqual([503, "5", "unavailable"]);
       // The back-off holds: no third read of the file.
       expect(warms).toBe(2);
+    } finally {
+      resident.mockRestore();
+      warmUp.mockRestore();
+      for (const spy of quiet) spy.mockRestore();
+      await service.stop();
+      await store.stop(true);
+    }
+  }
+);
+
+processRow(
+  "when the file is resident, a read of the read model past its deadline answers 503 busy and starts no re-read",
+  async () => {
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+    const directory = await temp();
+    const entryPath = join(await entries(), "entry.ts");
+    // `/api/cold` holds its worker past the request deadline, as a slow read of a resident file does.
+    await Bun.write(
+      entryPath,
+      `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
+import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+function hold() {
+  const end = performance.now() + 6_000;
+  while (performance.now() < end);
+  return 1;
+}
+const cold = { routes: () => [defineRoute({ path: "/api/cold", schema: z.int(), handle: hold })] };
+const entry = await serviceEntry();
+await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] });
+`
+    );
+    let warms = 0;
+    const warmUp = spyOn(warm, "warmFile").mockImplementation(async () => {
+      warms++;
+    });
+    // 95 % resident: above the 90 % below which a read past its deadline re-reads the file.
+    const resident = spyOn(residency, "fileResidency").mockImplementation(() => 0.95);
+    const quiet = [spyOn(console, "warn"), spyOn(console, "error"), spyOn(console, "log")].map(
+      (spy) => spy.mockImplementation(() => undefined)
+    );
+    const settings = {
+      ...(await serviceSettings(directory, store.url)),
+      ACTIVITY_RESIDENCY_CHECK_SECONDS: "3600",
+    };
+    const service = await start(settings, { ...(await serviceEntry()), path: entryPath });
+    const get = (path: string) => fetch(new URL(path, service.server.url), { headers });
+    try {
+      await service.ready;
+      const slow = await get("/api/cold");
+      expect([
+        slow.status,
+        slow.headers.get("Retry-After"),
+        (await slow.json()).error.code,
+      ]).toEqual([503, "2", "busy"]);
+      expect(warms).toBe(1);
     } finally {
       resident.mockRestore();
       warmUp.mockRestore();

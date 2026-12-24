@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
+import { loadActivityPointsSlice } from "./activity-index";
 import { type Model, migrate, openModel, openReadModel, type RefreshStep } from "./index";
 import { belongingPeriods } from "./session-spans";
 
@@ -588,6 +589,83 @@ test("a points load reads in slices and lets other work run between them, and gi
       model.db.run("UPDATE generation SET id = ?", [next.id]);
       await reader.loadPoints();
       expect(reader.activityPointsFor(next.id)?.get("good")?.has("c-4999")).toBe(true);
+    } finally {
+      reader.close();
+    }
+  } finally {
+    model.close();
+  }
+});
+
+test("a points slice stops at its time budget, however many sessions it may still read", async () => {
+  const path = join(await walDirectory(), "budget.sqlite");
+  const model = openModel(path);
+  try {
+    const data = source();
+    data.activity = async function* () {
+      for (let index = 0; index < 50; index++)
+        yield { host: "good", sessionId: `s-${String(index).padStart(2, "0")}`, at: 50, count: 1 };
+    };
+    await model.refresh(data, first, signal());
+    // A clock that moves 1 ms each time the slice reads it: one read at the start, one per row.
+    let clock = 0;
+    const now = () => clock++;
+    const cache = new Map();
+    const next = loadActivityPointsSlice(model.db, cache, null, {
+      sessions: 2_000,
+      budgetMs: 5,
+      now,
+    });
+    expect(cache.get("good")?.size).toBe(5);
+    expect(next).toEqual(["good", "s-04"]);
+    // The count still bounds a slice whose rows are fast.
+    const rest = loadActivityPointsSlice(model.db, cache, next, {
+      sessions: 10,
+      budgetMs: 1_000,
+      now: () => 0,
+    });
+    expect([cache.get("good")?.size, rest]).toEqual([15, ["good", "s-14"]]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a points load yields between every two slices, so a read that arrives meanwhile runs before the next slice", async () => {
+  const path = join(await walDirectory(), "yields.sqlite");
+  const model = openModel(path);
+  try {
+    const data = (prefix: string) => {
+      const sources = source();
+      sources.activity = async function* () {
+        for (let index = 0; index < 10; index++)
+          yield { host: "good", sessionId: `${prefix}-${index}`, at: 50, count: 1 };
+      };
+      return sources;
+    };
+    await model.refresh(data("a"), first, signal());
+    const reader = openReadModel(path);
+    try {
+      const loaded = await model.refresh(data("b"), second, signal());
+      const events: string[] = [];
+      // Each turn is where the worker's event loop would handle a read: record one there.
+      const yieldTurn = async () => {
+        events.push("turn");
+        expect(reader.db.query("SELECT count(*) AS n FROM activity_index").get()).toEqual({
+          n: 10,
+        });
+        events.push("read answered");
+      };
+      await reader.loadPoints({ yieldTurn, limits: { sessions: 3, budgetMs: 1_000 } });
+      // Four slices of at most three sessions; a turn, and so a read, between each two.
+      expect(events).toEqual([
+        "turn",
+        "read answered",
+        "turn",
+        "read answered",
+        "turn",
+        "read answered",
+      ]);
+      expect(reader.activityPointsFor(loaded.id)?.get("good")?.size).toBe(10);
     } finally {
       reader.close();
     }

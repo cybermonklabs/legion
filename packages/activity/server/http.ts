@@ -136,7 +136,7 @@ function respond(
 export type Health =
   | { state: "ready" }
   | {
-      state: "degraded" | "unavailable";
+      state: "warming" | "degraded" | "unavailable";
       readWorkers: { loaded: number; expected: number };
       detail: string;
     }
@@ -161,18 +161,36 @@ export function warmingResponse(progress: number): Response {
 }
 
 /**
- * The answer to a read of the read model that passed its deadline while the memory limit cannot
- * hold the file: 503 "unavailable", which the browser tries a few times, never a bare 504.
+ * Why a request passed its deadline, which a deadline answer names instead of a bare 504:
+ * `warming`, some data is being read into memory or no worker for it has loaded yet;
+ * `unavailable`, the pod's memory cannot keep the data in memory; `busy`, the data is in memory
+ * and the read itself was slow.
  */
-export function memoryShortResponse(): Response {
-  return respond(
-    errorResult(
-      503,
-      "unavailable",
-      "Activity cannot keep all of its data in memory, so this read took too long. Try again in a few seconds."
-    ),
-    { "Retry-After": String(warmingRetrySeconds) }
-  );
+export type OverdueReason = "warming" | "unavailable" | "busy";
+
+const overdue: Record<OverdueReason, { message: string; retryAfterSeconds: number }> = {
+  warming: {
+    message: "Activity is loading its data into memory. Try again in a few seconds.",
+    retryAfterSeconds: warmingRetrySeconds,
+  },
+  unavailable: {
+    message:
+      "Activity cannot keep all of its data in memory, so this read took too long. Try again in a few seconds.",
+    retryAfterSeconds: warmingRetrySeconds,
+  },
+  busy: {
+    message: "Activity took too long to answer this read. Try again in a few seconds.",
+    retryAfterSeconds: 2,
+  },
+};
+
+/** The answer to a request past its deadline: 503 with the reason and Retry-After, never 504. */
+export function overdueResult(reason: OverdueReason): RouteResult {
+  const { message, retryAfterSeconds } = overdue[reason];
+  return {
+    ...errorResult(503, reason, message),
+    headers: { "Retry-After": String(retryAfterSeconds) },
+  };
 }
 
 /**
@@ -232,8 +250,11 @@ const genericFailures = {
   409: { description: "The selected generation changed", content: errorContent },
   416: { description: "Window unavailable", content: errorContent },
   500: { description: "Internal error", content: errorContent },
-  503: { description: "No usable data", content: errorContent },
-  504: { description: "Request deadline reached", content: errorContent },
+  503: {
+    description:
+      "No usable data, or the request passed its deadline: the error code says why (warming, unavailable or busy) and Retry-After says when to try again",
+    content: errorContent,
+  },
 };
 
 function routeOperation(route: Route): RouteOperation {
@@ -348,6 +369,8 @@ export type HandlerOptions = {
   revision?: string;
   /** The service's state; a service with no read pool is always ready. */
   health?: () => Health;
+  /** Why a request passed its deadline; `busy` when the service cannot say more. */
+  overdue?: (request: Request) => OverdueReason;
 };
 
 export function createHandler(
@@ -383,9 +406,16 @@ export function createHandler(
   return async (request: Request): Promise<Response> => {
     if (new URL(request.url).pathname === healthPath) {
       const health = options.health?.() ?? { state: "ready" };
-      // A degraded service still serves, so the probe keeps it in rotation.
-      return health.state === "unavailable"
-        ? Response.json(health, { status: 503, headers: { ...jsonHeaders, "Retry-After": "1" } })
+      // A degraded service still serves, so the probe keeps it in rotation; a warming or
+      // unavailable one does not.
+      return health.state === "unavailable" || health.state === "warming"
+        ? Response.json(health, {
+            status: 503,
+            headers: {
+              ...jsonHeaders,
+              "Retry-After": String(health.state === "warming" ? warmingRetrySeconds : 1),
+            },
+          })
         : Response.json(health, { headers: jsonHeaders });
     }
     const caller = request.headers.get(callerHeader)?.trim();
@@ -410,6 +440,9 @@ export function createHandler(
       performance.timeOrigin + performance.now() + deadlineMs,
       request.signal
     );
-    return respond(await runner.run(request, caller, deadline.signal));
+    const result = await runner.run(request, caller, deadline.signal);
+    // A read past its deadline gets the reason and a time to try again, never a bare 504.
+    if (result.status === 504) return respond(overdueResult(options.overdue?.(request) ?? "busy"));
+    return respond(result);
   };
 }

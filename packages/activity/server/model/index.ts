@@ -5,6 +5,7 @@ import {
   loadActivityPoints,
   loadActivityPointsSlice,
   publishActivityIndex,
+  type SliceLimits,
 } from "./activity-index";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
 import {
@@ -44,10 +45,11 @@ export interface ReadModel {
   /** The saved generation's points could be loaded and are not: the worker loads them. */
   pointsBehind(): boolean;
   /**
-   * Loads the saved generation's points in slices, if its indexes are prepared, letting the
-   * worker's requests run between slices; a load already running is returned, not repeated.
+   * Loads the saved generation's points in slices, if its indexes are prepared, and awaits
+   * `yieldTurn` between slices so the worker's requests run; a load already running is returned,
+   * not repeated. `limits` bounds each slice (2,000 sessions or 8 ms by default).
    */
-  loadPoints(): Promise<void>;
+  loadPoints(options?: { yieldTurn?: () => Promise<void>; limits?: SliceLimits }): Promise<void>;
   close(): void;
 }
 export interface Model extends ReadModel {
@@ -91,14 +93,12 @@ function readModel(db: Database, preload = false): ReadModel {
     (
       generation: string,
       cache: ActivityPointCache,
-      after: readonly [string, string] | null
+      after: readonly [string, string] | null,
+      limits: SliceLimits
     ): { current: boolean; next: [string, string] | null } => {
       if (read.get()?.id !== generation || prepared.get()?.id !== generation)
         return { current: false, next: null };
-      return {
-        current: true,
-        next: loadActivityPointsSlice(db, cache, after, pointsSliceSessions),
-      };
+      return { current: true, next: loadActivityPointsSlice(db, cache, after, limits) };
     }
   );
   let loaded = preload
@@ -121,11 +121,11 @@ function readModel(db: Database, preload = false): ReadModel {
       const current = read.get()?.id;
       return current !== undefined && loaded?.id !== current && prepared.get()?.id === current;
     },
-    loadPoints() {
+    loadPoints({ yieldTurn = nextTurn, limits = pointsSlice } = {}) {
       const current = read.get()?.id;
       if (!preload || current === undefined || loaded?.id === current) return Promise.resolve();
-      // A slice reads about 2,000 sessions in a few milliseconds, then the worker's event loop
-      // turns, so a request that arrives meanwhile waits at most one slice.
+      // Each slice stops at its time budget, then the worker's event loop turns, so a request
+      // that arrives during the load runs before the next slice.
       loading ??= (async () => {
         const cache: ActivityPointCache = new Map();
         let after: [string, string] | null = null;
@@ -133,11 +133,12 @@ function readModel(db: Database, preload = false): ReadModel {
           const step: { current: boolean; next: [string, string] | null } = slice(
             current,
             cache,
-            after
+            after,
+            limits
           );
           if (!step.current) return;
           after = step.next;
-          if (after !== null) await new Promise((resolve) => setImmediate(resolve));
+          if (after !== null) await yieldTurn();
         } while (after !== null);
         loaded = { id: current, points: cache };
       })().finally(() => {
@@ -149,8 +150,11 @@ function readModel(db: Database, preload = false): ReadModel {
   };
 }
 
-// Sessions per slice of a background points load.
-const pointsSliceSessions = 2_000;
+// A background points load's slice: at most 2,000 sessions or 8 ms, whichever comes first.
+const pointsSlice: SliceLimits = { sessions: 2_000, budgetMs: 8 };
+
+// The event loop turns, so IPC messages that arrived during a slice are handled first.
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
  * How long a read-model connection waits for a lock before it fails. When the last connection

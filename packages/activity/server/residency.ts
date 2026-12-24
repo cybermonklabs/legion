@@ -1,5 +1,6 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { closeSync, fstatSync, openSync } from "node:fs";
+import type { OverdueReason } from "./http";
 
 // mincore(2) reports which pages of a mapping are in the page cache. The mapping reads nothing.
 const symbols = {
@@ -89,15 +90,20 @@ export type ResidencyState =
 
 /**
  * Keeps the read model in the page cache. `residency` reads the resident share (null where the
- * system cannot say); `warm` reads the file in order. A re-read runs in the background while the
- * service serves. When a re-read cannot bring the file above 90 %, the memory limit is too small:
- * the watch reports that and waits 10 minutes, doubling to an hour, before it tries again.
+ * system cannot say); `warm` reads the file in order; `now` is the clock (`performance.now`
+ * unless a test drives it). A re-read runs in the background while the service serves. When a
+ * re-read cannot bring the file above 90 %, the memory limit is too small: that outcome holds
+ * until a later re-read reaches 90 %, no read past its deadline starts a re-read meanwhile, and
+ * the next re-read runs when the back-off ends (10 minutes, doubling to an hour), whatever the
+ * residency then.
  */
 export function residencyWatch(options: {
   residency: () => number | null;
   warm: (onProgress: (fraction: number) => void, signal: AbortSignal) => Promise<void>;
   signal: AbortSignal;
+  now?: () => number;
 }) {
+  const now = options.now ?? (() => performance.now());
   let rereading: { done: Promise<void>; progress: number } | undefined;
   let short: { resident: number; retryAt: number; waitMs: number } | undefined;
 
@@ -105,7 +111,7 @@ export function residencyWatch(options: {
     console.warn(
       `Activity read model left the page cache (${Math.floor(share * 100)}% resident); reading it again`
     );
-    const started = performance.now();
+    const started = now();
     const current = { progress: 0, done: Promise.resolve() };
     rereading = current;
     current.done = options
@@ -115,14 +121,14 @@ export function residencyWatch(options: {
       .then(() => {
         const after = options.residency() ?? 1;
         console.log(
-          `Activity read model read into memory again in ${Math.round(performance.now() - started)} ms (${Math.floor(after * 100)}% resident)`
+          `Activity read model read into memory again in ${Math.round(now() - started)} ms (${Math.floor(after * 100)}% resident)`
         );
         if (after >= residentShare) {
           short = undefined;
           return;
         }
         const waitMs = short ? Math.min(short.waitMs * 2, longestShortWaitMs) : firstShortWaitMs;
-        short = { resident: after, retryAt: performance.now() + waitMs, waitMs };
+        short = { resident: after, retryAt: now() + waitMs, waitMs };
         console.warn(
           `Activity read model stays ${Math.floor(after * 100)}% resident after a read: the memory limit is too small to hold it; next try in ${waitMs / 60_000} min`
         );
@@ -137,32 +143,45 @@ export function residencyWatch(options: {
   }
 
   /**
-   * Reads the resident share and starts a re-read when it is needed. `afterTimeout`: a read of the
-   * read model passed its deadline. Returns true while a re-read runs, so the caller tells the
-   * browser to try again instead of answering 504.
+   * Reads the resident share and starts a re-read when one is needed. `afterTimeout`: a read of
+   * the read model passed its deadline.
    */
-  function check(afterTimeout = false): boolean {
-    if (options.signal.aborted) return false;
-    if (rereading) return true;
+  function check(afterTimeout = false) {
+    if (options.signal.aborted || rereading) return;
     const share = options.residency();
-    if (share === null) return false;
-    if (share >= residentShare) {
-      short = undefined;
-      return false;
+    if (short) {
+      if (share !== null) short.resident = share;
+      // A failed re-read's outcome holds; only the end of the back-off starts the next one.
+      if (now() >= short.retryAt) reread(share ?? short.resident);
+      return;
     }
-    if (short) short.resident = share;
-    if (share >= (afterTimeout ? residentShare : evictedShare)) return false;
-    if (short && performance.now() < short.retryAt) return false;
-    reread(share);
-    return true;
+    if (share === null) return;
+    if (share < (afterTimeout ? residentShare : evictedShare)) reread(share);
+  }
+
+  function state(): ResidencyState {
+    // The last re-read's outcome holds while a later one runs, until one reaches 90 %.
+    if (short) return { state: "short", resident: short.resident };
+    if (rereading) return { state: "rereading", progress: rereading.progress };
+    return { state: "resident" };
   }
 
   return {
     check,
-    state(): ResidencyState {
-      if (rereading) return { state: "rereading", progress: rereading.progress };
-      if (short) return { state: "short", resident: short.resident };
-      return { state: "resident" };
+    state,
+    /**
+     * Why a read of the read model passed its deadline: `unavailable` while the memory cannot
+     * keep the file, `warming` while a re-read runs or this deadline started one, and `busy`
+     * when the file is resident.
+     */
+    overdue(): OverdueReason {
+      check(true);
+      const current = state();
+      return current.state === "short"
+        ? "unavailable"
+        : current.state === "rereading"
+          ? "warming"
+          : "busy";
     },
     /** The running re-read, so a stop can wait for it. */
     settled: () => rereading?.done,

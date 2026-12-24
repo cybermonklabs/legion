@@ -121,8 +121,8 @@ test.each([9_000, 9_999, 10_001])(
           headers: { "Tailscale-User-Login": "operator@example.com" },
         })
       );
-      expect(response.status).toBe(504);
-      expect(await response.json()).toMatchObject({ error: { code: "deadline" } });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "busy" } });
       expect(identities).toBe(2);
       expect(queries).toBe(1);
     } finally {

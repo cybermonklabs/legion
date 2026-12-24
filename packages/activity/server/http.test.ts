@@ -167,7 +167,7 @@ test("documents a route's request schema without consuming its body", async () =
   });
 });
 
-test("a single deadline cancels the signal an asynchronous route passes to its source", async () => {
+test("a single deadline cancels the signal an asynchronous route passes to its source, and answers 503 with the service's reason", async () => {
   let cancelled = false;
   const handle = createHandler(
     [
@@ -188,10 +188,19 @@ test("a single deadline cancels the signal an asynchronous route passes to its s
         },
       }),
     ],
-    { deadlineMs: 20 }
+    { deadlineMs: 20, overdue: () => "warming" }
   );
   const response = await handle(new Request(path, { headers: caller }));
-  expect(response.status).toBe(504);
+  expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([
+    503,
+    "5",
+    {
+      error: {
+        code: "warming",
+        message: "Activity is loading its data into memory. Try again in a few seconds.",
+      },
+    },
+  ]);
   expect(cancelled).toBe(true);
 });
 
@@ -227,8 +236,9 @@ test("the HTTP deadline caps a real store request and aborts it while it waits f
   });
   try {
     const response = await fetch(new URL("/api/probe", service.url), { headers: caller });
-    expect(response.status).toBe(504);
-    expect(await response.json()).toMatchObject({ error: { code: "deadline" } });
+    // With no reason from the service, a read past its deadline was slow: busy, never 504.
+    expect([response.status, response.headers.get("Retry-After")]).toEqual([503, "2"]);
+    expect(await response.json()).toMatchObject({ error: { code: "busy" } });
     expect(cap).toBe(1);
     const guard = AbortSignal.timeout(2_000);
     const expired = Promise.withResolvers<boolean>();
