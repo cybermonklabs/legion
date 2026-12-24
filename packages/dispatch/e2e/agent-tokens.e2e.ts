@@ -1362,6 +1362,95 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
   }
 });
 
+test("at 390 px the scope labels a card draws without their padding keep the gap between them, wrap where they do not fit with it, and the card stays at most four lines @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const cards = {
+    "Two scopes": undefined,
+    "Four scopes": WRITABLE_SCOPES.slice(0, 4),
+    "Every scope": [...WRITABLE_SCOPES],
+  } as const;
+  for (const [name, scopes] of Object.entries(cards)) {
+    await mintAsAlice(scopes === undefined ? { name } : { name, scopes: [...scopes] });
+  }
+  await page.goto("/settings");
+  await expect(page.getByRole("list", { name: "Agent tokens" })).toBeVisible();
+  await assertPageFits(page);
+  const drawn: Record<string, LabelsDrawn & { lines: number }> = {};
+  for (const name of Object.keys(cards)) {
+    const card = tokenCard(page, name);
+    await expect(card).toHaveCount(1);
+    drawn[name] = { ...(await labelsDrawn(card, name)), lines: await drawnLinesOf(card) };
+  }
+  writeFileSync(testInfo.outputPath("label-gaps.json"), JSON.stringify(drawn, null, 2));
+
+  const wide = drawn["Two scopes"];
+  expect(wide.padding, "Two scopes's labels keep their side padding").not.toBe("0px");
+  expect(wide.gaps, "Two scopes's labels on one line").toHaveLength(1);
+  const gap = wide.gaps[0].px;
+  expect(gap, "the gap between labels drawn with their padding").toBeGreaterThan(0);
+  for (const name of ["Four scopes", "Every scope"] as const) {
+    const tight = drawn[name];
+    expect(tight.padding, `${name}'s labels drawn without their padding`).toBe("0px");
+    expect(tight.texts, `${name}'s labels`).toEqual(
+      cards[name].map((scope) => WRITABLE_SCOPE_LABELS[scope])
+    );
+    expect(tight.gaps.length, `${name}'s labels that share a line`).toBeGreaterThan(0);
+    for (const between of tight.gaps) {
+      expect(
+        between.px,
+        `the gap between ${between.labels} in ${name}'s card`
+      ).toBeGreaterThanOrEqual(gap - 0.5);
+    }
+    expect(tight.outside, `${name}'s labels outside its card`).toEqual([]);
+    expect(tight.lines, `the lines of ${name}'s card`).toBeLessThanOrEqual(4);
+  }
+  await assertPageFits(page);
+});
+
+interface LabelsDrawn {
+  readonly texts: string[];
+  readonly padding: string;
+  readonly gaps: { labels: string; px: number }[];
+  readonly labelLines: number;
+  readonly outside: string[];
+}
+
+function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
+  return card.evaluate((root, subject) => {
+    const style = getComputedStyle(root);
+    const box = root.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
+    const labels = [...(list?.children ?? [])].map((item) => {
+      const label = item.firstElementChild as HTMLElement;
+      const at = label.getBoundingClientRect();
+      return {
+        text: label.textContent ?? "",
+        left: at.left,
+        right: at.right,
+        middle: at.top + at.height / 2,
+      };
+    });
+    const first = list?.firstElementChild?.firstElementChild;
+    return {
+      texts: labels.map((label) => label.text),
+      padding: first ? getComputedStyle(first).paddingLeft : "",
+      gaps: labels.slice(1).flatMap((label, index) => {
+        const before = labels[index];
+        return Math.abs(label.middle - before.middle) < 1
+          ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
+          : [];
+      }),
+      labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
+      outside: labels
+        .filter((label) => label.left < left - 0.5 || label.right > right + 0.5)
+        .map((label) => label.text),
+    };
+  }, name);
+}
+
 test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
