@@ -20,6 +20,10 @@ func waitToolLeader(_ int) error { return errors.ErrUnsupported }
 
 func enterToolDirectory(dir string) error { return os.Chdir(dir) }
 
+func startInToolDirectory(_ string, _ func(string) (*exec.Cmd, error)) (*exec.Cmd, bool, error) {
+	return nil, false, nil
+}
+
 func adoptToolChildren() error                         { return nil }
 func finishToolGroup(_ *Record, _ time.Duration) error { return nil }
 func StopExitedGroup(_ *Record, _ time.Duration) error { return errors.ErrUnsupported }

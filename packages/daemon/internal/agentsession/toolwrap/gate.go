@@ -14,6 +14,8 @@ import (
 	"syscall"
 )
 
+const inheritedToolDirectory = "-inherited-dir"
+
 // RunHeld runs the held child's mode named by args (os.Args[1:]), using file for built-in tools.
 // If no held mode matches, ok is false and the caller runs the supervisor.
 func RunHeld(args []string, file func(name, receipt string, reply int64, state, stages *os.Root, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
@@ -33,16 +35,18 @@ func RunHeld(args []string, file func(name, receipt string, reply int64, state, 
 	}
 	dir := rest[0]
 	rest = rest[1:]
-	ready := os.NewFile(4, "directory-ready")
-	if err := enterToolDirectory(dir); err != nil {
-		fmt.Fprintf(ready, "%q: %v\n", dir, err)
+	if dir != inheritedToolDirectory || unprivileged {
+		ready := os.NewFile(4, "directory-ready")
+		if err := enterToolDirectory(dir); err != nil {
+			fmt.Fprintf(ready, "%q: %v\n", dir, err)
+			_ = ready.Close()
+			return 125, true
+		}
+		_, err := ready.WriteString("\n")
 		_ = ready.Close()
-		return 125, true
-	}
-	_, err := ready.WriteString("\n")
-	_ = ready.Close()
-	if err != nil {
-		return 125, true
+		if err != nil {
+			return 125, true
+		}
 	}
 	switch {
 	case mode == ModeExec:

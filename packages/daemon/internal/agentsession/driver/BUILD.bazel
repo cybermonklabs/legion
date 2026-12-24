@@ -55,6 +55,7 @@ go_test(
         "driver_test.go",
         "history_test.go",
         "rig_test.go",
+        "startbudget_test.go",
         "supervision_test.go",
     ],
     args = [
