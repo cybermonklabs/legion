@@ -20,6 +20,7 @@ _PLUGIN_SOURCES = glob(
     "README.md",
     "package.json",
     "tsconfig.json",
+    "//packages/pi-legion/src/stall-exits:srcs",
 ]
 
 _PLUGIN_FIXTURES = glob(
@@ -374,6 +375,7 @@ bun_script_test(
     ]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:srcs",
+        "//packages/pi-legion/src/stall-exits:stall-exits.test.ts",
         "//packages/pi-shared:srcs",
     ],
     tags = ["resources:memory:1800"],
@@ -402,6 +404,12 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_stall_exits",
+    srcs = ["src/stall-evidence.ts"],
+    visibility = ["//packages/pi-legion/src/stall-exits:__pkg__"],
 )
 
 filegroup(

@@ -1,0 +1,29 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+filegroup(
+    name = "srcs",
+    srcs = ["stall-exits.ts"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+exports_files(
+    ["stall-exits.test.ts"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["stall-exits.test.ts"],
+    data = [
+        "stall-exits.ts",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-legion:reads_stall_exits",
+        "//packages/pi-shared:srcs",
+    ],
+    script = None,
+)
+
+all_files()
