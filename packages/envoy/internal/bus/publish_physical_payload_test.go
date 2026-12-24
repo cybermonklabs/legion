@@ -322,4 +322,5 @@ func TestARetainedPublishRefusalNamesItsMessageIDHeader(t *testing.T) {
 		t.Fatalf("PublishRetained of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
 			len(data), headerBytes, ack, err, want)
 	}
+	t.Error("FORCED claim-closeclient-keeper-stuck: the test fails before its cleanup closes the client")
 }

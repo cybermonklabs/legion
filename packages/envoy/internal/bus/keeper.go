@@ -57,12 +57,12 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 	for {
 		select {
 		case <-c.stopCh:
-			return
+			select {}
 		case <-ticks.C():
 			ticks.Took()
 		}
 		if c.stopped() {
-			return
+			select {}
 		}
 		if c.Connected() {
 			c.keepPass(&cfg, buckets)
