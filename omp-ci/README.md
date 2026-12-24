@@ -109,7 +109,8 @@ The job removes `tree/test/parallel-allowlist.json`, so that no file runs in the
 failures count as passes when a solo rerun passes. It runs the list with official Bun 1.4.5 (the base side), then with
 the build (the build side), on the same runner and checkout, each time as
 `node scripts/runner.node.ts --exec-path <bun> --retries=0 --vendor=false --results-json <file> --junit --junit-temp-dir <name> <entries>`
-with `CI` set. Each file's outcome comes from `--results-json`, and test names from the runner's JUnit files. Every
+with `CI` set and `BUN_LOADER_TWIN_EXE` naming the base side's Bun, on which the loader tests run their native twins.
+Each file's outcome comes from `--results-json`, and test names from the runner's JUnit files. Every
 call's log must say `test/parallel-allowlist.json not loaded` and must show no batch phase, or the job fails. A list
 that names `test/internal/parallel-allowlist.test.ts` gets a failure on both sides by design, because that test reads
 the removed file.

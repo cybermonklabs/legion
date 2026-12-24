@@ -429,9 +429,10 @@ async function runCall(context: Context, side: Side, label: string, files: strin
   console.log(`\n=== ${label}: node ${argv.join(" ")}`);
   let log = "";
   const { promise, resolve: done, reject } = Promise.withResolvers<string>();
+  // The loader tests compare each request with a native twin, and only a twin on official Bun shows native parity.
   const child = spawn(process.execPath, argv, {
     cwd: context.tree,
-    env: { ...process.env, CI: "true", OMP_CI_SIDE: side, ...context.env },
+    env: { ...process.env, CI: "true", OMP_CI_SIDE: side, BUN_LOADER_TWIN_EXE: context.bun.base, ...context.env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (chunk: Buffer) => {
