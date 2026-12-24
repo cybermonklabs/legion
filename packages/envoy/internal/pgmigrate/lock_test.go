@@ -135,6 +135,7 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			retry := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
 			run := Locking{RetryBudget: 24 * time.Second, Clock: retry}
 			if row.forRun {
+				run.Deadline = giveUp(t)
 				run = run.ForRun()
 			}
 			pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
@@ -229,7 +230,7 @@ func TestATimedOutAttemptsDiagnosisSpendsTheRunsBudget(t *testing.T) {
 	t.Parallel()
 	const diagnosis = 3 * time.Second
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	run := Locking{RetryBudget: 24 * time.Second, Clock: fake}.ForRun()
+	run := Locking{RetryBudget: 24 * time.Second, Clock: fake, Deadline: giveUp(t)}.ForRun()
 	var attempts atomic.Int32
 	done := make(chan error, 1)
 	go func() {
@@ -381,7 +382,7 @@ func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
 	ctx := testwait.Context(t)
 	runner := connect(t, ctx, testpg.URL(t))
 	migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '100ms'; select pg_sleep(1)"}
-	run := Locking{RetryBudget: threeAttempts}.ForRun()
+	run := Locking{RetryBudget: threeAttempts, Deadline: giveUp(t)}.ForRun()
 	attempts := 0
 	err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		attempts++
@@ -1800,6 +1801,7 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	run := Locking{
 		Clock:       fake,
 		RetryBudget: time.Second,
+		Deadline:    giveUp(t),
 		WatchConn: func(ctx context.Context) (*pgx.Conn, func(), error) {
 			dials.Add(1)
 			return dial(ctx)
@@ -1911,7 +1913,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			t.Fatal(err)
 		}
 		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
@@ -1969,7 +1971,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			Name:    "0001_sleep_then_add_c.up.sql",
 			SQL:     "select pg_sleep(1.5); alter table t add column c int",
 		}
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
@@ -2022,7 +2024,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			NonTransactional: true,
 		}
 		signIn, seenPastDeadline := countCancelReadings(2)
-		run := Locking{IndexBuildTimeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{IndexBuildTimeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return run.ExecNonTransactional(ctx, runner, migration, signIn)
@@ -2086,7 +2088,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		}
 		migration := Migration{Version: 1, Name: "0001_backfill.up.sql", SQL: "create table n (id int); update t set id = id where id = 1"}
 		signIn, seenPastDeadline := countCancelReadings(2)
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
@@ -2159,7 +2161,7 @@ create table asks (id int primary key)`); err != nil {
 			Name:    "0001_asks_node.up.sql",
 			SQL:     "alter table asks add column node_id int, add constraint asks_node foreign key (node_id) references graph_nodes (id) not valid",
 		}
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
@@ -2350,7 +2352,8 @@ func TestACutStillClassifiesALockWhenItsResponseIsLost(t *testing.T) {
 		observer := connect(t, ctx, url)
 		runnerPID := runner.PgConn().PID()
 		fake := clocktest.New(time.Unix(0, 0).UTC())
-		run := Locking{Timeout: lockTimeout, RetryBudget: budget, Clock: fake}.ForRun()
+		run := Locking{Timeout: lockTimeout, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun()
+		run.cuttingBound = withCuttingBound("its stalled reply ends only at the cutting reading's own bound, and RetryLockTimeouts must return with RunDeadline before the test's give-up", func() time.Duration { return deadlineCancelTimeout })
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
@@ -2417,7 +2420,17 @@ func alterBehindAReadOf(table string) readerWait {
 	}
 }
 
-func waitBehindAReader(t *testing.T, ctx context.Context, url string, blocked *pgx.Conn, w readerWait) (holder pgx.Tx, ended <-chan error) {
+func rowLockBehindAReaderOf(table string) readerWait {
+	return readerWait{
+		setup:     "create table " + table + " (id int); insert into " + table + " values (1)",
+		read:      "select id from " + table + " where id = 1 for update",
+		statement: "select id from " + table + " where id = 1 for update",
+		lockType:  "transactionid",
+		mode:      "ShareLock",
+	}
+}
+
+func waitBehindAReader(t *testing.T, ctx context.Context, url string, blocked *pgx.Conn, w readerWait) (holder pgx.Tx, ended <-chan error, pid uint32) {
 	t.Helper()
 	admin := connect(t, ctx, url)
 	if _, err := admin.Exec(ctx, w.setup); err != nil {
@@ -2436,15 +2449,15 @@ func waitBehindAReader(t *testing.T, ctx context.Context, url string, blocked *p
 		_, err := blocked.Exec(ctx, w.statement)
 		return err
 	})
-	pid := blocked.PgConn().PID()
+	pid = blocked.PgConn().PID()
 	testwait.Until(t, "the statement to wait for "+w.mode+" behind the reader", func() (bool, bool) {
 		var waiting bool
-		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = $2 and mode = $3)`, pid, w.lockType, w.mode).Scan(&waiting); err != nil {
+		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = $2 and mode = $3 and waitstart is not null)`, pid, w.lockType, w.mode).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting
 	})
-	return holder, ended
+	return holder, ended, pid
 }
 
 func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnConfig) func(context.Context) (*pgx.Conn, func(), error) {
@@ -2487,6 +2500,10 @@ func leftOfGiveUp(t *testing.T) time.Duration {
 	return 1<<63 - 1
 }
 
+func giveUp(t testing.TB) clock.Deadline {
+	return clock.DeadlineAt(testwait.GiveUpAt(t))
+}
+
 type stopped struct {
 	wait      *LockWait
 	cancelled bool
@@ -2521,8 +2538,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	blocked := connect(t, ctx, url)
-	_, blockedErr := waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
-	pid := blocked.PgConn().PID()
+	_, blockedErr, pid := waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
 
 	forwarder := startForwarder(t, url)
 	direct, err := pgx.ParseConfig(url)
@@ -2556,7 +2572,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
 	var bounds atomic.Int32
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, stopDecided, withSignallingBound(func() time.Duration {
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, giveUp(t), stopDecided, withCuttingBound("its first cutting reading must fail at its own bound while the forwarder stalls it, and its later readings take the test's give-up", func() time.Duration {
 		if bounds.Add(1) == 1 {
 			return deadlineCancelTimeout
 		}
@@ -2590,8 +2606,7 @@ func TestACuttingReadingsDialSlowerThanItsBoundStillCancelsTheWait(t *testing.T)
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	blocked := connect(t, ctx, url)
-	_, blockedErr := waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
-	pid := blocked.PgConn().PID()
+	_, blockedErr, pid := waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		t.Fatal(err)
@@ -2616,7 +2631,7 @@ func TestACuttingReadingsDialSlowerThanItsBoundStillCancelsTheWait(t *testing.T)
 		}
 		return conn, nil, err
 	}
-	w := startWatch(ctx, clock.Real(), time.Hour, dial, pid, time.Now(), true, withSignallingBound(func() time.Duration {
+	w := startWatch(ctx, clock.Real(), time.Hour, dial, pid, time.Now(), true, giveUp(t), withCuttingBound("a watch that bounded its dial by the reading's bound would meet production's bound, which this dial outlasts, so the test fails it; the readings after the dial take the test's give-up", func() time.Duration {
 		if !handed.Load() {
 			return deadlineCancelTimeout
 		}
@@ -2652,14 +2667,7 @@ func TestAStopAfterAnEndTheCutCannotHaveCausedEndsTheCuttingReadingInFlight(t *t
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	blocked := connect(t, ctx, url)
-	holder, blockedErr := waitBehindAReader(t, ctx, url, blocked, readerWait{
-		setup:     "create table t (id int); insert into t values (1)",
-		read:      "select id from t where id = 1 for update",
-		statement: "select id from t where id = 1 for update",
-		lockType:  "transactionid",
-		mode:      "ShareLock",
-	})
-	pid := blocked.PgConn().PID()
+	holder, blockedErr, pid := waitBehindAReader(t, ctx, url, blocked, rowLockBehindAReaderOf("t"))
 
 	forwarder := startForwarder(t, url)
 	config, err := pgx.ParseConfig(url)
@@ -2692,9 +2700,9 @@ func TestAStopAfterAnEndTheCutCannotHaveCausedEndsTheCuttingReadingInFlight(t *t
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	var signallingBounds atomic.Int32
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, stopDecided, withSignallingBound(func() time.Duration {
-		if signallingBounds.Add(1) > 1 {
+	var bounds atomic.Int32
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, giveUp(t), stopDecided, withCuttingBound("its later cutting readings end at half the test's give-up, so a stop that waits out the second fails this test's check of context.Canceled before the give-up ends the test", func() time.Duration {
+		if bounds.Add(1) > 1 {
 			return leftOfGiveUp(t) / 2
 		}
 		return leftOfGiveUp(t)
@@ -2734,8 +2742,7 @@ func TestAStopKeepsACuttingReadingWhereTheWatchHasNamedNoWait(t *testing.T) {
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	blocked := connect(t, ctx, url)
-	waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
-	pid := blocked.PgConn().PID()
+	_, _, pid := waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		t.Fatal(err)
@@ -2753,7 +2760,7 @@ func TestAStopKeepsACuttingReadingWhereTheWatchHasNamedNoWait(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, stopDecided, withSignallingBound(func() time.Duration { return leftOfGiveUp(t) }))
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, giveUp(t), stopDecided)
 	running.Store(w)
 	defer w.stop(nil)
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
@@ -2851,7 +2858,7 @@ func TestALockTimeoutOnASecondLockNamesThatLockAndItsHolder(t *testing.T) {
 	}
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
-	run := Locking{Timeout: time.Minute, RetryBudget: time.Second, Clock: fake, WatchConn: handedConnections(t, ctx, watched, direct)}.ForRun()
+	run := Locking{Timeout: time.Minute, RetryBudget: time.Second, Clock: fake, Deadline: giveUp(t), WatchConn: handedConnections(t, ctx, watched, direct)}.ForRun()
 	cut := start.Add(time.Second)
 	lockTimedOut := make(chan struct{})
 	done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
@@ -2863,7 +2870,7 @@ func TestALockTimeoutOnASecondLockNamesThatLockAndItsHolder(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		}, withSignallingBound(func() time.Duration { return leftOfGiveUp(t) }), withStopDecided(stopDecided))
+		}, withStopDecided(stopDecided))
 	})
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
@@ -2905,13 +2912,7 @@ func TestACuttingReadingTheStopEndedCannotCancelTheRunnersNextStatement(t *testi
 	})
 	t.Run("after its connection answered a reading", func(t *testing.T) {
 		t.Parallel()
-		stoppedReadingCannotCancelTheNextStatement(t, readerWait{
-			setup:     "create table t1 (id int); insert into t1 values (1)",
-			read:      "select id from t1 where id = 1 for update",
-			statement: "select id from t1 where id = 1 for update",
-			lockType:  "transactionid",
-			mode:      "ShareLock",
-		}, 2)
+		stoppedReadingCannotCancelTheNextStatement(t, rowLockBehindAReaderOf("t1"), 2)
 	})
 }
 
@@ -2920,8 +2921,7 @@ func stoppedReadingCannotCancelTheNextStatement(t *testing.T, firstWait readerWa
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	runner := connect(t, ctx, url)
-	pid := runner.PgConn().PID()
-	firstReader, first := waitBehindAReader(t, ctx, url, runner, firstWait)
+	firstReader, first, pid := waitBehindAReader(t, ctx, url, runner, firstWait)
 
 	forwarder := startForwarder(t, url)
 	config, err := pgx.ParseConfig(url)
@@ -2948,7 +2948,7 @@ func stoppedReadingCannotCancelTheNextStatement(t *testing.T, firstWait readerWa
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, giveUp(t))
 	defer w.stop(nil)
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
@@ -2973,20 +2973,22 @@ func stoppedReadingCannotCancelTheNextStatement(t *testing.T, firstWait readerWa
 		ends := forwarder.serverEndsBesideTheHeld()
 		return ends, ends > 0
 	})
-	secondReader, second := waitBehindAReader(t, ctx, url, runner, alterBehindAReadOf("t2"))
+	secondReader, second, _ := waitBehindAReader(t, ctx, url, runner, alterBehindAReadOf("t2"))
 	forwarder.releaseRequest()
 	row := testwait.Until(t, "the stopped reading's answer once Postgres ran it", func() ([][]byte, bool) {
 		return cuttingReadingRow(t, forwarder.heldAnswer())
 	})
-	if len(row) < 5 || string(row[2]) != "t2" {
-		t.Fatalf("the stopped reading answered %q, want the row of the runner's next statement's wait on t2", row)
+	const columns, object, signal = 6, 2, 5
+	if len(row) != columns || string(row[object]) != "t2" {
+		t.Fatalf("the stopped reading answered %q, want the %d columns of the cutting reading's row of the runner's next statement's wait on t2", row, columns)
 	}
-	switch signal := row[len(row)-1]; {
-	case string(signal) == "t" || bytes.Equal(signal, []byte{1}):
+	switch string(row[signal]) {
+	case "t":
 		err := testwait.Receive(t, "the runner's next statement to end after the stopped reading signalled its backend", second)
 		t.Fatalf("the runner's next statement ended with %v while its reader still held t2, want it still waiting: the reading the stop ended signalled its backend once Postgres ran it", err)
-	case string(signal) != "f" && !bytes.Equal(signal, []byte{0}):
-		t.Fatalf("the stopped reading's signal column is %q, want false", signal)
+	case "f":
+	default:
+		t.Fatalf("the stopped reading's signal column is %q, want false", row[signal])
 	}
 	select {
 	case err := <-second:

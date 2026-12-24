@@ -335,14 +335,21 @@
 // backend start: the watch sends one reading at a time, each after both, and the runner
 // sends its next statement only after the watch has stopped, so a reading the stop ended
 // never chooses a later statement's wait, however late Postgres runs it. A wait that began
-// after both is cut one or two readings later. The reading checks the wait again just before
-// it cancels; a lock granted between that check and the cancel can let the cancel interrupt
+// after both is cut one or two readings later. These comparisons rest on the server's clock not
+// stepping back: statement_timestamp(), backend_start and waitstart are wall-clock times, and a
+// step back can give a later wait an earlier waitstart. The reading checks the wait again just
+// before it cancels; a lock granted between that check and the cancel can let the cancel interrupt
 // the statement's work instead or, where the runner has already gone on, its next statement,
 // and a transactional attempt rolls back. Each dial the watch makes from the cut on lasts
 // until it connects, fails or the watch stops, so a machine that dials slowly still gets
 // the cancel; each reading that fails before the one that cancels adds its own bound, the
-// close of its connection, the next interval and the dial after it. Where no reading past
-// the cut sends its query, the wait keeps its own bound.
+// close of its connection, the next interval and the dial after it. A cutting reading's own bound
+// is deadlineCancelTimeout, 1 s, where the Locking's Deadline is zero, as in production. A nonzero
+// Deadline bounds it at that Deadline instead, on the wall clock whatever the Locking's Clock,
+// since the reading is a real query, and an unbounded Deadline leaves it none. The Deadline
+// replaces the bounds of the holders' diagnosis ([DiagnoseLockTimeout]) and of a
+// non-transactional migration's settings restore the same way, on the Locking's Clock. Where no
+// reading past the cut sends its query, the wait keeps its own bound.
 // When the runner's statement returns, the watch stops. A cutting reading's query runs
 // detached from the watch's own cancel, so a stop after a fast cancel does not abort the
 // Scan whose row makes the statement's error the cut. The stop lets the reading in flight

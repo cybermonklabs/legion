@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -15,6 +16,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 72)
 	store.locking = threeAttempts
+	store.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	fake := underLocking(store, 0)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -44,7 +46,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release messages: %v", err)
 	}
-	store.locking = pgmigrate.Locking{Clock: fake}
+	store.locking = pgmigrate.Locking{Clock: fake, Deadline: clock.DeadlineAt(testwait.GiveUpAt(t))}
 	go func() { migrated <- store.Migrate(ctx) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)

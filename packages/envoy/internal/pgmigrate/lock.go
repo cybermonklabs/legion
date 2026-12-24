@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -106,6 +107,7 @@ type Locking struct {
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
 	run               *runBudget
+	cuttingBound      watchOption
 }
 
 type runBudget struct {
@@ -640,15 +642,14 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		}
 	}
 	cut, cuts := l.budgetCut()
-	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, opts...)
+	if l.cuttingBound != nil {
+		opts = append(slices.Clip(opts), l.cuttingBound)
+	}
+	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.Deadline, opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
 		return nil
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	deadlineCut := cancelled && mayBeTheCutsCancel(err)
 	if !isLockNotAvailable(err) && !deadlineCut {
@@ -1009,7 +1010,7 @@ type watch struct {
 	signalled atomic.Bool
 	heldBack  bool
 
-	signallingBound  func() time.Duration
+	cuttingBound     func() time.Duration
 	stopDecided      func()
 	waitingMigration string
 }
@@ -1033,26 +1034,43 @@ func reportIndexBuildWait(ctx context.Context, conn *pgx.Conn, migration string,
 	}
 }
 
-func withSignallingBound(bound func() time.Duration) watchOption {
-	return func(w *watch) { w.signallingBound = bound }
+func withCuttingBound(reason string, bound func() time.Duration) watchOption {
+	if strings.TrimSpace(reason) == "" {
+		panic("pgmigrate: withCuttingBound needs the reason this test's cutting readings take its bound in place of the test's give-up")
+	}
+	return func(w *watch) { w.cuttingBound = bound }
 }
 
 func withStopDecided(decided func()) watchOption {
 	return func(w *watch) { w.stopDecided = decided }
 }
 
-func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, opts ...watchOption) *watch {
+const zeroDeadlineCut = "pgmigrate: a lock watch armed to cut has a zero Deadline and no stated reason, so each cutting reading would end at production's deadlineCancelTimeout: give the test's Locking, or its startWatch, the test's give-up, clock.DeadlineAt(testwait.GiveUpAt(t)), or state the reason for another bound with withCuttingBound"
+
+var zeroDeadlineCutsPanic bool
+
+func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, deadline clock.Deadline, opts ...watchOption) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	readings, abandon := context.WithCancel(context.WithoutCancel(ctx))
 	w := &watch{cancel: cancel, abandon: abandon, done: make(chan struct{})}
 	for _, opt := range opts {
 		opt(w)
 	}
-	go w.run(ctx, readings, c, interval, dial, pid, cut, cuts)
+	if zeroDeadlineCutsPanic && cuts && deadline.IsZero() && w.cuttingBound == nil {
+		panic(zeroDeadlineCut)
+	}
+	go w.run(ctx, readings, c, interval, dial, pid, cut, cuts, deadline)
 	return w
 }
 
-func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) {
+func (w *watch) cuttingReading(readings context.Context, deadline clock.Deadline) (context.Context, context.CancelFunc) {
+	if w.cuttingBound != nil {
+		return context.WithTimeout(readings, w.cuttingBound())
+	}
+	return deadline.WithTimeout(clock.Real(), readings, deadlineCancelTimeout)
+}
+
+func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, deadline clock.Deadline) {
 	defer close(w.done)
 	var conn *pgx.Conn
 	var release func()
@@ -1160,11 +1178,7 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		switch {
 		case cutting:
 			if connect(ctx) {
-				bound := deadlineCancelTimeout
-				if w.signallingBound != nil {
-					bound = w.signallingBound()
-				}
-				queryCtx, cancelQuery := context.WithTimeout(readings, bound)
+				queryCtx, cancelQuery := w.cuttingReading(readings, deadline)
 				read(queryCtx, cancelWaitQuery, true)
 				cancelQuery()
 			}
