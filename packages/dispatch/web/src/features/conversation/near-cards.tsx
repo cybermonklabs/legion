@@ -14,6 +14,7 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 export const FIRST_CARDS = 20;
 
 const NEAR_MARGIN = "200% 0px";
+const DEFERRED_TURNS_PER_FRAME = 4;
 
 export interface NearCards {
   readonly watches: boolean;
@@ -43,6 +44,29 @@ function nearCardsStore(): NearCardsStore {
     watch: (list, idAttribute, root) => {
       if (!watches) return () => {};
       let screen: IntersectionObserver | undefined;
+      const pending = new Map<Element, string>();
+      let frame: number | undefined;
+      const clearPending = () => {
+        pending.clear();
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        frame = undefined;
+      };
+      const schedule = () => {
+        if (frame !== undefined || pending.size === 0) return;
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          let remaining = DEFERRED_TURNS_PER_FRAME;
+          for (const [element, id] of pending) {
+            pending.delete(element);
+            if (element.parentElement !== list || near.has(id)) continue;
+            screen?.unobserve(element);
+            comeNear(id);
+            remaining -= 1;
+            if (remaining === 0) break;
+          }
+          schedule();
+        });
+      };
       let rootMargin: string | undefined;
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
@@ -54,15 +78,25 @@ function nearCardsStore(): NearCardsStore {
         if (margin === rootMargin) return;
         rootMargin = margin;
         screen?.disconnect();
+        clearPending();
         const observer = new IntersectionObserver(
           (entries) => {
             if (observer !== screen) return;
             for (const entry of entries) {
-              if (!entry.isIntersecting) continue;
-              observer.unobserve(entry.target);
+              if (!entry.isIntersecting) {
+                pending.delete(entry.target);
+                continue;
+              }
               const id = entry.target.getAttribute(idAttribute);
-              if (id !== null) comeNear(id);
+              if (id === null) continue;
+              if (entry.target.hasAttribute("data-turn-deferred")) {
+                pending.set(entry.target, id);
+              } else {
+                observer.unobserve(entry.target);
+                comeNear(id);
+              }
             }
+            schedule();
           },
           root === null ? { rootMargin } : { root, rootMargin }
         );
@@ -81,12 +115,16 @@ function nearCardsStore(): NearCardsStore {
         for (const record of records) {
           record.addedNodes.forEach(observe);
           record.removedNodes.forEach((card) => {
-            if (card instanceof Element) screen?.unobserve(card);
+            if (card instanceof Element) {
+              pending.delete(card);
+              screen?.unobserve(card);
+            }
           });
         }
       });
       drawn.observe(list, { childList: true });
       return () => {
+        clearPending();
         drawn.disconnect();
         resize?.disconnect();
         screen?.disconnect();

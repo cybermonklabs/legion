@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { memo, type ReactNode, useContext, useState } from "react";
 
@@ -41,7 +41,7 @@ function List({
           first={index < FIRST_CARDS}
           id={id}
           key={id}
-          offscreen={deferBodies ? <li data-turn={id} /> : undefined}
+          offscreen={deferBodies ? <li data-turn={id} data-turn-deferred="" /> : undefined}
         >
           <Card id={id} />
         </HeldUntilNear>
@@ -107,12 +107,52 @@ test("a deferred turn keeps its slot but mounts its body only on approach", asyn
     expect(card(next)).toBeInTheDocument();
 
     act(() => control.show(card(next)));
-    const body = screen.getByTestId(next);
+    const body = await screen.findByTestId(next);
     act(() => control.hide(card(next)));
     expect(screen.getByTestId(next)).toBe(body);
     expect(screen.queryByTestId(last)).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    control.restore();
+  }
+});
+
+test("a jump does not mount every newly near deferred body in one frame", async () => {
+  const control = installIntersectionObserver();
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  const request = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  });
+  const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const jumpedTo = Array.from({ length: 14 }, (_, index) => `jump-${index}`);
+  const view = render(<List ids={[...DRAWN, ...jumpedTo]} deferBodies />);
+  const mountedCount = () => jumpedTo.filter((id) => screen.queryByTestId(id) !== null).length;
+  try {
+    await act(async () => {});
+    act(() => {
+      for (const id of jumpedTo) control.show(card(id));
+    });
+    expect(mountedCount()).toBe(0);
+    expect(frames.size).toBe(1);
+    for (let frameNumber = 0; mountedCount() < jumpedTo.length && frameNumber < 14; frameNumber++) {
+      const next = frames.entries().next().value;
+      if (next === undefined) throw new Error("remaining cards did not schedule a frame");
+      frames.delete(next[0]);
+      const before = mountedCount();
+      act(() => next[1](performance.now()));
+      expect(mountedCount() - before).toBeGreaterThan(0);
+      expect(mountedCount() - before).toBeLessThanOrEqual(4);
+    }
+    expect(mountedCount()).toBe(jumpedTo.length);
+    expect(frames.size).toBe(0);
+  } finally {
+    view.unmount();
+    request.mockRestore();
+    cancel.mockRestore();
     control.restore();
   }
 });

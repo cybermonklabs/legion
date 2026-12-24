@@ -116,7 +116,7 @@ function passages(item: Conversation): readonly Passage[] {
 export function StaticConversationTurn({ item }: { readonly item: Conversation }): ReactNode {
   return (
     <li
-      className="my-2 min-h-24 break-words rounded-lg px-2 py-1 [content-visibility:auto] [contain-intrinsic-block-size:auto_6rem]"
+      className="my-2 min-h-24 break-words rounded-lg px-2 py-1"
       data-turn={item.id}
       data-turn-deferred=""
     >

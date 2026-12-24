@@ -334,8 +334,10 @@ async function drawsEveryCardInBounds(
       const target = page.locator(`[data-turn="${targetId}"]`);
       await expect(target).toHaveAttribute("data-turn-deferred", "");
       const found = await page.evaluate((text) => {
-        const browserFind = (window as Window & { find(phrase: string): boolean }).find;
-        return browserFind.call(window, text);
+        const browserFind: unknown = Reflect.get(window, "find");
+        if (typeof browserFind !== "function")
+          throw new Error("Chromium did not expose native Find");
+        return browserFind.call(window, text) === true;
       }, phrase);
       expect(found, `native Find should find loaded turn 3000 before scrolling`).toBe(true);
       await expect(target).not.toHaveAttribute("data-turn-deferred", "");

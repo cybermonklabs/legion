@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import type { Comment } from "../../api/types";
+import type { CommentWithTrees } from "../../api/types";
 import { comment } from "../margin/margin-fixture";
 
 import { type ConversationTurnProps, DrawnTurns, type TurnShared } from "./ConversationTurns";
@@ -116,7 +116,7 @@ test("drawing an older page does not recompute props for the earlier page", asyn
 test("unvisited turns expose the author and rendered plain text without interactive controls", async () => {
   const client = new QueryClient();
   const shown: Conversation[] = Array.from({ length: 50 }, (_, i) => handoff(`first-${i}`));
-  const root: Comment = {
+  const root: CommentWithTrees = {
     ...comment,
     id: "old",
     anchor: null,
