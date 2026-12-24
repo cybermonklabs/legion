@@ -301,6 +301,7 @@ An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its ow
 Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
 For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
 It stores counts, commit IDs, times and file names, not patches or the text of a line.
+It reads file names from git's NUL-separated output (`-z`), so it stores a name with a double quote, a backslash, a tab or a newline exactly as it is, not in git's quoted form.
 
 A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
 It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
@@ -339,7 +340,11 @@ Each run writes these tables:
   A store without that view gets no rows, and the run still succeeds.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The job counts these lines with `git diff -U0 -w` between the two commits, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  When the two commits have different merge bases with the default branch, after a rebase, a force-push onto another base or a forward merge, the job first merges the commit on the older base onto the newer one with `git merge-tree --write-tree`, as a rebase would, and diffs that tree instead, so the base's own changes and rebased copies of reviewed commits count nothing.
+  A head that the default branch already holds takes its merge base as `events.git_merges` does.
+  The count is the net change: a line one commit of the fix adds and a later one removes counts nothing.
+  Where the reviewed change and the base's change to the same lines conflict in that merge, the conflict's three marker lines and the lines of the side the new commit no longer has count as fix lines.
 
 - `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
   When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.

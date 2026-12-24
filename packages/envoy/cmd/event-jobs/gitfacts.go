@@ -619,7 +619,7 @@ func (j *gitFactsJob) isAncestor(ctx context.Context, dir, a, b string) (bool, e
 	return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w: %s", a, b, err, bytes.TrimSpace(stderr.Bytes()))
 }
 
-func (j *gitFactsJob) mergeTree(ctx context.Context, dir, a, b string) (bool, []string, error) {
+func (j *gitFactsJob) mergeTree(ctx context.Context, dir, a, b string) (string, bool, []string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := j.gitCommand(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", a, b)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -627,15 +627,25 @@ func (j *gitFactsJob) mergeTree(ctx context.Context, dir, a, b string) (bool, []
 	var exit *exec.ExitError
 	conflicted := errors.As(err, &exit) && exit.ExitCode() == 1
 	if err != nil && !conflicted {
-		return false, nil, fmt.Errorf("git merge-tree %s %s: %w: %s", a, b, err, bytes.TrimSpace(stderr.Bytes()))
+		return "", false, nil, fmt.Errorf("git merge-tree %s %s: %w: %s", a, b, err, bytes.TrimSpace(stderr.Bytes()))
 	}
+	tree, rest, _ := strings.Cut(stdout.String(), "\x00")
 	files := []string{}
-	for i, field := range strings.Split(stdout.String(), "\x00") {
-		if i > 0 && field != "" {
+	for field := range strings.SplitSeq(rest, "\x00") {
+		if field != "" {
 			files = append(files, field)
 		}
 	}
-	return conflicted, files, nil
+	return tree, conflicted, files, nil
+}
+
+func (j *gitFactsJob) mergeBase(ctx context.Context, dir, a, b string) (string, error) {
+	out, err := j.gitOutput(ctx, dir, "merge-base", a, b)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	return strings.TrimSpace(string(out)), err
 }
 
 var (
@@ -678,26 +688,26 @@ func (j *gitFactsJob) baseCommits(ctx context.Context, r *gitRun, read *repoRead
 	if from > 0 {
 		revisions = read.chain[from-1].SHA + ".." + read.tip
 	}
-	out, err := j.gitOutput(ctx, read.dir, "-c", "core.quotePath=false", "log", "--first-parent", "--diff-merges=first-parent",
-		"--name-only", "--no-renames", "--format=%x01%H%x02%s", revisions)
+	out, err := j.gitOutput(ctx, read.dir, "log", "-z", "--first-parent", "--diff-merges=first-parent",
+		"--name-only", "--no-renames", "--format=%x00%H%x00%s", revisions)
 	if err != nil {
 		return nil, err
 	}
 	var rows []gitBaseCommitRow
-	for record := range strings.SplitSeq(string(out), "\x01") {
-		header, files, _ := strings.Cut(record, "\n")
-		sha, subject, ok := strings.Cut(header, "\x02")
-		if !ok || !want[sha] {
-			continue
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+2 < len(fields) && fields[i] == ""; {
+		sha, subject := fields[i+1], fields[i+2]
+		files := []string{}
+		for i += 3; i < len(fields) && fields[i] != ""; i++ {
+			files = append(files, fields[i])
 		}
-		row := gitBaseCommitRow{Repo: read.repo.name, SHA: sha, CommittedAt: read.chain[read.index[sha]].CommittedAt.Format(millisLayout),
-			PR: pullRequestInSubject(subject), Files: []string{}, RunAt: r.stamp}
-		for name := range strings.Lines(files) {
-			if name = strings.TrimRight(name, "\n"); name != "" {
-				row.Files = append(row.Files, name)
-			}
+		if len(files) > 0 {
+			files[0] = strings.TrimPrefix(files[0], "\n")
 		}
-		rows = append(rows, row)
+		if want[sha] {
+			rows = append(rows, gitBaseCommitRow{Repo: read.repo.name, SHA: sha, CommittedAt: read.chain[read.index[sha]].CommittedAt.Format(millisLayout),
+				PR: pullRequestInSubject(subject), Files: files, RunAt: r.stamp})
+		}
 	}
 	if len(rows) != len(want) {
 		return nil, fmt.Errorf("git log %s wrote %d of the %d new base commits", revisions, len(rows), len(want))
@@ -739,13 +749,12 @@ func (j *gitFactsJob) merges(ctx context.Context, r *gitRun, read *repoRead, num
 	}
 	args := []string{"log", "--first-parent", "--merges", "--format=%H %ct %P", head}
 	if target != "" {
-		base, err := j.gitOutput(ctx, read.dir, "merge-base", head, target)
-		var exit *exec.ExitError
-		switch {
-		case err == nil:
-			args = append(args, "^"+strings.TrimSpace(string(base)))
-		case !errors.As(err, &exit) || exit.ExitCode() != 1:
+		base, err := j.mergeBase(ctx, read.dir, head, target)
+		if err != nil {
 			return nil, err
+		}
+		if base != "" {
+			args = append(args, "^"+base)
 		}
 	}
 	out, err := j.gitOutput(ctx, read.dir, args...)
@@ -770,7 +779,7 @@ func (j *gitFactsJob) merges(ctx context.Context, r *gitRun, read *repoRead, num
 		conflicted, files := false, []string(nil)
 		if stored, ok := known[sha]; ok {
 			conflicted, files = stored.Conflicted == 1, stored.ConflictFiles
-		} else if conflicted, files, err = j.mergeTree(ctx, read.dir, first, second); err != nil {
+		} else if _, conflicted, files, err = j.mergeTree(ctx, read.dir, first, second); err != nil {
 			return nil, err
 		}
 		rows = append(rows, gitMergeRow{Repo: read.repo.name, PR: number, SHA: sha, RunAt: r.stamp, HeadSHA: head,
@@ -809,7 +818,7 @@ func (j *gitFactsJob) conflicts(ctx context.Context, r *gitRun, read *repoRead, 
 			continue
 		}
 		head := read.heads[p.number]
-		conflicted, files, err := j.mergeTree(ctx, read.dir, read.tip, head)
+		_, conflicted, files, err := j.mergeTree(ctx, read.dir, read.tip, head)
 		if err != nil {
 			return nil, err
 		}
@@ -830,11 +839,11 @@ func (j *gitFactsJob) onset(ctx context.Context, read *repoRead, head, lastTip s
 	if !ok || lastTip == "" {
 		return "", nil
 	}
-	if conflicted, _, err := j.mergeTree(ctx, read.dir, lastTip, head); err != nil || conflicted {
+	if _, conflicted, _, err := j.mergeTree(ctx, read.dir, lastTip, head); err != nil || conflicted {
 		return "", err
 	}
 	for _, commit := range read.chain[lo+1:] {
-		conflicted, _, err := j.mergeTree(ctx, read.dir, commit.SHA, head)
+		_, conflicted, _, err := j.mergeTree(ctx, read.dir, commit.SHA, head)
 		if err != nil || conflicted {
 			return commit.SHA, err
 		}
@@ -869,7 +878,7 @@ func (j *gitFactsJob) pairConflicts(ctx context.Context, r *gitRun, read *repoRe
 		}
 		for a := range open {
 			for b := a + 1; b < len(open); b++ {
-				conflicted, files, err := j.mergeTree(ctx, read.dir, read.heads[open[a]], read.heads[open[b]])
+				_, conflicted, files, err := j.mergeTree(ctx, read.dir, read.heads[open[a]], read.heads[open[b]])
 				if err != nil {
 					return nil, err
 				}
@@ -1091,46 +1100,96 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 			return lineCounts{}, false, err
 		}
 	}
-	var counts lineCounts
 	if from == to {
-		return counts, true, nil
+		return lineCounts{}, true, nil
+	}
+	before, after, err := j.fixEnds(ctx, read, from, to)
+	if err != nil {
+		return lineCounts{}, false, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
-	cmd := j.gitCommand(ctx, read.dir, "-c", "core.quotePath=false", "log", "--first-parent", "--no-merges", "-p", "-U0", "-w",
-		"--format=%x01%H", from+".."+to)
+	cmd := j.gitCommand(ctx, read.dir, "diff", "--raw", "-p", "-z", "--no-abbrev", "--full-index", "-U0", "-w", before, after)
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return counts, false, err
+		return lineCounts{}, false, err
 	}
 	if err := cmd.Start(); err != nil {
+		return lineCounts{}, false, err
+	}
+	counts, err := countFixLines(bufio.NewReaderSize(stdout, 64<<10))
+	if err != nil {
+		cancel()
+		_ = cmd.Wait()
 		return counts, false, err
 	}
-	reader := bufio.NewReaderSize(stdout, 64<<10)
-	var path, oldPath string
+	if err := cmd.Wait(); err != nil {
+		return counts, false, fmt.Errorf("git diff %s %s: %w: %s", before, after, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return counts, true, nil
+}
+
+// fixEnds returns the two revisions whose diff is the fix from the reviewed commit to the later one. When the base
+// under the pull request moved between them, by a rebase or a forward merge, the one on the older base is first
+// merged onto the newer base with git merge-tree, so the base's own changes are on both sides and cancel out.
+// A read without a default-branch tip, or a commit with no merge base with it, compares the two commits as they are.
+func (j *gitFactsJob) fixEnds(ctx context.Context, read *repoRead, reviewed, later string) (string, string, error) {
+	if read.tip == "" {
+		return reviewed, later, nil
+	}
+	target, err := j.landedBase(ctx, read, later)
+	if err != nil || target == "" {
+		return reviewed, later, err
+	}
+	reviewedBase, err := j.mergeBase(ctx, read.dir, reviewed, target)
+	if err != nil {
+		return "", "", err
+	}
+	laterBase, err := j.mergeBase(ctx, read.dir, later, target)
+	if err != nil || reviewedBase == "" || laterBase == "" || reviewedBase == laterBase {
+		return reviewed, later, err
+	}
+	backward, err := j.isAncestor(ctx, read.dir, laterBase, reviewedBase)
+	if err != nil {
+		return "", "", err
+	}
+	if backward {
+		tree, _, _, err := j.mergeTree(ctx, read.dir, reviewedBase, later)
+		return reviewed, tree, err
+	}
+	tree, _, _, err := j.mergeTree(ctx, read.dir, laterBase, reviewed)
+	return tree, later, err
+}
+
+func countFixLines(reader *bufio.Reader) (lineCounts, error) {
+	var counts lineCounts
+	names, err := diffNames(reader)
+	if err != nil {
+		return counts, err
+	}
+	var path string
 	inHunk, lineStart, changed := false, true, false
 	var opening lineOpening
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		full := errors.Is(err, bufio.ErrBufferFull)
 		if err != nil && !full && !errors.Is(err, io.EOF) {
-			cancel()
-			_ = cmd.Wait()
-			return counts, false, err
+			return counts, err
 		}
 		body := bytes.TrimSuffix(chunk, []byte("\n"))
 		if lineStart && len(body) > 0 {
 			switch {
-			case body[0] == '\x01', bytes.HasPrefix(body, []byte("diff --git ")):
-				path, oldPath, inHunk = "", "", false
-			case !inHunk && bytes.HasPrefix(body, []byte("--- ")):
-				oldPath = diffPath(string(body[4:]), "a/")
-			case !inHunk && bytes.HasPrefix(body, []byte("+++ ")):
-				if path = diffPath(string(body[4:]), "b/"); path == "" {
-					path = oldPath
+			case bytes.HasPrefix(body, []byte("diff --git ")):
+				path, inHunk = "", false
+			case !inHunk && bytes.HasPrefix(body, []byte("index ")):
+				blobs, _, _ := strings.Cut(string(body[len("index "):]), " ")
+				queue := names[blobs]
+				if len(queue) == 0 {
+					return counts, fmt.Errorf("git diff wrote a patch of %s, which its raw output does not name", blobs)
 				}
+				path, names[blobs] = queue[0], queue[1:]
 			case bytes.HasPrefix(body, []byte("@@")):
 				inHunk = true
 			case inHunk && (body[0] == '+' || body[0] == '-'):
@@ -1150,22 +1209,43 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 		}
 		lineStart = !full
 	}
-	if err := cmd.Wait(); err != nil {
-		return counts, false, fmt.Errorf("git log %s..%s: %w: %s", from, to, err, bytes.TrimSpace(stderr.Bytes()))
-	}
-	return counts, true, nil
+	return counts, nil
 }
 
-func diffPath(name, prefix string) string {
-	if strings.HasPrefix(name, `"`) {
-		if unquoted, err := strconv.Unquote(name); err == nil {
-			name = unquoted
+// diffNames reads the raw records git diff --raw -z writes before its patch: each changed file's exact name, keyed by
+// the blobs its patch's index line names. Git writes the patch of a file that turns into a symlink or a submodule, or
+// back, as a deletion and a creation.
+func diffNames(reader *bufio.Reader) (map[string][]string, error) {
+	names := map[string][]string{}
+	for {
+		record, err := reader.ReadString(0)
+		if (record == "" && errors.Is(err, io.EOF)) || record == "\x00" {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		fields := strings.Fields(strings.TrimSuffix(record, "\x00"))
+		if len(fields) != 5 || !strings.HasPrefix(fields[0], ":") {
+			return nil, fmt.Errorf("git diff wrote %q, not a raw diff record", record)
+		}
+		name, err := reader.ReadString(0)
+		if status := fields[4][0]; err == nil && (status == 'R' || status == 'C') {
+			name, err = reader.ReadString(0)
+		}
+		if err != nil {
+			return nil, err
+		}
+		old, current := fields[2], fields[3]
+		keys := []string{old + ".." + current}
+		if fields[4] == "T" {
+			none := strings.Repeat("0", len(old))
+			keys = []string{old + ".." + none, none + ".." + current}
+		}
+		for _, key := range keys {
+			names[key] = append(names[key], strings.TrimSuffix(name, "\x00"))
 		}
 	}
-	if name == "/dev/null" {
-		return ""
-	}
-	return strings.TrimPrefix(name, prefix)
 }
 
 func (j *gitFactsJob) approvalRows(repo codeRepository, items []reviewItem, githubReviews map[uint64][]githubReview, stored []storedApproval) []gitApprovalRow {
