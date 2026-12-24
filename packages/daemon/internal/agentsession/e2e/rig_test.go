@@ -350,7 +350,7 @@ func (r *rig) args(role string) []string {
 	case "run":
 		args := []string{"run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
 		args = append(args, r.gatewayArgs...)
-		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir, r.workDir)...), timing...)
+		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir)...), timing...)
 	case "gateway":
 		args := []string{"gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
 		return append(append(args, r.gatewayArgs...), routes...)
@@ -358,21 +358,21 @@ func (r *rig) args(role string) []string {
 		args := []string{"driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)
 	case "executor":
-		return r.executorArgs(executorID, r.executorAddr, r.recordDir, r.outputDir, r.workDir)
+		return r.executorArgs(executorID, r.executorAddr, r.recordDir, r.outputDir)
 	}
 	r.t.Fatalf("no harness role %q", role)
 	return nil
 }
 
-func (r *rig) executorArgs(id, addr, records, output, work string) []string {
+func (r *rig) executorArgs(id, addr, records, output string) []string {
 	args := []string{"executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", id,
 		"--executor-listen", addr, "--executor-token-file", r.executorTokenFile}
-	return append(args, r.toolArgs(records, output, work)...)
+	return append(args, r.toolArgs(records, output)...)
 }
 
-func (r *rig) toolArgs(records, output, work string) []string {
+func (r *rig) toolArgs(records, output string) []string {
 	// The test's toolwrap can live apart from the harness (for example under Bazel).
-	args := []string{"--record-dir", records, "--output-dir", output, "--workdir", work, "--toolwrap", binary(r.t, "legion-toolwrap")}
+	args := []string{"--record-dir", records, "--output-dir", output, "--toolwrap", binary(r.t, "legion-toolwrap")}
 	if r.toolUser != "" {
 		args = append(args, "--tool-user", r.toolUser)
 	}

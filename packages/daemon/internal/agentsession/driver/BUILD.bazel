@@ -53,6 +53,7 @@ go_test(
         "driver_test.go",
         "history_test.go",
         "rig_test.go",
+        "supervision_test.go",
     ],
     args = [
         "-test.skip",
@@ -77,6 +78,7 @@ go_test(
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testbuild",

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -85,7 +86,8 @@ func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
 	if _, end := unnamed.wait(t); end.Turn != 2 {
 		t.Fatalf("the unnamed prompt answered turn %d, want 2", end.Turn)
 	}
-	time.Sleep(50 * time.Millisecond)
+	// The pump sends any turn-end notification before the answer, and the SDK
+	// handles all preceding notifications before returning the prompt response.
 	if n := len(plain.turnEnds()); n != 0 {
 		t.Fatalf("a client that did not opt in got %d Legion notifications", n)
 	}
@@ -112,7 +114,7 @@ func TestARepeatedDeliveryIsOneInputAndBothPromptsAnswer(t *testing.T) {
 	seq := r.waitInput(sid, "same")
 	r.startTurn(sid, 1, seq)
 	p2 := second.prompt(sid, "do it", "same")
-	time.Sleep(50 * time.Millisecond)
+	r.waitForPromptWaiters(sid, seq, 2)
 	if n := r.inputs(sid, "same"); n != 1 {
 		t.Fatalf("the log holds %d inputs of the delivery, want 1", n)
 	}
@@ -163,11 +165,11 @@ func TestAPromptDuringATurnAnswersAtTheTurnThatTookIt(t *testing.T) {
 	r.startTurn(sid, 2, s3)
 	p4 := c.prompt(sid, "too late", "d-4")
 	s4 := r.waitInput(sid, "d-4")
+	r.waitForPromptWaiters(sid, s4, 1)
 	r.endTurn(sid, 2, event.CodeDone, s3)
 	if _, end := p3.wait(t); end.Turn != 2 {
 		t.Fatalf("the third prompt answered turn %d, want 2", end.Turn)
 	}
-	time.Sleep(100 * time.Millisecond)
 	if p4.answered() {
 		_, end := p4.wait(t)
 		t.Fatalf("the prompt turn 2 did not take answered at turn %d", end.Turn)
@@ -503,22 +505,61 @@ func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 // cancel request commits after the prompt's input, however long the input takes to commit.
 func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, log Log) Log {
-		return hookedLog{Log: log, before: func(uuid.UUID) { time.Sleep(100 * time.Millisecond) }}
-	})
+	r := newRig(t)
 	sid, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	agentEnd, clientEnd := net.Pipe()
-	go func() { _ = r.g.ServeStdio(r.ctx, agentEnd, agentEnd) }()
-	t.Cleanup(func() { _ = clientEnd.Close(); _ = agentEnd.Close() })
-	go func() { _, _ = io.Copy(io.Discard, clientEnd) }()
-	lines := `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"` + sid.String() + `","prompt":[{"type":"text","text":"start"}]}}` + "\n" +
-		`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"` + sid.String() + `"}}` + "\n"
-	if _, err := clientEnd.Write([]byte(lines)); err != nil {
-		t.Fatal(err)
-	}
+	log := &outsideBubbleLog{Log: r.log, ctx: r.ctx, calls: make(chan func()), done: make(chan struct{})}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		for fn := range log.calls {
+			fn()
+			log.done <- struct{}{}
+		}
+	}()
+	defer func() {
+		close(log.calls)
+		<-workerDone
+	}()
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		inputBlocked := make(chan struct{})
+		releaseInput := make(chan struct{})
+		g, err := New(ctx, hookedLog{Log: log, before: func(uuid.UUID) {
+			close(inputBlocked)
+			select {
+			case <-releaseInput:
+			case <-ctx.Done():
+			}
+		}}, r.g.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentEnd, clientEnd := net.Pipe()
+		defer agentEnd.Close()
+		defer clientEnd.Close()
+		go func() { _ = g.ServeStdio(ctx, agentEnd, io.Discard) }()
+		lines := `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"` + sid.String() + `","prompt":[{"type":"text","text":"start"}]}}` + "\n" +
+			`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"` + sid.String() + `"}}` + "\n"
+		if _, err := clientEnd.Write([]byte(lines)); err != nil {
+			t.Fatal(err)
+		}
+
+		// The cancel handler must have run as far as it can while the input is blocked.
+		// If it skips the wait, its database append completes before Wait returns.
+		synctest.Wait()
+		select {
+		case <-inputBlocked:
+		default:
+			t.Fatal("the prompt never reached its input append")
+		}
+		close(releaseInput)
+		synctest.Wait()
+	})
 	cancelled := r.waitEvent(sid, event.KindCancelRequested, nil)
 	input := r.waitEvent(sid, event.KindInput, nil)
 	if cancelled.Seq < input.Seq {
@@ -637,6 +678,17 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
+	head, err := r.log.Load(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := head.Head.Spec.Workspace
+	incarnation, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{
+		ID: ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	p := c.prompt(sid, "list files", "d-1")
 	seq := r.waitInput(sid, "d-1")
@@ -647,7 +699,9 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	r.g.Delta(sid, 1, 1, false, "look.")
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
-	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "call-1", ExecutorID: "local", PID: 7, PGID: 7}))
+	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7,
+	}))
 	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
 	r.endTurn(sid, 1, event.CodeDone, seq)
 	p.wait(t)

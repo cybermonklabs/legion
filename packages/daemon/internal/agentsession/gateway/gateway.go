@@ -42,6 +42,8 @@ type Log interface {
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
+	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
+	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
@@ -76,10 +78,17 @@ type Gateway struct {
 	log             Log
 	opts            Options
 	checkPromptSize bool
+	// stopped closes when the log's commit notices stop while the gateway runs: no stream moves
+	// after that, so every Serve and ServeStdio returns ErrNoticesStopped.
+	stopped chan struct{}
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]map[*stream]struct{}
 }
+
+// ErrNoticesStopped ends the gateway's serving when the log's commit notices stop before its
+// context ends: its clients' streams could no longer move.
+var ErrNoticesStopped = errors.New("gateway: the log's commit notices stopped, so no stream can move")
 
 // New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
 // connection move only on them.
@@ -91,7 +100,7 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
-	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
+	g := &Gateway{log: log, opts: opts, stopped: make(chan struct{}), streams: map[uuid.UUID]map[*stream]struct{}{}}
 	g.checkPromptSize = len(opts.Deployment.Providers) != 0
 	go g.follow(ctx, notices)
 	return g, nil
@@ -99,6 +108,7 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 
 // follow kicks the streams of each session the log reports a commit in, and every stream on
 // uuid.Nil, which the log reports after it redialled: a notice sent while it was down is lost.
+// Notices that stop before ctx ends stop the gateway's serving.
 func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) {
 	for {
 		select {
@@ -107,7 +117,8 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 		case n, ok := <-notices:
 			if !ok {
 				if ctx.Err() == nil {
-					g.opts.Logger.Error("gateway: the log's commit notices stopped; streams no longer move")
+					g.opts.Logger.Error(ErrNoticesStopped.Error())
+					close(g.stopped)
 				}
 				return
 			}
@@ -116,14 +127,18 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 	}
 }
 
-// kick moves the streams of sid, or every stream for uuid.Nil.
+// kick moves the streams of sid, or every stream for uuid.Nil. A notice of one session reaches
+// that session's streams alone, at the cost of one map lookup, however many sessions stream.
 func (g *Gateway) kick(sid uuid.UUID) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for sessionID, streams := range g.streams {
-		if sid != uuid.Nil && sessionID != sid {
-			continue
+	if sid != uuid.Nil {
+		for s := range g.streams[sid] {
+			s.kickNow()
 		}
+		return
+	}
+	for _, streams := range g.streams {
 		for s := range streams {
 			s.kickNow()
 		}
@@ -187,7 +202,8 @@ func (g *Gateway) offer(session uuid.UUID, l live) {
 
 // ServeStdio serves one ACP connection that reads its client's messages from in and writes its
 // own to out, as an agent a client starts as a child process does. The client started this
-// process, so it needs no token. It returns when the client disconnects or ctx ends.
+// process, so it needs no token. It returns when the client disconnects or ctx ends, or with
+// ErrNoticesStopped when the log's commit notices stop.
 func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
 	if !directActor(g.opts.StdioActor) {
 		return fmt.Errorf("gateway: invalid stdio actor %q; name a person or service with harness.stdio_actor or --stdio-actor", g.opts.StdioActor)
@@ -196,8 +212,9 @@ func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) e
 }
 
 // Serve accepts ACP connections on ln, each carrying the same newline-delimited JSON-RPC as
-// stdio, until ctx ends; then it closes ln and every connection it accepted. A connection's
-// client authenticates with its own caller token (legionacp.AuthMethodToken).
+// stdio, until ctx ends or the log's commit notices stop (ErrNoticesStopped); then it closes ln
+// and every connection it accepted. A connection's client authenticates with its own caller token
+// (legionacp.AuthMethodToken).
 func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.Caller) error {
 	if len(callers) == 0 {
 		return errors.New("gateway: a listener needs at least one caller")
@@ -220,17 +237,21 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-g.stopped:
+			cancel(ErrNoticesStopped)
+		}
 		_ = ln.Close()
 	}()
 	for {
 		nc, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 			if errors.Is(err, net.ErrClosed) {
 				return nil
@@ -274,6 +295,8 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, caller
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-g.stopped:
+		return ErrNoticesStopped
 	}
 }
 

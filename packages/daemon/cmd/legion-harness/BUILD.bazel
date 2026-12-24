@@ -13,6 +13,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessToolUserRefusesRoot",
     "TestHarnessTreeGolden",
     "TestReservedActorRefused",
+    "TestRunEndsWhenItsDriverStops",
 ]
 
 # keep
@@ -20,6 +21,7 @@ HARNESS_CLI_RUNTIME_TESTS = [
     "TestAnExecutorThatLosesItsRecordDirExits",
     "TestHarnessClient",
     "TestHarnessClientStopsAnAgentThatOutlivesItsInput",
+    "TestHarnessExecutorRegistration",
     "TestHarnessToolUserChecksAtStart",
     "TestNoTodoTool",
     "TestTheDefaultDirectoriesNameTheExecutor",
@@ -59,6 +61,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_opentelemetry_go_otel//:otel",
@@ -86,6 +89,7 @@ go_test(
         "harness_config_test.go",
         "harness_dirs_test.go",
         "harness_interfaces_test.go",
+        "harness_run_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
         "main_test.go",
@@ -125,6 +129,7 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@io_opentelemetry_go_otel//:otel",

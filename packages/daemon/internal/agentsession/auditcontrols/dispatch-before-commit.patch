@@ -25,7 +25,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/
 +		}()
 +		if blockedErr := seam.AwaitAuditReplyInsert(s.ctx()); blockedErr == nil {
 +			if ex, resolveErr := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID); resolveErr == nil {
-+				_ = ex.Run(s.ctx(), tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv()))
++				_ = ex.Run(s.ctx(), tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv()))
 +			}
 +		}
 +		result := <-wrote

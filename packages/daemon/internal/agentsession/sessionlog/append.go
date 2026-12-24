@@ -21,10 +21,12 @@ import (
 const Channel = "agentsession"
 
 // Notice is the payload of a NOTIFY on Channel: the session and its head seq once the commit
-// landed. Follow yields one whose Session is uuid.Nil after a redial.
+// landed, and Owner, the holder of the session's lease when the commit locked the session's row,
+// empty when no lease was live. Follow yields one whose Session is uuid.Nil after a redial.
 type Notice struct {
 	Session uuid.UUID `json:"session"`
 	Seq     int64     `json:"seq"`
+	Owner   string    `json:"owner,omitempty"`
 }
 
 // door is the call an event comes through, which decides the kinds and authors it takes.
@@ -107,7 +109,7 @@ func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64,
 // fence. Only the plan advances the head and notifies; the reply and plan commit together.
 func (l *PG) appendReplyPlan(ctx context.Context, sid uuid.UUID, epoch, expected int64, reply, plan event.Event, call string) ([]int64, error) {
 	var seq *int64
-	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
+	stmt := pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
 	), permitted as materialized (
 		select head_seq from locked where `+fence("$2", "clock_timestamp()")+`
@@ -119,7 +121,10 @@ func (l *PG) appendReplyPlan(ctx context.Context, sid uuid.UUID, epoch, expected
 		from replied
 	)
 	select planned.seq from permitted left join planned on true`,
-		sid, epoch, expected, string(reply.Body), reply.Raw, string(plan.Body), plan.Raw, call, Channel), &seq)
+		sid, epoch, expected, string(reply.Body), reply.Raw, string(plan.Body), plan.Raw, call, Channel)
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, stmt).Scan(&seq)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 			return missingOr(ctx, tx, sid, ErrFenced)
@@ -164,12 +169,15 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	var seq int64
 	// Check the database clock and epoch on the version returned by the row lock, not
 	// the statement's initial snapshot. The function reads call facts after that lock.
-	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
+	stmt := pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
 	)
 	select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9)
 	from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`,
-		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel), &seq)
+		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel)
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, stmt).Scan(&seq)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return 0, ErrNoSession
@@ -245,7 +253,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 	if err := h.save(ctx, tx); err != nil {
 		return nil, nil, err
 	}
-	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq})
+	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq, Owner: h.holder})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -325,24 +333,32 @@ type lockedHead struct {
 	workspaceSet      bool
 	chunkPlan         string // last call verified for output in this transaction
 	changed           bool
+	// holder is the owner of the session's lease while it was live when the row was locked, else
+	// empty; the commit's Notice carries it.
+	holder string
 }
 
-// lockHead locks session sid's row, with epoch only while the fence holds by the database's clock.
-// In READ COMMITTED a lock that waited reads the row again and judges the fence on that version,
-// so a write queued behind an Acquire that raised the epoch is refused.
+// lockHead locks session sid's row and then, with epoch, judges the fence on the version the lock
+// returned, by the database's clock read after the lock, as appendStep does: a write that waited
+// behind an Acquire that raised the epoch, or behind another lock while the lease ran out, is
+// refused. Postgres reads a waiting lock's row again only when another transaction changed it, so
+// a fence judged in the locking statement itself would let a stale write that waited on a lock
+// alone commit.
 func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lockedHead, error) {
-	where, args := "id = $1", []any{sid}
-	if epoch != nil {
-		where += " and " + fence("$2", "clock_timestamp()")
-		args = append(args, *epoch)
-	}
 	h := &lockedHead{sid: sid}
 	var state, owner string
-	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id
-		from sessions where `+where+` for no key update`, args...)).Scan(
+	err := tx.QueryRow(ctx, pg.Write(`with locked as materialized (
+			select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
+				child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+				lease_epoch, lease_owner, lease_expires_at
+			from sessions where id = $1 for no key update
+		)
+		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
+			child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end
+		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`, sid, epoch)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root)
+		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.holder)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -500,11 +516,6 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
-	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
-		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
-			return 0, false, err
-		}
-	}
 	if b.DeliveryID == "" {
 		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
 	}
@@ -527,6 +538,27 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	}
 	if opts.IfBusy && !busy {
 		return 0, false, ErrIdle
+	}
+	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
+		dir, err := canonicalDirectory(b.Workspace.Dir)
+		if err != nil {
+			return 0, false, err
+		}
+		b.Workspace.Dir = dir
+		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
+			return 0, false, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(ev.Body, &fields); err != nil {
+			return 0, false, err
+		}
+		fields["workspace"], err = json.Marshal(b.Workspace)
+		if err != nil {
+			return 0, false, err
+		}
+		if ev.Body, err = json.Marshal(fields); err != nil {
+			return 0, false, err
+		}
 	}
 	if ev.Kind == event.KindInput && opts.ValidateInput != nil {
 		if err := opts.ValidateInput(); err != nil {

@@ -301,8 +301,11 @@ type simDriver struct {
 
 	dead   atomic.Bool
 	paused atomic.Bool
-	wake   chan struct{}
-	writes atomic.Int64
+	// A plan injects at most one pause. Keep its gate stable so a held call
+	// and teardown can both use it even if they race with the pause.
+	wake     chan struct{}
+	wakeOnce sync.Once
+	writes   atomic.Int64
 	// epoch is the lease the driver took last, and loaded whether it has loaded the session since.
 	epoch  atomic.Int64
 	loaded atomic.Bool
@@ -325,13 +328,17 @@ func (s *simDriver) enter() error {
 	return nil
 }
 
+// resume opens the driver's gate once, on takeover or on teardown.
+func (s *simDriver) resume() {
+	s.wakeOnce.Do(func() { close(s.wake) })
+	s.paused.Store(false)
+}
+
 // kill is a kill -9 of the driver's process: nothing it sends reaches the log or the executor
 // again, and its lease runs out by Postgres's clock.
 func (s *simDriver) kill() {
 	s.dead.Store(true)
-	if s.paused.CompareAndSwap(true, false) {
-		close(s.wake)
-	}
+	s.resume()
 	s.stop()
 }
 
@@ -378,7 +385,7 @@ func (l *driverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs .
 	n := l.s.writes.Add(1)
 	if n == l.s.pauseAt.Load() {
 		l.s.w.fire("pauseAt")
-		l.s.w.pause(l.s)
+		l.s.paused.Store(true)
 		if err := l.s.enter(); err != nil {
 			return nil, err
 		}
@@ -410,11 +417,11 @@ func (l *driverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs .
 	return seqs, nil
 }
 
-func (l *driverLog) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
+func (l *driverLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
 	if err := l.s.enter(); err != nil {
-		return err
+		return nil, err
 	}
-	return l.Log.Renew(ctx, sid, epoch)
+	return l.Log.Renew(ctx, held...)
 }
 
 func (l *driverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
@@ -659,24 +666,14 @@ func (w *simWorld) dup(u string) {
 	}
 }
 
-// pause stops the driver: its clock stands, its calls wait, until its lease has run out by
-// Postgres's clock and a lease's length more has passed.
-func (w *simWorld) pause(s *simDriver) {
-	s.wake = make(chan struct{})
-	s.paused.Store(true)
-	go func() {
-		time.Sleep(2 * simLease)
-		if s.paused.CompareAndSwap(true, false) {
-			close(s.wake)
-		}
-	}()
-}
-
 // startDriver starts a driver process.
 func (w *simWorld) startDriver() *simDriver {
 	w.mu.Lock()
 	w.generation++
-	s := &simDriver{name: fmt.Sprintf("d%d", w.generation), w: w, clock: clocktest.New(time.Unix(1_800_000_000, 0)), done: make(chan struct{})}
+	s := &simDriver{
+		name: fmt.Sprintf("d%d", w.generation), w: w, clock: clocktest.New(time.Unix(1_800_000_000, 0)),
+		done: make(chan struct{}), wake: make(chan struct{}),
+	}
 	w.drivers = append(w.drivers, s)
 	w.mu.Unlock()
 	d, err := driver.New(driver.Config{
@@ -802,7 +799,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		if p.pauseOnStart > 0 && n >= p.pauseOnStart && !fired("pauseOnStart") {
 			if s := w.holder(alive); s != nil {
 				w.fire("pauseOnStart")
-				w.pause(s)
+				s.paused.Store(true)
 			}
 		}
 		// The executor faults come after the holder's: a machine loss kills the holder, which would
@@ -828,6 +825,16 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			if s.dead.Load() {
 				<-s.done
 				alive[i] = w.startDriver()
+			} else if s.paused.Load() {
+				// The driver's fake clock stands still. Wake it only when Postgres
+				// records a newer lease, so its held calls resume as stale calls.
+				epoch, _, err := w.db.lease(ctx, w.sid)
+				if err != nil && ctx.Err() == nil {
+					t.Fatalf("read lease while %s is paused: %v", s.name, err)
+				}
+				if err == nil && epoch > s.epoch.Load() {
+					s.resume()
+				}
 			}
 		}
 		if w.settled(acks) {

@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
 --- a/packages/daemon/cmd/legion-harness/harness_driver.go
 +++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -11,6 +11,7 @@
+@@ -12,6 +12,7 @@
  	"net/http"
  	"net/url"
  	"os"
@@ -9,12 +9,12 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  	"os/user"
  	"path/filepath"
  	"regexp"
-@@ -508,7 +509,25 @@
- 	driverCtx, stopDriver := context.WithCancel(ctx)
- 	driven := make(chan error, 1)
- 	go func() { driven <- d.Run(driverCtx) }()
--	served := serveGateway(ctx, g, endpoint, stdin, stdout, logger)
-+	served := func() error {
+@@ -526,7 +527,24 @@
+ 		return err
+ 	}
+ 	err = runBeside(ctx, d.Run, func(ctx context.Context) error {
+-		return serveGateway(ctx, g, endpoint, stdin, stdout, logger)
++		_, _ = g, logger
 +		binary, err := os.Executable()
 +		if err != nil { return err }
 +		args := []string{"gateway", "--postgres-dsn-file", hf.dsnFile,
@@ -32,7 +32,6 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
 +		process := exec.CommandContext(ctx, binary, args...)
 +		process.Stdin, process.Stdout, process.Stderr = stdin, stdout, os.Stderr
 +		return process.Run()
-+	}()
- 	stopDriver()
- 	driverErr := <-driven
- 	if err := ex.Err(); err != nil {
+ 	})
+ 	if lost := ex.Err(); lost != nil {
+ 		return lostExecutor(ef.recordDir, lost)

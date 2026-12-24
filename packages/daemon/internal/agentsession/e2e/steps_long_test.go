@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+var uninterruptedSteps = flag.Bool("steps-uninterrupted", false, "measure the unpartitioned step workloads without a peer")
 
 // The last response is text, so 1,000 requests give 999 tool-to-next-request
 // intervals. A boundary request is observed by both parts: it closes one
@@ -31,7 +34,7 @@ func TestStepOverheadLong999Split(t *testing.T) { stepLongWindow(t, apart, 800, 
 
 func stepLongFirst(t *testing.T, m mode) {
 	t.Helper()
-	if os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR") != "" {
+	if *uninterruptedSteps || os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR") != "" {
 		stepOverheadPaired(t, m)
 		return
 	}
@@ -142,6 +145,11 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	snapshot, err := r.log.Load(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := snapshot.Head.Spec.Workspace
 	conn, err := pgxConnect(r.ctx, r.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +160,8 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 		t.Fatal(err)
 	}
 	defer tx.Rollback(r.ctx)
+	incarnation := uuid.NewString()
+	removeSeed := seedHistoricalExecutor(t, r, tx, ws.ExecutorID, incarnation)
 	rows := make([][]any, 0, 2+4*count)
 	add := func(kind event.Kind, author event.Author, epoch int, actor any, body any) {
 		ev, err := event.New(kind, author, body)
@@ -176,7 +186,9 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 		add(event.KindToolPlanned, event.AuthorDriver, 1, nil, event.ToolPlanned{
 			Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor, DeadlineMS: 300_000,
 		})
-		add(event.KindToolStarted, event.AuthorExecutor, 1, nil, event.ToolStarted{CallID: call, ExecutorID: executorID, PID: 1, PGID: 1})
+		add(event.KindToolStarted, event.AuthorExecutor, 1, nil, event.ToolStarted{
+			CallID: call, ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation, PID: 1, PGID: 1,
+		})
 		add(event.KindToolResult, event.AuthorExecutor, 1, nil, event.ToolResult{
 			CallID: call, Status: event.StatusOK, Result: event.TextResult("", false), ExitCode: new(int),
 		})
@@ -190,10 +202,28 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 	if err != nil || res.RowsAffected() != 1 {
 		t.Fatalf("set the fixture's open turn: %v (%v)", res, err)
 	}
+	removeSeed()
 	if err := tx.Commit(r.ctx); err != nil {
 		t.Fatal(err)
 	}
 	return sid, n
+}
+
+// seedHistoricalExecutor lets the normal trigger check fixture starts in this transaction.
+// The row is never published: the caller deletes it before commit, or rolls back the import.
+func seedHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation string) func() {
+	t.Helper()
+	if _, err := tx.Exec(r.ctx, `insert into executors (id, url, token, incarnation, expires_at)
+		values ($1, 'http://127.0.0.1:1', 'history-fixture', $2::text::uuid, clock_timestamp() + interval '1 hour')`,
+		id, incarnation); err != nil {
+		t.Fatalf("seed historical executor %s: %v", id, err)
+	}
+	return func() {
+		result, err := tx.Exec(r.ctx, `delete from executors where id = $1 and incarnation = $2::text::uuid`, id, incarnation)
+		if err != nil || result.RowsAffected() != 1 {
+			t.Fatalf("remove historical executor %s: %v (%v)", id, result, err)
+		}
+	}
 }
 
 // Read only the selected event: polling the entire open turn would compete

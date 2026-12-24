@@ -4,9 +4,7 @@
 // (internal/cipher/judge). It is the engine and nothing more. It keeps no conversation store,
 // carries no tools of its own and routes nothing: a caller hands it an endpoint, a model, the
 // messages, the tools the model may call and the bounds of the run, and reads back the reply,
-// every step and what the run cost. Call is the same engine with no loop: one model call whose
-// tool calls come back unrun, for a caller that runs the tools and keeps the conversation itself,
-// as the daemon's agent-session driver does (see "One call").
+// every step and what the run cost.
 //
 // The package itself links neither Anthropic's SDK nor OpenAI's. anthropic-messages and
 // azure-anthropic run on Anthropic's, through agentloop/anthropicsdk (an AnthropicSDK), and
@@ -14,7 +12,7 @@
 // runs any of those three imports agentloop/protocols, whose init registers both (UseAnthropic,
 // UseResponses). Dispatch's server imports it for Rewrite and Define's Anthropic model groups.
 // The broker's judge imports it for its configurable protocol (BROKER_JUDGE_MODEL_PROTOCOL).
-// Without the required SDK registered, Run and Call refuse the request before any model call.
+// Without the required SDK registered, Run refuses the request before any model call.
 // The error names its protocol and agentloop/protocols. openai-chat and systemone run on neither
 // SDK. The registry keeps both SDKs out of a binary that links agentloop without running those
 // protocols, such as cmd/dispatch-seed, which links it through the reviewer.
@@ -98,13 +96,8 @@
 // Step.Native is the output items an openai-responses call sent, each byte for byte as its
 // stream carried it, on every step a run returns, a run that ended on a fault or an error
 // included, and a Chat Completions refusal is what an openai-chat call says in place of
-// a reply. On a Call to anthropic-messages or azure-anthropic, Step.Native is the reply's content
-// blocks, each the provider's own JSON: the content_block its start event carried, with what its
-// deltas carried put in by Anthropic's own SDK (BetaMessage.Accumulate) and every other byte as
-// the event carried it, so a tool_use block's input is the bytes the model wrote and a thinking
-// block's signature the one its delta carried. All of these are read off the SDK's stream of raw
-// provider chunks, which the run asks for on openai-responses and openai-chat, and a Call on
-// those and on the two Anthropic kinds. The HTTP transport keeps no response body of its own: it is
+// a reply. Both are read off the SDK's stream of raw provider chunks, which the run asks for on
+// those two protocols and no other. The HTTP transport keeps no response body of its own: it is
 // the token, the endpoint's query parameters, the Final schema's place and order (see "The
 // structured reply"), the retry, the error status of each call's final attempt (Result.Status),
 // whether the first 64 KiB of that refusal's body name the provider's content filter
@@ -112,72 +105,13 @@
 // each error's code and message and the labels it flagged (ContentFilterRefusal), which
 // Result.Detail names - and nothing else.
 //
-// # One call
-//
-// Call makes one model call and runs no tool. Each tool the request offers goes to the SDK with no
-// Execute, so every tool call of the reply comes back in Step.Blocks as a ToolCallBlock, unrun,
-// and the stream stops after the one call (aisdk.StepCountIs(1)). A tool call the SDK refuses
-// before any tool would run it - an unknown tool, input that is no JSON, input that does not fit
-// the tool's schema - comes with a ToolResultBlock marked IsError after the calls, matched by
-// ToolCallID: a call answered and never run. A reply that calls a tool is a reply, with no fault:
-// FaultCalls is a Run's. Check, AskAgain, LastCall, CallAgainWhenCut and the drop of a reply out
-// of form are a Run's loop, and a Call does none of them.
-//
-// The tool choice comes from CallRequest.ToolChoice and its tool changes (see "Fewer tools"), and
-// no call is forced to answer. A model that answers a forced choice with a 400 (claude-opus-5-5
-// among them) is sent the provider's default choice instead and every tool: for
-// ToolChoiceRequired as they are, and for ToolChoiceTool with every other tool withdrawn after the
-// newest message, which needs Model.ToolChanges (ErrToolChangeUnsupported without it). Either way
-// its reply may call none. A reply that calls no tool on a forced choice the provider was sent is
-// FaultProviderError: the SDK holds the reply to the choice. A change of the tool choice, as of
-// the thinking settings or the effort, invalidates Anthropic's cache of the message blocks, so a
-// caller that keeps a conversation's cache keeps them fixed.
-//
-// Final is sent and read back as on a Run, with the same rule for a Messages API call that offers
-// a tool, and a reply that calls no tool is read against it into CallResult.Value, or
-// FaultMalformed.
-//
-// The transport, the retry, the bounds and the cache marks are a Run's, for one call: the history
-// keeps its marks and the newest message takes the last. A reply the provider sent whole is in
-// CallResult.Step, with its raw output items (see "The provider's own chunks") and its
-// CallResult.FinishRaw, the provider's own word for its end, which tells Anthropic's max_tokens
-// from model_context_window_exceeded and its compaction stop from a stream cut short. A stream
-// that broke, before or after its first byte, is FaultProviderError and the CallResult holds no
-// step at all, no block, no output item and no usage, so a caller saves nothing of the reply and
-// runs none of its tools. So is a stream that ends with output but no finish reason, which the
-// SDK marks Other with no raw reason, as an openai-responses stream that ends before
-// response.completed is: Call decides on the raw reason, not on Other alone.
-//
 // A caller with read-only message blocks can keep a RequestPrefix for sequential calls in one
-// context window. The Messages and Responses adapters reuse complete, unchanged encoded groups.
-// Cache marks are still placed on the full conversation, and the provider receives the full
-// request. Other protocols, tool changes and structured replies use the regular encoder.
-//
-// # Fewer tools
-//
-// A Call never offers fewer tools by changing its tools array, which comes first in the
-// provider's cached prefix, so that a change of it reads nothing of the conversation from the
-// cache. CallRequest.ToolChanges limits the tools the model may call from a message on instead;
-// the newest change decides, and a change that keeps every tool ends the limit. On a model whose
-// deployment sets Model.ToolChanges, anthropic-messages and azure-anthropic take a "system"
-// message right after the change's message, with a tool_removal block for each tool the change
-// withdraws and a tool_addition block for each it offers again, under the anthropic-beta header
-// InlineToolsBeta, and Call refuses, as the API would, a system message that would not directly
-// follow a user message and come before an assistant message or the end of the request.
-// openai-responses and openai-chat take the limit as the tool_choice none, or as allowed tools in
-// the kind's own shape, which the model must call one of where the call's own choice requires a
-// tool call. On a model with neither feature the tool choice alone carries the limit: none for no
-// tool, and one tool forced until an assistant message follows the change, so that the model
-// makes its one call and then answers; every other limit is ErrToolChangeUnsupported before any
-// request. Each such change of the tool choice invalidates the cache of the message blocks once.
-//
-// Each Anthropic system message is the SDK's own mid-conversation system message, with the tool
-// changes in its options and no text, which carries no cache mark, so the user turn before it
-// keeps the bytes and the mark it has without the change. The SDK sends it under its own betas,
-// mid-conversation-system-2026-04-07 and mid-conversation-tool-changes-2026-07-01, where
-// Anthropic's document asks for InlineToolsBeta on every platform that takes both and shows
-// InlineToolsBeta alone in its example; the transport sends InlineToolsBeta in their place, and
-// fails the call before it is sent where the SDK sent neither, having dropped the changes.
+// context window. On anthropic-messages, azure-anthropic, openai-responses and openai-chat the
+// request reuses complete, unchanged encoded groups of messages, structured replies and tool
+// changes included. Cache marks are still placed on the full conversation, and the provider
+// receives the full request. The reuse stops at the first message that can change the request
+// outside itself, which the SDK then encodes with the rest: a tool change's system message, a
+// file that is no inline image, and a provider-run tool.
 //
 // # Cache marks
 //

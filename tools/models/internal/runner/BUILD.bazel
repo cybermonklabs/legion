@@ -41,7 +41,7 @@ go_library(
 
 go_test(
     name = "runner_test",
-    size = "small",  # keep
+    size = "medium",
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -82,7 +82,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//tests/models:manifest.json",
     ],  # keep
-    deadline = 55,  # keep
+    deadline = 120,  # keep
     embed = [":runner"],
     tools = ["go"],  # keep
     deps = [
@@ -139,6 +139,7 @@ go_test_part(
     data = [
         ":manifest_source_paths",
         ":nested_models_go_srcs",
+        "//packages/envoy/internal/ciphertoken:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:all_files",

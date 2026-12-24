@@ -1,4 +1,4 @@
-// Package cli defines the Cobra command behavior shared by Legion and its harness.
+// Package cli defines the harness's Cobra command behavior.
 package cli
 
 import (

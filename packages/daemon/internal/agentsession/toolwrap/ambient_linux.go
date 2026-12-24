@@ -22,3 +22,32 @@ func startDroppingAmbient(cmd *exec.Cmd) error {
 	}
 	return cmd.Start()
 }
+
+// waitToolLeader observes exit without reaping the process. The supervisor can
+// signal the group while the leader still reserves its PID.
+func waitToolLeader(pid int) error {
+	var info unix.Siginfo
+	for {
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+// enterToolDirectory resolves and enters the directory under the held child's own
+// credentials. Neither a symlink swap nor a rename can redirect the descriptor.
+func enterToolDirectory(dir string) error {
+	fd, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
+		Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return unix.Fchdir(fd)
+}
+
+func adoptToolChildren() error {
+	return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+}

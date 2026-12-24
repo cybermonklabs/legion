@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -77,10 +76,10 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "print the version and the commit the binary was built from",
-		Args:  cli.NoArguments,
+		Args:  noArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
-	cmd.RunE = cli.Runs(func(context.Context, []string) int {
+	cmd.RunE = runs(func(context.Context, []string) int {
 		if *contracts {
 			printContracts(stdout)
 			return 0
@@ -118,7 +117,7 @@ func printContracts(stdout io.Writer) {
 
 func configOnly(_ *cobra.Command, args []string) error {
 	if len(args) > 0 {
-		return cli.UsageError(fmt.Errorf("unexpected argument %q; name the configuration with --config <file>", args[0]))
+		return usageError{fmt.Errorf("unexpected argument %q; name the configuration with --config <file>", args[0])}
 	}
 	return nil
 }
@@ -130,7 +129,7 @@ func newStartCommand(stderr io.Writer) *cobra.Command {
 		Args:  configOnly,
 	}
 	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int { return start(ctx, *configPath, stderr) })
+	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return start(ctx, *configPath, stderr) })
 	return cmd
 }
 
@@ -141,7 +140,7 @@ func newConfigCheckCommand(stdout, stderr io.Writer) *cobra.Command {
 		Args:  configOnly,
 	}
 	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = cli.Runs(func(context.Context, []string) int { return checkConfig(*configPath, stdout, stderr) })
+	cmd.RunE = runs(func(context.Context, []string) int { return checkConfig(*configPath, stdout, stderr) })
 	return cmd
 }
 
@@ -426,7 +425,7 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 		Args:  configOnly,
 	}
 	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = cli.Runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
+	cmd.RunE = runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
 	return cmd
 }
 
@@ -476,7 +475,7 @@ func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
-	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
+	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -1296,10 +1295,10 @@ func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "legions",
 		Short: "list the daemons registered on this machine",
-		Args:  cli.NoArguments,
+		Args:  noArguments,
 	}
 	asJSON := cmd.Flags().Bool("json", false, "print the registry as JSON")
-	cmd.RunE = cli.Runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
+	cmd.RunE = runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -1337,7 +1336,7 @@ func runLegions(asJSON bool, stdout, stderr io.Writer) int {
 func exactWords(n int, what string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != n {
-			return cli.UsageError(fmt.Errorf("name %s (got %d words)", what, len(args)))
+			return usageError{fmt.Errorf("name %s (got %d words)", what, len(args))}
 		}
 		return nil
 	}
@@ -1348,7 +1347,7 @@ func newStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "status <team>",
 		Short: "say whether a team's daemon is running",
 		Args:  exactWords(1, "one team"),
-		RunE: cli.Runs(func(ctx context.Context, args []string) int {
+		RunE: runs(func(ctx context.Context, args []string) int {
 			return runStatus(ctx, args[0], stdout, stderr)
 		}),
 	}
@@ -1388,7 +1387,7 @@ func newRestartCommand(stderr io.Writer) *cobra.Command {
 		Use:   "restart <team>",
 		Short: "stop a registered daemon and start it again from the configuration it recorded",
 		Args:  exactWords(1, "one team"),
-		RunE: cli.Runs(func(ctx context.Context, args []string) int {
+		RunE: runs(func(ctx context.Context, args []string) int {
 			return runRestart(ctx, args[0], stderr)
 		}),
 	}

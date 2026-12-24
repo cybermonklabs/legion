@@ -35,6 +35,8 @@ module agentsession {
     covers: int,
     headEpoch: int,
     headLive: bool,
+    // Trace evidence for R2, not a field of the persisted tool_result.
+    unreachableCause: str,
   }
 
   // A tool process start, with what the log and the executor held at that moment.
@@ -54,6 +56,7 @@ module agentsession {
     covers: 0,
     headEpoch: 0,
     headLive: false,
+    unreachableCause: "",
   }
 
   var log: List[Entry]
@@ -168,8 +171,15 @@ module agentsession {
 
   val oCheckpointKeepsPairs = log.foldl(true, (b, e) => b and (e.kind == "checkpoint" implies oPairsKept(e.covers)))
 
-  val oMayHaveRunOnlyWithoutRecord =
-    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "may_have_run") implies P::records.get(e.call) == "none"))
+  pure def oUnreachable(e: Entry): bool =
+    e.unreachableCause == "registration_expired" or e.unreachableCause == "stop_unconfirmed"
+
+  val oMayHaveRunOnlyWithoutRecord = log.indices().forall(i => {
+    val e = log[i]
+    (e.kind == "tool_result" and e.status == "may_have_run") implies
+      (anyIn(log.slice(0, i), x => x.kind == "tool_started" and x.call == e.call) and
+        (P::records.get(e.call) == "none" or oUnreachable(e)))
+  })
 
   val oNoStartAfterNewerReconcile = startList.foldl(true, (b, s) => b and not(s.afterNewer))
 
@@ -231,6 +241,8 @@ module agentsession {
     CALLS.forall(c => P::startedIn(c) == oStartedIn(c)),
     P::results == CALLS.mapBy(c => oResults(c)),
     P::statuses == CALLS.mapBy(c => oStatuses(c)),
+    P::unreachableSettled == CALLS.filter(c => anyIn(log, e =>
+      e.kind == "tool_result" and e.status == "may_have_run" and e.call == c and oUnreachable(e))),
     CALLS.forall(c => P::finished(c) == oFinished(c)),
     P::unfinishedStarted == oUnfinishedStarted,
     CALLS.forall(c => 0.to(MAX_EPOCH).forall(e => P::newerThan(c, e) == oNewerThan(c, e))),
@@ -291,6 +303,12 @@ module agentsession {
     P::markMayHaveRun(d),
     val e = P::drvEpoch.get(d)
     log' = log.concat(oCallEntries(P::drvMissing.get(d).filter(c => not(oFinished(c))), { ...oDriverEntry("tool_result", e), status: "may_have_run" })),
+    startList' = startList,
+  }
+
+  action settleUnreachable(d: str, c: str, cause: str): bool = all {
+    P::settleUnreachable(d, c, cause),
+    log' = log.append({ ...oDriverEntry("tool_result", P::drvEpoch.get(d)), call: c, status: "may_have_run", unreachableCause: cause }),
     startList' = startList,
   }
 
@@ -439,6 +457,13 @@ module agentsession {
       any { exRun(cmd), exReconcile(cmd), exKill(cmd) },
     },
     exStart,
+    all {
+      oUnfinishedStarted != Set(),
+      nondet call = oUnfinishedStarted.oneOf()
+      nondet d = DRIVERS.oneOf()
+      nondet cause = P::UNREACHABLE_CAUSES.oneOf()
+      settleUnreachable(d, call, cause),
+    },
     nondet c = CALLS.oneOf()
     any { procExit(c), exCollect(c), exForget(c) },
   }
@@ -533,6 +558,75 @@ module agentsession {
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
       .then(markMayHaveRun("d2"))
       .expect(oMayHaveRunMarked and oMayHaveRunOnlyWithoutRecord and oNoSecondStart)
+      .expect(Agrees)
+
+  // The first driver loses its lease, not the record. The next driver attaches
+  // normally, then loses its route when the executor registration expires.
+  run mayHaveRunAfterRegistrationExpiryTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .then(markMayHaveRun("d2"))
+      .expect(not(oMayHaveRunMarked) and P::records.get("c1") == "running")
+      .then(settleUnreachable("d2", "c1", "registration_expired"))
+      .expect(all {
+        P::records.get("c1") == "running",
+        oStatuses("c1") == Set("may_have_run"),
+        oMayHaveRunOnlyWithoutRecord,
+        oFencedWrites,
+        Agrees,
+      })
+      .then(procExit("c1"))
+      .expect(P::records.get("c1") == "ok")
+      .then(exForget("c1"))
+      .expect(all {
+        P::records.get("c1") == "none",
+        oStatuses("c1") == Set("may_have_run"),
+        oOneResultPerCall,
+        startList.length() == 1,
+        oNoSecondStart,
+      })
+      .expect(Agrees)
+
+  // The cancel's stop could not be confirmed. A new driver sees the terminal
+  // result, not a call to reconcile or run. The old tool still exits normally.
+  run mayHaveRunAfterFailedStopTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .then(sendKill("d1", "c1"))
+      .then(settleUnreachable("d1", "c1", "stop_unconfirmed"))
+      .expect(P::records.get("c1") == "running" and oStatuses("c1") == Set("may_have_run"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .expect(P::drvPhase.get("d2") == "active" and P::inbox == Set())
+      .then(procExit("c1"))
+      .then(exForget("c1"))
+      .expect(all {
+        P::records.get("c1") == "none",
+        oStatuses("c1") == Set("may_have_run"),
+        oOneResultPerCall,
+        oNoSecondStart,
+        startList.length() == 1,
+        oFencedWrites,
+      })
       .expect(Agrees)
 
   // d1's Run reaches the executor after d2 took the lease: its fenced write fails and nothing
@@ -951,7 +1045,7 @@ module agentsessionTlc {
     (P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records),
     (P::inputs, P::unseen, P::turns, P::turnOver, P::cancelAsked, P::cancelledTurns),
     (P::planTurn, P::replyNo, P::plannedBefore, P::doneBefore, P::plans),
-    (P::startEpoch, P::startCancelled, P::results, P::statuses, P::maxEpoch, P::unfenced),
+    (P::startEpoch, P::startCancelled, P::results, P::statuses, P::maxEpoch, P::unfenced, P::unreachableSettled),
     (P::checkpointed, P::coveredReplies, P::coveredResults, P::crashes),
     (P::reconciledAt, P::starts, P::startedAfterOutcome, P::startedAfterNewer, P::startedAfterCancel, P::dupSeen),
   )
@@ -1036,6 +1130,7 @@ module agentsessionInd {
     P::startCancelled.in(CALLS.powerset()),
     P::results.in(CALLS.setOfMaps(0.to(1))),
     P::statuses.in(CALLS.setOfMaps(STATUSES.powerset())),
+    P::unreachableSettled.in(CALLS.powerset()),
     P::maxEpoch.in(EPOCHS),
     P::unfenced.in(Bool),
     P::checkpointed.in(Bool),

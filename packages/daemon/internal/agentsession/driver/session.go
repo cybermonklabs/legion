@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,6 +77,11 @@ type session struct {
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
+	// scanned is the newest seq a catch-up read while a model call ran, which it fed nothing of:
+	// the next such read starts after it.
+	scanned int64
+	// wrote is set once this lease committed an event, which flushLive may owe the live sink.
+	wrote atomic.Bool
 }
 
 type snap struct {
@@ -91,6 +97,8 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
 // error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
+	// The database runs the lease from when Acquire's statement ran, at or after this.
+	taken := d.cfg.Clock.Now()
 	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
 	switch {
 	case errors.Is(err, sessionlog.ErrHeld), errors.Is(err, sessionlog.ErrNoSession):
@@ -98,7 +106,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	case err != nil:
 		return fmt.Errorf("acquire: %w", err)
 	}
-	l := d.hold(ctx, sid, epoch)
+	l := d.hold(ctx, sid, epoch, taken)
 	defer l.end()
 	s := &session{
 		d: d, entry: e, id: sid, lease: l,
@@ -405,18 +413,17 @@ func (s *session) newWindowHead() event.WindowHead {
 	return snapshot
 }
 
-// reconcile asks each executor that holds an unfinished call where it stands: the one that
-// started it, else the workspace's. The workspace's executor is asked with no calls too: its
-// answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. If the executor registry read fails,
-// resume returns its error without retrying any executor request. A call that ran in a former
-// driver and has no result is missing too: nobody can say how far it got.
+// reconcile reads unfinished calls under the new lease. A failed request is not evidence
+// that a started call is missing: leave it open and ask again on renewal. Acquiring the
+// lease already fences a late start from a prior epoch.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
 		byExecutor[s.workspace.ExecutorID] = []string{}
 	}
 	var out executor.Reconciliation
+	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
+	defer cancel()
 	for _, c := range s.state.Calls {
 		if c.Status == core.Planning || c.Status == core.Done {
 			continue
@@ -439,15 +446,25 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 	var seen map[string]uuid.UUID
 	if len(byExecutor) != 0 {
 		var err error
-		seen, err = s.log().ExecutorIncarnations(s.ctx(), slices.Collect(maps.Keys(byExecutor)))
+		seen, err = s.log().ExecutorIncarnations(ctx, slices.Collect(maps.Keys(byExecutor)))
 		if err != nil {
 			return out, err
 		}
 	}
 	for id, calls := range byExecutor {
-		rec, err := s.reconcileOn(id, calls)
-		if err != nil {
+		rec, err := s.reconcileWith(ctx, id, calls)
+		if s.isLost(err) || s.ctx().Err() != nil {
 			return out, err
+		}
+		if err != nil {
+			s.d.cfg.Logger.Warn("driver: acquire could not reconcile executor; started calls will be checked on renewal",
+				"session", s.id, "executor", id, "error", err)
+			for _, call := range calls {
+				if s.callStatus(core.CallID(call)) == core.Started {
+					out.Live = append(out.Live, call)
+				}
+			}
+			continue
 		}
 		s.recordIncarnation(id, seen)
 		out.Live = append(out.Live, rec.Live...)
@@ -457,37 +474,26 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 	return out, nil
 }
 
-func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliation, error) {
-	wait := 100 * time.Millisecond
-	for {
-		rec, err := s.reconcileOnce(id, calls)
-		if err == nil || s.isLost(err) || s.ctx().Err() != nil {
-			return rec, err
-		}
-		if errors.Is(err, executor.ErrUnauthorized) {
-			// A wrong token does not heal by asking again. The session stops with its lease kept,
-			// so it is taken again only once the lease runs out, and each attempt is logged as an
-			// error by the loop.
-			return rec, fmt.Errorf("executor %s refused the driver's token: %w", id, err)
-		}
-		s.d.cfg.Logger.Warn("driver: reconcile failed; asking again", "session", s.id, "executor", id, "wait", wait, "error", err)
-		if err := s.d.cfg.Clock.Sleep(s.ctx(), wait); err != nil {
-			return rec, err
-		}
-		wait = min(2*wait, 5*time.Second)
-	}
+// reconcileOnce bounds a registry lookup and command together, for callers outside acquire.
+func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
+	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
+	defer cancel()
+	return s.reconcileWith(ctx, id, calls)
 }
 
-// reconcileOnce leaves retries to its caller: a renewing driver must not wait for a restart.
-func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
-	ex, err := s.d.cfg.CurrentExecutor(s.ctx(), id)
+func (s *session) reconcileWith(ctx context.Context, id string, calls []string) (executor.Reconciliation, error) {
+	ex, err := s.d.cfg.CurrentExecutor(ctx, id)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
 		return executor.Reconciliation{Missing: calls}, nil
 	}
 	if err != nil {
 		return executor.Reconciliation{}, err
 	}
-	return ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
+	result, err := ex.Reconcile(ctx, executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
+	if errors.Is(err, executor.ErrRecordDirLost) {
+		return executor.Reconciliation{Missing: calls}, nil
+	}
+	return result, err
 }
 
 // apply steps the core. A cost limit takes effect only when the core reads cancel_applied,
@@ -569,6 +575,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
 		s.rebase(cp.CoversTo)
+		s.forget(cp.CoversTo)
 	}
 	return nil
 }
@@ -594,6 +601,9 @@ func (s *session) liveOwn(ev event.Event) bool {
 // it; no later lease hands it over, since each hands over only its own. A read that fails here is
 // logged: the client then finds the event in the log when it reads the session again.
 func (s *session) flushLive(ctx context.Context) {
+	if !s.wrote.Load() {
+		return
+	}
 	evs, err := s.log().Range(ctx, s.id, s.fed+1, math.MaxInt64)
 	if err != nil {
 		s.d.cfg.Logger.Warn("driver: the live sink may lack events this lease wrote", "session", s.id, "after_seq", s.fed, "error", err)
@@ -648,15 +658,34 @@ func (s *session) rebase(coversTo int64) {
 	s.since = slices.Clone(s.since[i:])
 }
 
+// forget drops what the session keeps of each call the core let go at a checkpoint, which covered
+// its reply and its result, and of each failed reply the checkpoint covered: no later event names
+// them. So these maps hold the window's calls, not every call of a lease held for long.
+func (s *session) forget(coversTo int64) {
+	held := make(map[core.CallID]bool, len(s.state.Calls))
+	for _, c := range s.state.Calls {
+		held[c.ID] = true
+	}
+	maps.DeleteFunc(s.planned, func(id core.CallID, _ event.ToolPlanned) bool { return !held[id] })
+	maps.DeleteFunc(s.replyCalls, func(id core.CallID, _ event.Item) bool { return !held[id] })
+	maps.DeleteFunc(s.startedOn, func(id core.CallID, _ string) bool { return !held[id] })
+	maps.DeleteFunc(s.terminal, func(seq int64, _ core.Fault) bool { return seq <= coversTo })
+}
+
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
 // runs it feeds nothing, and a cancel or close request it reads cancels the call.
 func (s *session) catchUp() error {
-	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+	from := s.fed
+	if s.model != nil {
+		from = max(from, s.scanned)
+	}
+	evs, err := s.log().Range(s.ctx(), s.id, from+1, math.MaxInt64)
 	if err != nil {
-		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
+		return fmt.Errorf("read the log after seq %d: %w", from, err)
 	}
 	if s.model != nil {
 		for _, ev := range evs {
+			s.scanned = ev.Seq
 			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
 				s.model.stop()
 			}
@@ -684,10 +713,12 @@ func (s *session) drain() error {
 }
 
 // idle says whether the session has nothing to do until a new event: no turn, no call, no
-// compaction or end on its way, and no model call running.
+// compaction or end on its way, and no model call running. A waiting input is work only while the
+// session is open: a closing or ended session starts no turn, and the log keeps the input.
 func (s *session) idle() bool {
 	st := s.state
-	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || len(st.Waiting) > 0 || st.Compacting {
+	waits := st.Session == core.SessionOpen && len(st.Waiting) > 0
+	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || waits || st.Compacting {
 		return false
 	}
 	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing || st.Session == core.SessionClosing {

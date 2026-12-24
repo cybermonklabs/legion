@@ -185,7 +185,6 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 		{[]string{"completion", "powershell", "extra"}, 2, `legion completion powershell: unexpected argument "extra"`},
 		{[]string{"help", "nope"}, 2, `legion help: unknown help topic "nope"`},
 		{[]string{"help", "claims", "frob"}, 2, `legion help: unknown help topic "claims frob"`},
-		{[]string{"help", "harness"}, 2, `legion help: unknown help topic "harness"`},
 		{[]string{"help"}, 0, ""},
 		{[]string{"help", "claims", "spawn"}, 0, ""},
 		{[]string{"help", "launcher", "role-init"}, 0, ""},

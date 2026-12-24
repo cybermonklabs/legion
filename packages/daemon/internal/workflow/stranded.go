@@ -145,7 +145,7 @@ func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-func worksItsRolesStep(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
+func WorksItsRolesStep(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
 	run, ran := record.RunOfStep(runs, issue.Key, step)
 	if ran && run.Ref.Generation() != issue.Generation {
 		ran = false
@@ -162,7 +162,7 @@ type stoppedStep struct {
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim,
 	runs []record.Run, stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
 	for _, step := range issue.Running {
-		if worksItsRolesStep(c, issue, step, runs) {
+		if WorksItsRolesStep(c, issue, step, runs) {
 			return step, true, nil
 		}
 	}
@@ -175,7 +175,7 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 		read = stoppedStep{step: step, ok: ok}
 		stopped[issue.Key] = read
 	}
-	if !read.ok || !worksItsRolesStep(c, issue, read.step, runs) {
+	if !read.ok || !WorksItsRolesStep(c, issue, read.step, runs) {
 		return record.RunningStep{}, false, nil
 	}
 	return read.step, true, nil
