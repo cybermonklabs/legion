@@ -41,6 +41,6 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, delivery push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
-- **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect. Change the assigned working copy only during implementation.
+- **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
 - **Returned work:** Use `skill://executing-plans`. Preserve the tester's failing check. Send proposed check changes to the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
 - **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing delivered work or sending the task back.

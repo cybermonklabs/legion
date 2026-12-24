@@ -20,7 +20,7 @@ On an older run whose `Steps:` line ends `then Legion's retro and merge.`, run t
 
 Do not edit workspace files, branches or bookmarks.
 Make no commit or push. Write no handoff report. Complete as step 9 directs.
-Outside the retro, you can save your own work in a separate recovery copy without changing the reviewed head.
+Outside the retro, you can save your own work on a new recovery branch from a separate copy, without changing the reviewed head.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 
 ## Steps

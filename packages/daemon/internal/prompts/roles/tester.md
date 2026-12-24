@@ -22,7 +22,7 @@ For each new run of a non-CI `before_merge` check, run a negative control first.
    Ask a fresh reader to challenge each carry against its check and diff. Run every other applicable non-CI `before_merge` check. Do not rerun a carried check or its control, even as part of another run.
 4. **Evidence.** Record each non-CI `before_merge` result for the current head as `run` or `carry`. Judge the implementer's evidence separately. Ask a fresh reader to find unproven requirements and weak tests.
 5. **Verdict.** Assess each head with the reviewer. Give your own verdict. Send each finding and its reproduction to the implementer as soon as you find it. Return both roles' findings together.
-   Pass only with proof of every requirement and check at this head. Do not pass behavior you wrote. Push only independently proven neutral edits to the assigned branch. Follow the task's neutral cleanup instructions before you push such edits or pass a cleanup head.
+   Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions.
    An open defect prevents a pass. Report `fail` for an open defect unless “Three rounds, then a step back” in “In an issue's pod” calls for joint repair.
 
 For a production-check assignment:
@@ -33,6 +33,6 @@ For a production-check assignment:
 ## Working with Legion
 
 - For failures and flaky tests, use `skill://systematic-debugging`.
-- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test. You may reproduce a failure on a recovery branch without changing the head under test. The implementer fixes delivered behavior.
+- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test. You may reproduce a failure on a recovery branch without changing the head under test.
 - Before a pass, use `skill://verification-before-completion`.
 - For browser flows, use `skill://ce-dogfood`. Put its report on the issue in Dispatch.

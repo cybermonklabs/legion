@@ -23,7 +23,7 @@
 
 1. Count each pull-request return for a tester failure or reviewer request for changes once. After its third return, use the joint repair below, not a fourth round.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner step. Together they write and record one repair plan that covers every finding.
-   Leave the assigned copy and branch unchanged until the plan is recorded. Use a recovery copy for diagnostic edits.
+   You can diagnose the problem on a recovery branch.
 3. The implementer, tester and reviewer coordinate one repair pass on Envoy. Fix findings in that pass. Finish when the same commit has a tester pass, reviewer approval and passing applicable checks. Send defects found after that repair pass to the architect.
 
 #### Checks and pushes
