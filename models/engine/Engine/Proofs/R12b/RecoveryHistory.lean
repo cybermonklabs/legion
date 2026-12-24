@@ -1196,10 +1196,10 @@ private theorem workTailNoFreshDuty (merge : OpaqueMerge.State) (arm : WorkArm) 
       subst id
       have exactScope : k = key := by
         have shape : clock = probe.clock := (Option.some.inj (show some probe.clock = some clock from found)).symm
-        subst clock
-        exact scope.symm
-      subst k
-      have actor : attempt = 3 := (Option.some.inj reader.1).symm
+        exact scope.symm.trans (congrArg OwedRecord.key shape)
+      rw [exactScope] at reader
+      have authority : some 3 = some attempt := reader.1
+      have actor := (Option.some.inj authority).symm
       subst attempt
       cases fresh.1
     · have exactId : id = 4 := onlyRecoveryCell found
@@ -1231,9 +1231,8 @@ theorem workRecoveryPulseScheduled (merge : OpaqueMerge.State) (n : Nat) :
       (workRecoveryRun merge .dropsDecision).event m = .fleet answerLabel := by
   refine ⟨30 + 2 * n, by omega, ?_, ?_⟩
   all_goals have pulse : workRecoveryPulse .dropsDecision (2 * n) := ⟨rfl, by omega⟩
-  · rw [(workRecoveryTailLabels merge .dropsDecision (2 * n)).1, if_pos pulse]
-  · rw [(workRecoveryTailLabels merge .dropsDecision (2 * n)).2.1, if_pos pulse]
-    rfl
+  · rw [(workRecoveryTailLabels merge .dropsDecision (2 * n)).1, ite_eq_left pulse]
+  · rw [(workRecoveryTailLabels merge .dropsDecision (2 * n)).2.1, ite_eq_left pulse] <;> rfl
 
 theorem workRecoveryClockRuns (merge : OpaqueMerge.State) (arm : WorkArm) :
     ClockRuns (workRecoveryRun merge arm) := by
@@ -1251,5 +1250,125 @@ theorem workRecoveryClockRuns (merge : OpaqueMerge.State) (arm : WorkArm) :
 
 #print axioms workRecoveryClockRuns
 #print axioms workRecoveryPulseScheduled
+
+private theorem workTailStillWaiting (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    (world (workTailPoint merge arm n)).openPersonWait key := by
+  cases arm <;> exact ⟨7, recoveryAsk, rfl, rfl, rfl, rfl⟩
+
+private theorem workTailNoSilent (merge : OpaqueMerge.State) (arm : WorkArm) (n id attempt : Nat) {next} :
+    ¬ RuleRunner.Step arm.rules (workTailPoint merge arm n) .daemon (.replaceSilent id attempt) next := by
+  intro edge
+  cases edge
+  expose_names
+  cases arm
+  · have same : id = 4 := onlyRecoveryCell duty
+    subst id; cases openDuty
+  · have same : id = 4 := onlyRecoveryCell duty
+    subst id
+    have shape : owed = probe.clock := (Option.some.inj (show some probe.clock = some owed from duty)).symm
+    subst owed
+    exact noPersonWait (workTailStillWaiting merge .dropsDecision n)
+  · have same : id = 4 := onlyRecoveryCell duty
+    subst id; cases openDuty
+
+private theorem workTailLedger (merge : OpaqueMerge.State) (arm : WorkArm) (n issue : Nat) :
+    let s := workTailPoint merge arm n
+    (∃ mode, (s.native.drain.ledger s.fleet issue).phase = .active mode) ∧
+    (s.native.drain.ledger s.fleet issue).process = .running := by
+  let s := workTailPoint merge arm n
+  change (∃ mode, (s.native.drain.ledger s.fleet issue).phase = .active mode) ∧
+    (s.native.drain.ledger s.fleet issue).process = .running
+  have untracked : s.native.drain.control issue = none := by cases arm <;> rfl
+  unfold NativeDrain.State.ledger
+  rw [untracked]
+  cases (NativeDrain.world s.fleet).dispatch.issues issue <;> exact ⟨⟨_, rfl⟩, rfl⟩
+
+private theorem workTailNotDraining {merge arm n issue old target}
+    (draining : ((workTailPoint merge arm n).native.drain.ledger
+      (workTailPoint merge arm n).fleet issue).phase = .draining old target) : False := by
+  obtain ⟨_, active⟩ := (workTailLedger merge arm n issue).1
+  cases active.symm.trans draining
+
+private theorem workTailTransport (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat)
+    {part action next}
+    (step : RuleRunner.SenderStep (workTailPoint merge arm n) recoveryMail part action next) :
+    ¬ senderSelected action := by
+  intro selected
+  cases step <;> try cases selected
+  case offer =>
+    expose_names
+    cases req with
+    | work id => exact nonWork id rfl
+    | parent key => exact durable (by cases arm <;> rfl)
+    | terminal id => exact durable (by cases arm <;> rfl)
+    | grant id =>
+      by_cases same : id = 3
+      · subst id; cases fresh
+      · apply False.elim
+        apply durable
+        cases arm <;>
+          change (put (fun _ : Nat => (none : Option Admission.Reply)) 3
+            (some (.committed ⟨0, 2⟩)) id).map RuleRunner.ReplyPayload.grant = none
+        all_goals simp [put, same]
+  case arrive =>
+    expose_names
+    cases (CloseMail.receivedClearsOffers (fun _ => rfl) req).symm.trans offered
+  case receive =>
+    expose_names
+    cases (CloseMail.receivedClearsOffers (fun _ => rfl) req).symm.trans offered
+  case retry =>
+    expose_names
+    cases (CloseMail.receivedClearsExpirations (fun _ => rfl) req).symm.trans expired
+
+private theorem workTailNoDuplicateEnqueue {merge arm n id duty next}
+    (move : WorkStep (fleet (workTailPoint merge arm n)).work .daemon (.enqueue id duty) next) : False := by
+  cases move
+  expose_names
+  cases duty with
+  | deliver report =>
+    obtain ⟨_, _, found, _⟩ := ready
+    cases arm <;> cases found
+  | commit obligation decision =>
+    obtain ⟨_, _, _, found, _, _, authored, _, fresh, _⟩ := ready
+    cases arm
+    · have same : obligation = 4 := onlyRecoveryCell found
+      subst obligation; cases fresh
+    · have same : obligation = 4 := onlyRecoveryCell found
+      subst obligation
+      have decisionAt : some probe.decision = some decision := authored
+      have exactDecision := Option.some.inj decisionAt
+      subst decision
+      exact unique 5 rfl
+    · have same : obligation = 4 := onlyRecoveryCell found
+      subst obligation; cases fresh
+
+private theorem workTailNoRelease {merge arm n res}
+    (held : res ∈ (fleet (workTailPoint merge arm n)).occupied)
+    (reason : (∃ why, (fleet (workTailPoint merge arm n)).grantReplies res.id = some (.refused why)) ∨
+      ∃ issue, (world (workTailPoint merge arm n)).dispatch.issues res.key.issue = some issue ∧
+        (issue.key res.key.issue ≠ res.key ∨ issue.row.status = .done ∨ issue.row.status = .backlog ∨
+          issue.row.status = .icebox ∨ issue.row.status = .triage)) : False := by
+  have only : res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] := by cases arm <;> exact held
+  have sameRes := List.mem_singleton.mp only
+  subst res
+  rcases reason with ⟨_, refused⟩ | ⟨issue, found, obsolete⟩
+  · cases arm <;> cases refused
+  · have same : row = issue := by cases arm <;> exact Option.some.inj found
+    subst issue
+    rcases obsolete with changed | done | backlog | icebox | triage
+    · exact changed rfl
+    · cases done
+    · cases backlog
+    · cases icebox
+    · cases triage
+
+private theorem workTailOnlyRecurringAnswer {merge arm n id next}
+    (step : WorkStep (fleet (workTailPoint merge arm n)).work .dispatch (.answer id) next) :
+    arm = .dropsDecision ∧ id = 5 := by
+  cases step <;> expose_names
+  all_goals cases arm
+  all_goals have same : id = 5 := onlyRecoveryCell sent
+  all_goals subst id
+  all_goals first | exact ⟨rfl, rfl⟩ | cases pending
 
 end Engine.V7.Proofs.R12b.RecoveredDecision

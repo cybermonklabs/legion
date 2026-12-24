@@ -133,8 +133,11 @@ private theorem terminalTailLabels (merge : OpaqueMerge.State) (faulty : Bool) (
     have start := (terminalMatchedPrefixEnds merge true).1.symm
     have mail := (terminalMatchedPrefixEnds merge true).2.symm
     refine ⟨(p.joinOwnerAtTail t rfl start mail n).trans ?_, (p.joinEventAtTail t rfl start mail n).trans ?_,
-      p.joinSenderEventAtTail t rfl start mail n⟩ <;>
-      by_cases hit : n % 2 = 0 <;> simp [terminalPulseAt, terminalUnansweredRunTail, pulseTailWithOwner, hit]
+      p.joinSenderEventAtTail t rfl start mail n⟩
+    · change (if n % 2 = 0 then Part.dispatch else .daemon) = _
+      rfl
+    · change (if n % 2 = 0 then RuleRunner.Event.fleet RootShutdown.answer else .fleet .tick) = _
+      rfl
 
 set_option maxHeartbeats 1400000 in
 private theorem labels (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
@@ -183,6 +186,7 @@ private theorem terminalScriptMatches : MatchedArrivals (terminalOutside false) 
 attribute [local simp] entries takes owner event signal grant stop nativeInputAt Input.isNativeIntake
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent DispatchCommand
 attribute [local simp] RuleRunner.EligibilityVerdict.event AttemptEnd.label RootShutdown.submit RootShutdown.answer
+attribute [local simp] RetryTrace.enqueueEvent RootShutdown.release
 
 private theorem terminalStartsSent (merge : OpaqueMerge.State) (faulty : Bool) :
     StartSent (terminalRun merge faulty) 5 3 root ∧ StartSent (terminalRun merge faulty) 21 9 root := by
@@ -245,7 +249,7 @@ theorem terminalCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
   · intro n e; rw [atOwner, atEvent]; cases faulty <;> terminal_cases n <;> simp [terminalPulseAt] <;> split <;> simp
   · intro n e; simp only [Seen, atOwner, atEvent]
     cases faulty <;> terminal_cases n <;> simp [terminalPulseAt] <;>
-      first | (intro h; cases h; simp) | (split <;> simp)
+      first | (split <;> simp) | (intro h; cases h <;> rfl)
   · apply sampleScriptDelivers
     intro n command entry mandatory
     by_cases optional : n = 28 ∨ n = 35
@@ -392,8 +396,7 @@ private theorem badNeverDrains (merge : OpaqueMerge.State) (n : Nat) (action : N
     (terminalMutantRun merge).event n ≠ .drain action := by
   have atEvent : (terminalMutantRun merge).event n = event true n := (labels merge true n).2.1
   rw [atEvent]
-  terminal_cases n <;> try (intro impossible; cases impossible)
-  split <;> intro impossible <;> cases impossible
+  terminal_cases n <;> simp [event, terminalPulseAt] <;> split <;> simp
 
 private theorem badTerminalNoDisposition (merge : OpaqueMerge.State) (n : Nat) (after : 25 ≤ n)
     (d : ActionDisposition) :
@@ -406,7 +409,7 @@ private theorem badTerminalNoDisposition (merge : OpaqueMerge.State) (n : Nat) (
     rintro ⟨_, _, _, _, _, committed, _⟩
     cases (badNoTerminalReply merge (n + 1)).symm.trans committed
   | refused =>
-    rintro ⟨_, _, same, _, _, _, _, _, refused, _⟩
+    rintro ⟨_, _, same, _, _, _, _, _, _, refused, _⟩
     cases same
     cases (badNoTerminalReply merge (n + 1)).symm.trans refused
   | failed => rintro ⟨_, _, different, _⟩; cases different
@@ -490,6 +493,7 @@ private theorem terminalOnlyFault : SingleFault (terminalRules true) := by
   simp [terminalRules] at member
   exact member
 
+set_option maxHeartbeats 3800000 in
 /-- The terminal comparison uses one exact authoring cut. Its bad side can
 handle the same ready reply forever without recording any disposition. -/
 theorem terminalReceiptOfMatchedTemporal (original : CertifiedOriginal Temporal DurableLife)
@@ -501,9 +505,9 @@ theorem terminalReceiptOfMatchedTemporal (original : CertifiedOriginal Temporal 
   let owed : OwedRecord := ⟨root, 0, 1⟩
   let probe : OwedRecord × Nat × ActionId := (owed, 4, .terminal 4)
   have goodBoot : Boots good :=
-    ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+    ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h; rfl), rfl, rfl⟩
   have badBoot : Boots bad :=
-    ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+    ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h; rfl), rfl, rfl⟩
   have goodInput := terminalCausalInputs merge false
   have badInput := terminalCausalInputs merge true
   have triggered (faulty : Bool) :
