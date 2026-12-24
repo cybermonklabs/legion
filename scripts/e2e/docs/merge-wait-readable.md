@@ -48,7 +48,9 @@ of the `mergeWait` object it decodes to for what the wait says, and of the body'
 | `the-negative-control` | the second issue's reviewer requesting changes, which ends its round | out of one state body: the driven issue carries `mergeWait`, the issue whose round ended carries no such key, and neither does the issue whose pull request the record holds closed, though its reviewer's approval stands at that head — the object is for an open pull request alone |
 | `the-wait-ends` | GitHub answers `behind` after another push to the base | The issue moves to `accepting`. Its pull request still reads `behind`, but it has no `mergeWait`. |
 
-A settlement does not end this wait. The final step reads GitHub's merge state and advances the round on `behind`. The repository's rules still control the merge.
+A settlement does not end this wait.
+The final step reads GitHub's merge state and advances the round on `behind`.
+The repository's rules still control the merge.
 
 What the proof stands in for lies outside the rule:
 the broker is a native `nats-server`, GitHub is a REST stand-in for the pull requests the proof drives, whose answer for a head

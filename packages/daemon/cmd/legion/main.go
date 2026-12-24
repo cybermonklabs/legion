@@ -210,9 +210,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
-	for _, line := range branchRefusedLines(state.Issues) {
-		fmt.Fprintln(stdout, line)
-	}
+
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
@@ -669,22 +667,6 @@ func heldSummary(held []api.HeldOutboxRow) string {
 	longest := slices.MaxFunc(held, func(a, b api.HeldOutboxRow) int { return cmp.Compare(a.WaitedSeconds, b.WaitedSeconds) })
 	return fmt.Sprintf("held lifecycle rows: %d; the longest waiting, %s row %d of %s, has waited %s behind row %d",
 		len(held), longest.Kind, longest.ID, longest.Issue, time.Duration(longest.WaitedSeconds)*time.Second, longest.WaitsOn)
-}
-
-func branchRefusedLines(issues map[string]api.Issue) []string {
-	var lines []string
-	for _, key := range slices.Sorted(maps.Keys(issues)) {
-		refused := issues[key].BranchRefused
-		if refused == nil {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("  %s row %d, %s refused as %s at %s: %s",
-			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), terminalText(refused.Reason)))
-	}
-	if len(lines) == 0 {
-		return []string{"refused issue branches: none"}
-	}
-	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
 }
 
 type entryBehind struct {
