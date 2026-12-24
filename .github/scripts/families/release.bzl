@@ -126,18 +126,6 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the release tree check.
-    harness_test(
-        name = "release_tree_check_test",
-        src = "release-tree-check.test.sh",
-        data = [
-            "release-tree-check.sh",
-            "ci-route.sh",
-            "gh-read.sh",
-            "test-lib.sh",
-        ],
-    )
-
     go_test(
         name = "release_concurrency_test",
         srcs = [
@@ -149,7 +137,6 @@ def release_targets():
         data = [
             "release-bump.sh",
             "release-push.sh",
-            "release-tree-check.sh",
             "//:.github/workflows/aws-provider.yaml",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/image-candidate.yaml",

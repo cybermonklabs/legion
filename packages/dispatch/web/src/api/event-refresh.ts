@@ -385,7 +385,10 @@ function referencePanels(matches: (references: GraphReferences) => boolean): Ref
 }
 
 function referencePanel(reference: string): RefreshTarget {
-  return { exact: true, queryKey: ["references", "to", reference] };
+  return {
+    queryKey: ["references", "to", reference],
+    when: (_data, query) => query.queryKey.length === 3 || query.queryKey[3] === "node",
+  };
 }
 
 function eventDocument(event: DispatchEvent): string | undefined {
