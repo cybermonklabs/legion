@@ -395,10 +395,6 @@ export function newestText(turn: ModelTurn): string {
   return stringsIn(JSON.parse(turn.newest)).join("\n");
 }
 
-/** The line an update of earlier lists of people's answers holds (`answersDelta`,
- *  packages/pi-envoy/src/session-answers-delta.ts): it adds to the lists before it. */
-const ANSWERS_UPDATE = "\nThese items add to or update earlier lists.";
-
 /** A message's text: its string, or its text blocks one per line, as pi-envoy places a list. */
 function messageText(message: unknown): string {
   if (typeof message !== "object" || message === null || !("content" in message)) return "";
@@ -415,21 +411,6 @@ function messageText(message: unknown): string {
         : ""
     )
     .join("\n");
-}
-
-/** The lists of people's answers pi-envoy placed in `turn`'s request, oldest first: each user
- *  message from the list's marker (`SESSION_ANSWERS_MARKER`). */
-export function answersListsIn(turn: ModelTurn): string[] {
-  return ownMessages(turn.request.body)
-    .filter(
-      (message) =>
-        typeof message === "object" &&
-        message !== null &&
-        "role" in message &&
-        message.role === "user"
-    )
-    .map(messageText)
-    .filter((text) => text.startsWith(SESSION_ANSWERS_MARKER));
 }
 
 /** Whether a message of `turn`'s request other than a list of people's answers holds `text`: the
@@ -493,15 +474,6 @@ export function bringsAsOwnTurn(turn: ModelTurn, post: string, body: string): bo
       text.includes(`Dispatch message ${post}, the person's own words:\n${words}`)
     );
   });
-}
-
-/** What `turn`'s model reads as people's answers: the newest whole list pi-envoy placed in the
- *  request and each update after it, since a list replaces every earlier one and an update adds to
- *  the list before it. */
-export function currentAnswers(turn: ModelTurn): string {
-  const lists = answersListsIn(turn);
-  const whole = lists.findLastIndex((list) => !list.includes(ANSWERS_UPDATE));
-  return lists.slice(Math.max(whole, 0)).join("\n");
 }
 
 /** How many times `text` stands in `list`. */
