@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "engineevent",
+    srcs = [
+        "engine_events_generated.go",
+        "engine_records_generated.go",
+        "engine_requests_generated.go",
+        "validation.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/engineevent",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema"],
+)
+
+go_test(
+    name = "engineevent_test",
+    size = "small",
+    srcs = ["contract_test.go"],
+    data = ["//packages/contracts:files_fixtures_engine_any"],  # keep
+    embed = [":engineevent"],
+)
+
+filegroup(
+    name = "reads_contracts",
+    srcs = glob(["engine_*_generated.go"]),
+    visibility = ["//packages/contracts:__pkg__"],
+)

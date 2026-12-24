@@ -261,6 +261,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { engineGoOutputs } from "./gen-go-engine";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
@@ -2209,6 +2210,7 @@ const outputs = [
     rendered: renderEnvoyNativeRoleChainGo(),
     language: "go",
   },
+  ...(await engineGoOutputs()),
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 function formatGo(gofmt: string, files: readonly string[]): void {

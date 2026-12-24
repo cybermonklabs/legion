@@ -1,0 +1,189 @@
+{
+  "EngineWorkRecord": [
+    {
+      "issue_key": "SMOKE-1",
+      "revision": 21,
+      "run_epoch": 1,
+      "mode": "a2",
+      "mode_epoch": 1,
+      "record_revision": 5,
+      "custodian": "ses_architect",
+      "decisions": [
+        {
+          "decision_id": "7b0c2f8e-46a1-4d61-9a0e-1f7f0d2c5a10",
+          "record_revision": 1,
+          "obligation_ids": [],
+          "actions": [
+            {
+              "action_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+              "kind": "session_request",
+              "task_id": "t1",
+              "role": "implementer",
+              "model": null,
+              "work_label": "Implement the change",
+              "agent_key": null,
+              "brief": "Implement the approved change and open its pull request.",
+              "checkout": {
+                "repo": "sjawhar/legion-smoke",
+                "ref": "main",
+                "commit": null,
+                "base": null
+              },
+              "inputs": []
+            }
+          ]
+        }
+      ],
+      "session_requests": [
+        {
+          "request_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+          "decision_id": "7b0c2f8e-46a1-4d61-9a0e-1f7f0d2c5a10",
+          "record_revision": 1,
+          "task_id": "t1",
+          "role": "implementer",
+          "model": null,
+          "work_label": "Implement the change",
+          "agent_key": null,
+          "runtime_handle": "rh_5e1c0a7d-2b3f-4c8e-9d61-7a2f0b4c3e19",
+          "run_epoch": 1,
+          "mode_epoch": 1,
+          "reported": true,
+          "holder": {
+            "session": "ses_implementer",
+            "attempt": "legion-smoke-1-implementer:1",
+            "state": "running",
+            "recorded_at": "2026-12-24T07:59:00Z"
+          }
+        }
+      ],
+      "reports": [
+        {
+          "handoff_id": "4e8a2c6f-1b9d-4d3e-a7c5-0f6b2e8d1a93",
+          "phase": "implement",
+          "request_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+          "attempt": "legion-smoke-1-implementer:1",
+          "outcome": "done",
+          "author": "ses_implementer",
+          "recorded_at": "2026-12-24T08:00:00.000001Z",
+          "credited": true,
+          "obligation_id": "f2a7c4e1-8b3d-4f6a-9c2e-5d1b7a3e9f40",
+          "evidence": {
+            "start_commit": null,
+            "end_commit": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+            "link": null,
+            "pull_requests": [
+              {
+                "repo": "sjawhar/legion-smoke",
+                "number": 12,
+                "head": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a"
+              }
+            ]
+          }
+        }
+      ],
+      "obligations": [
+        {
+          "obligation_id": "f2a7c4e1-8b3d-4f6a-9c2e-5d1b7a3e9f40",
+          "kind": "report",
+          "source_kind": "handoff",
+          "source_id": "4e8a2c6f-1b9d-4d3e-a7c5-0f6b2e8d1a93",
+          "owed_since": "2026-12-24T08:00:00.000001Z",
+          "state": "decided",
+          "record_revision": 3
+        },
+        {
+          "obligation_id": "6b1e9d3a-2c7f-4e8b-9a5d-3f0c1e7b2d64",
+          "kind": "pull_request_finalized",
+          "source_kind": "pull_request",
+          "source_id": "sjawhar/legion-smoke#12",
+          "owed_since": "2026-12-24T09:30:00Z",
+          "state": "open",
+          "record_revision": 4
+        }
+      ],
+      "delivery_set": {
+        "record_revision": 2,
+        "verification_version": 3,
+        "delivers": "repository",
+        "pull_requests": [{ "repo": "sjawhar/legion-smoke", "number": 12, "task_id": "t1" }],
+        "obsolete": false
+      },
+      "finalized": [
+        {
+          "repo": "sjawhar/legion-smoke",
+          "number": 12,
+          "outcome": "merged",
+          "merged_commit": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+          "base_ref": "main",
+          "protected_base": true,
+          "in_delivery_set": true,
+          "obligation_id": "6b1e9d3a-2c7f-4e8b-9a5d-3f0c1e7b2d64",
+          "finalized_at": "2026-12-24T09:30:00Z"
+        }
+      ],
+      "close_basis": {
+        "holds": false,
+        "basis_revision": 17,
+        "work_record_revision": 5,
+        "verification_version": 3,
+        "unmet": [{ "condition": "after_merge", "ref": "smoke-after-merge" }]
+      }
+    },
+    {
+      "issue_key": "SMOKE-2",
+      "revision": 2,
+      "run_epoch": 1,
+      "mode": "a1",
+      "mode_epoch": 1,
+      "record_revision": 0,
+      "custodian": null,
+      "decisions": [],
+      "session_requests": [],
+      "reports": [],
+      "obligations": [],
+      "delivery_set": null,
+      "finalized": [],
+      "close_basis": null
+    }
+  ],
+  "EngineRuntimeHandle": [
+    {
+      "runtime_handle": "rh_9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d",
+      "issue_key": "SMOKE-1",
+      "request_id": "c3e9b7a1-5d2f-4a6e-8b1c-9f0d7e2a6b35",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "task_id": "t1",
+      "role": "merger",
+      "model": "anthropic/claude-sonnet",
+      "work_label": "Merge",
+      "agent_key": "merger-t1",
+      "brief": "Merge pull request 12 after its checks pass.",
+      "checkout": {
+        "repo": "sjawhar/legion-smoke",
+        "ref": "refs/pull/12/head",
+        "commit": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+        "base": "main"
+      },
+      "inputs": [
+        {
+          "handoff_id": "4e8a2c6f-1b9d-4d3e-a7c5-0f6b2e8d1a93",
+          "phase": "implement",
+          "request_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+          "attempt": "legion-smoke-1-implementer:1",
+          "outcome": "done",
+          "author": "ses_implementer",
+          "recorded_at": "2026-12-24T08:00:00.000001Z",
+          "credited": true,
+          "obligation_id": "f2a7c4e1-8b3d-4f6a-9c2e-5d1b7a3e9f40",
+          "evidence": {
+            "start_commit": null,
+            "end_commit": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+            "link": null,
+            "pull_requests": []
+          }
+        }
+      ]
+    }
+  ]
+}

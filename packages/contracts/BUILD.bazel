@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
+    "//packages/envoy/engineevent:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
     "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",
@@ -112,7 +113,10 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob(["scripts/gen-go*.ts"]) + [
+    data = glob([
+        "scripts/gen-go*.ts",
+        "schemas/engine-*.schema.json",
+    ]) + [
         "fixtures/dispatch-frame-verdicts.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
@@ -854,4 +858,11 @@ exports_files(
 exports_files(
     ["fixtures/command-reply-outcomes.json"],
     visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "files_fixtures_engine_any",
+    srcs = glob(["fixtures/engine-*/*.json"]),
+    visibility = ["//packages/envoy/engineevent:__pkg__"],
 )

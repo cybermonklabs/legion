@@ -1,0 +1,107 @@
+{
+  "EngineWorkDecisionRequest": [
+    {
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_record_revision": 0,
+      "obligation_ids": [],
+      "actions": [
+        {
+          "action_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+          "kind": "session_request",
+          "task_id": "t1",
+          "role": "implementer",
+          "model": null,
+          "work_label": "Implement the change",
+          "agent_key": null,
+          "brief": "Implement the approved change and open its pull request.",
+          "checkout": { "repo": "sjawhar/legion-smoke", "ref": "main", "commit": null, "base": null },
+          "inputs": []
+        }
+      ]
+    },
+    {
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_record_revision": 3,
+      "obligation_ids": ["f2a7c4e1-8b3d-4f6a-9c2e-5d1b7a3e9f40"],
+      "actions": [
+        {
+          "action_id": "c3e9b7a1-5d2f-4a6e-8b1c-9f0d7e2a6b35",
+          "kind": "session_request",
+          "task_id": "t1",
+          "role": "merger",
+          "model": "anthropic/claude-sonnet",
+          "work_label": "Merge",
+          "agent_key": "merger-t1",
+          "brief": "Merge pull request 12 after its checks pass.",
+          "checkout": {
+            "repo": "sjawhar/legion-smoke",
+            "ref": "refs/pull/12/head",
+            "commit": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+            "base": "main"
+          },
+          "inputs": ["4e8a2c6f-1b9d-4d3e-a7c5-0f6b2e8d1a93"]
+        }
+      ]
+    },
+    {
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_record_revision": 5,
+      "obligation_ids": ["6b1e9d3a-2c7f-4e8b-9a5d-3f0c1e7b2d64"],
+      "actions": [
+        {
+          "action_id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+          "kind": "close",
+          "result": "verified"
+        }
+      ]
+    }
+  ],
+  "EngineDeliverySetRequest": [
+    {
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_record_revision": 2,
+      "verification_version": 3,
+      "delivers": "repository",
+      "pull_requests": [{ "repo": "sjawhar/legion-smoke", "number": 12, "task_id": "t1" }]
+    },
+    {
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_record_revision": 2,
+      "verification_version": 3,
+      "delivers": "no_repository_change",
+      "pull_requests": []
+    }
+  ],
+  "EngineProtectedBasesRequest": [{ "base_refs": ["main"] }],
+  "EngineReportFields": [
+    {
+      "session_request_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+      "attempt": "legion-smoke-1-implementer:1",
+      "outcome": "done",
+      "evidence": {
+        "start_commit": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+        "end_commit": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+        "link": "https://github.com/sjawhar/legion-smoke/pull/12",
+        "pull_requests": [
+          {
+            "repo": "sjawhar/legion-smoke",
+            "number": 12,
+            "head": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a"
+          }
+        ]
+      }
+    }
+  ],
+  "EngineAttemptFields": [
+    {
+      "request_id": "0d5f3a52-6c44-4c1f-9a4e-63d7f2b1e8c4",
+      "attempt": "legion-smoke-1-implementer:1",
+      "state": "running"
+    }
+  ]
+}
