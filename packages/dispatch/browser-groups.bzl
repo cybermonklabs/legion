@@ -678,9 +678,7 @@ BROWSER_REAL_GROUPS = [
     },
     {
         "seconds": 35,
-        "specs": [
-            "e2e/task-comment-drawing.e2e.ts",
-        ],
+        "specs": [],
     },
     {
         "seconds": 35,
@@ -1044,6 +1042,15 @@ BROWSER_SPLIT_SPECS = {
             2166,
             2167,
             2168,
+        ],
+    },
+    "e2e/task-comment-drawing.e2e.ts": {
+        "seconds": 137,
+        "shards": [
+            2186,
+            2187,
+            2188,
+            2189,
         ],
     },
     "e2e/textarea-list-tab.e2e.ts": {
