@@ -2516,9 +2516,8 @@ func TestAThrottledScanWaitsAtLeastRetryIntervalBeforeItsNextBatch(t *testing.T)
 	// The call's own bound (embed.Bounded) is armed on the same clock while the call is out, at
 	// callBound; the pause is the other deadline.
 	isPause := func(at time.Time) bool { return !at.Equal(start.Add(callBound)) }
-	paused := testwait.Until(t, "the scan's pause after its throttled batch, armed on the queue's clock", func() ([]time.Time, bool) {
-		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, isPause)
+	paused := fake.AwaitArmedWhere(t, "the scan's pause after its throttled batch", func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, isPause)
 	})
 	pause := paused[slices.IndexFunc(paused, isPause)].Sub(start)
 	if low, high := retryInterval+retry.Delay(1), retryInterval+retry.Delay(1)+retry.Delay(1)/2; pause < low || pause > high {
