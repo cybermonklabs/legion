@@ -380,8 +380,8 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 
 	want := resumeTaskOf(r.t, r.pool, r.engine, builderMember)
 	resume := r.heldTask(builderMember, claim.RoleImplementer)
-	if resume.Task != want {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q", resume, want)
+	if !implementerStartHolds(resume.Task, want, claim.IssueBranch(builderMember)) {
+		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q with its branch preparation", resume, want)
 	}
 	r.wantSent(builderMember, claim.RoleImplementer, resume.ID)
 	for _, role := range others {
