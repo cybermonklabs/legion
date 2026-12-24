@@ -1348,19 +1348,65 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
         top = Math.min(top, y - height / 2);
         bottom = Math.max(bottom, y + height / 2);
       }
-      const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
       return {
         mark: { width: mark.width, height: mark.height },
         target: { width: right - left, height: bottom - top },
-        hits: hit !== null && label.contains(hit),
       };
     });
     expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
     expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
     expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
-    expect(drawn.hits, `${name}'s label takes input at the top of its target`).toBe(true);
+    const checked = await box.getAttribute("aria-checked");
+    for (const want of [checked === "true" ? "false" : "true", checked]) {
+      const changes = await tapLabelAwayFromMark(page, box, name);
+      await expect(box, `${name} after a tap on its label away from its mark`).toHaveAttribute(
+        "aria-checked",
+        want ?? "false"
+      );
+      expect(await changes(), `${name}'s changes of aria-checked from one tap`).toBe(1);
+    }
   }
 });
+
+async function tapLabelAwayFromMark(
+  page: Page,
+  box: Locator,
+  name: string
+): Promise<() => Promise<number>> {
+  const at = await box.evaluate((button) => {
+    button.scrollIntoView({ block: "center" });
+    const label = button.closest("label");
+    if (label === null) throw new Error("a scope box needs its label");
+    const mark = button.getBoundingClientRect();
+    const face = label.getBoundingClientRect();
+    const before = getComputedStyle(label, "::before");
+    const top =
+      before.position === "absolute"
+        ? Math.min(face.top, face.top + face.height / 2 - Number.parseFloat(before.height) / 2)
+        : face.top;
+    const x = (mark.right + face.right) / 2;
+    const y = top + 1;
+    const hit = document.elementFromPoint(x, y);
+    const seen = { changes: 0 };
+    new MutationObserver((records) => {
+      seen.changes += records.filter((record) => record.attributeName === "aria-checked").length;
+    }).observe(button, { attributes: true });
+    Object.assign(button, { seenChanges: seen });
+    return {
+      x,
+      y,
+      onMark: x >= mark.left && x <= mark.right && y >= mark.top && y <= mark.bottom,
+      onLabel: hit !== null && label.contains(hit),
+    };
+  });
+  expect(at.onMark, `${name}'s tap point off its mark`).toBe(false);
+  expect(at.onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
+  await page.touchscreen.tap(at.x, at.y);
+  return () =>
+    box.evaluate(
+      (button) => (button as HTMLElement & { seenChanges: { changes: number } }).seenChanges.changes
+    );
+}
 
 test("at 390 px the scope labels a card draws without their padding keep the gap between them and stand on one line where they fit, wrap where they do not, and the card stays three lines, four where they wrap @phone @phone-only", async ({
   page,
