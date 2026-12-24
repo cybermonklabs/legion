@@ -68,21 +68,6 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	return msg
 }
 
-// The edge's consumer calls reach past its publish list, and this row pins how far, on the
-// nats-server 2.15.4: a narrowing of that reach fails
-// it, and so does a widening of the publish list it reads against. On a stream with the production
-// subjects, which a shared listener's user owns:
-//   - a direct publish of the edge's on another project's role subject is refused, and a push
-//     consumer the edge creates over a message it stored delivers that message on the same subject;
-//   - a consumer the edge creates on another project's Dispatch event, which the shared user
-//     stored, delivers that event to the edge's own inbox;
-//   - a push consumer whose deliver subject the stream carries is refused as a cycle;
-//   - the edge updates another listener's durable to deliver to its own inbox, and deletes it;
-//   - a subscription to the relay subjects under deliver.> is refused, and so is one to a subject
-//     two tokens past the prefix, while one to a single session's relay subject is admitted and
-//     receives what is published there. nats-server 2.15.4 checks a subscription against the
-//     allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at sublist.go:565-596), and
-//     the entry notifications.envoy.deliver.* covers one token past the prefix, not ">".
 func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
@@ -180,13 +165,6 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	})
 }
 
-// One edge machine answers another machine's relay frame and reads only its own receipts
-// (natsgrant.EdgeRelayReplyPrefix), on nats-server 2.15.4: edge-a
-// publishes a frame on a session's relay subject with a reply subject of its own family, as the
-// machine holding the session's consumer does; edge-b, serving the session's relay socket, reads
-// the frame and answers it, and edge-a receives the answer. edge-b's subscription to edge-a's
-// receipt family is refused naming the family, and edge-b reads its own family's receipt, the
-// control that a subscription edge-b holds is delivered.
 func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *testing.T) {
 	aSeed, aKey := testnats.User(t)
 	bSeed, bKey := testnats.User(t)
@@ -229,14 +207,6 @@ func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *t
 	require.Equal(t, "edge-b's own", string(own.Data))
 }
 
-// A publish of a Dispatch event on the edge listener's connection is refused by the server: the
-// event never reaches a subscriber, the connection is told of the violation naming the subject,
-// and the server logs it. The same publish under the listener's grant is accepted and reaches the
-// subscriber, which shows the subscriber would have seen the edge's had the server let it through.
-// That the edge's event reached no subscriber is read off a marker the edge publishes after it on
-// its own agent subject: a connection's messages reach a subscriber in the order they were
-// published (publishOutcome), so the subscriber, which takes every notification topic, receives
-// the marker with nothing before it.
 func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	const subject = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const marker = "notifications.agent.marker"
@@ -293,6 +263,7 @@ var edgeOwnLanes = []string{
 	"notifications.envoy.relayreply.other.x",
 	"notifications.envoy.resume.x",
 	"notifications.envoy.exceptions.notifications.agent.x",
+	"notifications.envoy.refused_message_end.x",
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
 }
 
@@ -305,6 +276,9 @@ var edgeRefusedLanes = []string{
 	"notifications.legion.INFRA.reports",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
+	"notifications.envoy.refused_message_end",
+	"notifications.envoy.refused_message_endx.x",
+	"notifications.envoy.refused_message_end.x.y",
 }
 
 func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription, subjects []string) (accepted, refused []string) {
@@ -340,12 +314,6 @@ func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription,
 	return accepted, refused
 }
 
-// An edge listener's user, rendered natsgrant.Edge("m", ["PRIV"]) on nats-server 2.15.4,
-// publishes each of its own lanes and is refused every other notification
-// topic named here, each refusal naming its subject. The same publishes as a listener's user
-// (natsgrant.Listener) are each accepted and received, which shows the reader sees an accepted
-// publish on every one of these subjects: a refusal of the edge's is its grant's, not a subject the
-// reader cannot see.
 func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)

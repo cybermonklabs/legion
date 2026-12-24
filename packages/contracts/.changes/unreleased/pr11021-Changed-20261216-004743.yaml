@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents (`schemas/dispatch-openapi/`, `schemas/dispatch-openapi-v2/`)
+  describe two answers of a document's delete (`DELETE /api/v1/artifacts/{id}`,
+  `DELETE /api/v2/artifacts/{id}`) at the 5 s bound of one server transaction: `503
+  TRANSACTION_TIMEOUT` for one stopped before its commit, which deleted nothing, and `503
+  TRANSACTION_OUTCOME_UNKNOWN` for one whose bound ended while its commit ran, which may stand. The
+  `/api/v2` operation lists both codes among its refusals, and the `dispatch_artifact_delete` tool
+  description names both and says that sending the delete again after either is safe. The
+  constants `TRANSACTION_TIMEOUT` and `TRANSACTION_OUTCOME_UNKNOWN` name the two codes.
+time: 2026-12-16T00:47:43.779883383Z
+custom:
+    Issue: pr11021

@@ -135,7 +135,8 @@ try {
   console.log("Stopping the Dispatch local instance.");
 } catch (error) {
   if (error instanceof Interrupted) {
-    console.error("dispatch:local interrupted before the instance was up");
+    const why = ["", "interrupted"].includes(error.message) ? "" : `: ${error.message}`;
+    console.error(`dispatch:local interrupted before the instance was up${why}`);
     exitCode = 130;
   } else {
     console.error(
