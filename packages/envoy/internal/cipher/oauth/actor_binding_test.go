@@ -51,6 +51,8 @@ func pilotPaneFixture(t *testing.T) *signInFixture {
 	}, []kubernetes.AccountEntry{{Account: daemonAccount, Project: project, Person: person, Session: daemonSession}})
 }
 
+// TestPilotRegistersNoPaneSession's ordinary registration takes the name the pilot was refused,
+// which a name the refusal left bound to the pilot would refuse as held.
 func TestPilotRegistersNoPaneSession(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
@@ -60,9 +62,12 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), pilot) {
 		t.Fatalf("the pilot's pane registration = %+v, %v; want oauth.ErrMachineRefused naming %s", stored, err, pilot)
 	}
-	stored, err = f.provider.RegisterPaneSession(t.Context(), kubernetes.Principal(daemonAccount), "daemon-pane", jkt, 1)
+	if bound, err := f.store.PaneSessionRegistered(t.Context(), pilot, "pilot-pane"); err != nil || bound != "" {
+		t.Fatalf("the pilot's refused registration left a live row bound to %q (%v); want none", bound, err)
+	}
+	stored, err = f.provider.RegisterPaneSession(t.Context(), kubernetes.Principal(daemonAccount), "pilot-pane", jkt, 1)
 	if err != nil || !stored.Applied {
-		t.Fatalf("the ordinary registrar's pane registration = %+v, %v; want it applied", stored, err)
+		t.Fatalf("the ordinary registrar's pane registration of the name the pilot was refused = %+v, %v; want it applied", stored, err)
 	}
 }
 
@@ -83,8 +88,10 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 			t.Fatalf("%s: write the pane registration row: %v", row.name, err)
 		}
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
-		if issued := body["access_token"] != nil; issued != row.trades || (status == http.StatusOK) != row.trades {
-			t.Fatalf("%s's pane trade: status=%d, access token issued=%t; want issued=%t", row.name, status, issued, row.trades)
+		if row.trades {
+			accessTokenOf(t, status, body)
+		} else if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			t.Fatalf("%s's pane trade = %d %v; want 400 invalid_grant and no access token", row.name, status, body)
 		}
 	}
 }
