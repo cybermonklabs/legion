@@ -87,7 +87,7 @@ function installFitPage() {
         drawn?.();
       });
     },
-    restore: () => {
+    restore: async () => {
       if (fonts === undefined) Reflect.deleteProperty(document, "fonts");
       else Object.defineProperty(document, "fonts", fonts);
       dimensions.mockRestore();
@@ -95,11 +95,14 @@ function installFitPage() {
       cancel.mockRestore();
       nowSpy.mockRestore();
       globalThis.ResizeObserver = sizeObserver;
+      const budgetClosed = Promise.withResolvers<void>();
+      setTimeout(budgetClosed.resolve, 0);
+      await budgetClosed.promise;
     },
   };
 }
 
-test("a resized header refits before the frame that draws its new size", () => {
+test("a resized header refits before the frame that draws its new size", async () => {
   const fit = installFitPage();
   const view = render(<FittedHeader id="only" />);
   try {
@@ -116,7 +119,7 @@ test("a resized header refits before the frame that draws its new size", () => {
     expect(fit.page.measured).toEqual(["only"]);
   } finally {
     view.unmount();
-    fit.restore();
+    await fit.restore();
   }
 });
 
@@ -169,6 +172,6 @@ test("font refits stop once the frame's budget is spent, and a Copy label change
     expect(fit.frames.size).toBe(0);
   } finally {
     view.unmount();
-    fit.restore();
+    await fit.restore();
   }
 });
