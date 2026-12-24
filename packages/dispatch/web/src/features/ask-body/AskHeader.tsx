@@ -34,7 +34,7 @@ import { CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { CutByline } from "../refs/CutByline";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import type { SessionNameBox } from "../refs/SessionName";
+import { SessionNameBoxContext } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
@@ -53,19 +53,23 @@ export interface AskHeaderBlock {
 export interface AskHeaderProps {
   agentNames?: AgentNames;
   ask?: Ask;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   badge?: ReactNode;
   block?: AskHeaderBlock;
   carded?: boolean;
   children?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   control?: (name: ReactNode) => ReactNode;
   inBlock?: boolean;
   labelTone?: string;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   leading?: ReactNode;
   lineTone?: string;
   marks?: TextMarks;
   owner?: DocumentOwner;
   palette?: AskPalette;
   place: AskHeaderPlace;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   trailing?: ReactNode;
 }
 
@@ -169,15 +173,19 @@ export function askStateLabel(state: string, resolution: AskResolution | undefin
 }
 
 interface AskHeaderFacts {
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly askedAt: ReactNode;
   readonly attributes: Record<string, string>;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly copy: (className: string, failureIn: Element | null) => ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly notch: ReactNode;
   readonly provenance: boolean;
   readonly stateLabel: {
     readonly attributes: Record<string, string>;
     readonly words: string;
   } | null;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly urgencyPill: ReactNode;
 }
 
@@ -336,6 +344,7 @@ function useCopyControl(
   facts: AskHeaderFacts,
   className: string,
   place: string
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
 ): { copy: ReactNode; failureLine: ReactNode } {
   const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
   const copy = facts.copy(className, failureIn);
@@ -413,6 +422,31 @@ const UNLED = {
   ),
 } as const satisfies Record<string, LinePart>;
 
+function AskerName({
+  children,
+  className,
+  title,
+}: {
+  children: ReactNode;
+  className: string;
+  title: string | undefined;
+}): ReactNode {
+  const box = useContext(SessionNameBoxContext);
+  return box === undefined ? (
+    <span className={className} data-ask-asker-name="" title={title}>
+      {children}
+    </span>
+  ) : (
+    <InboxOpenTextBox
+      attributes={{ "data-ask-asker-name": "", title }}
+      className={className}
+      {...box}
+    >
+      {children}
+    </InboxOpenTextBox>
+  );
+}
+
 function CardAskHeader({
   agentNames = "live",
   ask,
@@ -435,25 +469,18 @@ function CardAskHeader({
   const lines = leads ? LED : UNLED;
   const slot = fit.stacked ? 0 : 1;
   const askerPart = `max-w-max ${lines.asker[slot]}`;
-  const askerName = (name: ReactNode, part = "", box?: SessionNameBox) => {
-    const className = tooltips
-      ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}`
-      : `min-w-0 text-start [overflow-wrap:anywhere] ${LINE_WORDS}`;
-    const title = tooltips ? (asker?.title ?? ASK_LINE_WORDS.asked) : undefined;
-    return box === undefined ? (
-      <span className={className} data-ask-asker-name="" title={title}>
-        {name}
-      </span>
-    ) : (
-      <InboxOpenTextBox
-        attributes={{ "data-ask-asker-name": "", title }}
-        className={className}
-        {...box}
-      >
-        {name}
-      </InboxOpenTextBox>
-    );
-  };
+  const askerName = (name: ReactNode, part = "") => (
+    <AskerName
+      className={
+        tooltips
+          ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}`
+          : `min-w-0 text-start [overflow-wrap:anywhere] ${LINE_WORDS}`
+      }
+      title={tooltips ? (asker?.title ?? ASK_LINE_WORDS.asked) : undefined}
+    >
+      {name}
+    </AskerName>
+  );
   const sessionParts =
     "[&>[data-agent-name]>button]:min-w-min [&>[data-agent-name]>a]:shrink-0 [&>[data-agent-name]>[data-agent-attribution]]:min-w-3 [&>[data-agent-name]>[data-agent-attribution]]:line-clamp-1 [&>[data-agent-name]>[data-agent-attribution]]:whitespace-pre-wrap";
   const sessionName = (name: ReactNode) =>
@@ -481,7 +508,7 @@ function CardAskHeader({
               <AgentName
                 actor={session}
                 className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-                control={(name, box) => control(askerName(name, "", box))}
+                control={(name) => control(askerName(name))}
                 kind="control"
               />
             )
@@ -661,7 +688,9 @@ function RecordAskHeader({
         />
       )}
       {children}
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
+        {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
         <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
           {facts.stateLabel === null ? null : labelBox === undefined ? (
             <span className={labelClass} {...facts.stateLabel.attributes}>

@@ -236,6 +236,7 @@ function decisionColumn(
               artifactId={SPEC.id}
               blockId={ask.block_id ?? ""}
               decision={{ ask, initialThread: { ask, ...ask.thread }, open, owner: undefined }}
+              fallback={null}
               head={() => null}
               issueKey="CORE-1"
               item={ask.id}

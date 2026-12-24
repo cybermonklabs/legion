@@ -32,7 +32,6 @@ import {
 import type { AskUrgency } from "../../api/types";
 import { movePageFocus, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -40,7 +39,6 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -233,9 +231,11 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
+      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button className="font-semibold underline" onClick={onDiscard} type="button">
         Discard
       </button>
+      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button className="underline" onClick={onKeep} type="button">
         Keep
       </button>
@@ -426,6 +426,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly label: ReactNode;
 }
 
@@ -455,6 +456,7 @@ export interface OutlineLook {
     readonly goneWaits: string;
     readonly take: string;
   };
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly target?: ReactNode;
 }
 
@@ -502,6 +504,7 @@ function OutlineRefusal({
     >
       <p>{message}</p>
       {onRetry === undefined ? null : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
           {...heldPress(retrying, onRetry)}
@@ -546,6 +549,7 @@ interface MentionComposerProps {
   readonly kind?: ComposerKind;
   readonly listed?: ListedReplies;
   readonly mutationKey?: MutationKey;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: (byReader: boolean) => void;
@@ -1555,12 +1559,15 @@ interface SharedControls {
   readonly bodyLabel: string;
   readonly box: DispatchWritingBox;
   readonly changed: SentDraft | undefined;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly deliveryNotices: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly discardPrompt: ReactNode;
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly footId: string;
   readonly heldFieldset: ComponentProps<"fieldset">;
   readonly homes: DraftHomes;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly keptOffers: ReactNode;
   readonly kind: ComposerKind;
   readonly offered: OfferedDraft | undefined;
@@ -1570,6 +1577,7 @@ interface SharedControls {
   readonly sendBusy: string | undefined;
   readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
   readonly sending: boolean;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
   readonly writes: DispatchWriting;
@@ -1631,6 +1639,7 @@ function OutlineControls({
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
+    // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
     <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
       {outline.target === undefined ? null : (
         <OutlineTargetLine
@@ -1751,6 +1760,7 @@ function ComposerKindSwitch({
       <fieldset className="flex gap-1">
         <legend className="sr-only">Kind</legend>
         {(["comment", "suggestion", "ask"] as const).map((next) => (
+          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
             aria-pressed={kind === next}
             className={`min-h-11 rounded-lg px-3 text-sm ${kind === next ? primaryButtonBg : textSecondaryOnSurface}`}
@@ -1837,6 +1847,7 @@ function renderComposerAskOptionRow(
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
+      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-label={`Remove option ${index + 1}`}
         className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
@@ -1884,12 +1895,14 @@ function ComposerControls({
   readonly controls: SharedControls;
   readonly docked: boolean;
   readonly inline: boolean;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
   readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly replyQuote: ReactElement | false;
   readonly setConfirmingDiscard: (value: boolean) => void;
   readonly setReplacement: (value: string) => void;
@@ -1914,15 +1927,6 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
-  const identifier = useInboxOpenElementTiming();
-  const send =
-    identifier === undefined ? (
-      title
-    ) : (
-      <InboxOpenTextBox className="block" identifier={identifier} shows={[title]}>
-        {title}
-      </InboxOpenTextBox>
-    );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -2015,7 +2019,7 @@ function ComposerControls({
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}
-        title={send}
+        title={title}
       >
         {controls.sendState}
       </ComposerFoot>

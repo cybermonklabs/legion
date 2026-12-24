@@ -1187,7 +1187,15 @@ test("a block drawing a footer moved into it tells that footer the ask row it re
   for (const indexed of [true, false]) {
     const placed: PlacedAskBlock[] = [];
     const card = renderCard({
-      footer: { host: <p>The Inbox's footer</p>, onPlaced: (block) => placed.push(block) },
+      footer: {
+        hold: (target) => {
+          const moved = document.createElement("p");
+          moved.textContent = "The Inbox's footer";
+          target.append(moved);
+          return () => moved.remove();
+        },
+        onPlaced: (block) => placed.push(block),
+      },
       indexed,
       node: askNode({}),
     });

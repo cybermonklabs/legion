@@ -406,6 +406,7 @@ test("a decision's early form, its question and its card with their option rows 
             open: undefined,
             owner: undefined,
           }}
+          fallback={null}
           head={() => null}
           issueKey="CORE-1"
           item={shipIt.id}

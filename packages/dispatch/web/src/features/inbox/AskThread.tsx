@@ -115,6 +115,7 @@ const AskReply = memo(function AskReply({
         />
       </div>
       <p
+        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
         {}
@@ -206,6 +207,7 @@ export function UnsentBox({
   }
   return (
     <div
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
       className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
       data-testid={testId}
     >

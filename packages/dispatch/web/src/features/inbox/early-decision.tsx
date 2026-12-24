@@ -287,10 +287,11 @@ interface DecisionFooter {
   readonly blockId: string;
   readonly element: HTMLElement;
   readonly host: AskBlockFooterHost;
-  readonly own: () => ReactNode;
   readonly report: (own: ReactNode) => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
+
+const reportedFooters = new WeakMap<DecisionFooter, ReactNode>();
 
 function createDecisionFooter(
   askId: string,
@@ -299,9 +300,8 @@ function createDecisionFooter(
 ): DecisionFooter {
   const element = window.document.createElement("div");
   const listeners = new Set<() => void>();
-  let own: ReactNode;
   const report = (next: ReactNode) => {
-    own = next;
+    reportedFooters.set(footer, next);
     for (const listener of listeners) listener();
   };
   const hold = (target: HTMLElement) => {
@@ -314,8 +314,7 @@ function createDecisionFooter(
   const footer: DecisionFooter = {
     blockId,
     element,
-    host: { host: <ThreadHost hold={hold} />, onPlaced: (_block, next) => report(next) },
-    own: () => own,
+    host: { hold, onPlaced: (_block, next) => report(next) },
     report,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -329,16 +328,18 @@ function createDecisionFooter(
 }
 
 export function DecisionFooterPortal({
+  children,
   footer,
-  selected,
+  item,
 }: {
+  children?: ReactNode;
   footer: DecisionFooter;
-  selected: { readonly drawn: ReactNode; readonly item: string } | undefined;
+  item: string | undefined;
 }): ReactNode {
-  const own = useSyncExternalStore(footer.subscribe, footer.own);
+  const own = useSyncExternalStore(footer.subscribe, () => reportedFooters.get(footer));
   return createPortal(
-    <InboxOpenPaintScope threadId={selected?.item}>
-      <div data-inbox-decision-footer={selected?.item}>{selected?.drawn ?? own}</div>
+    <InboxOpenPaintScope threadId={item}>
+      <div data-inbox-decision-footer={item}>{children ?? own}</div>
     </InboxOpenPaintScope>,
     footer.element
   );

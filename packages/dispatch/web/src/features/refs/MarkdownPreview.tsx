@@ -32,7 +32,13 @@ export function MarkdownPreview(props: MarkdownPreviewProps): ReactNode {
   const shows = inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}\0${markdown}`;
   const [completed, setCompleted] = useState<string>();
   const complete = useCallback(() => setCompleted(shows), [shows]);
-  if (shows === undefined) return <PreviewRoot {...props} reads={reads} title={title?.text} />;
+  if (shows === undefined) {
+    return (
+      <PreviewRoot {...props} title={title?.text}>
+        {reads}
+      </PreviewRoot>
+    );
+  }
   const done = completed === shows;
   return (
     <PreviewRoot
@@ -40,9 +46,10 @@ export function MarkdownPreview(props: MarkdownPreviewProps): ReactNode {
       inboxOpenTiming={inboxOpenTiming}
       key={`${shows}\0${done ? 1 : 0}`}
       onComplete={done ? undefined : complete}
-      reads={reads}
       title={title?.text}
-    />
+    >
+      {reads}
+    </PreviewRoot>
   );
 }
 
@@ -75,7 +82,7 @@ function PreviewRoot({
   markdown,
   onComplete,
   onTextPaint,
-  reads,
+  children,
   source,
   taskComments,
   title,
@@ -83,9 +90,9 @@ function PreviewRoot({
   tree,
   wholeText = false,
 }: MarkdownPreviewProps & {
+  children: ReactNode;
   inboxOpenTiming?: string;
   onComplete?: () => void;
-  reads: ReactNode;
   title: string | undefined;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);
@@ -173,7 +180,7 @@ function PreviewRoot({
       title={title}
       {...timing}
     >
-      {reads}
+      {children}
       {}
       <SearchHighlightClassName.Provider value={highlightClassName}>
         <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
