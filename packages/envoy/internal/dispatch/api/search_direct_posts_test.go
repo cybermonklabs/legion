@@ -98,22 +98,22 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	}
 	token := mintPersonalToken(t, rig.handler, "bob", "bob's agent", nil)
 	sessionToken := rig.sessionToken(outsideSession, true)
-	callers := map[string]func(target string) *httptest.ResponseRecorder{
-		"alice": func(target string) *httptest.ResponseRecorder {
+	callers := map[string]func(t *testing.T, target string) *httptest.ResponseRecorder{
+		"alice": func(t *testing.T, target string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
 		},
-		"bob": func(target string) *httptest.ResponseRecorder {
+		"bob": func(t *testing.T, target string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "bob")
 		},
-		"bob's agent token": func(target string) *httptest.ResponseRecorder {
+		"bob's agent token": func(_ *testing.T, target string) *httptest.ResponseRecorder {
 			request := httptest.NewRequest(http.MethodGet, target, nil)
 			request.Header.Set("Authorization", "Bearer "+token.Token)
 			return serveSearch(rig.handler, request)
 		},
-		"T, a session outside them": func(target string) *httptest.ResponseRecorder {
+		"T, a session outside them": func(t *testing.T, target string) *httptest.ResponseRecorder {
 			return rig.asSession(t, sessionToken, http.MethodGet, target, nil)
 		},
-		"carol, a restricted member": func(target string) *httptest.ResponseRecorder {
+		"carol, a restricted member": func(t *testing.T, target string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, target, nil, carol)
 		},
 	}
@@ -121,32 +121,41 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	for what, id := range posts {
 		named[id] = what
 	}
-	for caller, search := range callers {
-		for what, word := range words {
-			for _, project := range []string{"REL", ""} {
-				query := url.Values{"q": {word}, "keywords_only": {"true"}, "limit": {"50"}}
-				if project != "" {
-					query.Set("project", project)
-				}
-				target := "/api/v1/search/results?" + query.Encode()
-				for _, at := range []*asof.Cut{nil, &cut} {
-					read := target
-					when := "at the present"
-					if at != nil {
-						read, when = withAsOf(t, target, *at), "at "+at.String()
-					}
-					response := search(read)
-					if response.Code != http.StatusOK {
-						t.Fatalf("%s's search of %q %s (project %q): status=%d body=%s", caller, word, when, project, response.Code, response.Body.String())
-					}
-					for _, hit := range decodeBody[displaymodel.SearchResponse](t, response).Results {
-						if found, ok := named[hit.ID]; ok {
-							t.Errorf("%s's search of %q (%s) %s (project %q) found %s, a %s hit", caller, word, what, when, project, found, hit.Kind)
+	// Each search sends its statements one after another for 100 to 300 ms, and no caller's search
+	// reads what another's wrote, so the callers search at once.
+	if !t.Run("by words", func(t *testing.T) {
+		for caller, search := range callers {
+			t.Run(caller, func(t *testing.T) {
+				t.Parallel()
+				for what, word := range words {
+					for _, project := range []string{"REL", ""} {
+						query := url.Values{"q": {word}, "keywords_only": {"true"}, "limit": {"50"}}
+						if project != "" {
+							query.Set("project", project)
+						}
+						target := "/api/v1/search/results?" + query.Encode()
+						for _, at := range []*asof.Cut{nil, &cut} {
+							read := target
+							when := "at the present"
+							if at != nil {
+								read, when = withAsOf(t, target, *at), "at "+at.String()
+							}
+							response := search(t, read)
+							if response.Code != http.StatusOK {
+								t.Fatalf("%s's search of %q %s (project %q): status=%d body=%s", caller, word, when, project, response.Code, response.Body.String())
+							}
+							for _, hit := range decodeBody[displaymodel.SearchResponse](t, response).Results {
+								if found, ok := named[hit.ID]; ok {
+									t.Errorf("%s's search of %q (%s) %s (project %q) found %s, a %s hit", caller, word, what, when, project, found, hit.Kind)
+								}
+							}
 						}
 					}
 				}
-			}
+			})
 		}
+	}) {
+		return
 	}
 
 	awaitBackgroundWrites(t, rig.served)
@@ -169,7 +178,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	embeddedCut := databaseCut(t, rig.database)
 	fillTextVersionsPast(t, rig.database, embeddedCut)
 	observed.clear()
-	meaningSearch := func(caller, word, project string, at *asof.Cut) (displaymodel.SearchResponse, meaningListReading) {
+	meaningSearch := func(t *testing.T, caller, word, project string, at *asof.Cut) string {
 		t.Helper()
 		query := url.Values{"q": {word}, "limit": {"50"}}
 		if project != "" {
@@ -180,7 +189,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 			target, when = withAsOf(t, target, *at), "at "+at.String()
 		}
 		what := fmt.Sprintf("%s's search by meaning of %q %s (project %q)", caller, word, when, project)
-		response := callers[caller](target)
+		response := callers[caller](t, target)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 		}
@@ -193,16 +202,36 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 				t.Errorf("%s found %s, a %s hit", what, found, hit.Kind)
 			}
 		}
-		return answer, observed.take(t, what)
+		return what
 	}
 	readers := slices.DeleteFunc(slices.Sorted(maps.Keys(callers)), func(caller string) bool { return caller == "alice" })
-	for _, caller := range readers {
-		for _, word := range words {
-			for _, project := range []string{"REL", ""} {
-				for _, at := range []*asof.Cut{nil, &embeddedCut} {
-					meaningSearch(caller, word, project, at)
+	if !t.Run("by meaning", func(t *testing.T) {
+		for _, caller := range readers {
+			t.Run(caller, func(t *testing.T) {
+				t.Parallel()
+				for _, word := range words {
+					for _, project := range []string{"REL", ""} {
+						for _, at := range []*asof.Cut{nil, &embeddedCut} {
+							meaningSearch(t, caller, word, project, at)
+						}
+					}
 				}
-			}
+			})
+		}
+	}) {
+		return
+	}
+	// The readers searched at once, so their meaning statements are counted together: one each.
+	observed.mu.Lock()
+	readings := observed.readings
+	observed.readings = nil
+	observed.mu.Unlock()
+	if want := len(readers) * len(words) * 2 * 2; len(readings) != want {
+		t.Fatalf("the %d searches by meaning sent %d meaning statements, want one each", want, len(readings))
+	}
+	for _, reading := range readings {
+		if reading.err != nil {
+			t.Fatalf("read a search's meaning statement's CTEs: %v", reading.err)
 		}
 	}
 
@@ -213,7 +242,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 		  from embeddings e where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, direct)
 	for _, caller := range readers {
 		for _, project := range []string{"REL", ""} {
-			if _, reading := meaningSearch(caller, word, project, nil); reading.kinds[direct] != 0 {
+			if reading := observed.take(t, meaningSearch(t, caller, word, project, nil)); reading.kinds[direct] != 0 {
 				t.Errorf("%s's search by meaning of %q (project %q): kinds holds %d rows of the direct post %s, whose window's copy stands under REL, want none: the moved posts' arm reads comments of an issue alone",
 					caller, word, project, reading.kinds[direct], direct)
 			}
