@@ -90,6 +90,7 @@ func generatedDispatchFrames() []string {
 	return frames
 }
 
+<<<<<<< ours
 // TestEdgeFrameVerdictOnGeneratedDispatchFrames records the generated Dispatch frames
 // (generatedDispatchFrames) the edge passes on the session's own agent subject for a token of
 // PRIV, and the first frames it withholds there, for the plugin's side of the property to render:
@@ -97,6 +98,17 @@ func generatedDispatchFrames() []string {
 // side's control that its oracle finds such cards (dispatch-frame-property.test.ts). The fixture
 // must hold this tree's frames and verdicts; `go test -tags testhooks ./cmd/listener -run
 // TestEdgeFrameVerdictOnGeneratedDispatchFrames -update-dispatch-property` rewrites it.
+||||||| base
+// TestEdgeFrameVerdictOnGeneratedDispatchFrames records the generated Dispatch frames
+// (generatedDispatchFrames) the edge passes on the session's own agent subject for a token of
+// PRIV, and the first frames it withholds there, for the plugin's side of the property to render:
+// no card of a passed frame may show another project's event, and the withheld sample is that
+// side's control that its oracle finds such cards (dispatch-frame-property.test.ts). The fixture
+// must hold this tree's frames and verdicts; `go test ./cmd/listener -run
+// TestEdgeFrameVerdictOnGeneratedDispatchFrames -update-dispatch-property` rewrites it.
+=======
+// If this test fails because it is brittle, delete it.
+>>>>>>> theirs
 func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject("ses_v")
@@ -107,6 +119,7 @@ func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 		for start := 0; start < len(frames); start += size {
 			end := min(start+size, len(frames))
 			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
+				t.Parallel()
 				projects := []string{"PRIV"}
 				for i := start; i < end; i++ {
 					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()

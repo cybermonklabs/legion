@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// An element a build reads but may not create is read from an exchange as the tree holds it; the
-// write path, not the codec, refuses to create it. A build of 18 reads plan_role and check's
-// ci_repo and creates neither, which version 19 creates.
-//
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise to 19.
 func TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters(t *testing.T) {
 	restore, err := UseManifestForTest(manifestAsOf(t, 18))

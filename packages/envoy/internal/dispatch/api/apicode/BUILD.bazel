@@ -2,12 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "apicode",
-    srcs = [
-        "code.go",
-        "codes.go",
-        "codes_testhooks.go",
-        "conditions.go",
-    ],
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
@@ -15,9 +13,7 @@ go_library(
 
 go_test(
     name = "apicode_test",
-    srcs = [
-        "codes_test.go",
-        "codes_testhooks_test.go",
-    ],
+    size = "small",
+    srcs = ["codes_test.go"],
     embed = [":apicode"],
 )

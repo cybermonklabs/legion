@@ -298,7 +298,10 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			}
 			covered[field] = true
 		}
-		t.Run(group.name, group.run)
+		t.Run(group.name, func(t *testing.T) {
+			t.Parallel()
+			group.run(t)
+		})
 	}
 	t.Run("separate write terms", runCounterZeroRow)
 	for _, names := range []map[string]string{productionCounterNames, heartbeatCounterNames} {

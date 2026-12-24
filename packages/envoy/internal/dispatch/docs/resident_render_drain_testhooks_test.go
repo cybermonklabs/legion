@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestConcurrentFirstReadsOfOneVersionShareOneBuild holds the first build after it has taken its
-// snapshot and before it installs its entry until all eight readers have started or joined a build.
-// All must answer the edited version, from one build and at most one whole render.
-//
 //nolint:paralleltest // countRenders installs documentRenders.
 func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	const changed = "The edit that all eight readers see."

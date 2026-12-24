@@ -56,6 +56,7 @@ func newClaimStampRig(t *testing.T, liveWindow time.Duration) *claimStampRig {
 	return rig
 }
 
+<<<<<<< ours
 // A process that held a role under a session id goes away without deregistering, as an Oh My Pi
 // plugin reload leaves it, and another process of the same session claims the role as soon as the
 // lookup reads the holder lapsed. Its claim is granted: the claim's renewal is the registration
@@ -65,6 +66,52 @@ func newClaimStampRig(t *testing.T, liveWindow time.Duration) *claimStampRig {
 // listener opened in the smoke, and checks that the stall fell there and that the claim's renewal
 // is that request's registration time: in the heartbeat's case, 3 s after the claim, so a heartbeat
 // that renewed nothing leaves the claim's own earlier time and fails the case.
+||||||| base
+func (r *claimStampRig) stallAfterNextSessionWrite(d time.Duration) { r.stall.Store(int64(d)) }
+
+func (r *claimStampRig) claimed(t *testing.T, sessionID, role, instance string) {
+	t.Helper()
+	if recorder := claimThrough(t, r.set, sessionID, role, instance); recorder.Code != http.StatusOK {
+		t.Fatalf("the claim of %s under %s by %s: status %d %s, want 200", role, sessionID, instance, recorder.Code, recorder.Body.String())
+	}
+}
+
+func (r *claimStampRig) lookupStatus(t *testing.T, role string) int {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	r.lookup.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+	t.Logf("GET /v1/roles/%s answered %d: %s", role, recorder.Code, recorder.Body.String())
+	return recorder.Code
+}
+
+// A process that held a role under a session id goes away without deregistering, as an Oh My Pi
+// plugin reload leaves it, and another process of the same session claims the role as soon as the
+// lookup reads the holder lapsed. Its claim is granted: the claim's renewal is the registration
+// time the lookup lapsed, whichever write came later in the request that made them. Each case
+// stalls one request between its registration's write and its claim's stamp - the claim route's
+// own refresh and claim, and a heartbeat's entry write and renewal - for 1.5 s, the gap a loaded
+// listener opened in the smoke, and checks that the stall fell there and that the claim's renewal
+// is that request's registration time: in the heartbeat's case, 3 s after the claim, so a heartbeat
+// that renewed nothing leaves the claim's own earlier time and fails the case.
+=======
+func (r *claimStampRig) stallAfterNextSessionWrite(d time.Duration) { r.stall.Store(int64(d)) }
+
+func (r *claimStampRig) claimed(t *testing.T, sessionID, role, instance string) {
+	t.Helper()
+	if recorder := claimThrough(t, r.set, sessionID, role, instance); recorder.Code != http.StatusOK {
+		t.Fatalf("the claim of %s under %s by %s: status %d %s, want 200", role, sessionID, instance, recorder.Code, recorder.Body.String())
+	}
+}
+
+func (r *claimStampRig) lookupStatus(t *testing.T, role string) int {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	r.lookup.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+	t.Logf("GET /v1/roles/%s answered %d: %s", role, recorder.Code, recorder.Body.String())
+	return recorder.Code
+}
+
+>>>>>>> theirs
 func TestAHolderTheLookupReadsLapsedIsNoLongerRenewedForASameSessionClaim(t *testing.T) {
 	t.Parallel()
 	const (

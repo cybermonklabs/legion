@@ -415,13 +415,6 @@ func reportFailover(t *testing.T, what string, answer failoverAnswer, problems [
 	}
 }
 
-// Proof spend across a database failover: a proof spent on the primary of a synchronous pair is
-// refused after the standby is promoted and Dispatch restarted on it, inside the proof's window.
-// The broker runs on a server of its own, so the token is still live after the failover, and a
-// fresh proof of it is served on the promoted standby: the refusal is the spend's, not the
-// token's or the server's. Dispatch is stopped first, with SIGTERM as a deploy stops it, and
-// waited for, so only one process serves the drill's database at a time; the primary then stops
-// as a crash does.
 func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	// Not parallel: it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 	primary, standby := startFailoverPair(t)
@@ -461,10 +454,6 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	}
 }
 
-// Proof spend with the proof store stopped: a fresh proof presented while Dispatch's database
-// is down is refused 503 PROOF_STORE_UNAVAILABLE with Retry-After, and Dispatch's log line names
-// its proof store and not the secrets broker, which runs on a server of its own and answered. A
-// fresh proof before the stop is served, so the refusal is the stop's.
 func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.T) {
 	// Not parallel: it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 	database := newFailoverServer(t, "dispatch")
@@ -558,12 +547,6 @@ func presentInProcess(t *testing.T, server http.Handler, proof failoverProof) fa
 	}
 }
 
-// Negative control: the drill's sequence on an in-process server whose
-// replay store keeps its spends in memory, restarted as a new server with a new store. The store
-// forgets the spend with its process, so the replay is accepted, and the drill's own judgment
-// (failoverReplayProblems) reports it as the failure. A server that keeps one store and is not
-// restarted refuses the replay, so the control's acceptance is the restart's. It starts no
-// Postgres: the broker is a stub.
 func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -577,6 +560,7 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 		Projects:     []string{"EXAMPLE"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})

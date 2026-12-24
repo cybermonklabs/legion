@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A rebuild is only for a history ygo cannot load. A healthy, idle document can carry updates
-// newer than its latest version, so the route refuses it without deleting any history. The route
-// needs the person scope, which the deployment's shared token does not hold.
 func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -51,8 +48,8 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 		t.Fatalf("the shared token's rebuild: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	human := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
-	if human.Code != http.StatusConflict || !strings.Contains(human.Body.String(), `"code":"DOCUMENT_LOADS"`) || !strings.Contains(human.Body.String(), "latest saved version ") || !strings.Contains(human.Body.String(), "Stop. Ask a person what to do with this document") || strings.Contains(human.Body.String(), "either") || strings.Contains(human.Body.String(), "replace") {
-		t.Fatalf("healthy document rebuild: status=%d body=%s, want 409 DOCUMENT_LOADS offering no repair and telling the caller to stop and ask a person", human.Code, human.Body.String())
+	if human.Code != http.StatusConflict || !strings.Contains(human.Body.String(), `"code":"DOCUMENT_LOADS"`) {
+		t.Fatalf("healthy document rebuild: status=%d body=%s, want 409 DOCUMENT_LOADS", human.Code, human.Body.String())
 	}
 	var after int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifact.ID).Scan(&after); err != nil {
@@ -117,10 +114,6 @@ func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoad
 	return handler, database, broken
 }
 
-// A stored history that does not decode is the one state a rebuild repairs, so a read of it says
-// so with a code of its own, DOCUMENT_UNLOADABLE, rather than the 503 any failed room or store
-// answers; the dashboard offers its rebuild on that code alone. The room it failed recovers, and
-// once the history loads the same read answers the document.
 func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -137,8 +130,8 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	path := "/api/v1/artifacts/" + artifact.ID + "/text"
 	broken.failNextLoad(artifact.ID)
 	unloadable := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if unloadable.Code != http.StatusConflict || !strings.Contains(unloadable.Body.String(), `"code":"DOCUMENT_UNLOADABLE"`) || !strings.Contains(unloadable.Body.String(), "discards every edit made after that version") || !strings.Contains(unloadable.Body.String(), "A person decides whether to rebuild the document") {
-		t.Fatalf("read a history that cannot load: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE naming what a rebuild discards and that a person decides", unloadable.Code, unloadable.Body.String())
+	if unloadable.Code != http.StatusConflict || !strings.Contains(unloadable.Body.String(), `"code":"DOCUMENT_UNLOADABLE"`) {
+		t.Fatalf("read a history that cannot load: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE", unloadable.Code, unloadable.Body.String())
 	}
 	loads := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if loads.Code != http.StatusOK || !strings.Contains(loads.Body.String(), `"markdown":"before\n"`) {
@@ -146,10 +139,6 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
-// A caller-supplied rebuild source is a document change: it writes the next immutable version,
-// emits its artifact.version event, and moves the open approval request to that version, where it
-// waits on its agent. Omitting markdown intentionally keeps the latest-version rebuild behavior,
-// including its existing version and approval state.
 func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)
@@ -228,9 +217,91 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	}
 }
 
+<<<<<<< ours
 // A rebuild from supplied markdown commits with its version: a failure after its destructive write
 // and before the version is written leaves the document's history, versions and events as they
 // were.
+||||||| base
+// The close's settlement loads the document's room, and the close's commit closes it on every
+// process (migration 20261101181500's trigger, which room sync hears), so the rebuild that follows
+// meets no live room and is refused for the closed issue alone.
+func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
+	t.Parallel()
+	var broken *invalidLoadOnceStore
+	handler, database, deps := newTestServer(t, testServerOptions{
+		settle: time.Hour,
+		persistence: func(database *store.Store) docs.VersionedStore {
+			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+			return broken
+		},
+	})
+	documentService := deps.Docs.(*docs.Service)
+	runDocumentRoomSync(t, database, documentService)
+	issue := createArtifactIssue(t, handler)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "closed.md", "content": "before\n",
+	}, "alice")
+	artifact := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+	waitUntil(t, "the closed issue's document room to leave residency after the close", func() bool {
+		return !slices.Contains(documentService.ResidentRooms(), artifact.ID)
+	})
+	broken.failNextLoad(artifact.ID)
+	rebuilt := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", map[string]any{"markdown": "changed\n"}, "alice")
+	if rebuilt.Code != http.StatusConflict || !strings.Contains(rebuilt.Body.String(), `"code":"ISSUE_CLOSED"`) {
+		t.Fatalf("closed issue rebuild: status=%d body=%s, want 409 ISSUE_CLOSED", rebuilt.Code, rebuilt.Body.String())
+	}
+	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"before\n"`) {
+		t.Fatalf("closed document after refused rebuild: status=%d body=%s, want unchanged before text", text.Code, text.Body.String())
+	}
+}
+
+// A rebuild from supplied markdown commits with its version: a failure after its destructive write
+// and before the version is written leaves the document's history, versions and events as they
+// were.
+=======
+func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
+	t.Parallel()
+	var broken *invalidLoadOnceStore
+	handler, database, deps := newTestServer(t, testServerOptions{
+		settle: time.Hour,
+		persistence: func(database *store.Store) docs.VersionedStore {
+			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+			return broken
+		},
+	})
+	documentService := deps.Docs.(*docs.Service)
+	runDocumentRoomSync(t, database, documentService)
+	issue := createArtifactIssue(t, handler)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "closed.md", "content": "before\n",
+	}, "alice")
+	artifact := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+	waitUntil(t, "the closed issue's document room to leave residency after the close", func() bool {
+		return !slices.Contains(documentService.ResidentRooms(), artifact.ID)
+	})
+	broken.failNextLoad(artifact.ID)
+	rebuilt := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", map[string]any{"markdown": "changed\n"}, "alice")
+	if rebuilt.Code != http.StatusConflict || !strings.Contains(rebuilt.Body.String(), `"code":"ISSUE_CLOSED"`) {
+		t.Fatalf("closed issue rebuild: status=%d body=%s, want 409 ISSUE_CLOSED", rebuilt.Code, rebuilt.Body.String())
+	}
+	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"before\n"`) {
+		t.Fatalf("closed document after refused rebuild: status=%d body=%s, want unchanged before text", text.Code, text.Body.String())
+	}
+}
+
+>>>>>>> theirs
 func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)

@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Every writer of an ask's answer state writes it on the ask's node first (asks.Settle), and the
-// asks row is the projection of what it wrote. After each writer the
-// node's answer_state, its answer's words, selection and time, its answered_by and decided_by, and
-// its resolution read what the row reads, the answer_state carrying the event that write appended
-// as its cause. The writers: the answer route, a change of the answer, the resolve route, the
-// decline route, each of them again through PUT /api/v2/asks/{id}/state (putAskStateV2), an
-// issue's close (its withdrawal) and its reopen, the reopen's resolution of an approval request
-// whose documents break the form of The Spec, the approval carry's answer of an open approval
-// request, and settlement's retraction of an ask whose block left its document and its restoration
-// when the block comes back.
 func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	t.Parallel()
 	t.Run("the ask routes and an issue's close and reopen", func(t *testing.T) {

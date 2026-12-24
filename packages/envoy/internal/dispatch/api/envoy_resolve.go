@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,14 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 var errStaleResolution = errors.New("listener resolution is stale")
@@ -145,13 +141,6 @@ func deliveryErrorText(err error) string {
 
 const listenerTakeoverWindow = 12 * time.Second
 
-const (
-	takeoverFirstBackoff = 250 * time.Millisecond
-	takeoverMaxBackoff   = 2 * time.Second
-)
-
-var takeoverBackoff = retry.Backoff{Base: takeoverFirstBackoff, Cap: takeoverMaxBackoff}
-
 func retryableDeliveryFailure(failure string) bool {
 	switch {
 	case failure == listenerNotConfiguredText:
@@ -164,74 +153,6 @@ func retryableDeliveryFailure(failure string) bool {
 		return true
 	}
 	return false
-}
-
-type takeoverRetry struct {
-	clock   clock.Clock
-	first   time.Time
-	backoff time.Duration
-	window  time.Duration
-}
-
-func (s *server) newTakeoverRetry() takeoverRetry {
-	return takeoverRetry{
-		clock:   s.clock(),
-		first:   s.clock().Now(),
-		backoff: takeoverBackoff.Next(0),
-		window:  cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow),
-	}
-}
-
-func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func() (bool, error)) error {
-	failure := try()
-	for r.again(ctx, failure) {
-		if renew != nil {
-			held, err := renew()
-			if err != nil {
-				return err
-			}
-			if !held {
-				break
-			}
-		}
-		failure = try()
-	}
-	return nil
-}
-
-func (s *server) resolveThroughTakeover(
-	ctx context.Context, target, delivery string, wait bool,
-) (ResolvedMention, takeoverRetry) {
-	takeover := s.newTakeoverRetry()
-	var resolved ResolvedMention
-	resolve := func() string {
-		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
-		return resolved.ResolveError
-	}
-	if !wait {
-		resolve()
-		return resolved, takeover
-	}
-	_ = takeover.retry(ctx, resolve, nil)
-	return resolved, takeover
-}
-
-func (s *server) commentLookupBound(target string) time.Duration {
-	if s.mentionLookupBound != nil {
-		return s.mentionLookupBound(target)
-	}
-	return mentionLookupTimeout
-}
-
-func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
-	if !retryableDeliveryFailure(failure) || r.clock.Now().Sub(r.first)+r.backoff > r.window {
-		return false
-	}
-	if r.clock.Sleep(ctx, r.backoff) != nil {
-		return false
-	}
-	r.backoff = takeoverBackoff.Next(r.backoff)
-	return true
 }
 
 type attemptClaim struct {
@@ -313,23 +234,4 @@ func settleDeliveryAttempt[T any](
 	}
 	s.publish(ctx, event)
 	return attempt, nil
-}
-
-func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
-) (string, *string, *string, error) {
-	role := routeRole(target)
-	if role == "" || state != model.DeliveryStateQueued || envelopeID == nil {
-		return state, failure, envelopeID, nil
-	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
-	if err != nil {
-		return "", nil, nil, err
-	}
-	if !found {
-		return state, failure, envelopeID, nil
-	}
-	expired := model.KeptDeliveryExpiredError(forwardUnconfirmed)
-	return model.DeliveryStateFailed, &expired, nil, nil
 }

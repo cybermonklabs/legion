@@ -257,6 +257,437 @@ func runForkSteps(t *testing.T, service *Service, artifactID string, checks *ren
 	}
 }
 
+<<<<<<< ours
+||||||| base
+// Every rendering a write hands on - to a margin write (applyMargin), to a read joined to its
+// transaction (docTree), to a version (capture), at each fork read, and at its commit, which
+// hands the fork to the room's shadow - is a fresh read and render of its fork, in each
+// transaction the API runs: an anchored comment, a suggestion, an edit and its version, an
+// accept, and a transaction a browser commits under, whose fork stands where its one read left
+// it, so every rendering after that commit is still reused, whether the room stores the browser's
+// commit before the write's publish or after it. Each version records the state its own
+// transaction wrote.
+func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newForkReadsRoom(t)
+	checks := checkRenderings(service)
+	markQuote := func(kind MarkKind, id, quote string) forkStep {
+		return forkStep{
+			name: "MarkQuote " + quote,
+			run: func(ctx context.Context) error {
+				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: id, By: reuseAlice}, quote, nil)
+				return err
+			},
+			reads: forkReads{read: 2},
+			sites: map[string]int{"fork": 1},
+		}
+	}
+	version := func(number *int, named, reused bool) forkStep {
+		step := forkStep{name: "SnapshotVersion", reads: forkReads{read: 1}, sites: map[string]int{"fork": 1}}
+		if named {
+			step.name = "NamedVersion"
+		}
+		if reused {
+			step.reads, step.sites = forkReads{renderingReused: 1}, map[string]int{"fork": 1, "capture": 1}
+		}
+		step.run = func(ctx context.Context) error {
+			var result VersionResult
+			var err error
+			if named {
+				result, err = service.NamedVersion(ctx, artifactID, "Accepted the suggestion", reuseAlice)
+			} else {
+				result, err = service.SnapshotVersion(ctx, artifactID, reuseAlice)
+			}
+			*number = result.Version.Number
+			return err
+		}
+		return step
+	}
+	suggestionKind := func(id string, joined, reused bool) forkStep {
+		step := forkStep{name: "SuggestionKind", sites: map[string]int{}}
+		switch {
+		case reused:
+			step.reads, step.sites = forkReads{renderingReused: 1}, map[string]int{"fork": 1, "docTree": 1}
+		case joined:
+			step.reads, step.sites = forkReads{read: 1}, map[string]int{"fork": 1}
+		}
+		step.run = func(ctx context.Context) error {
+			kind, err := service.SuggestionKind(ctx, artifactID, id)
+			if err == nil && kind != "replace" {
+				return fmt.Errorf("the suggestion's kind is %q, want replace", kind)
+			}
+			return err
+		}
+		return step
+	}
+	projectMark := func(id string, record MarkRecord) forkStep {
+		return forkStep{
+			name:  "ProjectMark",
+			run:   func(ctx context.Context) error { return service.ProjectMark(ctx, artifactID, id, record, reuseAlice) },
+			reads: forkReads{renderingReused: 1},
+			sites: map[string]int{"fork": 1, "margin": 1},
+		}
+	}
+	comment := MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-10-28T00:00:00Z", Text: "note", Replies: []MarkReply{}}
+	suggestion := func(content, status string) MarkRecord {
+		return MarkRecord{Kind: "replace", By: "user:alice", CreatedAt: "2026-10-28T00:00:00Z", Replies: []MarkReply{}, Content: content, Status: status}
+	}
+
+	for _, mode := range forkReadsModes {
+		section := 41
+		if mode.cold {
+			section = 51
+		}
+		t.Run(mode.name+"/an anchored comment", func(t *testing.T) {
+			var number int
+			id := "c-flow-" + mode.name
+			runForkSteps(t, service, artifactID, checks, mode,
+				markQuote(MarkComment, id, fmt.Sprintf("Step %d one is taken first", section)),
+				version(&number, false, true),
+				projectMark(id, comment),
+			)
+			requireVersionIsTheCommittedDocument(t, service, artifactID, number)
+		})
+		t.Run(mode.name+"/a suggestion", func(t *testing.T) {
+			var number int
+			id := "s-flow-" + mode.name
+			runForkSteps(t, service, artifactID, checks, mode,
+				markQuote(MarkSuggestion, id, fmt.Sprintf("Step %d two is taken next", section)),
+				version(&number, false, true),
+				suggestionKind(id, true, true),
+				projectMark(id, suggestion("taken later", "pending")),
+			)
+			requireVersionIsTheCommittedDocument(t, service, artifactID, number)
+		})
+		t.Run(mode.name+"/an edit and its version", func(t *testing.T) {
+			var number int
+			find := fmt.Sprintf("Step %d one is taken first", section+1)
+			runForkSteps(t, service, artifactID, checks, mode,
+				forkStep{
+					name:  "ApplyOps",
+					run:   applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: find, With: find + " and again"}),
+					reads: forkReads{read: 2},
+					sites: map[string]int{"fork": 1},
+				},
+				version(&number, false, true),
+			)
+			if fresh := requireVersionIsTheCommittedDocument(t, service, artifactID, number); !strings.Contains(fresh, find+" and again") {
+				t.Error("the committed document does not hold the edit")
+			}
+		})
+	}
+
+	t.Run("warm/an accept", func(t *testing.T) {
+		const id = "s-accept"
+		quote := "Step 43 two is taken next"
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkSuggestion, ID: id, By: reuseBob}, quote, nil); err != nil {
+				return err
+			}
+			return service.ProjectMark(ctx, artifactID, id, suggestion("Step 43 two is taken last", "pending"), reuseBob)
+		}); err != nil {
+			t.Fatalf("suggest: %v", err)
+		}
+		checks.requireNoRenderingFailures(t)
+		var number int
+		runForkSteps(t, service, artifactID, checks, forkReadsModes[0],
+			suggestionKind(id, false, false),
+			forkStep{
+				name: "AcceptSuggestion",
+				run: func(ctx context.Context) error {
+					return service.AcceptSuggestion(ctx, artifactID, id, "Step 43 two is taken last", reuseAlice)
+				},
+				reads: forkReads{read: 2},
+				sites: map[string]int{"fork": 1},
+			},
+			projectMark(id, suggestion("Step 43 two is taken last", "accepted")),
+			version(&number, true, true),
+		)
+		if fresh := requireVersionIsTheCommittedDocument(t, service, artifactID, number); !strings.Contains(fresh, "Step 43 two is taken last") || strings.Contains(fresh, quote) {
+			t.Error("the committed document does not hold the accepted replacement")
+		}
+	})
+
+	browserCommitBetweenOperations := func(t *testing.T, section int, id string) {
+		t.Helper()
+		edited, editedTo := fmt.Sprintf("Paragraph %d opens", section), fmt.Sprintf("Paragraph %d then opens", section)
+		var number int
+		runForkSteps(t, service, artifactID, checks, forkReadsModes[0],
+			markQuote(MarkSuggestion, id, fmt.Sprintf("Step %d one is taken first", section)),
+			forkStep{
+				name: "a browser's edit",
+				run: func(context.Context) error {
+					editAsConnectedPeer(t, service, artifactID, 2, reuseBob, replaceRun(edited, editedTo))
+					return nil
+				},
+				sites: map[string]int{},
+			},
+			suggestionKind(id, true, true),
+			version(&number, false, true),
+		)
+		waitForLandedAppends(t, service, artifactID)
+		fresh, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+		if err != nil {
+			t.Fatalf("render the committed document: %v", err)
+		}
+		if !strings.Contains(fresh, editedTo) {
+			t.Error("the committed document does not hold the browser's edit")
+		}
+		want := strings.Replace(fresh, editedTo, edited, 1)
+		if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+			t.Errorf("version %d records %d bytes of markdown, not the %d bytes the write's own state renders to", number, len(stored), len(want))
+		}
+	}
+	t.Run("warm/a browser commit between operations", func(t *testing.T) {
+		browserCommitBetweenOperations(t, 44, "s-moved")
+	})
+	t.Run("warm/a browser commit the room stores before the publish", func(t *testing.T) {
+		const section = 45
+		if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
+			t.Fatalf("arm the pause after the commit: %v", err)
+		}
+		stored := make(chan error, 1)
+		go func(wait time.Duration) {
+			stored <- storeBeforePublish(service, artifactID, fmt.Sprintf("Paragraph %d then opens", section), wait)
+		}(roomWait(t))
+		browserCommitBetweenOperations(t, section, "s-stored")
+		if err := <-stored; err != nil {
+			t.Fatalf("the room did not store the browser's update before the write's publish, so nothing here is tested: %v", err)
+		}
+	})
+}
+
+func storeBeforePublish(service *Service, artifactID, text string, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	err := service.AwaitLiveWriteParked(ctx, artifactID, PauseAfterCommit)
+	if err == nil {
+		err = service.waitForPendingUpdates(ctx, artifactID)
+	}
+	if err == nil {
+		err = service.waitForDurableAppends(ctx, artifactID)
+	}
+	if err == nil {
+		err = shadowHolds(service, artifactID, text)
+	}
+	if _, releaseErr := service.ReleaseLiveWritePause(artifactID, PauseAfterCommit); err == nil {
+		err = releaseErr
+	}
+	return err
+}
+
+=======
+// If this test fails because it is brittle, delete it.
+func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newForkReadsRoom(t)
+	checks := checkRenderings(service)
+	markQuote := func(kind MarkKind, id, quote string) forkStep {
+		return forkStep{
+			name: "MarkQuote " + quote,
+			run: func(ctx context.Context) error {
+				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: id, By: reuseAlice}, quote, nil)
+				return err
+			},
+			reads: forkReads{read: 2},
+			sites: map[string]int{"fork": 1},
+		}
+	}
+	version := func(number *int, named, reused bool) forkStep {
+		step := forkStep{name: "SnapshotVersion", reads: forkReads{read: 1}, sites: map[string]int{"fork": 1}}
+		if named {
+			step.name = "NamedVersion"
+		}
+		if reused {
+			step.reads, step.sites = forkReads{renderingReused: 1}, map[string]int{"fork": 1, "capture": 1}
+		}
+		step.run = func(ctx context.Context) error {
+			var result VersionResult
+			var err error
+			if named {
+				result, err = service.NamedVersion(ctx, artifactID, "Accepted the suggestion", reuseAlice)
+			} else {
+				result, err = service.SnapshotVersion(ctx, artifactID, reuseAlice)
+			}
+			*number = result.Version.Number
+			return err
+		}
+		return step
+	}
+	suggestionKind := func(id string, joined, reused bool) forkStep {
+		step := forkStep{name: "SuggestionKind", sites: map[string]int{}}
+		switch {
+		case reused:
+			step.reads, step.sites = forkReads{renderingReused: 1}, map[string]int{"fork": 1, "docTree": 1}
+		case joined:
+			step.reads, step.sites = forkReads{read: 1}, map[string]int{"fork": 1}
+		}
+		step.run = func(ctx context.Context) error {
+			kind, err := service.SuggestionKind(ctx, artifactID, id)
+			if err == nil && kind != "replace" {
+				return fmt.Errorf("the suggestion's kind is %q, want replace", kind)
+			}
+			return err
+		}
+		return step
+	}
+	projectMark := func(id string, record MarkRecord) forkStep {
+		return forkStep{
+			name:  "ProjectMark",
+			run:   func(ctx context.Context) error { return service.ProjectMark(ctx, artifactID, id, record, reuseAlice) },
+			reads: forkReads{renderingReused: 1},
+			sites: map[string]int{"fork": 1, "margin": 1},
+		}
+	}
+	comment := MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-10-28T00:00:00Z", Text: "note", Replies: []MarkReply{}}
+	suggestion := func(content, status string) MarkRecord {
+		return MarkRecord{Kind: "replace", By: "user:alice", CreatedAt: "2026-10-28T00:00:00Z", Replies: []MarkReply{}, Content: content, Status: status}
+	}
+
+	for _, mode := range forkReadsModes {
+		section := 41
+		if mode.cold {
+			section = 51
+		}
+		t.Run(mode.name+"/an anchored comment", func(t *testing.T) {
+			var number int
+			id := "c-flow-" + mode.name
+			runForkSteps(t, service, artifactID, checks, mode,
+				markQuote(MarkComment, id, fmt.Sprintf("Step %d one is taken first", section)),
+				version(&number, false, true),
+				projectMark(id, comment),
+			)
+			requireVersionIsTheCommittedDocument(t, service, artifactID, number)
+		})
+		t.Run(mode.name+"/a suggestion", func(t *testing.T) {
+			var number int
+			id := "s-flow-" + mode.name
+			runForkSteps(t, service, artifactID, checks, mode,
+				markQuote(MarkSuggestion, id, fmt.Sprintf("Step %d two is taken next", section)),
+				version(&number, false, true),
+				suggestionKind(id, true, true),
+				projectMark(id, suggestion("taken later", "pending")),
+			)
+			requireVersionIsTheCommittedDocument(t, service, artifactID, number)
+		})
+		t.Run(mode.name+"/an edit and its version", func(t *testing.T) {
+			var number int
+			find := fmt.Sprintf("Step %d one is taken first", section+1)
+			runForkSteps(t, service, artifactID, checks, mode,
+				forkStep{
+					name:  "ApplyOps",
+					run:   applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: find, With: find + " and again"}),
+					reads: forkReads{read: 2},
+					sites: map[string]int{"fork": 1},
+				},
+				version(&number, false, true),
+			)
+			if fresh := requireVersionIsTheCommittedDocument(t, service, artifactID, number); !strings.Contains(fresh, find+" and again") {
+				t.Error("the committed document does not hold the edit")
+			}
+		})
+	}
+
+	t.Run("warm/an accept", func(t *testing.T) {
+		const id = "s-accept"
+		quote := "Step 43 two is taken next"
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkSuggestion, ID: id, By: reuseBob}, quote, nil); err != nil {
+				return err
+			}
+			return service.ProjectMark(ctx, artifactID, id, suggestion("Step 43 two is taken last", "pending"), reuseBob)
+		}); err != nil {
+			t.Fatalf("suggest: %v", err)
+		}
+		checks.requireNoRenderingFailures(t)
+		var number int
+		runForkSteps(t, service, artifactID, checks, forkReadsModes[0],
+			suggestionKind(id, false, false),
+			forkStep{
+				name: "AcceptSuggestion",
+				run: func(ctx context.Context) error {
+					return service.AcceptSuggestion(ctx, artifactID, id, "Step 43 two is taken last", reuseAlice)
+				},
+				reads: forkReads{read: 2},
+				sites: map[string]int{"fork": 1},
+			},
+			projectMark(id, suggestion("Step 43 two is taken last", "accepted")),
+			version(&number, true, true),
+		)
+		if fresh := requireVersionIsTheCommittedDocument(t, service, artifactID, number); !strings.Contains(fresh, "Step 43 two is taken last") || strings.Contains(fresh, quote) {
+			t.Error("the committed document does not hold the accepted replacement")
+		}
+	})
+
+	browserCommitBetweenOperations := func(t *testing.T, section int, id string) {
+		t.Helper()
+		edited, editedTo := fmt.Sprintf("Paragraph %d opens", section), fmt.Sprintf("Paragraph %d then opens", section)
+		var number int
+		runForkSteps(t, service, artifactID, checks, forkReadsModes[0],
+			markQuote(MarkSuggestion, id, fmt.Sprintf("Step %d one is taken first", section)),
+			forkStep{
+				name: "a browser's edit",
+				run: func(context.Context) error {
+					editAsConnectedPeer(t, service, artifactID, 2, reuseBob, replaceRun(edited, editedTo))
+					return nil
+				},
+				sites: map[string]int{},
+			},
+			suggestionKind(id, true, true),
+			version(&number, false, true),
+		)
+		waitForLandedAppends(t, service, artifactID)
+		fresh, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+		if err != nil {
+			t.Fatalf("render the committed document: %v", err)
+		}
+		if !strings.Contains(fresh, editedTo) {
+			t.Error("the committed document does not hold the browser's edit")
+		}
+		want := strings.Replace(fresh, editedTo, edited, 1)
+		if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+			t.Errorf("version %d records %d bytes of markdown, not the %d bytes the write's own state renders to", number, len(stored), len(want))
+		}
+	}
+	t.Run("warm/a browser commit between operations", func(t *testing.T) {
+		browserCommitBetweenOperations(t, 44, "s-moved")
+	})
+	t.Run("warm/a browser commit the room stores before the publish", func(t *testing.T) {
+		const section = 45
+		if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
+			t.Fatalf("arm the pause after the commit: %v", err)
+		}
+		stored := make(chan error, 1)
+		go func(wait time.Duration) {
+			stored <- storeBeforePublish(service, artifactID, fmt.Sprintf("Paragraph %d then opens", section), wait)
+		}(roomWait(t))
+		browserCommitBetweenOperations(t, section, "s-stored")
+		if err := <-stored; err != nil {
+			t.Fatalf("the room did not store the browser's update before the write's publish, so nothing here is tested: %v", err)
+		}
+	})
+}
+
+func storeBeforePublish(service *Service, artifactID, text string, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	err := service.AwaitLiveWriteParked(ctx, artifactID, PauseAfterCommit)
+	if err == nil {
+		err = service.waitForPendingUpdates(ctx, artifactID)
+	}
+	if err == nil {
+		err = service.waitForDurableAppends(ctx, artifactID)
+	}
+	if err == nil {
+		err = shadowHolds(service, artifactID, text)
+	}
+	if _, releaseErr := service.ReleaseLiveWritePause(artifactID, PauseAfterCommit); err == nil {
+		err = releaseErr
+	}
+	return err
+}
+
+>>>>>>> theirs
 func shadowHolds(service *Service, artifactID, text string) error {
 	shadow := residentShadow(service, artifactID)
 	if shadow == nil {

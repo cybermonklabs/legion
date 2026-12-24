@@ -47,8 +47,8 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
    target's attributes and every _test.go file of its directory, not its srcs, env, services or
    data.
-6. Each public telemetry container test that names TELEMETRY_STORE_IMAGE_HELPER reserves
-   `resources:memory:1500` or more: a part whose store runs two ClickHouse replicas reserves more.
+6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
+   a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
 
@@ -268,7 +268,7 @@ GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 # GO_TEST_KIND, less the test executables of a rig_binaries collector of //packages/..., which the
 # skill-scenario rig runs with its own -test.run selection (ci-targets/targets.py), and less the
 # service test and runner such an executable runs under it when it is a service test.
-GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
+GO_TEST_KIND = re.compile(r"(?:(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary) rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
@@ -293,7 +293,7 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
     walk = list(rig)
     while walk:
         label = walk.pop()
-        if label in graph.rules and graph.rules[label].kind in ("service_test", "timed_service_test"):
+        if label in graph.rules and graph.rules[label].kind in ("service_test", "timed_service_test", "service_test_binary"):
             package = label[2:].partition(":")[0]
             for attr in ("service", "test"):
                 for value in graph.values(label, attr):
@@ -307,14 +307,15 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 class GoTest(NamedTuple):
     """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
-    it is a race build, the tag of a tagged wrapper, which runs only that tag's tests, and the rest
-    of what makes its binary another program than another build of the package (build_of)."""
+    it is a race build, the wrapper's build tag, the binary's build options (build_of), and its
+    Bazel source labels. A tagged wrapper runs only the tests its tag adds."""
 
     package: str
     args: list
     race: bool
     tag: str | None
     build: tuple
+    sources: tuple = ()
 
 
 def absolute(label: str, package: str) -> str:
@@ -376,25 +377,26 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
             continue
         tags = strings(attributes, "tags")
-        if (package == TELEMETRY_PACKAGE and "ci-inner" not in tags
-                and "TELEMETRY_STORE_IMAGE_HELPER" in env_of(attributes)):
+        if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
+                and label.endswith("_test") and "ci-inner" not in tags):
             telemetry_parts += 1
             reserved = [int(tag[len(RESERVATION_TAG):]) for tag in tags
                         if tag.startswith(RESERVATION_TAG) and tag[len(RESERVATION_TAG):].isdigit()]
             if max(reserved, default=0) < TELEMETRY_MEMORY_MB:
                 problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
-        if rule.get("ruleClass") == "go_test":
+        if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
-                          attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes))
+                          attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
+                          tuple(strings(attributes, "srcs")))
             (inners if "ci-inner" in tags else tests)[label] = test
-        elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
+        elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
                 value = attributes.get(attr, {}).get("stringValue")
                 if value:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
-        else:
+        elif rule.get("ruleClass") == "sh_test":
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
                              env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
     for label, package, args, data, wrapped in wrappers:
@@ -419,7 +421,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
-            tests[label] = GoTest(inner.package, args, inner.race, None, inner.build)
+            tests[label] = inner._replace(args=args)
             continue
         at = named[0]
         inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
@@ -429,7 +431,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             tag = before[before.index("--tagged") + 2]
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = GoTest(inner.package, passed, inner.race, tag, inner.build)
+        tests[label] = inner._replace(args=passed, tag=tag)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -445,7 +447,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
             service = rules.get(absolute(service_label, package), {}) if service_label else {}
         runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
         runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
-        if (service.get("ruleClass") != "service_test" or runner.get("ruleClass") != "sh_test"
+        if (service.get("ruleClass") not in ("service_test", "service_test_binary")
+                or runner.get("ruleClass") not in ("sh_test", "sh_binary")
                 or held[0] not in strings(attributes_of(runner), "data")):
             problems.append(f"{label}: its service does not name a runner holding the inner Go test")
             continue
@@ -471,7 +474,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 tag = before[before.index("--tagged") + 2]
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
-        tests[label] = GoTest(inner.package, args, inner.race, tag, inner.build)
+        tests[label] = inner._replace(args=args, tag=tag)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests
@@ -485,6 +488,12 @@ def alternatives(pattern: str) -> list:
 
 def matched(pattern: str, names: set) -> set:
     return {name for name in names if re.search(pattern, name)}
+
+
+def select_go_names(names: set, run: str | None, skip: str | None) -> set:
+    """Apply a Go target's run and skip patterns to the candidate top-level names."""
+    selected = matched(run, names) if run else names
+    return selected - matched(skip, selected) if skip else selected
 
 
 # An alternative of an anchored list that is a name alone: it can match no test but the one of that

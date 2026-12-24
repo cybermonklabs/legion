@@ -70,7 +70,6 @@ const (
 	hardBreakGridEndings
 )
 
-// String names the ending in the golden and in a failure.
 func (e hardBreakGridEnding) String() string {
 	return [...]string{
 		endsParagraph:       "",
@@ -189,7 +188,6 @@ func (v hardBreakGridValue) readBack(base, html, hardBreak *Node, editor bool) *
 	return tree
 }
 
-// String names the value in a failure.
 func (v hardBreakGridValue) String() string {
 	return strings.TrimSpace(fmt.Sprintf("%q %s", v.html, v.ending))
 }
@@ -348,26 +346,6 @@ func hardBreakGridHTMLs(values []string, usual func(index int) string) any {
 	return values
 }
 
-// After a hard break, each writer writes four spaces before inline HTML (four columns past the
-// paragraph's content) exactly where Go's reader refuses the line written with no indent, for a
-// block of HTML (ErrBlockHTML): one goldmark's block parser opens, or one the browser editor's
-// parser opens where goldmark reads a paragraph's line (browserBlockHTML). Everywhere else the
-// HTML stands at the start of its line. The rows are each value of hardBreakGridValues in a
-// paragraph of the text `x`, a hard break, the html node and what the value puts after it, at the
-// top level, in a bullet list item and in a quote, each tree the reading of the text, a hard break
-// and `<i>a</i>` there with the value in place of `<i>a</i>`. For each row and each writer's
-// spelling of it (hardBreakGridValue.written), the test asks Parse whether it refuses the text
-// with the HTML unindented, apart from the writers, and that decides the writer's bytes, with how
-// each later line of the HTML reads after the lines above it (hardBreakGridLater). It holds
-// Render to Go's, and Parse to reading each writer's bytes back as the tree (readBack: a soft
-// break and a line feed in text, which markdown has no form for, read back as each writer writes
-// them), but in a container where a later line of the value no text holds (held), whose rows hold
-// only each writer's bytes. Elsewhere, for a value holding a line feed that ends before neither a
-// soft break nor a line feed in text (fixedPoint), it holds Go's second writing of what it reads to
-// its first. The browser editor's bytes are in the golden where they are not Go's.
-//
-// The rows are the golden hardBreakGridPath, which the browser editor's half of the rule reads;
-// -update writes it, and the test fails where it differs from what it computes.
 func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *testing.T) {
 	t.Parallel()
 	if linked := goldmarkLinked(t); linked != goldmarkBlockTagsVersion {

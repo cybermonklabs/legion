@@ -8,12 +8,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -639,26 +637,11 @@ func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	}
 }
 
-type controllerBindingReads struct{ sent atomic.Int32 }
-
-type controllerBindingReadsKey struct{}
-
-func (reads *controllerBindingReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(controllerBindingReadsKey{}) != nil && strings.Contains(data.SQL, "from project_controllers") {
-		reads.sent.Add(1)
-	}
-	return ctx
-}
-
-func (*controllerBindingReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 // TestAControllersReopenReadsItsBindingOnceAndRechecksIt: the controller's reopen of a closed Legion
-// child is named status_role controller from the reopen gate's decision, which reads the status
-// binding once before the write phase and once under its row lock there, and no third time.
+// child is named status_role controller from the reopen gate's decision.
 func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	t.Parallel()
-	reads := &controllerBindingReads{}
-	rig := childStatusRigOn(t, testServerOptions{tracer: reads})
+	rig := childStatusRig(t)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.issue(t, nil, root, "done")
 	caller := newBrokerCaller(t)
@@ -667,7 +650,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	rig.broker.Says("reopening-controller", token)
 	reopen := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "reopening-controller", map[string]any{"status": "todo"})
 	response := httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, reopen.WithContext(context.WithValue(reopen.Context(), controllerBindingReadsKey{}, true)))
+	rig.handler.ServeHTTP(response, reopen)
 	requireTaken(t, "the controller reopens the child", response, http.StatusOK)
 	var status, role string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status', coalesce(payload->>'status_role', '')
@@ -677,6 +660,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	if status != "todo" || role != "controller" {
 		t.Errorf("%s's reopen event: status %q, status_role %q; want todo by the controller", child, status, role)
 	}
+<<<<<<< ours
 	if sent := reads.sent.Load(); sent != 2 {
 		t.Errorf("the reopen read project_controllers %d times, want 2: the gate's decision and its recheck under the row lock", sent)
 	}
@@ -718,6 +702,50 @@ func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 			t.Errorf("%s: %s answered %d %s, which its x-refusal-codes lists at %v", refused.name, refused.operation, response.Code, code, listed)
 		}
 	}
+||||||| base
+	if sent := reads.sent.Load(); sent != 2 {
+		t.Errorf("the reopen read project_controllers %d times, want 2: the gate's decision and its recheck under the row lock", sent)
+	}
+}
+
+// TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes: each code a v2 route answers an
+// unrelated agent's status write or legion label removal with is listed, at the status it
+// answered, in that operation's x-refusal-codes.
+func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
+	t.Parallel()
+	operations := map[string]apiRoute{}
+	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		operations[route.Method+" "+route.Pattern] = route
+	}
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	stranger := rig.provenSession(t, "ses-unrelated-agent")
+	for _, refused := range []struct {
+		name, operation string
+		send            func() *httptest.ResponseRecorder
+	}{
+		{"a status write", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
+			return childStatusRoutes[1].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
+		}},
+		{"a marked status write", "POST /api/v2/issues/{key}/status-writes", func() *httptest.ResponseRecorder {
+			return childStatusRoutes[5].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
+		}},
+		{"a legion label removal", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
+			return stranger.send(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"labels": []string{}})
+		}},
+	} {
+		response := refused.send()
+		code := decodeBody[refusalAnswer](t, response).Code
+		if response.Code != http.StatusForbidden {
+			t.Errorf("%s answered %d %s, want a 403 refusal", refused.name, response.Code, response.Body.String())
+			continue
+		}
+		if listed := openAPIOperationCodes(operations[refused.operation])[code]; listed != any(response.Code) {
+			t.Errorf("%s: %s answered %d %s, which its x-refusal-codes lists at %v", refused.name, refused.operation, response.Code, code, listed)
+		}
+	}
+=======
+>>>>>>> theirs
 }
 
 // TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is

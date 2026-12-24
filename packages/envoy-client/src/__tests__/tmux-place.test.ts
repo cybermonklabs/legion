@@ -7,11 +7,8 @@ const SERVER_PID = "4242";
 const PANE = "%3";
 const ENV = { TMUX: `${SOCKET},${SERVER_PID},0`, TMUX_PANE: PANE };
 
-/** The bound the reader holds its one tmux call to (dispatch-cwd.ts's TMUX_PANE_LOOKUP_MS). */
 const PANE_BOUND_MS = 1_000;
 
-/** The format the reader asks for, written out here so a change to the fields or their order has
- *  to be made twice: the listener reads these ten in this order. */
 const FORMAT = [
   "#{session_name}",
   "#{window_id}",
@@ -25,14 +22,12 @@ const FORMAT = [
   "#{window_zoomed_flag}",
 ].join("\t");
 
-/** The one call a reading may make, as `fakeExec` keys it. */
 function callOn(socket: string): string {
   return `tmux -u -S ${socket} display-message -p -t ${PANE} ${FORMAT}`;
 }
 
 const CALL = callOn(SOCKET);
 
-/** One answer's ten fields, as strings, before tmux joins them with tabs. */
 type Fields = {
   sessionName: string;
   windowId: string;
@@ -46,8 +41,6 @@ type Fields = {
   zoomed: string;
 };
 
-// The pane's first process is this process: the reader takes a pane only when its process is
-// this one or one of its ancestors, and a test cannot know a pane process it did not start.
 const ANSWER: Fields = {
   sessionName: "legion",
   windowId: "@7",
@@ -61,7 +54,6 @@ const ANSWER: Fields = {
   zoomed: "0",
 };
 
-/** What `display-message -p` prints for `FORMAT`: the fields tab-joined, one trailing newline. */
 function answer(changes: Partial<Fields> = {}): string {
   const fields = { ...ANSWER, ...changes };
   return `${[
@@ -91,20 +83,14 @@ const PLACE: TmuxPlace = {
   zoomed: false,
 };
 
-// The bounded tests drive time with fake timers and check that a reading has settled before they
-// await it: Bun's test timeout does not fire while fake timers are on, so awaiting a reading that
-// never settles would hang the run instead of failing it.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** Run every job already queued: a settled race reaches its caller's `.finally` within these. */
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
 }
 
-/** Route each call by `${file} ${args.join(" ")}` to a canned stdout, or throw for one nothing
- *  scripted, which is how a tmux client that exits non-zero reaches the reader. */
 function fakeExec(script: Record<string, string>): { exec: ExecFn; calls: string[] } {
   const calls: string[] = [];
   const exec: ExecFn = async (file, args) => {
@@ -116,10 +102,6 @@ function fakeExec(script: Record<string, string>): { exec: ExecFn; calls: string
   return { exec, calls };
 }
 
-/** A tmux stand-in, run under fake timers, that answers after `answerAfterMs` or never (null).
- *  It never heeds its abort signal, as a tmux client waiting to connect to a busy server catches
- *  the SIGTERM a plain execFile timeout sends and keeps waiting. Its delay is fake time and copies
- *  no production setting: the rows set it past TMUX_PANE_LOOKUP_MS (`PANE_BOUND_MS`). */
 function slowTmux(answerAfterMs: number | null, stdout: string = answer()) {
   const seen: { calls: string[]; signal?: AbortSignal } = { calls: [] };
   const exec: ExecFn = (file, args, options) => {
@@ -145,9 +127,6 @@ describe("readTmuxPlace", () => {
       directories.push(options.cwd);
       return { stdout: answer() };
     };
-    // tmux reads nothing from the directory — the socket `TMUX` names is absolute — while a
-    // directory removed under a live session makes the spawn fail, and `tryExec` reports that
-    // failure as `refused`, which would clear the place of a session still in its pane.
     await readTmuxPlace(ENV, exec);
 
     expect(directories).toEqual(["/"]);
@@ -199,8 +178,8 @@ describe("readTmuxPlace", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   it("reports no place when the call is refused or prints nothing usable", async () => {
-    // Nothing scripted: the exec rejects, as execFile does for a tmux that exits non-zero.
     const refused = fakeExec({});
     expect(await readTmuxPlace(ENV, refused.exec)).toEqual({ kind: "refused" });
     expect(refused.calls).toEqual([CALL]);
@@ -232,7 +211,6 @@ describe("readTmuxPlace", () => {
     const reading = await readTmuxPlace(ENV, exec);
     const { layout: _dropped, ...withoutLayout } = PLACE;
     expect(reading).toEqual({ kind: "place", place: withoutLayout });
-    // Absent, not undefined: the key must not reach the wire at all.
     expect(reading.kind === "place" && Object.hasOwn(reading.place, "layout")).toBe(false);
     expect(calls).toEqual([CALL]);
   });
@@ -255,8 +233,6 @@ describe("readTmuxPlace", () => {
     await settle();
     expect({ settled, aborted: seen.signal?.aborted }).toEqual({ settled: true, aborted: true });
     const second = await pending;
-    // Nothing to report: a caller holding `first` keeps it, rather than clearing the session's
-    // place because one loaded tmux server was slow.
     expect(second).toEqual({ kind: "timedOut" });
     expect(seen.calls).toEqual([CALL]);
     expect(answered.calls).toEqual([CALL]);

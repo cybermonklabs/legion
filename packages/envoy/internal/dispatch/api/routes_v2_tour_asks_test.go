@@ -9,16 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// questionRow is a question of the map, as both versions name one: its block, its ask and that
-// ask's address.
 type questionRow struct{ block, ask, ref string }
 
-// TestAV2AskWhoseAnswerCannotBeReadOpensNothing: the /api/v2 ask creates read the ask row they
-// answer on the write's own transaction before it commits (openAsk's readBack), so a read that
-// fails rolls the ask back - answered 500, with no ask stored - and a retry under the same
-// Idempotency-Key opens the ask once. A trigger makes the read fail: it leaves each new ask with
-// no actor for its author, which no read the write makes before its answer decodes, as the
-// /api/v1 create, which reads nothing back, shows.
 func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -73,12 +65,6 @@ func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	}
 }
 
-// TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing: PUT /api/v2/asks/{id}/state reads the
-// ask it answers on the transition's transaction before it commits (writtenAskV2), so a read that
-// fails rolls the transition back - answered 500, the ask open still and no ask.resolved event
-// appended - and a retry under the same Idempotency-Key resolves it once. A trigger makes the read
-// fail: once an ask's row is updated it leaves its options no option, which no read the transition
-// makes before its answer decodes, as the /api/v1 resolve, which reads nothing back, shows.
 func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -140,12 +126,6 @@ func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
 	}
 }
 
-// TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing: POST
-// /api/v2/artifacts/{id}/approval-requests reads the ask it answers on the request's transaction
-// before it commits (writtenAskV2), so a read that fails rolls the request back - answered 500,
-// no approval request opened - and a retry under the same Idempotency-Key opens it once. A trigger
-// makes the read fail: it leaves each new ask's options no option, which no read the request makes
-// before its answer decodes, as the /api/v1 request, which reads nothing back, shows.
 func TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

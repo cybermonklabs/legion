@@ -72,6 +72,7 @@ var readFields = map[string][]string{
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Auth":                "who may call the route, which its handler checks",
+		"OAuthAlternative":    "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
@@ -90,6 +91,7 @@ var Unmodelled = map[string]map[string]string{
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
+		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -107,6 +109,7 @@ var Unmodelled = map[string]map[string]string{
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
+		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it; querykeys exempts the key independently of the route's query type",
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",

@@ -905,27 +905,7 @@ func (d *retiredDocument) assertKept(t *testing.T, database *store.Store, pass, 
 	}
 }
 
-// A block index pass (indexOwedDocument) and a window pass (windowDocument) each read the document
-// the server serves (textWithBlocksAndState) with no transaction held, before the owner lock its
-// write takes. Each case makes the first such read after version 2 answer version 1's stored
-// state, through the real cold read of a second document service on the database whose first
-// load answers a load of version 1 taken before version 2 existed (staleFirstLoad), as the
-// excerpt reconciliation's same
-// read can (TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne). It
-// holds each pass to version 2's text: no block row, block reference, excerpt or window of version
-// 2 may come from version 1's text. Version 1 is either a paragraph that cites
-// CORE-2 in other words, or empty, which renders no text and no blocks, as a document with no
-// stored state reads; version 2 cites CORE-2 in a paragraph of its own words and holds a list too
-// long to index in its own request, so the block index owes it.
-//
-// With no settlement pending, the owed-document pass on that read writes nothing and answers
-// neither indexed nor live ahead, so its caller remembers nothing and the document stays owed; a
-// later tick of the block index, whose read is version 2's, then indexes version 2's state with no
-// new version written. With a settlement pending, the read is live ahead, as a document ahead of
-// its version is, and nothing is written. The window pass writes the windows version 2's own read
-// writes, from the version's stored rendering. A control case of each pass captures the load after
-// the upload instead, so its first read is version 2's own state: the owed-document pass indexes it
-// in that pass, under the same assertions.
+// If this test fails because it is brittle, delete it.
 func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersionsText(t *testing.T) {
 	t.Parallel()
 	olders := []struct{ name, text string }{

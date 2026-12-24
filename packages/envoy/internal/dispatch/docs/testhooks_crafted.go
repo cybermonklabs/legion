@@ -51,8 +51,6 @@ var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 		Refusal: `mark "strong" attributes: want object, got bool`},
 }
 
-// appendTextMark persists attrs, one mark, over the whole of the document's first text, so that
-// text carries the mark on every run.
 func appendTextMark(attrs crdt.Attributes) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -66,9 +64,6 @@ func appendTextMark(attrs crdt.Attributes) func(context.Context, *store.Store, s
 	}
 }
 
-// appendMarkedCodeBlock persists, as the document's first block, a code block whose text carries
-// a strong mark: the one place a Y tree can put a mark on a node the schema keeps marks off, since
-// the reader gives marks to text alone and a code block's text holds only the record marks.
 func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactID string) error {
 	return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		code := crdt.NewYXmlElement("code_block")
@@ -80,8 +75,6 @@ func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactI
 	})
 }
 
-// appendTextEmbed persists the update a crafted document websocket client can send: an embed in
-// the first paragraph's text, which the tree reader refuses and pmdoc.Update cannot diff against.
 func appendTextEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	versioned := NewPgVersioned(database)
 	loaded, err := versioned.Load(ctx, artifactID)
@@ -162,8 +155,6 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	return nil
 }
 
-// appendSchemaInvalidUpdate persists the element a crafted client can write, which the tree
-// reader refuses.
 func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)

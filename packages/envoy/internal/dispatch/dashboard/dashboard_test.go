@@ -28,12 +28,15 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.MainEager(m))
 }
 
+// page is an index.html as Vite writes it, naming entry as its module script and a stylesheet
+// after it, with marker making two pages of one entry differ.
 func page(entry, marker string) []byte {
 	return []byte(`<!doctype html><html><head><title>Dispatch ` + marker + `</title>` +
 		`<script type="module" crossorigin src="` + entry + `"></script>` +
 		`<link rel="stylesheet" crossorigin href="/assets/index-styles.css"></head><body><div id="root"></div></body></html>`)
 }
 
+// writeDist writes files, by slash-separated path below the dist, into a new dist directory.
 func writeDist(t *testing.T, files map[string][]byte) string {
 	t.Helper()
 	dist := t.TempDir()
@@ -49,6 +52,7 @@ func writeDist(t *testing.T, files map[string][]byte) string {
 	return dist
 }
 
+// captureLogs sends slog's records to a JSON buffer until the test ends.
 func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	var logs logtest.Buffer
@@ -56,6 +60,7 @@ func captureLogs(t *testing.T) *logtest.Buffer {
 	return &logs
 }
 
+// errorRecords is every ERROR record of logs, each by its path attribute.
 func errorRecords(t *testing.T, logs *logtest.Buffer) []string {
 	t.Helper()
 	var paths []string
@@ -71,6 +76,7 @@ func errorRecords(t *testing.T, logs *logtest.Buffer) []string {
 	return paths
 }
 
+// requireAsset fails the test unless the store answers key, asked alone, with want.
 func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	t.Helper()
 	answered, got, err := assets.GetAsset(context.Background(), []string{key})
@@ -79,6 +85,7 @@ func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	}
 }
 
+// requireNoAsset fails the test unless the store holds nothing under key.
 func requireNoAsset(t *testing.T, assets *Store, key string) {
 	t.Helper()
 	if answered, got, err := assets.GetAsset(context.Background(), []string{key}); !errors.Is(err, routes.ErrAssetNotFound) {
@@ -95,6 +102,7 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 	return n
 }
 
+// ageBuildsPastKeepNewest dates every stored build a day back and stores KeepNewest newer ones.
 func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
@@ -133,6 +141,8 @@ func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	if want := (Published{Build: build, Entry: "/assets/index-a1.js", Assets: 4, Written: 4}); published != want || entry != want.Entry {
 		t.Fatalf("Publish = %+v (BuildID entry %q), want %+v", published, entry, want)
 	}
+	// The registry of live server processes records this id for the process serving the dist, and
+	// the builds route joins the two on it.
 	if registered := routes.DashboardBuild(dist); build != registered || registered == "" {
 		t.Errorf("build id %q, want the registry's %q", build, registered)
 	}
@@ -437,6 +447,7 @@ func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T
 		t.Fatal(err)
 	}
 
+	// The row's control: a real collision still names itself.
 	if paths := errorRecords(t, logs); len(paths) != 1 || paths[0] != "assets/clash-0.js" {
 		t.Errorf("ERROR records for %q, want one for assets/clash-0.js and none for the compressed copy assets/yjs-0.js.gz", paths)
 	}
@@ -508,6 +519,8 @@ func TestPublishNamesTheSourceMapOfACollidingChunk(t *testing.T) {
 	requireAsset(t, NewStore(pool), "source-maps/clash-0.js.map", firstMap)
 }
 
+// publishNumbered publishes build n, holding its own chunk and the shared one, and dates its last
+// start age before now on the database's clock.
 func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, shared []byte) Published {
 	t.Helper()
 	ctx := context.Background()
@@ -538,6 +551,7 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	const total = KeepNewest + 5
 	builds := make([]Published, total)
 	for n := range total {
+		// Build 0 is the oldest, and build total-1 the newest.
 		builds[n] = publishNumbered(t, pool, n, time.Duration(total-n)*time.Hour, shared)
 	}
 	ctx := t.Context()
@@ -552,6 +566,7 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Kept: the live build 1 and the newest KeepNewest (5 to 24); dropped: 0, 2, 3 and 4.
 	dropped := map[int]bool{0: true, 2: true, 3: true, 4: true}
 	if pruned.Builds != int64(len(dropped)) || pruned.Assets != int64(2*len(dropped)) {
 		t.Errorf("Prune = %+v, want %d builds and their %d own assets", pruned, len(dropped), 2*len(dropped))
@@ -575,6 +590,7 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	}
 	requireAsset(t, assets, "assets/shared-0.js", shared)
 
+	// With no live build, the newest KeepNewest alone stay: build 1 goes too.
 	if _, err := pool.Exec(ctx, `delete from server_processes`); err != nil {
 		t.Fatal(err)
 	}
@@ -620,6 +636,8 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 		}
 		return waiters == 1
 	})
+	// Commit the admission row in the session that held the registry lock. The build's old
+	// retention timestamp is unchanged, so only the newly visible live process can save it.
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
 		values (gen_random_uuid(), $1, '{same-key}', $2)`, old.Build, store.OwnerLockProtocol); err != nil {
@@ -668,6 +686,8 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 		if _, err := Publish(ctx, pool, old); err != nil {
 			t.Fatal(err)
 		}
+		// KeepNewest builds newer than the old one and older than the publish: a prune deletes the
+		// old build, and with it every file, unless the published build links them first.
 		ageBuildsPastKeepNewest(t, ctx, pool)
 
 		var wg sync.WaitGroup
@@ -759,6 +779,7 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 	}
 	ageBuildsPastKeepNewest(t, ctx, pool)
 
+	// The second build is live: a process serving it is in the registry the prune reads.
 	if _, err := pool.Exec(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
 		values (gen_random_uuid(), $1, '{shared-key}', $2)`, secondBuild.Build, store.OwnerLockProtocol); err != nil {
@@ -774,6 +795,7 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 		t.Errorf("first build still stored after prune")
 	}
 
+	// With no live build, the second build goes too, and with it the map the two shared.
 	if _, err := pool.Exec(ctx, `delete from server_processes`); err != nil {
 		t.Fatal(err)
 	}

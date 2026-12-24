@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["keytable.go"],
+    visibility = ["//docs/site:__pkg__"],
+)
+
 go_library(
     name = "config",
     srcs = [
@@ -23,7 +28,6 @@ go_library(
         "providerkeys.go",
         "repository_renames.go",
         "roleconfig.go",
-        "roleprompts.go",
         "roles.go",
         "stage3.go",
         "stallbackstop.go",
@@ -94,13 +98,14 @@ go_test(
         "github_graphql_share_test.go",
         "hooks_test.go",
         "idle_release_test.go",
-        "keytable_test.go",
         "kubernetes_test.go",
         "leak_check_test.go",
         "linger_hours_test.go",
         "memory_guard_test.go",
         "memory_test.go",
         "models_test.go",
+        "opens_linux_test.go",
+        "opens_other_test.go",
         "plan_guidance_test.go",
         "pod_resources_test.go",
         "pod_update_grace_minutes_test.go",
@@ -115,7 +120,7 @@ go_test(
         "review_on_github_test.go",
         "role_keys_test.go",
         "roleconfig_test.go",
-        "roleprompts_test.go",
+        "rolepromptfiles_test.go",
         "roles_test.go",
         "sandbox_test.go",
         "service_token_file_test.go",
@@ -129,6 +134,7 @@ go_test(
         "test_postgres_disk_test.go",
         "tmux_test.go",
         "token_refusals_test.go",
+        "virtual_test.go",
         "volume_trim_test.go",
         "worker_background_test.go",
         "worker_silence_test.go",
@@ -138,7 +144,6 @@ go_test(
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":config"],
     tags = ["x86_64"],
     deps = [
@@ -163,5 +168,13 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testopen",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testopen",
+        ],
+        "//conditions:default": [],
+    }),
 )

@@ -484,10 +484,6 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 	return older, current
 }
 
-// The rank-first release serving beside this build, its move first: holding Q's rank key, its
-// move of y waits for y's owner lock, which the test holds. This build's equal move, whose run is
-// x of Q, is refused before any lock, as the release's row is live: had it taken x's owner lock
-// and waited for Q's rank key, the release's move, once given y, would wait for x, a deadlock.
 func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqualMoveIsRefused(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
@@ -535,10 +531,6 @@ func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqual
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: ""})
 }
 
-// Two equal moves of this build at once, with no earlier build live: m1 of P between p1 and q1,
-// whose run is q1 of Q, and m2 of Q between q2 and p2, whose run is p2 of P. Each takes its owner
-// locks, then tries the rank keys of P and Q in one order of keys, so neither waits for a rank
-// key while it holds an owner lock, and both finish.
 func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
@@ -591,11 +583,6 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 	requireRankAcrossEvents(t, ctx, database, since, board, map[string]string{m1: "", q1: m1, m2: "", p2: m2})
 }
 
-// The rank-first release registers while this build's equal move, past its probe of the
-// registry, holds x's owner lock and waits for a's (rankFirstInversion). Once a is free, the
-// move's rank try is refused on Q's rank key, which the release's move holds while it waits for x;
-// the move gives x up, the release's move finishes, and the move's retry, which reads the
-// release's row live, is refused 409 RANK_CONTENDED with nothing of it stored.
 func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIsRefused(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
@@ -624,12 +611,6 @@ func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIs
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: ""})
 }
 
-// The rank-first release serves while its registry row has lapsed: the test holds the registry's
-// lock, which every heartbeat takes first (rankFirstRegistryLock), and sets the row's heartbeat
-// past processes.LiveWindow, so this build's probe reads no earlier process. The same schedule as
-// the late registration (rankFirstInversion): the move gives x up, the release's move finishes,
-// and the move's retry finishes too, with the registry's lock still held, so it never waits for
-// that lock. Both moves keep their places and their events.
 func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveThenFinishes(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)

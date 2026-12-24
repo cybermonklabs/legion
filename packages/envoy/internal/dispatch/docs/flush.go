@@ -122,24 +122,6 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 	return seq != point.seq
 }
 
-// RoomFlush is what one transaction stored of one room instance - a joined transaction's
-// flushThrough calls, or a room's own batch (appendRoomTx, through flushRun) - the one
-// cursor names: the classes, in commit order, with the version each was appended at, the class it
-// was stored with (changed) and the credit its append took (credits; storedClasses). repairs are
-// the versions of the repairs a settlement wrote into the instance and stored between its flushes
-// (storeRepair). state is the record whose queue the classes were last taken from, which a joined
-// transaction's commit holds locked while it commits and marks them (commitConsuming). through is
-// the highest cutoff flushRun has read the room's queue through for this flush, set before any of
-// that run is written. cut is, for a room's own batch that committed (appendRoomTx), the classes
-// of its run the closed issue's gate cut (gateAppend), left queued and unstored. caller is, for a
-// room's own batch, the class of the update whose call runs it (StoreUpdateStored): the update
-// that call drops when the gate refuses the run or cuts caller from it, in which case appendRoomTx
-// marks the room's instance (roomCursor.dropRefused) while the batch still holds the document's
-// lock. A joined transaction's flush has none. service is the service the flushed room belongs
-// to, which the store calls back into to run the flush (AppendRoomFlush).
-//
-// It crosses VersionedStore, which a test store outside this package wraps, so it is exported
-// with its fields unexported: such a store can only pass it on, as it can an UpdateCredit.
 type RoomFlush struct {
 	service  *Service
 	room     string

@@ -12,18 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
-// TestEveryV2CreateStoresItsNode holds every /api/v2 POST row, and each /api/v2 route that answers
-// for a create of /api/v1, to leaving no row of a project-owned kind without its node in the
-// project, or between the parties, the row belongs to, as TestEveryCreateStoresItsNode holds every
-// /api/v1 POST row. It reads the successor of each /api/v1 POST row postCalls names from the table
-// (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
-// document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
-// row must answer for a row postCalls calls with the empty body (noObject), or be one v2CreateCalls
-// holds a request for: noObject with its reason, or, for a create /api/v2 alone serves, the request
-// that makes its objects. Either miss fails the test by name. On a server seeded
-// (seedEveryKind), it calls each
-// route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
-// the empty body, whose answer it does not read; it settles every document the calls left owing a
+// TestEveryV2CreateStoresItsNode holds each /api/v2 route v2CreateCalls holds to leaving no row of
+// a project-owned kind without its node in the project, or between the parties, the row belongs
+// to. On a server seeded (seedEveryKind), it calls each route v2CreateCalls holds with its
+// request, held to a 2xx where it creates; it settles every document the calls left owing a
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
 // any row left without a node, with no project, or with another than its row's.
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
@@ -32,6 +24,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
+<<<<<<< ours
 	routes := (&server{deps: everyRouteDeps()}).routes()
 	emptyBody := map[string]bool{}
 	for _, route := range servedAt(apiV1, routes) {
@@ -64,6 +57,42 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		}
 		calls[name] = v2CreateCall{postCall: noObject}
 	}
+||||||| base
+	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	emptyBody := map[string]bool{}
+	for _, route := range servedAt(apiV1, routes) {
+		name := route.Method + " " + route.Pattern
+		call, listed := postCalls[name]
+		if route.Method != http.MethodPost || !listed {
+			continue
+		}
+		answering := route.Successor.Method + " /api/v2" + route.Successor.Pattern
+		if !call.succeeds {
+			emptyBody[answering] = true
+			continue
+		}
+		if _, held := v2CreateCalls[answering]; !held {
+			t.Errorf("%s answers for %s, a create postCalls names, and v2CreateCalls holds no request for it: write down how to call it", answering, name)
+		}
+	}
+	calls := maps.Clone(v2CreateCalls)
+	for _, route := range servedAt(apiV2, routes) {
+		name := route.Method + " " + route.Pattern
+		if route.Method != http.MethodPost {
+			continue
+		}
+		if _, held := calls[name]; held {
+			continue
+		}
+		if !emptyBody[name] {
+			t.Errorf("%s is a POST row of /api/v2 that answers for no /api/v1 row postCalls calls with the empty body, and v2CreateCalls holds no request for it: write down how to call it", name)
+			continue
+		}
+		calls[name] = v2CreateCall{postCall: noObject}
+	}
+=======
+	calls := v2CreateCalls
+>>>>>>> theirs
 	names := slices.Sorted(maps.Keys(calls))
 
 	var blocks []string

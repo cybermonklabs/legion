@@ -178,33 +178,6 @@ func orders(events []prEvent) [][]prEvent {
 	return all
 }
 
-// TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead holds the intake's record of a pull
-// request's former heads: a `synchronize` envelope's `before` is a former head of the pull request
-// while the push belongs to its current open lifetime, which is
-// while the push's updated_at is strictly after the later of the pull request's last close and its
-// last reopen (closed_at, opened_at), in every order the events can arrive in. Each case delivers
-// its events in each order that can differ, each order on a pull request of its own:
-//
-//  1. a push at second T before the close, the close at T and the reopen at T leave no former head;
-//  2. a push H1→H2 at the second T of reopened(H1, T), with an unmerged closed(H1, T) before it,
-//     records no former head (the documented limit) and leaves the row open at H2, unread, in
-//     every order: a same-second copy of the head the push replaced does not put it back;
-//  3. a push at T+1 s after the reopen at T keeps its former head in any order, and so does a
-//     push delivered before the reopen while a delayed earlier push is still to come;
-//  4. `opened` at T and a push at T of a pull request that never closed keep the former head;
-//  5. a same-second force push back H1→H2 then H2→H1 keeps H2 as a former head while H2 stays the
-//     row's head, and after the delivery reconcile reads H1 as the head;
-//  6. a same-second copy whose head no stored push names as its `before` writes its head and
-//     leaves the row unread, as at main;
-//  7. a push after a reopen that was never delivered, delivered before the close it followed,
-//     keeps the row open at its head, advances closed_at to the close, and keeps only the former
-//     head after the close;
-//  8. TestACaseOnlySpellingPushUpdatesTheExistingRow: a push under another letter case of the
-//     repository the row is stored under lands on that row and records its former head there;
-//  9. a reopen delivered before its close clears the former heads before it and keeps a push
-//     after it, and the late close leaves the row open.
-//
-// Each fails at main, where a push records no former head and no column bounds a lifetime.
 func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 	t.Parallel()
 	const repo = deliveryRepo
@@ -456,6 +429,7 @@ func normalizedFixture(t *testing.T, name string) []byte {
 	return append(encoded, '\n')
 }
 
+<<<<<<< ours
 // TestCapturePullRequestEnvelopeFixtures holds testdata/former-heads' normalized `closed` and
 // `reopened` envelopes to what the listener's real normalizer (contracts.GithubEnvelope) makes of
 // the raw webhooks beside them, byte for byte; with -update it writes them first:
@@ -470,6 +444,24 @@ func normalizedFixture(t *testing.T, name string) []byte {
 // reopen records nothing, and the merge ends the lifetime again; with the reopen delivered before
 // the close, the reopen ends the former head and the late close leaves the row open. It fails at
 // main, where no envelope records a former head or bounds a lifetime.
+||||||| base
+// TestCapturePullRequestEnvelopeFixtures holds testdata/former-heads' normalized `closed` and
+// `reopened` envelopes to what the listener's real normalizer (contracts.GithubEnvelope) makes of
+// the raw webhooks beside them, byte for byte; with -update it writes them first:
+//
+//	go -C packages/envoy test -count=1 -run '^TestCapturePullRequestEnvelopeFixtures$' ./internal/dispatch/delivery/ -update
+//
+// Then it delivers the five normalized `pull_request` envelopes of one pull request through the
+// intake's handler: `opened`, `synchronize` and the merged `closed` of
+// packages/contracts/fixtures/github-envelopes, and this directory's unmerged `closed` and
+// `reopened`. In the order GitHub sent them, the push records its `before` as a former head, the
+// close sets closed_at and ends it, the reopen sets opened_at, the push delivered again after the
+// reopen records nothing, and the merge ends the lifetime again; with the reopen delivered before
+// the close, the reopen ends the former head and the late close leaves the row open. It fails at
+// main, where no envelope records a former head or bounds a lifetime.
+=======
+// If this test fails because it is brittle, delete it.
+>>>>>>> theirs
 //
 //nolint:paralleltest // under -update it writes testdata/former-heads, which its own read follows.
 func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {

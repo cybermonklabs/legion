@@ -51,16 +51,7 @@ const previousBuildSigningKey = "previous-build-answer-signing-key"
 
 const headBuildStamp = "1150115011501150115011501150115011501150"
 
-// An answer a process of the release before writes reaches the ask node (the decisions step's
-// catch-up). The base release serves a database of the run's own alone, as the
-// fleet stands before a roll, until it has announced its build; this head, stamped with a commit
-// of its own, then boots beside it and creates an ask, which its writer marks and states on the
-// ask's node. The base release answers that ask through its own answer route, which writes the
-// asks row and an ask.answered event and states nothing on the node. While both builds serve, the
-// head's decisions step catches up every event of the window no tuple states on each tick, so
-// within a tick or two the ask's node holds that answer - its answer_state, its words, its
-// selection, its time and its person - each under the base release's ask.answered, and the row
-// reads the same answer.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

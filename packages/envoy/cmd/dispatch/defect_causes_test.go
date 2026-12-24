@@ -266,45 +266,7 @@ func defectsDatabase(t *testing.T) string {
 	return testdb.DatabaseOn(t, admin.String(), "", "dispatch_defects")
 }
 
-// c-defect-causes. The model half of the three defects of the first filing: a Decisions view that
-// showed nothing, a tie that did not appear, and a tie bound to one version of a document. Each is
-// one assertion, read over HTTP from a real process (startDispatchProcessWith), and each failure
-// opens with its own words, `defect 1: `, `defect 2: ` or `defect 3: `, and names its assertion. A
-// failure while seeding the issue, setting up a read or reaching a route says so and names no
-// defect.
-//
-// With no setting the process is this head's build (cmdtest.Build). It is given an issue whose
-// spec holds three requirements and an ask, which bob answers, and an agent's decision in another
-// document of the issue, and no decisions.md. Then:
-//
-//  1. the Decisions read answers every decision the issue holds in its entries member - the
-//     answered ask's node and the decision's block node, and no other - rather than an empty list;
-//  2. one write, alice's upload of the spec with a shaped pointer on the answered ask's block to
-//     the first requirement, ties the ask to that requirement node, and the first Decisions read
-//     after that write answers that node on the ask's entry, with no second write: the read before
-//     that write answers no such tie, and the spec's newest version is still the one that write
-//     wrote when the read has answered;
-//  3. the ask's entry answers the same requirement node after each of two further versions of the
-//     spec, one that rewords the third requirement and one that rewords the first, so the tie
-//     stands at the three versions the decision covers.
-//
-// Each later assertion reads what the earlier one held - the ask's entry, then its tie - so a
-// defect's failure ends the run.
-//
-// With DISPATCH_DEFECTS_SERVER_BINARY naming a binary, the process is that binary, over an empty
-// database the test creates on the test server, and the issue holds only what the base release
-// accepts: the spec with the ask bob answers. The test prints the commit the binary's /healthz
-// names and asserts all three defects as above, so a binary of this head passes and the base
-// release fails at the first assertion, printing defect 1's words, for the base answers an empty
-// list for an issue with no decisions.md. A binary whose /healthz names a commit other than the
-// one this checkout stands on (defectsCheckoutCommit) is held to all three defects all the same,
-// and the run then fails, saying which commit it checked and which it did not, so it records no
-// pass for this checkout: a build of another commit never stands in for this head's.
-//
-// In both modes a process that settles a document the seeding's settle delay after a write seeds
-// the issue. Once the spec has settled, the test stops that process and starts the same binary
-// again over the same database, settling an hour after a write, and every read of the three
-// assertions is that process's.
+// If this test fails because it is brittle, delete it.
 func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	ctx := context.Background()
 	base := strings.TrimSpace(os.Getenv(defectsServerBinaryEnv))

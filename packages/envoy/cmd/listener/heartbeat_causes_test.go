@@ -47,14 +47,6 @@ func interestRevision(t *testing.T, interests natsgo.KeyValue, sessionID string)
 	return entry.Revision()
 }
 
-// TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath follows a session that holds its
-// project's controller role, and so follows the role's notice lane, from its claim to the role
-// claim reaper's freeing of it. The session's process hands the role back naming no process, so the
-// claim, which names that process, is marked handed back and not freed (store.RoleClaim.HandedBack),
-// and no registration renews it; the reaper's pass then frees it. The plan the next heartbeat makes
-// from the cache no longer gives the session the lane, so that heartbeat takes the full path, warns
-// that the lane was not registered, and leaves the lane out of the interest row and the consumer's
-// filter; the heartbeat after it takes the unchanged path.
 func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -146,11 +138,337 @@ func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle
 	r.register(t, r.s, "A's heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
+<<<<<<< ours
 // TestATaskWithoutTheDurableBindingRunsTheFullPath takes its machine's durable binding from the
 // listener that answers a kept session, and gives it back. The memory of full registrations holds
 // nothing once the binding is lost; each heartbeat while the listener holds no binding takes the
 // full path; the memory holds nothing either once the binding is back, before any heartbeat; and
 // the first heartbeat after it takes the full path, and the one after that the unchanged path.
+||||||| base
+// TestACauseOnAnotherTaskReachesTheHeartbeatThroughARevision plants, on a second listener of the
+// server (rig B), a cause for a session another listener answers (rig A, which holds its machine's
+// durable binding): a claim of a role for the session, an unsubscribe, a clean stop and another
+// principal's admission, each of which moves a revision rig A compares; and the causes that reach
+// rig A only through B's rewrite of the session's entry (sessionRewrites) - a refollow through
+// B's administrative route that finds no consumer while A's relay is paused on its receipt wait,
+// and a repair after B's delete whose create of the consumer the server answers with an error or
+// whose answer is lost. In each, A's next heartbeat takes the full path and leaves the consumer on
+// the newest interest row, the heartbeat after takes the unchanged path, and B's
+// envoy_session_consumer_repair_rewrites_total rises by each compare-and-swap B sent, which is one
+// at least where the cause reaches A through the rewrite alone.
+func TestACauseOnAnotherTaskReachesTheHeartbeatThroughARevision(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"RoleClaimOnTheSecondListener", anotherTaskRoleClaim},
+		{"UnsubscribeOnTheSecondListener", anotherTaskUnsubscribe},
+		{"CleanStopOnTheSecondListener", anotherTaskCleanStop},
+		{"AnotherPrincipalsAdmissionOnTheSecondListener", anotherTaskAdmission},
+		{"AdministrativeRefollowFindsNoConsumer", anotherTaskAdminRefollow},
+		{"DeleteRepairCreateAnsweredWithAnError", anotherTaskRepairError},
+		{"DeleteRepairCreateAnswerLost", anotherTaskRepairUnanswered},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+func anotherTaskRoleClaim(t *testing.T) {
+	const role = "another-task-role"
+	r := newAnotherTaskRow(t, "claim", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	causeClaim(t, r.b.causeRig, r.s, role)
+	r.awaitCachedRow(t, r.s, "the claim's role topic", func(topics []string) bool {
+		return slices.Contains(topics, contracts.RoleTopicPrefix+role)
+	})
+	r.opened(t)
+	r.next(t, "a claim of a role for the session on the second listener", false, nil)
+}
+
+func anotherTaskUnsubscribe(t *testing.T) {
+	const second = "notifications.team.another-second"
+	r := newAnotherTaskRow(t, "unsubscribe", causeRigConfig{}, causeRigConfig{}, "notifications.team.another", second)
+	r.b.postOK(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, r.s.id, second))
+	r.awaitCachedRow(t, r.s, "the unsubscribe", func(topics []string) bool { return !slices.Contains(topics, second) })
+	r.opened(t)
+	r.next(t, "an unsubscribe on the second listener", false, nil)
+}
+
+func anotherTaskCleanStop(t *testing.T) {
+	r := newAnotherTaskRow(t, "stop", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	stopSession(t, r.b.mux, r.s.id, "")
+	if !r.b.deps.consumers.deletes.wait(testwait.Context(t)) {
+		t.Fatalf("the second listener's consumer delete after the clean stop of %s did not end", r.s.id)
+	}
+	testwait.Eventually(t, "A's copy to read the entry of "+r.s.id+" gone", func() bool {
+		_, state := r.a.harness.sessions.Lookup(r.s.id)
+		return state == session.Gone
+	})
+	r.opened(t)
+	r.next(t, "a clean stop on the second listener", false, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+}
+
+func anotherTaskAdmission(t *testing.T) {
+	r := newAnotherTaskRow(t, "admission", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	refused := r.s.body.with("delivery", map[string]any{"consumer": false})
+	other := ciphertoken.Caller{Session: r.s.id, Service: "another-task-other"}
+	if recorder := r.b.send(http.MethodPost, "/v1/interests/subscribe", r.s.encoded(t, refused), &other); recorder.Code != http.StatusConflict {
+		t.Fatalf("the second listener answered another principal's registration %d %s; want it admitted and then refused 409", recorder.Code, recorder.Body.String())
+	}
+	requireCausePrincipalCleared(t, r.a.known, r.s)
+	r.opened(t)
+	r.next(t, "another principal's admission on the second listener", false, nil)
+}
+
+func anotherTaskAdminRefollow(t *testing.T) {
+	relayClock := clocktest.New(time.Now())
+	r := newAnotherTaskRow(t, "admin", causeRigConfig{relayClock: relayClock}, causeRigConfig{}, "notifications.team.another")
+	var answering atomic.Bool
+	standIn := startSessionStandIn(t, r.url, r.s.id, func(frame relayedFrame) []string {
+		if answering.Load() {
+			return answerDone(frame)
+		}
+		return nil
+	})
+	r.a.storeEvent(t, contracts.LegacyAgentSubject(r.s.id))
+	standIn.receive(t, 1)
+	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
+	relayClock.Advance(relayReceiptWait)
+	relayClock.AwaitArmedAt(t, "the paused relay's restart deadline", relayClock.Now().Add(relayPauseFirst))
+	if err := r.js(t).DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
+		t.Fatalf("remove the consumer of %s: %v", r.s.id, err)
+	}
+	r.opened(t)
+	if recorder := r.b.send(http.MethodDelete, "/v1/interests/"+r.s.id, "", nil); recorder.Code >= http.StatusMultipleChoices {
+		t.Fatalf("the second listener's administrative delete of %s answered %d %s, want it to find no consumer and answer", r.s.id, recorder.Code, recorder.Body.String())
+	}
+	if _, err := r.a.consumers.Info(testwait.Context(t), r.s.id); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("the plant did not take: after the administrative refollow the consumer of %s reads %v, want none", r.s.id, err)
+	}
+	answering.Store(true)
+	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+}
+
+func anotherTaskRepairError(t *testing.T) {
+	r := newAnotherTaskRow(t, "repair_error", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	r.holdBetweenPulls(t, r.s)
+	consumers := r.b.deps.consumers.consumers
+	var faulted atomic.Int32
+	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
+		r.opened(t)
+		consumers.SetInfoFault(func(consumer string) error {
+			if consumer != r.s.consumer {
+				return nil
+			}
+			faulted.Add(1)
+			return &jetstream.APIError{Code: http.StatusInternalServerError, Description: "a consumer call the row planted the server to refuse"}
+		})
+	}, func() { consumers.SetInfoFault(nil) })
+	if faulted.Load() == 0 {
+		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
+	}
+	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
+}
+
+func anotherTaskRepairUnanswered(t *testing.T) {
+	c := newHeartbeatCase(t, causeRigConfig{})
+	s := newCauseSession(t, "another_repair_lost", "notifications.team.another")
+	relay := testnats.StartUnansweredRelayOn(t, c.url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
+	c.keep(t, s)
+	b := newRewriteRigWith(t, c.url, false, false, causeRigConfig{deliveryURL: relay.URL()})
+	budget := clocktest.New(time.Unix(0, 0))
+	b.deps.consumers.clock = clocktest.WithNow(budget, time.Now)
+	testwait.Eventually(t, "the second listener's copies to hold the entry and the interest row of "+s.id, func() bool {
+		_, err := b.harness.sessions.Get(s.id)
+		_, cached := b.harness.registry.Cached(s.id)
+		return err == nil && cached
+	})
+	r := &anotherTaskRow{causeCase: c, b: b, s: s, store: openSessionStore(t, c.url)}
+	r.holdBetweenPulls(t, r.s)
+	var deleted atomic.Bool
+	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
+		r.opened(t)
+		relay.Arm(1)
+		go func() {
+			sent := func() bool { return relay.Sent() > 0 }
+			_ = testwait.InHelper("anotherTaskRepairUnanswered", "the second listener's repair to send the create the relay drops", func() bool {
+				return sent() || deleted.Load()
+			})
+			if sent() && !deleted.Load() {
+				budget.Advance(sessionConsumerCallTimeout)
+			}
+		}()
+	}, nil)
+	deleted.Store(true)
+	if relay.Sent() == 0 {
+		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
+	}
+	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
+}
+
+// TestATaskWithoutTheDurableBindingRunsTheFullPath takes its machine's durable binding from the
+// listener that answers a kept session, and gives it back. The memory of full registrations holds
+// nothing once the binding is lost; each heartbeat while the listener holds no binding takes the
+// full path; the memory holds nothing either once the binding is back, before any heartbeat; and
+// the first heartbeat after it takes the full path, and the one after that the unchanged path.
+=======
+func TestACauseOnAnotherTaskReachesTheHeartbeatThroughARevision(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"RoleClaimOnTheSecondListener", anotherTaskRoleClaim},
+		{"UnsubscribeOnTheSecondListener", anotherTaskUnsubscribe},
+		{"CleanStopOnTheSecondListener", anotherTaskCleanStop},
+		{"AnotherPrincipalsAdmissionOnTheSecondListener", anotherTaskAdmission},
+		{"AdministrativeRefollowFindsNoConsumer", anotherTaskAdminRefollow},
+		{"DeleteRepairCreateAnsweredWithAnError", anotherTaskRepairError},
+		{"DeleteRepairCreateAnswerLost", anotherTaskRepairUnanswered},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+func anotherTaskRoleClaim(t *testing.T) {
+	const role = "another-task-role"
+	r := newAnotherTaskRow(t, "claim", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	causeClaim(t, r.b.causeRig, r.s, role)
+	r.awaitCachedRow(t, r.s, "the claim's role topic", func(topics []string) bool {
+		return slices.Contains(topics, contracts.RoleTopicPrefix+role)
+	})
+	r.opened(t)
+	r.next(t, "a claim of a role for the session on the second listener", false, nil)
+}
+
+func anotherTaskUnsubscribe(t *testing.T) {
+	const second = "notifications.team.another-second"
+	r := newAnotherTaskRow(t, "unsubscribe", causeRigConfig{}, causeRigConfig{}, "notifications.team.another", second)
+	r.b.postOK(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, r.s.id, second))
+	r.awaitCachedRow(t, r.s, "the unsubscribe", func(topics []string) bool { return !slices.Contains(topics, second) })
+	r.opened(t)
+	r.next(t, "an unsubscribe on the second listener", false, nil)
+}
+
+func anotherTaskCleanStop(t *testing.T) {
+	r := newAnotherTaskRow(t, "stop", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	stopSession(t, r.b.mux, r.s.id, "")
+	if !r.b.deps.consumers.deletes.wait(testwait.Context(t)) {
+		t.Fatalf("the second listener's consumer delete after the clean stop of %s did not end", r.s.id)
+	}
+	testwait.Eventually(t, "A's copy to read the entry of "+r.s.id+" gone", func() bool {
+		_, state := r.a.harness.sessions.Lookup(r.s.id)
+		return state == session.Gone
+	})
+	r.opened(t)
+	r.next(t, "a clean stop on the second listener", false, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+}
+
+func anotherTaskAdmission(t *testing.T) {
+	r := newAnotherTaskRow(t, "admission", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	refused := r.s.body.with("delivery", map[string]any{"consumer": false})
+	other := ciphertoken.Caller{Session: r.s.id, Service: "another-task-other"}
+	if recorder := r.b.send(http.MethodPost, "/v1/interests/subscribe", r.s.encoded(t, refused), &other); recorder.Code != http.StatusConflict {
+		t.Fatalf("the second listener answered another principal's registration %d %s; want it admitted and then refused 409", recorder.Code, recorder.Body.String())
+	}
+	requireCausePrincipalCleared(t, r.a.known, r.s)
+	r.opened(t)
+	r.next(t, "another principal's admission on the second listener", false, nil)
+}
+
+func anotherTaskAdminRefollow(t *testing.T) {
+	relayClock := clocktest.New(time.Now())
+	r := newAnotherTaskRow(t, "admin", causeRigConfig{relayClock: relayClock}, causeRigConfig{}, "notifications.team.another")
+	var answering atomic.Bool
+	standIn := startSessionStandIn(t, r.url, r.s.id, func(frame relayedFrame) []string {
+		if answering.Load() {
+			return answerDone(frame)
+		}
+		return nil
+	})
+	r.a.storeEvent(t, contracts.LegacyAgentSubject(r.s.id))
+	standIn.receive(t, 1)
+	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
+	relayClock.Advance(relayReceiptWait)
+	relayClock.AwaitArmedAt(t, "the paused relay's restart deadline", relayClock.Now().Add(relayPauseFirst))
+	if err := r.js(t).DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
+		t.Fatalf("remove the consumer of %s: %v", r.s.id, err)
+	}
+	r.opened(t)
+	if recorder := r.b.send(http.MethodDelete, "/v1/interests/"+r.s.id, "", nil); recorder.Code >= http.StatusMultipleChoices {
+		t.Fatalf("the second listener's administrative delete of %s answered %d %s, want it to find no consumer and answer", r.s.id, recorder.Code, recorder.Body.String())
+	}
+	if _, err := r.a.consumers.Info(testwait.Context(t), r.s.id); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("the plant did not take: after the administrative refollow the consumer of %s reads %v, want none", r.s.id, err)
+	}
+	answering.Store(true)
+	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+}
+
+func anotherTaskRepairError(t *testing.T) {
+	r := newAnotherTaskRow(t, "repair_error", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	r.holdBetweenPulls(t, r.s)
+	consumers := r.b.deps.consumers.consumers
+	var faulted atomic.Int32
+	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
+		r.opened(t)
+		consumers.SetInfoFault(func(consumer string) error {
+			if consumer != r.s.consumer {
+				return nil
+			}
+			faulted.Add(1)
+			return &jetstream.APIError{Code: http.StatusInternalServerError, Description: "a consumer call the row planted the server to refuse"}
+		})
+	}, func() { consumers.SetInfoFault(nil) })
+	if faulted.Load() == 0 {
+		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
+	}
+	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
+}
+
+func anotherTaskRepairUnanswered(t *testing.T) {
+	c := newHeartbeatCase(t, causeRigConfig{})
+	s := newCauseSession(t, "another_repair_lost", "notifications.team.another")
+	relay := testnats.StartUnansweredRelayOn(t, c.url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
+	c.keep(t, s)
+	b := newRewriteRigWith(t, c.url, false, false, causeRigConfig{deliveryURL: relay.URL()})
+	budget := clocktest.New(time.Unix(0, 0))
+	b.deps.consumers.clock = clocktest.WithNow(budget, time.Now)
+	testwait.Eventually(t, "the second listener's copies to hold the entry and the interest row of "+s.id, func() bool {
+		_, err := b.harness.sessions.Get(s.id)
+		_, cached := b.harness.registry.Cached(s.id)
+		return err == nil && cached
+	})
+	r := &anotherTaskRow{causeCase: c, b: b, s: s, store: openSessionStore(t, c.url)}
+	r.holdBetweenPulls(t, r.s)
+	var deleted atomic.Bool
+	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
+		r.opened(t)
+		relay.Arm(1)
+		go func() {
+			sent := func() bool { return relay.Sent() > 0 }
+			_ = testwait.InHelper("anotherTaskRepairUnanswered", "the second listener's repair to send the create the relay drops", func() bool {
+				return sent() || deleted.Load()
+			})
+			if sent() && !deleted.Load() {
+				budget.Advance(sessionConsumerCallTimeout)
+			}
+		}()
+	}, nil)
+	deleted.Store(true)
+	if relay.Sent() == 0 {
+		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
+	}
+	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
+}
+
+>>>>>>> theirs
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -169,10 +487,6 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.fullThenUnchanged(t, s, "the listener regained its machine's durable binding")
 }
 
-// TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart has a kept session's relay create its
-// consumer again at a new start through its restart at the ack floor (recreateAtFloor). The next
-// heartbeat takes the full path, and its answer and the entry it writes name the consumer's actual
-// new start; the heartbeat after takes the unchanged path and answers that start too.
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
 	relayClock := clocktest.New(time.Now())
@@ -243,6 +557,52 @@ func (w *lockWindowCase) held(t *testing.T, body causeBody, what string, act fun
 	return answer
 }
 
+<<<<<<< ours
+||||||| base
+// TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration holds a full registration of a
+// kept session after it has released the session's lock and before it keeps its result
+// (listenerDeps.afterRegistrationUnlock), and in that window plants a cause on the answering
+// listener: in one row its relay's restart at the ack floor creates the consumer again at a new
+// start (recreateAtFloor); in the other a write of the consumer's filter ends on an older interest
+// row than the bucket holds. Its first direct read returns the row from before the held
+// registration, and its corrective read fails, so the fence leaves that older filter standing.
+// Neither bucket's revision moves in this window: the generation check, rather than a revision
+// mismatch, must keep the held registration from hiding the cause. The next heartbeat takes the
+// full path, repairs the start or filter, and the heartbeat after takes the unchanged path.
+func TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"ARelayRestartCreatesTheConsumerAgain", lockWindowRestart},
+		{"AFilterWriteEndsOnAnOlderInterestRow", lockWindowOlderRow},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+=======
+func TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"ARelayRestartCreatesTheConsumerAgain", lockWindowRestart},
+		{"AFilterWriteEndsOnAnOlderInterestRow", lockWindowOlderRow},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+>>>>>>> theirs
 func lockWindowRestart(t *testing.T) {
 	relayClock := clocktest.New(time.Now())
 	w := newLockWindowCase(t, "restart", causeRigConfig{relayClock: relayClock})

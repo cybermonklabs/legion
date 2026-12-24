@@ -16,38 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart: http.Server.Shutdown counts no
-// hijacked connection, so a page's GET /ws/live upgrade can complete while Dispatch shuts down -
-// after the shutdown's wait for every socket (waitBackground) has begun, and even after it has
-// returned. Each such socket closes with 1012, as a restart closes an open one, and none joins the
-// sockets that wait counts once it has begun: wait stops their count (duty.Work) under the set's
-// lock, so the set refuses every socket from then on, and a socket counted after the wait returned
-// would serve on while the database pool closes.
-//
-// The wait begins with sockets serving, as a deploy's does. Nothing the test does orders their
-// handlers' count of them before that wait, so only the set's own lock can: add counts a socket
-// and puts it in the set under that lock, and wait stops the count under it, so each socket is
-// either counted and in the set, where the shutdown closes it, or refused. Pages open sockets
-// throughout the shutdown, and each opens one more once the wait has returned, which it keeps
-// open without answering its close: a server that counted that socket would hold it in its set
-// for liveSocketCloseWait more, waiting for the answer. That wait runs on the sockets'
-// read-deadline clock, a fake no one moves here (liveSocketClock), so such a socket stays in the
-// set until its page lets it go, and the set read before then finds it there however late the
-// read comes.
-//
-// The pages dial and read on goroutines of their own, under a context the test's cleanup cancels:
-// that closes every connection a page opened, the one a dial still waits on and the ones it has
-// collected, and the cleanup returns once every page has, so a test that fails while a page waits
-// leaves none behind.
 func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	held := clocktest.Held()
+	rig := newLiveSocketRig(t, testServerOptions{clock: held, liveSocketClock: held}, nil)
 
 	const pages = 16
 	serving := make([]*socketClient, pages)
 	for i := range serving {
 		serving[i] = rig.dialBuild(t, "dev", asUser("alice"))
 	}
+	rig.sockets(t, pages)
 
 	type pageRun struct {
 		opened   int
@@ -179,6 +158,259 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 	}
 }
 
+<<<<<<< ours
+||||||| base
+const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
+
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
+func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, url := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, url)
+	conn := dialShutdownAgentStream(t, hold.URL())
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
+	for _, client := range clients {
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		client.agentFrame(t, "agent", agentEventResponder)
+	}
+	hold.HoldStalledWrite(t, conn)
+	if t.Failed() {
+		return
+	}
+
+	logged := captureLog(t)
+	rig.stop()
+	deadline := time.Now().Add(time.Second)
+	var continued time.Time
+	testnats.AnswersWithin(t, 10*time.Second, "shutdown to continue past the live sockets with the NATS write still held", func() error {
+		rig.served.natsExit.arm(deadline)
+		rig.served.waitBackground()
+		continued = time.Now()
+		return nil
+	})
+	testnats.RequireLockHeld(t, conn)
+	if late := continued.Sub(deadline); late < 0 || late > time.Second {
+		t.Errorf("shutdown continued %s after the exit deadline, want between 0 and 1s", late)
+	}
+	if open := rig.served.liveSockets.all(); len(open) != 0 {
+		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
+	}
+	for _, client := range clients {
+		if code, _ := client.closeCode(t); code != gws.CloseServiceRestart {
+			t.Errorf("live socket closed with %d, want service restart (1012)", code)
+		}
+	}
+	warning := logged.Lines(agentSubscriptionExitWarning)
+	if strings.Count(warning, agentSubscriptionExitWarning) != 1 ||
+		!strings.Contains(warning, "level=WARN") || !strings.Contains(warning, "subscriptions=2") {
+		t.Fatalf("shutdown logged %q, want one warning counting two agent subscriptions", logged.String())
+	}
+	t.Logf("shutdown continued %s after the exit deadline with the NATS write still held: %s", continued.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
+}
+
+func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := dialShutdownAgentStream(t, url)
+	release, finish := heldUntilReleased(t)
+	defer finish()
+	source := heldAgentUnsubscribe{
+		Source: agentstream.NewNATS(conn), release: release,
+		entered: make(chan struct{}), ended: make(chan struct{}),
+	}
+	logged, logger := serverLog()
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, logger: logger}, nil)
+	client := rig.dialBuild(t, "dev", asUser("alice"))
+	client.subscribeAgent(t, "agent", plannerSessionID)
+	client.agentFrame(t, "agent", agentEventResponder)
+
+	rig.stop()
+	ids, continued := make(chan uint64, 1), make(chan bool, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		rig.served.natsExit.arm(time.Now().Add(pastTheRun))
+		rig.served.waitBackground()
+		select {
+		case <-source.ended:
+			continued <- true
+		default:
+			continued <- false
+		}
+	}()
+	if code, _ := client.closeCode(t); code != gws.CloseServiceRestart {
+		t.Fatalf("live socket closed with %d, want service restart (1012)", code)
+	}
+	testwait.Receive(t, "the real NATS unsubscribe to reach its completion gate", source.entered)
+	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
+	awaitParked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
+		select {
+		case <-continued:
+			return "shutdown continued without joining the live socket while its agent subscription was ending"
+		default:
+			return ""
+		}
+	})
+	finish()
+	if !testwait.Receive(t, "shutdown to continue after the agent subscription ends", continued) {
+		t.Fatal("shutdown continued before the agent subscription returned")
+	}
+	if open := rig.served.liveSockets.all(); len(open) != 0 {
+		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
+	}
+	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
+		t.Fatalf("healthy shutdown logged an agent subscription timeout: %s", warning)
+	}
+}
+
+type heldAgentUnsubscribe struct {
+	agentstream.Source
+	release <-chan struct{}
+	entered chan struct{}
+	ended   chan struct{}
+}
+
+func (s heldAgentUnsubscribe) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {
+	stop, err := s.Source.Subscribe(sessionID, deliver)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		stop()
+		close(s.entered)
+		<-s.release
+		close(s.ended)
+	}, nil
+}
+
+=======
+const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
+
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
+func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, url := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, url)
+	conn := dialShutdownAgentStream(t, hold.URL())
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
+	for _, client := range clients {
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		client.agentFrame(t, "agent", agentEventResponder)
+	}
+	hold.HoldStalledWrite(t, conn)
+	if t.Failed() {
+		return
+	}
+
+	logged := captureLog(t)
+	rig.stop()
+	deadline := time.Now().Add(time.Second)
+	var continued time.Time
+	testnats.AnswersWithin(t, 10*time.Second, "shutdown to continue past the live sockets with the NATS write still held", func() error {
+		rig.served.natsExit.arm(deadline)
+		rig.served.waitBackground()
+		continued = time.Now()
+		return nil
+	})
+	testnats.RequireLockHeld(t, conn)
+	if late := continued.Sub(deadline); late < 0 || late > time.Second {
+		t.Errorf("shutdown continued %s after the exit deadline, want between 0 and 1s", late)
+	}
+	if open := rig.served.liveSockets.all(); len(open) != 0 {
+		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
+	}
+	for _, client := range clients {
+		if code, _ := client.closeCode(t); code != gws.CloseServiceRestart {
+			t.Errorf("live socket closed with %d, want service restart (1012)", code)
+		}
+	}
+	warning := logged.Lines(agentSubscriptionExitWarning)
+	if strings.Count(warning, agentSubscriptionExitWarning) != 1 ||
+		!strings.Contains(warning, "level=WARN") || !strings.Contains(warning, "subscriptions=2") {
+		t.Fatalf("shutdown logged %q, want one warning counting two agent subscriptions", logged.String())
+	}
+	t.Logf("shutdown continued %s after the exit deadline with the NATS write still held: %s", continued.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
+}
+
+func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := dialShutdownAgentStream(t, url)
+	release, finish := heldUntilReleased(t)
+	defer finish()
+	source := heldAgentUnsubscribe{
+		Source: agentstream.NewNATS(conn), release: release,
+		entered: make(chan struct{}), ended: make(chan struct{}),
+	}
+	logged, logger := serverLog()
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, logger: logger}, nil)
+	client := rig.dialBuild(t, "dev", asUser("alice"))
+	client.subscribeAgent(t, "agent", plannerSessionID)
+	client.agentFrame(t, "agent", agentEventResponder)
+
+	rig.stop()
+	ids, continued := make(chan uint64, 1), make(chan bool, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		rig.served.natsExit.arm(time.Now().Add(pastTheRun))
+		rig.served.waitBackground()
+		select {
+		case <-source.ended:
+			continued <- true
+		default:
+			continued <- false
+		}
+	}()
+	if code, _ := client.closeCode(t); code != gws.CloseServiceRestart {
+		t.Fatalf("live socket closed with %d, want service restart (1012)", code)
+	}
+	testwait.Receive(t, "the real NATS unsubscribe to reach its completion gate", source.entered)
+	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
+	awaitParked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
+		select {
+		case <-continued:
+			return "shutdown continued without joining the live socket while its agent subscription was ending"
+		default:
+			return ""
+		}
+	})
+	finish()
+	if !testwait.Receive(t, "shutdown to continue after the agent subscription ends", continued) {
+		t.Fatal("shutdown continued before the agent subscription returned")
+	}
+	if open := rig.served.liveSockets.all(); len(open) != 0 {
+		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
+	}
+	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
+		t.Fatalf("healthy shutdown logged an agent subscription timeout: %s", warning)
+	}
+}
+
+type heldAgentUnsubscribe struct {
+	agentstream.Source
+	release <-chan struct{}
+	entered chan struct{}
+	ended   chan struct{}
+}
+
+func (s heldAgentUnsubscribe) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {
+	stop, err := s.Source.Subscribe(sessionID, deliver)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		stop()
+		close(s.entered)
+		<-s.release
+		close(s.ended)
+	}, nil
+}
+
+>>>>>>> theirs
 func dialShutdownAgentStream(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	emptyEnv := func(string) (string, bool) { return "", false }

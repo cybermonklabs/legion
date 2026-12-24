@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var testHooksOff bool
@@ -83,4 +86,42 @@ func repairTestHooks(deps *api.Deps) {
 		return
 	}
 	deps.TestHooks.Enabled = true
+}
+
+func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
+	if boot.MigrateTestRetryBudget != 0 {
+		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
+	}
+}
+
+const (
+	deliveryCommitHold     = "hold"
+	deliveryCommitRollback = "rollback"
+)
+
+const deliveryHoldMessage = "test hold: delivery write held before commit"
+
+func beforeDeliveryCommit(mode string) func(context.Context, string, string) error {
+	switch mode {
+	case deliveryCommitHold:
+		return func(ctx context.Context, postKind, postID string) error {
+			slog.Info(deliveryHoldMessage, "post_kind", postKind, "post_id", postID)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	case deliveryCommitRollback:
+		return func(_ context.Context, postKind, postID string) error {
+			return fmt.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the %s write of %s rolls back",
+				deliveryCommitRollback, postKind, postID)
+		}
+	default:
+		return nil
+	}
+}
+
+func logDeferredIndexBuildDone() {
+	if testHooksOff {
+		return
+	}
+	slog.Info(deferredIndexBuildDoneLine)
 }

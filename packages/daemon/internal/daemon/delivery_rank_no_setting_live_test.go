@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -396,7 +397,7 @@ func (p *deliveryRankProof) noSettingCommitRead() {
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
 	hold := p.t.TempDir()
-	branch := board.beside(p.branchHooked(), "DELIVERY_RANK_CUTOVER_HOLD="+hold)
+	branch := board.beside(p.branchStamped(), "DISPATCH_TEST_CUTOVER_HOLD_DIR="+hold)
 	a.baseURL = branch.base
 	board.lapse(p.builds.earlierCommit(p.t))
 	testwait.WithinPolling(p.t, 60*time.Second, 20*time.Millisecond, "the branch's cutover to reach the proof's hold", func() bool {
@@ -772,10 +773,10 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild,testhooks", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
 	test.Dir = filepath.Join(p.root, "packages/envoy")
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
-	raw, err := test.CombinedOutput()
+	raw, err := testgo.Output(test)
 	out := string(raw)
 	if err != nil {
-		t.Fatalf("go test -tags twobuild,testhooks -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v\n%s", pattern, dir, err, out)
+		t.Fatalf("go test -tags twobuild,testhooks -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v", pattern, dir, err)
 	}
 	for _, name := range tests {
 		if !strings.Contains(out, "--- PASS: "+name+" (") {

@@ -18,13 +18,6 @@ func storeFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Tim
 	return owedRowsOf(t, database, "refs_store_forms_owed")
 }
 
-// The release before this one reads `dispatch://risk/<uuid>` as no reference. Having indexed a
-// comment and a document that hold one without its edge, it settles their rows of the forms queue
-// and clears the rows that settle relayed into the decisions forms queue, so neither queue owes
-// them; the relay into the store forms queue (migration 20261206140100) does. One tick of the forms
-// duty, with the drains the duty runs, indexes both from that queue with this build's grammar: the
-// risk's edge is written to the comment, to the document and to the document's block that holds
-// the address, and no queue is left owing either.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

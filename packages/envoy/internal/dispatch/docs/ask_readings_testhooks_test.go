@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+<<<<<<< ours
 // A paragraph whose only text item is a string embed reads as that string (pmdoc.Read), but the
 // writer refuses to write over it (pmdoc.UpdateDocument), and the write of a heading after the
 // requirement reaches it. The refused insert names no anchor there: it answers the writer's
@@ -105,6 +106,14 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 // edit stamps the callout's id before its batch runs. An insert refused there keeps
 // INSERT_DOES_NOT_FIT and its operation index on each edit path, and names no anchor while the
 // document holds a block without an id, giving that as each anchor's cause.
+||||||| base
+// A document only the renderer refuses - a callout with no block id
+// (AppendRenderOnlySchemaViolationForTest) - is repaired by any edit that writes over it, and that
+// edit stamps the callout's id before its batch runs. An insert refused there keeps
+// INSERT_DOES_NOT_FIT and its operation index on each edit path, and names no anchor while the
+// document holds a block without an id, giving that as each anchor's cause.
+=======
+>>>>>>> theirs
 func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -175,10 +184,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 	}
 }
 
-// A document only the renderer refuses holds a callout with no block id, so a refusal there names
-// no anchor and gives that as each anchor's cause, ahead of anything a trial would find: here a
-// check whose serves names a missing block, which the repair write judges against no prior tree
-// (applyLiveOperation), so the identical batch at each anchor is refused for the pointer too.
 func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

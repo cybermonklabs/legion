@@ -20,6 +20,8 @@ import (
 
 const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
 
+const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
@@ -65,6 +67,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
+	applyMigrateRetryBudget(database, boot)
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
@@ -147,16 +150,23 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if !boot.MigrateWaitOnce {
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ctx = waitCtx
+	}
 	var database *store.Store
 	defer func() {
 		if database != nil {
 			database.Pool.Close()
 		}
 	}()
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	var retry <-chan time.Time
+	if !boot.MigrateWaitOnce {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		retry = ticker.C
+	}
 	databaseMissing := []string{"database"}
 	missing := databaseMissing
 	for ctx.Err() == nil {
@@ -175,9 +185,12 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		} else if ctx.Err() == nil {
 			missing = databaseMissing
 		}
+		if retry == nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-		case <-ticker.C:
+		case <-retry:
 		}
 	}
 	for _, name := range missing {

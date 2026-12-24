@@ -1,10 +1,3 @@
-// as_of_documents_test.go holds the document routes at a cut to
-// the cases the equality harness (as_of_equality_test.go) does not write: a document read after a
-// version and an unsettled edit made after the cut, with a typed block, two blocks of one text and
-// a table; a version this build cannot read back; a version whose row stores no markdown, no
-// bytes and no hash; a document removed after the cut; a version made after the cut; an approval
-// request written before approval requests held their documents; and a review whose hash the boot
-// fill pinned with no event.
 package api
 
 import (
@@ -55,16 +48,6 @@ const notesAtTheCut = "# Notes\n\nThe notes as the cut finds them.\n\n" +
 
 const repeatedBlockText = "To be decided."
 
-// TestADocumentReadAtACutIsTheVersionThen: a document read with as_of answers its newest version
-// at the cut. A version made after the cut and an edit a browser typed after it, which nothing has
-// versioned yet, change nothing in that answer. The text route gives the version's markdown, its
-// document token and its number. With ?blocks=true, and on the block route, it gives the blocks of
-// that markdown: each untyped block under the id that the block index recorded for its text at
-// that version, and each typed block under the id its markdown names. The two paragraphs of one
-// text take no id, since no record says which id is which, and the table's rows and cells take
-// none, since the index records none. Each such id is left out and named absent, and so are each
-// block's token, embedding state and anchored counts, which the version does not record. Every
-// other member is the member of the answer read at the cut.
 func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
@@ -178,6 +161,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 }
 
+<<<<<<< ours
 // TestAVersionThatNamesNoTypeIsRefusedAtACut: a version whose row stores no markdown, no bytes and
 // no hash names no type, so it is no text, an empty one least of all. Where it is a document's
 // newest version at a cut, each read at that cut that reads the version's text refuses it as GET
@@ -191,6 +175,151 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 // document it is, with no block and no check, and a version that stores markdown reads as that
 // markdown, with its blocks and its checks. The test writes the row of each document's newest
 // version by SQL once its uploads have settled, so no settlement reads the row it wrote.
+||||||| base
+// TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre: the text route reads at a cut a
+// version this build cannot read back, here one holding an element only a newer build knows
+// (docs.UnknownElementForTest), and answers it as it did before it read asks at a cut, never 500.
+// A version that holds no ask block is served its stored markdown as it is, a plan's version
+// among them, whose `:::plan_task{` opener holds `ask{`; with ?blocks=true it answers 409
+// DOC_NEWER_CONTENT, as its blocks answer on every route. A version that holds an ask block
+// answers 409 DOC_NEWER_CONTENT with blocks and without: its stored bytes hold the block's
+// server-owned attributes, an answer's words among them, which the text routes take off,
+// so none of them is served. Each answers so to a reader of asks and to every other reader.
+func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createInteractionIssue(t, handler, "ASDU", "Versions this build cannot read", "The spec.\n")
+	const answerWord = "kestrel"
+	newer := "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
+	versions := []struct {
+		name, markdown string
+		holdsAsk       bool
+	}{
+		{name: "plain", markdown: newer},
+		{name: "planned", markdown: newer + "\n:::plan_task{#t1}\nRead the version.\n:::\n"},
+		{name: "asked", holdsAsk: true, markdown: newer + "\n" +
+			`:::ask{#count urgency="low" multiple="false" state="answered" answered_by="alice" selected="[&#x22;Heron&#x22;]" answer="The ` +
+			answerWord + ` count."}` + "\nWhich count goes first?\n\n- Heron: The first.\n- Egret: The second.\n:::\n"},
+	}
+	documents := make([]model.Artifact, len(versions))
+	for index, version := range versions {
+		documents[index] = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, version.name+".md", "Before.\n").Artifact
+	}
+	settleServed(t, served)
+	for index, version := range versions {
+		written, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1`,
+			documents[index].ID, version.markdown)
+		if err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("store the %s version a newer build wrote: %v, %d rows; want one", version.name, err, written.RowsAffected())
+		}
+	}
+	cut := databaseCut(t, database)
+
+	for index, version := range versions {
+		for _, query := range []string{"", "?blocks=true"} {
+			for _, readsAsks := range []bool{false, true} {
+				target := withAsOf(t, "/api/v1/artifacts/"+documents[index].ID+"/text"+query, cut)
+				response := textRead(t, handler, target, readsAsks)
+				what := fmt.Sprintf("GET %s (the %s version, Dispatch-Asks %t)", target, version.name, readsAsks)
+				if version.holdsAsk || query != "" {
+					var refusal refusalAnswer
+					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+					if response.Code != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
+						t.Errorf("%s answers %d %s, want 409 DOC_NEWER_CONTENT", what, response.Code, abbreviateAnswer(response.Body.Bytes()))
+					}
+					if strings.Contains(response.Body.String(), answerWord) {
+						t.Errorf("%s shows %q, a word of the answer the stored version holds: %s", what, answerWord, response.Body.String())
+					}
+					continue
+				}
+				var text artifactText
+				if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
+					t.Errorf("%s answers %d %s (%v), want 200 with the stored markdown", what, response.Code, abbreviateAnswer(response.Body.Bytes()), err)
+					continue
+				}
+				if text.Markdown != version.markdown {
+					t.Errorf("%s serves the markdown %q, want the stored %q", what, text.Markdown, version.markdown)
+				}
+			}
+		}
+	}
+}
+
+// TestAVersionThatNamesNoTypeIsRefusedAtACut: a version whose row stores no markdown, no bytes and
+// no hash names no type, so it is no text, an empty one least of all. Where it is a document's
+// newest version at a cut, each read at that cut that reads the version's text refuses it as GET
+// …/versions/{number} refuses that version, now and at the cut: 500 FILE_MISSING where a file
+// store is configured, and where none is 503 FILE_STORE_UNAVAILABLE, the /api/v1 name of
+// apicode.FileStoreUnconfigured, since no /api/v2 route reads as_of. Those reads are the text
+// route, with and without ?blocks=true, the document's block route by slug, and the results route
+// of the issue whose Verification document it is, and no refusal names the cut. They refuse it as
+// well where an older version of the document stores markdown: no read passes over the newest
+// version for an older one. A version that stores the empty markdown reads at the cut as the empty
+// document it is, with no block and no check, and a version that stores markdown reads as that
+// markdown, with its blocks and its checks. The test writes the row of each document's newest
+// version by SQL once its uploads have settled, so no settlement reads the row it wrote.
+=======
+func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createInteractionIssue(t, handler, "ASDU", "Versions this build cannot read", "The spec.\n")
+	const answerWord = "kestrel"
+	newer := "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
+	versions := []struct {
+		name, markdown string
+		holdsAsk       bool
+	}{
+		{name: "plain", markdown: newer},
+		{name: "planned", markdown: newer + "\n:::plan_task{#t1}\nRead the version.\n:::\n"},
+		{name: "asked", holdsAsk: true, markdown: newer + "\n" +
+			`:::ask{#count urgency="low" multiple="false" state="answered" answered_by="alice" selected="[&#x22;Heron&#x22;]" answer="The ` +
+			answerWord + ` count."}` + "\nWhich count goes first?\n\n- Heron: The first.\n- Egret: The second.\n:::\n"},
+	}
+	documents := make([]model.Artifact, len(versions))
+	for index, version := range versions {
+		documents[index] = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, version.name+".md", "Before.\n").Artifact
+	}
+	settleServed(t, served)
+	for index, version := range versions {
+		written, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1`,
+			documents[index].ID, version.markdown)
+		if err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("store the %s version a newer build wrote: %v, %d rows; want one", version.name, err, written.RowsAffected())
+		}
+	}
+	cut := databaseCut(t, database)
+
+	for index, version := range versions {
+		for _, query := range []string{"", "?blocks=true"} {
+			for _, readsAsks := range []bool{false, true} {
+				target := withAsOf(t, "/api/v1/artifacts/"+documents[index].ID+"/text"+query, cut)
+				response := textRead(t, handler, target, readsAsks)
+				what := fmt.Sprintf("GET %s (the %s version, Dispatch-Asks %t)", target, version.name, readsAsks)
+				if version.holdsAsk || query != "" {
+					var refusal refusalAnswer
+					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+					if response.Code != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
+						t.Errorf("%s answers %d %s, want 409 DOC_NEWER_CONTENT", what, response.Code, abbreviateAnswer(response.Body.Bytes()))
+					}
+					if strings.Contains(response.Body.String(), answerWord) {
+						t.Errorf("%s shows %q, a word of the answer the stored version holds: %s", what, answerWord, response.Body.String())
+					}
+					continue
+				}
+				var text artifactText
+				if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
+					t.Errorf("%s answers %d %s (%v), want 200 with the stored markdown", what, response.Code, abbreviateAnswer(response.Body.Bytes()), err)
+					continue
+				}
+				if text.Markdown != version.markdown {
+					t.Errorf("%s serves the markdown %q, want the stored %q", what, text.Markdown, version.markdown)
+				}
+			}
+		}
+	}
+}
+
+>>>>>>> theirs
 func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []struct {
@@ -365,11 +494,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	}
 }
 
-// TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval: a document removed after the cut is absent
-// at the cut, as its removal left no row of it: each read of it by id or by slug answers 404 as of
-// the cut (ARTIFACT_TEXT_NOT_FOUND from the by-id text read, ARTIFACT_NOT_FOUND from the rest), and
-// the issue's document list and the issue read, as of the cut, are the answers read at the cut
-// without it.
 func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -425,11 +549,6 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	}
 }
 
-// TestAVersionMadeAfterTheCutIsNotFound: a version of a document, or of a file, made after the cut
-// did not exist at the cut. Read as of the cut it is refused as the read at the cut refused it, in
-// JSON and as a download, while a version made before the cut answers as it answered then: the
-// download's file name counts the versions at the cut, so the document's newest version then
-// carries no number in it.
 func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -496,12 +615,6 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	}
 }
 
-// TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments: an approval request written
-// before approval requests held their documents (its events carry an approval with no documents,
-// which migration 20261102110100 filled in the row with no event) is open on its document at the
-// cut. The document's reads as of the cut find it by the one document such a request named: the
-// approval awaits it, names it, and leaves out its documents and names them absent (reason B), as
-// the request's own read does.
 func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDA")
@@ -581,17 +694,6 @@ func approvalDocumentID(document map[string]any, list string) any {
 	return document["id"]
 }
 
-// TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut: the boot fill of review hashes
-// (docs.FillReviewContentHashes) writes the hash of the reviewed version, and its source backfill,
-// into a review written before reviews held them, with no event and no record of its time. So no
-// record gives whether the review held the hash at a cut, and at every cut, one taken before the
-// fill and one after it, the approval whose latest review the fill pinned leaves out
-// content_sha256 and content_sha256_source and names both absent: on the document's read by id
-// and by slug, on its issue's list of documents and on its issue. In the same answers the approval
-// of a document whose review its insert pinned keeps both, and before the fill the review that
-// holds no pin gives neither and names nothing. Every other member of each approval at the cut,
-// its state and version among them, is the member of the present read, which gives the fill's
-// hash and source.
 func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDH")

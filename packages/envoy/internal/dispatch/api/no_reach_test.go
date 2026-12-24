@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,12 +15,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -30,11 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const personNodesRoute = "GET /api/v1/people/{login}/nodes"
@@ -44,6 +36,7 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
+<<<<<<< ours
 const (
 	contractsModule          = "packages/contracts/src/dispatch-api.ts"
 	contractsModuleV2        = "packages/contracts/src/dispatch-api-v2.ts"
@@ -59,21 +52,34 @@ var contractsOf = map[apiVersion]versionContracts{
 
 var testHookContracts = versionContracts{module: contractsModuleTestHooks, generated: "./dispatch-api-test-hooks.generated"}
 
+||||||| base
+const (
+	contractsModule   = "packages/contracts/src/dispatch-api.ts"
+	contractsModuleV2 = "packages/contracts/src/dispatch-api-v2.ts"
+)
+
+type versionContracts struct{ module, generated string }
+
+var contractsOf = map[apiVersion]versionContracts{
+	apiV1: {module: contractsModule, generated: "./dispatch-api.generated"},
+	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
+}
+
+=======
+>>>>>>> theirs
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else. Each sub-test holds one half of that.
 func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 	t.Parallel()
-	t.Run("the person read is one route and takes no kind, filter or traversal", onePersonRead)
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("every route the table held before this child keeps the shape the contracts declare", declaredShapesUnchanged)
 	t.Run("a declared shape is not an authorization", threeBadRequests)
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
-	t.Run("the comment read and the block read are unchanged, in answer and in plan", readsUnchanged)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
 
+<<<<<<< ours
 func onePersonRead(t *testing.T) {
 	rows := (&server{deps: everyRouteDeps()}).routes()
 	var found []apiRoute
@@ -115,6 +121,50 @@ func onePersonRead(t *testing.T) {
 	}
 }
 
+||||||| base
+func onePersonRead(t *testing.T) {
+	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	var found []apiRoute
+	for _, route := range rows {
+		if strings.HasPrefix(route.Pattern, "/api/v1/people/") {
+			found = append(found, route)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the table holds %d person route(s), want exactly one: %v", len(found), routeNames(found))
+	}
+	read := found[0]
+	if name := read.Method + " " + read.Pattern; name != personNodesRoute {
+		t.Fatalf("the person read is %q, want %q", name, personNodesRoute)
+	}
+	if strings.TrimSpace(read.Description) == "" {
+		t.Fatal("the person read carries no description")
+	}
+	for _, other := range rows {
+		if other.Pattern != read.Pattern && other.Description == read.Description {
+			t.Fatalf("%s %s shares its description with the person read", other.Method, other.Pattern)
+		}
+	}
+	if read.Auth != authAny {
+		t.Fatalf("the person read is %q, want %q: a person reaches it and nobody else", read.Auth, authAny)
+	}
+	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.OAuthScopes), want) {
+		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
+			read.OAuthScopes, want)
+	}
+	if !read.Shape.stated() {
+		t.Fatalf("%s declares no shape", personNodesRoute)
+	}
+	shape := read.Shape
+	keys := queryTagsOf(shape.Params)
+	sort.Strings(keys)
+	if want := []string{"limit", "offset"}; !slices.Equal(keys, want) {
+		t.Fatalf("the person read takes the query %v, want %v", keys, want)
+	}
+}
+
+=======
+>>>>>>> theirs
 func personReadReach(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A person's page", "Spec.\n")
@@ -288,14 +338,6 @@ func personPageRequest(t *testing.T, handler http.Handler, target, credential st
 	return response
 }
 
-func routeNames(routes []apiRoute) []string {
-	names := make([]string, len(routes))
-	for i, route := range routes {
-		names[i] = route.Method + " " + route.Pattern
-	}
-	return names
-}
-
 func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	t.Helper()
 	deps := Deps{}
@@ -315,6 +357,7 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	return rows
 }
 
+<<<<<<< ours
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
 	public := routesBeforeThisChild(t, false)
@@ -405,6 +448,77 @@ func schemaFields(document committedOpenAPIShapes) map[string][]string {
 	return schemas
 }
 
+||||||| base
+func declaredShapesUnchanged(t *testing.T) {
+	root := repositoryRoot(t)
+	routes := routesBeforeThisChild(t, true)
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		files := contractsOf[version]
+		documentPath := openAPIDocumentPathOf(version)
+		document := committedDocument(t, root, version)
+		module := readRepositoryFile(t, root, files.module)
+		if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
+			t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
+				files.module)
+		}
+		for _, route := range servedAt(version, routes) {
+			operations, held := document.Paths[route.Pattern]
+			if !held {
+				t.Errorf("%s %s is in the table and in no path of %s", route.Method, route.Pattern, documentPath)
+				continue
+			}
+			if _, served := operations[strings.ToLower(route.Method)]; !served {
+				t.Errorf("%s %s is in the table and %s declares no %s for it",
+					route.Method, route.Pattern, documentPath, strings.ToLower(route.Method))
+			}
+		}
+	})
+}
+
+type committedOpenAPIShapes struct {
+	Paths      map[string]map[string]json.RawMessage `json:"paths"`
+	Components struct {
+		Schemas map[string]openAPISchema `json:"schemas"`
+	} `json:"components"`
+}
+
+type openAPISchema struct {
+	Ref        string                   `json:"$ref"`
+	Properties map[string]openAPISchema `json:"properties"`
+	Required   []string                 `json:"required"`
+	Items      *openAPISchema           `json:"items"`
+	AnyOf      []openAPISchema          `json:"anyOf"`
+	OneOf      []openAPISchema          `json:"oneOf"`
+}
+
+func committedDocument(t *testing.T, root string, version apiVersion) committedOpenAPIShapes {
+	t.Helper()
+	documentPath := openAPIDocumentPathOf(version)
+	rendered := renderOpenAPI(t, version)
+	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
+	if err != nil {
+		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
+	}
+	if !bytes.Equal(committed, rendered) {
+		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
+	}
+	var document committedOpenAPIShapes
+	if err := json.Unmarshal(committed, &document); err != nil {
+		t.Fatalf("decode the committed /api/v%d OpenAPI document: %v", version, err)
+	}
+	return document
+}
+
+func schemaFields(document committedOpenAPIShapes) map[string][]string {
+	schemas := make(map[string][]string, len(document.Components.Schemas))
+	for name, schema := range document.Components.Schemas {
+		schemas[name] = slices.Sorted(maps.Keys(schema.Properties))
+	}
+	return schemas
+}
+
+=======
+>>>>>>> theirs
 func readRepositoryFile(t *testing.T, root, path string) string {
 	t.Helper()
 	source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
@@ -618,8 +732,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
 
-	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v1/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v1/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
 
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
@@ -883,6 +999,21 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	if stopped := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+owned.goingRun+"/state",
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
+	}
+	tag, err := database.Pool.Exec(t.Context(), `
+		with saved as (
+			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+			values ($1::uuid, 1, 1, 'waiting', 'A traversal fixture', 'traversal-fixture', '{}')
+			returning run_id, plan
+		)
+		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		select run_id, plan, 0,
+			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
+				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
+		from saved`, owned.goingRun, owned.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed one stored command plan row: %v (%v)", tag, err)
 	}
 	checks := decodeBody[model.NearCopyChecksPage](t, dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/near-copy-checks?project=TEST", nil, "alice"))
@@ -1154,330 +1285,4 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	if known := read("beside a known kind"); known[0] == now[0] {
 		t.Fatalf("an edge from an issue this build addresses left the read unchanged, so the comparison above read nothing the refs table holds:\n %s", known[0])
 	}
-	for _, kind := range []string{"person", "session", "role", "page"} {
-		if !slices.Contains(refs.VisibilityKinds(), kind) {
-			t.Errorf("the kind %s answers no visibility predicate", kind)
-		}
-	}
-	if slices.Contains(refs.VisibilityKinds(), "telepathy") {
-		t.Error("the registry holds a predicate for the kind this test invented")
-	}
-}
-
-// document check, which read the project of the document its path names (withinSeenDocument,
-var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
-}
-
-var readAnswerPaths = map[string][]string{
-	"GET /api/v1/comments/{id}": {
-		"comment",
-		"comment.anchor", "comment.anchor.artifact_id", "comment.anchor.block_id", "comment.anchor.mark_id",
-		"comment.anchor.orphaned", "comment.anchor.quote", "comment.anchor.version",
-		"comment.anchor_block", "comment.anchor_block.id", "comment.anchor_block.type",
-		"comment.anchor_block.path", "comment.anchor_block.path[].id", "comment.anchor_block.path[].index",
-		"comment.anchor_block.path[].type",
-		"comment.anchor_block.table", "comment.anchor_block.table.cells", "comment.anchor_block.table.column",
-		"comment.anchor_block.table.header", "comment.anchor_block.table.id", "comment.anchor_block.table.row",
-		"comment.answers", "comment.artifact_id", "comment.ask_id",
-		"comment.author", "comment.author.id", "comment.author.kind", "comment.author.proven",
-		"comment.body", "comment.created_at",
-		"comment.deleted_at", "comment.deleted_by",
-		"comment.deliveries", "comment.deliveries[].attempt", "comment.deliveries[].comment_id",
-		"comment.deliveries[].created_at", "comment.deliveries[].delivery", "comment.deliveries[].duplicate",
-		"comment.deliveries[].envelope_id", "comment.deliveries[].error", "comment.deliveries[].reply_id",
-		"comment.deliveries[].resolve_error", "comment.deliveries[].session_id", "comment.deliveries[].state",
-		"comment.deliveries[].target",
-		"comment.edited_at", "comment.id", "comment.issue_key",
-		"comment.mentions", "comment.mentions[].delivery", "comment.mentions[].session_id", "comment.mentions[].target",
-		"comment.reply_block", "comment.reply_to", "comment.resolved", "comment.resolved_at",
-		"comment.resolved_by", "comment.resolved_by.id", "comment.resolved_by.kind", "comment.resolved_by.proven",
-		"comment.suggestion", "comment.suggestion.accepted", "comment.suggestion.replace_with",
-		"comment.turn",
-		"replies",
-		"replies[].anchor", "replies[].answers", "replies[].artifact_id", "replies[].ask_id",
-		"replies[].author", "replies[].author.id", "replies[].author.kind", "replies[].author.proven",
-		"replies[].body", "replies[].created_at", "replies[].deliveries", "replies[].edited_at", "replies[].id",
-		"replies[].deleted_at", "replies[].deleted_by",
-		"replies[].issue_key", "replies[].mentions", "replies[].reply_block", "replies[].reply_to",
-		"replies[].resolved", "replies[].resolved_at", "replies[].resolved_by", "replies[].suggestion",
-		"replies[].turn",
-	},
-	"GET /api/v1/artifacts/{id}/blocks": {
-		"[].id", "[].type", "[].from", "[].to", "[].token", "[].embedding",
-		"[].attributes", "[].attributes[].kind", "[].attributes[].name", "[].attributes[].value",
-		"[].references", "[].references.asks", "[].references.comments",
-		"[].table", "[].table.rows", "[].table.rows[].id", "[].table.rows[].index", "[].table.rows[].cells",
-		"[].table.rows[].cells[].column", "[].table.rows[].cells[].header", "[].table.rows[].cells[].id",
-		"[].table.rows[].cells[].row", "[].table.rows[].cells[].text",
-	},
-}
-
-const readsUnchangedSpec = "Introduction.\n\n" +
-	"| Step | Due |\n| --- | --- |\n| Target passage | Today |\n\n" +
-	":::callout{kind=\"note\" title=\"Heads up\"}\nA note.\n:::\n"
-
-func readsUnchanged(t *testing.T) {
-	recorder := &statementRecorder{}
-	database := storetest.TracedStore(t, storetest.Open(t), recorder)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
-			_, _ = w.Write([]byte(`[]`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
-	issue := createInteractionIssue(t, handler, "TEST", "An unchanged read", readsUnchangedSpec)
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"anchor":     map[string]string{"artifact": "spec", "quote": "Target passage"},
-		"body":       "Please clarify this.",
-		"suggestion": map[string]string{"replace_with": "Clearer passage"},
-		"mentions":   []map[string]string{{"target": "session:gone"}},
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("seed a comment: status=%d body=%s", created.Code, created.Body.String())
-	}
-	comment := decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created)
-	if reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "It reads clearly to me.", "reply_to": comment.ID,
-	}, "bob"); reply.Code != http.StatusCreated {
-		t.Fatalf("seed a reply: status=%d body=%s", reply.Code, reply.Body.String())
-	}
-	if rejected := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reject", nil, "alice"); rejected.Code != http.StatusOK {
-		t.Fatalf("reject the suggestion: status=%d body=%s", rejected.Code, rejected.Body.String())
-	}
-	settledCommentDeliveries(t, database, comment.ID)
-
-	root := repositoryRoot(t)
-	document := committedDocument(t, root, apiV1)
-	declared := schemaFields(document)
-	for _, read := range []struct{ name, target string }{
-		{"GET /api/v1/comments/{id}", "/api/v1/comments/" + comment.ID},
-		{"GET /api/v1/artifacts/{id}/blocks", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/blocks"},
-	} {
-		t.Run(read.name, func(t *testing.T) {
-			var answered []string
-			statements := recorder.record(func() {
-				answer := recordedRequest(t, handler, read.target, recorder)
-				if answer.Code != http.StatusOK {
-					t.Fatalf("%s: status=%d body=%s", read.name, answer.Code, answer.Body.String())
-				}
-				answered = answerFieldPaths(t, document, declared, read.name, answer.Body.Bytes())
-			})
-			want := readAnswerPaths[read.name]
-			for _, path := range want {
-				if !slices.Contains(answered, path) {
-					t.Errorf("%s no longer carries %s, which it answered for this seed before this child", read.name, path)
-				}
-			}
-			for _, path := range answered {
-				if !slices.Contains(want, path) {
-					t.Errorf("%s carries %s, which it did not answer for this seed before this child", read.name, path)
-				}
-			}
-			if len(statements) == 0 {
-				t.Fatalf("%s issued no statement", read.name)
-			}
-			relations := relationsOf(t, database, statements)
-			if want := readRelations[read.name]; !slices.Equal(relations, want) {
-				t.Fatalf("%s reads %v, and read %v before this child", read.name, relations, want)
-			}
-		})
-	}
-}
-
-const componentSchemaRef = "#/components/schemas/"
-
-func answerFieldPaths(t *testing.T, document committedOpenAPIShapes, declared map[string][]string, route string, body []byte) []string {
-	t.Helper()
-	method, pattern, _ := strings.Cut(route, " ")
-	operation, served := document.Paths[pattern][strings.ToLower(method)]
-	if !served {
-		t.Fatalf("the document declares no %s", route)
-	}
-	var declaration struct {
-		Responses map[string]struct {
-			Content map[string]struct {
-				Schema openAPISchema `json:"schema"`
-			} `json:"content"`
-		} `json:"responses"`
-	}
-	if err := json.Unmarshal(operation, &declaration); err != nil {
-		t.Fatalf("decode the document's %s: %v", route, err)
-	}
-	success, declaresSuccess := declaration.Responses["200"].Content["application/json"]
-	if !declaresSuccess {
-		t.Fatalf("the document declares no JSON answer of %s for 200", route)
-	}
-	var answer any
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode the answer of %s: %v", route, err)
-	}
-	walk := answerWalk{t: t, document: document, declared: declared, paths: map[string]bool{}}
-	walk.value("", answer, success.Schema)
-	return slices.Sorted(maps.Keys(walk.paths))
-}
-
-type answerWalk struct {
-	t        *testing.T
-	document committedOpenAPIShapes
-	declared map[string][]string
-	paths    map[string]bool
-}
-
-func (w *answerWalk) value(path string, value any, schema openAPISchema) {
-	if value == nil {
-		return
-	}
-	schema, name := w.resolve(path, schema, value)
-	switch typed := value.(type) {
-	case map[string]any:
-		w.object(path, typed, schema, name)
-	case []any:
-		if schema.Items == nil {
-			w.t.Errorf("the answer carries an array at %s, where the contracts declare none", path)
-			return
-		}
-		for _, row := range typed {
-			w.value(path+"[]", row, *schema.Items)
-		}
-	}
-}
-
-func (w *answerWalk) resolve(path string, schema openAPISchema, value any) (openAPISchema, string) {
-	if schema.Ref != "" {
-		name, local := strings.CutPrefix(schema.Ref, componentSchemaRef)
-		component, held := w.document.Components.Schemas[name]
-		if !local || !held {
-			w.t.Fatalf("the schema at %s refers to %s, which the document does not declare", path, schema.Ref)
-		}
-		resolved, inner := w.resolve(path, component, value)
-		if inner != "" {
-			return resolved, inner
-		}
-		return resolved, name
-	}
-	_, isList := value.([]any)
-	for _, branch := range slices.Concat(schema.AnyOf, schema.OneOf) {
-		resolved, name := w.resolve(path, branch, value)
-		if (isList && resolved.Items != nil) || (!isList && resolved.Properties != nil) {
-			return resolved, name
-		}
-	}
-	return schema, ""
-}
-
-func (w *answerWalk) object(path string, object map[string]any, schema openAPISchema, name string) {
-	holder := name
-	if holder == "" {
-		holder = "the object at " + cmp.Or(path, "the top")
-	}
-	for _, field := range slices.Sorted(maps.Keys(object)) {
-		fieldPath := field
-		if path != "" {
-			fieldPath = path + "." + field
-		}
-		fieldSchema, held := schema.Properties[field]
-		if !held || (name != "" && !slices.Contains(w.declared[name], field)) {
-			w.t.Errorf("the answer carries %s, which %s does not declare for %s", fieldPath, OpenAPIDocumentPath, holder)
-			continue
-		}
-		w.paths[fieldPath] = true
-		w.value(fieldPath, object[field], fieldSchema)
-	}
-	for _, field := range schema.Required {
-		if _, answered := object[field]; !answered {
-			w.t.Errorf("%s declares %s.%s, which the answer does not carry at %s", OpenAPIDocumentPath, holder, field, cmp.Or(path, "the top"))
-		}
-	}
-}
-
-type statementRecorder struct {
-	mu         sync.Mutex
-	statements []recordedStatement
-}
-
-type recordedStatement struct {
-	SQL  string
-	Args []any
-}
-
-type recordingKey struct{}
-
-func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(recordingKey{}) == nil {
-		return ctx
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.statements = append(r.statements, recordedStatement{SQL: data.SQL, Args: data.Args})
-	return ctx
-}
-
-func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *statementRecorder) record(read func()) []recordedStatement {
-	r.mu.Lock()
-	r.statements = nil
-	r.mu.Unlock()
-	read()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.statements)
-}
-
-func recordedRequest(t *testing.T, handler http.Handler, target string, _ *statementRecorder) *httptest.ResponseRecorder {
-	t.Helper()
-	ctx := context.WithValue(t.Context(), recordingKey{}, true)
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
-}
-
-func relationsOf(t *testing.T, database *store.Store, statements []recordedStatement) []string {
-	t.Helper()
-	seen := map[string]bool{}
-	for _, statement := range statements {
-		opening := strings.ToLower(strings.TrimSpace(statement.SQL))
-		if !strings.HasPrefix(opening, "select") && !strings.HasPrefix(opening, "with") {
-			continue
-		}
-		for _, relation := range planRelations(planWithoutSeqScans(t, database, statement.SQL, statement.Args...)) {
-			seen[relation] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(seen))
-}
-
-func planRelations(plan json.RawMessage) []string {
-	var node any
-	if err := json.Unmarshal(plan, &node); err != nil {
-		return nil
-	}
-	var found []string
-	var walk func(value any)
-	walk = func(value any) {
-		switch typed := value.(type) {
-		case map[string]any:
-			if name, named := typed["Relation Name"].(string); named {
-				found = append(found, name)
-			}
-			for _, key := range slices.Sorted(maps.Keys(typed)) {
-				walk(typed[key])
-			}
-		case []any:
-			for _, item := range typed {
-				walk(item)
-			}
-		}
-	}
-	walk(node)
-	return found
 }

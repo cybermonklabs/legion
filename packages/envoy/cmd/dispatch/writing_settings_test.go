@@ -50,7 +50,6 @@ func anthropicGroup(prefix string, overrides map[string]string) map[string]strin
 
 var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
 
-// A whole group of either kind parses into the group the server's model clients are built from.
 func TestAWholeModelGroupParses(t *testing.T) {
 	if got, want := resolveWith(t, azureGroup(rewriteDefineModel, nil)).Writing.RewriteDefineModel, (modelGroup{
 		Kind: "azure", Endpoint: "https://models.example/models", Deployment: "grok-4.7",
@@ -67,8 +66,6 @@ func TestAWholeModelGroupParses(t *testing.T) {
 	}
 }
 
-// A group set in part refuses the boot, naming each setting it is missing: its kind, its endpoint,
-// its deployment and its ceiling, and an anthropic group's key file.
 func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 	const prefix = rewriteDefineModel
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"} {
@@ -80,6 +77,249 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
 }
 
+<<<<<<< ours
+||||||| base
+// DISPATCH_TEST_MODEL_URL is a test process's alone: without DISPATCH_TEST_HOOKS=1 it refuses the
+// boot. Under the hooks a set group's calls go to it, naming the group's deployment, with no
+// credential: the group needs no endpoint, key file or sign-in, and refuses them. The stand-in
+// alone sets no group.
+func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
+	refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
+	refusedWith(t, standInGroup(rewriteDefineModel, "anthropic", map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
+	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", nil)).Writing.RewriteDefineModel,
+		(modelGroup{Kind: "anthropic", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", TokensPerMinute: 1000000, StandIn: true}); got != want {
+		t.Errorf("an anthropic group beside the stand-in = %+v, want %+v", got, want)
+	}
+	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + "API_VERSION": "2024-05-01-preview"})).Writing.RewriteDefineModel,
+		(modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", APIVersion: "2024-05-01-preview", TokensPerMinute: 1000000, StandIn: true}); got != want {
+		t.Errorf("an azure group beside the stand-in = %+v, want %+v", got, want)
+	}
+	if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}).Writing.RewriteDefineModel; got != (modelGroup{}) {
+		t.Errorf("Rewrite and Define's group = %+v, want unset: the stand-in sets no group", got)
+	}
+	for _, field := range []string{"ENDPOINT", "KEY_FILE", "SCOPE"} {
+		refusedWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + field: "x"}), rewriteDefineModel+field)
+	}
+}
+
+func testModelsEnv(overrides map[string]string) map[string]string {
+	return withOverrides(withOverrides(map[string]string{
+		"DISPATCH_TEST_HOOKS":                              "1",
+		"DISPATCH_TEST_MODELS":                             " grok-4.7=azure , claude-haiku-5-5 = anthropic,",
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              "https://models.example/models",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "60000",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          gatewayEndpoint,
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          "/var/run/model-gateway-key/key",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000",
+	}, azureFederated), overrides)
+}
+
+var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+
+// An anthropic group asks for no thinking, and an azure group, a test model of either kind
+// included, sends no reasoning effort at all, since a Foundry chat deployment refuses `none`.
+func TestAnAzureGroupSendsNoReasoningEffort(t *testing.T) {
+	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
+	for name, want := range map[string]string{"grok-4.7": "", "claude-haiku-5-5": "off"} {
+		model, err := models[name].agentloopModel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.Effort != want || model.ID != name {
+			t.Errorf("%s calls %q at effort %q, want %q", name, model.ID, model.Effort, want)
+		}
+	}
+}
+
+// A test model's name may ask for a reasoning effort, `<id>:<effort>`: that model calls deployment
+// <id> at that effort, of either kind, beside the same id named alone, which asks for its kind's
+// own as before. An effort agentloop does not take refuses the boot, naming it, and so does a
+// name with no id.
+func TestATestModelNamedWithAnEffortAsksForIt(t *testing.T) {
+	models := resolveWith(t, testModelsEnv(map[string]string{
+		"DISPATCH_TEST_MODELS": "Kimi-K3.1-Pro=azure,Kimi-K3.1-Pro:off=azure,claude-haiku-5-5:high=anthropic",
+	})).Writing.TestModels
+	plain := modelGroup{Kind: "azure", Endpoint: "https://models.example/models", Deployment: "Kimi-K3.1-Pro", Scope: embed.DefaultEntraScope,
+		TokensPerMinute: 60000, TenantID: "tenant-id", ClientID: "client-id", FederatedToken: "/var/run/secrets/azure-federation/token"}
+	off := plain
+	off.Effort = "off"
+	high := modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint, Deployment: "claude-haiku-5-5",
+		KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000, Effort: "high"}
+	if want := map[string]modelGroup{"Kimi-K3.1-Pro": plain, "Kimi-K3.1-Pro:off": off, "claude-haiku-5-5:high": high}; !maps.Equal(models, want) {
+		t.Errorf("TestModels = %+v, want %+v", models, want)
+	}
+	for name, want := range map[string]struct{ id, effort string }{
+		"Kimi-K3.1-Pro":         {"Kimi-K3.1-Pro", ""},
+		"Kimi-K3.1-Pro:off":     {"Kimi-K3.1-Pro", "off"},
+		"claude-haiku-5-5:high": {"claude-haiku-5-5", "high"},
+	} {
+		model, err := models[name].agentloopModel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.ID != want.id || model.Effort != want.effort {
+			t.Errorf("%s calls %q at effort %q, want %q at %q", name, model.ID, model.Effort, want.id, want.effort)
+		}
+	}
+
+	for name, effort := range map[string]string{"Kimi-K3.1-Pro:max": "max", "Kimi-K3.1-Pro:": "", "Kimi-K3.1-Pro:off:low": "off:low", "Kimi-K3.1-Pro:OFF": "OFF"} {
+		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": name + "=azure,claude-haiku-5-5=anthropic"}),
+			"DISPATCH_TEST_MODELS names "+name+", whose effort "+strconv.Quote(effort)+" is not one agentloop takes (expected <id> or <id>:<effort>, the effort one of off, minimal, low, medium, high)")
+	}
+	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": ":off=azure,claude-haiku-5-5=anthropic"}), `DISPATCH_TEST_MODELS names ":off=azure"`)
+}
+
+// DISPATCH_TEST_MODELS is a test process's alone: without DISPATCH_TEST_HOOKS=1 it refuses the
+// boot. Under the hooks each listed model is its kind's group, named as its own deployment; beside
+// the stand-in model every one calls the stand-in with no credential. A kind's settings with no
+// model of the kind listed are refused, and so is a listed kind with none of its settings.
+func TestTheTestModels(t *testing.T) {
+	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
+	want := map[string]modelGroup{
+		"grok-4.7": {Kind: "azure", Endpoint: "https://models.example/models", Deployment: "grok-4.7", Scope: embed.DefaultEntraScope,
+			TokensPerMinute: 60000, TenantID: "tenant-id", ClientID: "client-id", FederatedToken: "/var/run/secrets/azure-federation/token"},
+		"claude-haiku-5-5": {Kind: "anthropic", Endpoint: gatewayEndpoint, Deployment: "claude-haiku-5-5",
+			KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000},
+	}
+	if !maps.Equal(models, want) {
+		t.Errorf("TestModels = %+v, want %+v", models, want)
+	}
+	if models := resolveWith(t, nil).Writing.TestModels; models != nil {
+		t.Errorf("unset: TestModels = %+v, want none", models)
+	}
+	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODELS")
+
+	standIn := resolveWith(t, map[string]string{
+		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040",
+		"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "40000",
+	}).Writing.TestModels
+	if got, want := standIn["grok-4.7"], (modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "grok-4.7", TokensPerMinute: 40000, StandIn: true}); got != want {
+		t.Errorf("a test model beside the stand-in = %+v, want %+v", got, want)
+	}
+	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
+		"set beside DISPATCH_TEST_MODEL_URL")
+
+	refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT, DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE set, but DISPATCH_TEST_MODELS names no azure model")
+	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"},
+		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")
+}
+
+=======
+func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
+	refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
+	refusedWith(t, standInGroup(rewriteDefineModel, "anthropic", map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
+	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", nil)).Writing.RewriteDefineModel,
+		(modelGroup{Kind: "anthropic", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", TokensPerMinute: 1000000, StandIn: true}); got != want {
+		t.Errorf("an anthropic group beside the stand-in = %+v, want %+v", got, want)
+	}
+	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + "API_VERSION": "2024-05-01-preview"})).Writing.RewriteDefineModel,
+		(modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", APIVersion: "2024-05-01-preview", TokensPerMinute: 1000000, StandIn: true}); got != want {
+		t.Errorf("an azure group beside the stand-in = %+v, want %+v", got, want)
+	}
+	if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}).Writing.RewriteDefineModel; got != (modelGroup{}) {
+		t.Errorf("Rewrite and Define's group = %+v, want unset: the stand-in sets no group", got)
+	}
+	for _, field := range []string{"ENDPOINT", "KEY_FILE", "SCOPE"} {
+		refusedWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + field: "x"}), rewriteDefineModel+field)
+	}
+}
+
+func testModelsEnv(overrides map[string]string) map[string]string {
+	return withOverrides(withOverrides(map[string]string{
+		"DISPATCH_TEST_HOOKS":                              "1",
+		"DISPATCH_TEST_MODELS":                             " grok-4.7=azure , claude-haiku-5-5 = anthropic,",
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              "https://models.example/models",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "60000",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          gatewayEndpoint,
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          "/var/run/model-gateway-key/key",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000",
+	}, azureFederated), overrides)
+}
+
+var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+
+func TestAnAzureGroupSendsNoReasoningEffort(t *testing.T) {
+	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
+	for name, want := range map[string]string{"grok-4.7": "", "claude-haiku-5-5": "off"} {
+		model, err := models[name].agentloopModel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.Effort != want || model.ID != name {
+			t.Errorf("%s calls %q at effort %q, want %q", name, model.ID, model.Effort, want)
+		}
+	}
+}
+
+func TestATestModelNamedWithAnEffortAsksForIt(t *testing.T) {
+	models := resolveWith(t, testModelsEnv(map[string]string{
+		"DISPATCH_TEST_MODELS": "Kimi-K3.1-Pro=azure,Kimi-K3.1-Pro:off=azure,claude-haiku-5-5:high=anthropic",
+	})).Writing.TestModels
+	plain := modelGroup{Kind: "azure", Endpoint: "https://models.example/models", Deployment: "Kimi-K3.1-Pro", Scope: embed.DefaultEntraScope,
+		TokensPerMinute: 60000, TenantID: "tenant-id", ClientID: "client-id", FederatedToken: "/var/run/secrets/azure-federation/token"}
+	off := plain
+	off.Effort = "off"
+	high := modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint, Deployment: "claude-haiku-5-5",
+		KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000, Effort: "high"}
+	if want := map[string]modelGroup{"Kimi-K3.1-Pro": plain, "Kimi-K3.1-Pro:off": off, "claude-haiku-5-5:high": high}; !maps.Equal(models, want) {
+		t.Errorf("TestModels = %+v, want %+v", models, want)
+	}
+	for name, want := range map[string]struct{ id, effort string }{
+		"Kimi-K3.1-Pro":         {"Kimi-K3.1-Pro", ""},
+		"Kimi-K3.1-Pro:off":     {"Kimi-K3.1-Pro", "off"},
+		"claude-haiku-5-5:high": {"claude-haiku-5-5", "high"},
+	} {
+		model, err := models[name].agentloopModel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.ID != want.id || model.Effort != want.effort {
+			t.Errorf("%s calls %q at effort %q, want %q at %q", name, model.ID, model.Effort, want.id, want.effort)
+		}
+	}
+
+	for name, effort := range map[string]string{"Kimi-K3.1-Pro:max": "max", "Kimi-K3.1-Pro:": "", "Kimi-K3.1-Pro:off:low": "off:low", "Kimi-K3.1-Pro:OFF": "OFF"} {
+		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": name + "=azure,claude-haiku-5-5=anthropic"}),
+			"DISPATCH_TEST_MODELS names "+name+", whose effort "+strconv.Quote(effort)+" is not one agentloop takes (expected <id> or <id>:<effort>, the effort one of off, minimal, low, medium, high)")
+	}
+	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": ":off=azure,claude-haiku-5-5=anthropic"}), `DISPATCH_TEST_MODELS names ":off=azure"`)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheTestModels(t *testing.T) {
+	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
+	want := map[string]modelGroup{
+		"grok-4.7": {Kind: "azure", Endpoint: "https://models.example/models", Deployment: "grok-4.7", Scope: embed.DefaultEntraScope,
+			TokensPerMinute: 60000, TenantID: "tenant-id", ClientID: "client-id", FederatedToken: "/var/run/secrets/azure-federation/token"},
+		"claude-haiku-5-5": {Kind: "anthropic", Endpoint: gatewayEndpoint, Deployment: "claude-haiku-5-5",
+			KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000},
+	}
+	if !maps.Equal(models, want) {
+		t.Errorf("TestModels = %+v, want %+v", models, want)
+	}
+	if models := resolveWith(t, nil).Writing.TestModels; models != nil {
+		t.Errorf("unset: TestModels = %+v, want none", models)
+	}
+	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODELS")
+
+	standIn := resolveWith(t, map[string]string{
+		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040",
+		"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "40000",
+	}).Writing.TestModels
+	if got, want := standIn["grok-4.7"], (modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "grok-4.7", TokensPerMinute: 40000, StandIn: true}); got != want {
+		t.Errorf("a test model beside the stand-in = %+v, want %+v", got, want)
+	}
+	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
+		"set beside DISPATCH_TEST_MODEL_URL")
+
+	refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT, DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE set, but DISPATCH_TEST_MODELS names no azure model")
+	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"},
+		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")
+}
+
+>>>>>>> theirs
 func leastCharged(t *testing.T) (least, bound int) {
 	t.Helper()
 	return leastChargedUnder(t, reviewer.DefaultRules), reviewer.DefaultOutputTokens
@@ -94,6 +334,7 @@ func leastChargedUnder(t *testing.T, rules []reviewer.RuleSet) int {
 	return modelpace.Charge(runes, reviewer.DefaultOutputTokens)
 }
 
+<<<<<<< ours
 // Each call is charged its prompt's estimated tokens and its whole reply bound before it is sent,
 // and no call's prompt is shorter than the shortest system prompt of the calls the group sends, so
 // a minute's quota not more than that charge could serve no call. Rewrite and Define's ceiling at
@@ -104,6 +345,20 @@ func leastChargedUnder(t *testing.T, rules []reviewer.RuleSet) int {
 // and a quota for a deployment no group names is not judged by this rule. A group beside the
 // stand-in model and the test models, dispatchd-test's alone, are held the same
 // (TestATestModelsMinutesQuotaNoCallFitsRefusesBoot).
+||||||| base
+// Each call is charged its prompt's estimated tokens and its whole reply bound before it is sent,
+// and no call's prompt is shorter than the shortest system prompt of the calls the group sends, so
+// a minute's quota not more than that charge could serve no call. Rewrite and Define's ceiling at
+// that charge refuses the boot, naming the setting, its value, the group's calls, the charge and
+// the bound, and a ceiling one token more starts. The rule sets of DISPATCH_REVIEWER_RULES set the
+// shortest prompt, so a ceiling that fits the phrases rule set alone is refused under the default
+// ones. So it is with the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment,
+// and a quota for a deployment no group names is not judged by this rule. A group beside the
+// stand-in model is paced as any other, so it is held to the same charge. The test models serve
+// Rewrite and Define's rewrites and definitions, so each kind's ceiling and each test model's quota
+// are held to the charge of the shortest of those.
+=======
+>>>>>>> theirs
 func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 	const (
 		quotas = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
@@ -145,14 +400,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 	})
 }
 
-// The boot refuses the quota of the command bar's deployment exactly where the pacer would refuse
-// a card's call for good. The command bar's group is set with DISPATCH_MODEL_DEPLOYMENT_QUOTAS
-// naming its deployment at the least a card's call is charged, and one token more. The boot is
-// asked first. Then the group joins a pacer as main joins it (newAnswerer, modelGroup.pace), at
-// the quota the boot was asked about, and is charged what every card's call sends with no reply
-// bound (going.LeastCallChars) and a question of one token, as each call is
-// (modelpace.Caller.Reserve): the pacer refuses it for good where the boot refuses, and serves it
-// where the boot starts.
 func TestTheBootRefusesTheCommandBarsQuotaWhereThePacerRefusesTheCall(t *testing.T) {
 	least := modelpace.Charge(going.LeastCallChars(), 0)
 	const deployment = "claude-haiku-4-5-20251001"
@@ -184,10 +431,18 @@ func TestTheBootRefusesTheCommandBarsQuotaWhereThePacerRefusesTheCall(t *testing
 	}
 }
 
+<<<<<<< ours
 // An anthropic group's call carries its key, so its endpoint is http only to a host inside the
 // machine or the cluster: localhost, a loopback address, or a cluster Service's name. http to any
 // other host refuses the boot, naming the setting, and https to it starts. The anthropic test
 // models, dispatchd-test's alone, are held the same (TestAnAnthropicTestModelCallsPlainHTTPOnlyInsideTheCluster).
+||||||| base
+// An anthropic group's call carries its key, so its endpoint is http only to a host inside the
+// machine or the cluster: localhost, a loopback address, or a cluster Service's name. http to any
+// other host refuses the boot, naming the setting, for Rewrite and Define's group and for the
+// anthropic test models, and https to it starts.
+=======
+>>>>>>> theirs
 func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 	for _, endpoint := range []string{
 		gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://localhost:4000", "http://127.0.0.1:4000",

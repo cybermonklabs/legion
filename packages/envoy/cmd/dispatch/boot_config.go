@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -32,6 +34,7 @@ type bootConfig struct {
 	SpecRoots                  string
 	EnvoyURL                   string
 	GitHubAPIBase              string
+	ResultsGitHubTokenSource   githubapp.RepositoryTokenSource
 	GitHubLink                 routes.GitHubLink
 	VerdictAppID               string
 	RedeliveryHook             string
@@ -42,7 +45,6 @@ type bootConfig struct {
 	MergeBotModes              mergebot.Modes
 	MergeBotGroupSizes         mergebot.GroupSizes
 	MergeBotStacks             mergebot.Stacks
-	MergeBotRetryRecord        string
 	MergeBotBroker             brokertokens.Config
 	MergeGroupCancels          []mergecancel.Entry
 	CancelApp                  *auth.AppConfig
@@ -57,7 +59,12 @@ type bootConfig struct {
 	SignInDomain               string
 	NATSDisabled               bool
 	NATSReplicas               int
+	TestCutoverHoldDirectory   string
+	BlockIndexTestWake         bool
+	CursorFillBatchSize        int
 	SettleDelay                time.Duration
+	SettlementResumePeriod     time.Duration
+	StreamKeepPeriod           time.Duration
 	MarkWait                   time.Duration
 	UnrecordedMarkTTL          time.Duration
 	RoomQueryDeadline          clock.Deadline
@@ -69,12 +76,16 @@ type bootConfig struct {
 	HorizonStallAfter          time.Duration
 	HorizonWarnEvery           time.Duration
 	EditNoticeQuiet            time.Duration
+	MigrateTestRetryBudget     time.Duration
 	CIReconcileInterval        time.Duration
 	CIReconcileAtStart         bool
 	CIReconcilePassDeadline    clock.Deadline
 	IntakeTakeDeadline         clock.Deadline
+	DeliveryShortHolds         bool
+	DeliveryStandbyReports     bool
 	RedeliveryInterval         time.Duration
 	DeliveryReconcileInterval  time.Duration
+	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery time.Duration
 	MaintenanceSweepInterval   time.Duration
 	HNSWFreezeThreshold        int64
@@ -88,12 +99,14 @@ type bootConfig struct {
 	SearchFillLockTimeout      time.Duration
 	BootRepairRetry            time.Duration
 	SearchFillStandbyRetry     time.Duration
+	SearchFillShortHold        bool
 	SearchIndexBackground      bool
 	SearchIndexRetry           time.Duration
 	HTTPDrain                  time.Duration
 	ShutdownProbe              time.Duration
 	SearchFillReleaseTimeout   time.Duration
 	RateReadingBeforeReset     time.Duration
+	GitHubRatePublishPeriod    time.Duration
 	OIDCDiscoveryRetry         time.Duration
 	ListenerRosterUncached     bool
 	EmbedderOff                bool
@@ -101,19 +114,23 @@ type bootConfig struct {
 	ReconcileAtStart           bool
 	PoolBudget                 int
 	PoolIdle                   time.Duration
+	MigrateWaitOnce            bool
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
 	ArchitectureImportAtStart bool
+	DeliveryCommit            string
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
 	ProjectRepositoryReaders  []api.ServiceSubject
+	SessionMoveConsumers      []api.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
+	OutageIssueProjects       []string
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -145,6 +162,7 @@ type bootConfig struct {
 	SearchHedgeAfter          time.Duration
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
+	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 }

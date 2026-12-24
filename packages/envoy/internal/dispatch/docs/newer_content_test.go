@@ -48,11 +48,6 @@ func storedHoldsUnknownElement(t *testing.T, service *Service, artifactID string
 	return false, int64(loaded.Version)
 }
 
-// A document holding an element this build does not know is newer content, not a tree outside the
-// schema: a newer build wrote it while two builds serve one database. Every read answers
-// ErrDocNewerContent, whether a room holds the document or only the store does, and names the
-// element as data on the error (NewerContentError.Elements) as well as in its message, so a log
-// writes the name without writing the message.
 func TestADocumentHoldingAnUnknownElementReadsAsNewerContent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newerContentDocument(t)
@@ -99,9 +94,6 @@ func TestADocumentHoldingAnUnknownElementReadsAsNewerContent(t *testing.T) {
 	}
 }
 
-// Settlement skips a document holding newer content as it skips a tree outside the schema: it
-// writes no version, records no failure and leaves the live room standing. It never retries the
-// read until the room fails, which would answer every read 503.
 func TestSettlementSkipsADocumentHoldingNewerContent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newerContentDocument(t)
@@ -136,10 +128,6 @@ func TestSettlementSkipsADocumentHoldingNewerContent(t *testing.T) {
 	}
 }
 
-// A replacement from markdown repairs a tree outside the schema, but over newer content it would
-// delete the element this build cannot read. So it is an ordinary refusal, ErrDocNewerContent, and
-// the stored document keeps the element and gains no update, whether a room holds the document or
-// a replacement after a restart reads it from the store.
 func TestAReplacementOverNewerContentIsRefusedAndKeepsTheElement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newerContentDocument(t)
@@ -170,10 +158,6 @@ func TestAReplacementOverNewerContentIsRefusedAndKeepsTheElement(t *testing.T) {
 	}
 }
 
-// The document websocket admits no connection to a room holding newer content, since a browser
-// editor would drop the element it cannot build and write the result back. It closes the upgrade
-// with documentNewerContentCloseCode, which the Hocuspocus provider answers by reconnecting, not
-// with documentSchemaCloseCode, which the dashboard reads as the repair state.
 func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {
@@ -210,11 +194,6 @@ func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T
 	}
 }
 
-// A write of a typed block this build does not know - one a newer build's type introduced, or a
-// name nobody declared - is refused naming it, and the refusal is an answer, not a panic: the
-// write's path compares the parse's refusal with the ask rule's (askRefusalInstead) by ==, which a
-// refusal that cannot be compared would panic on, ending the request with no answer at all. A
-// process behind a type migration takes exactly such writes until it reinstalls.
 func TestAWriteOfATypedBlockThisBuildDoesNotKnowIsRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

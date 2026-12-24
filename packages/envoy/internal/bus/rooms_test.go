@@ -28,6 +28,7 @@ type roomReplyFixture struct {
 	Data    []byte      `json:"data"`
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRoomReplyShapes(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -180,6 +181,7 @@ func TestRoomSubjectGrammar(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotRoomSubject)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -407,6 +409,7 @@ func TestRoomSeal(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewRoomsValidatesRoomKeys(t *testing.T) {
 	t.Parallel()
 	_, err := NewRooms(nil, nil)
@@ -487,12 +490,10 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	require.False(t, ok, "normal subscriptions do not accept the status exception")
 }
 
-// SealRoomForTest prepares a room fixture for the external connection tests.
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
 	return rooms.seal.seal(subject, data, time.Now())
 }
 
-// OpenRoomForTest reads a room fixture from the external connection tests' raw tap.
 func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
 	return rooms.seal.open(subject, data, time.Now())
 }

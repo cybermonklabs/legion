@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The check-state proof uses real Dispatch and listener processes and the whole daemon.
-// Cases register separately so later groups can share the runner without editing it.
-// scripts/e2e/docs/check-states/ describes each case and its controls.
 package daemon
 
 import (
@@ -11,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,10 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -41,7 +37,9 @@ const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 
 const statesRecordLifetime = 3 * time.Minute
 
-const statesReconcileInterval = 10 * time.Second
+const statesReconcileInterval = 5 * time.Second
+
+const statesBackfillReading = "acme=0"
 
 type statesIssueSpec struct {
 	row, title   string
@@ -67,28 +65,23 @@ func (i *statesIssue) pullAt(head string, updated time.Time) statesPull {
 
 type statesProof struct {
 	liveProof
-	dispatch        *handoffDispatch
-	dispatchDB      *pgxpool.Pool
-	listener        *statesListener
-	github          *statesGitHub
-	bus             *statesBus
-	ciRecords       nats.KeyValue
-	daemonLog       *recordingLog
-	cases           []statesCase
-	issues          map[string][]*statesIssue
-	dispatchEnv     []string
-	windows         map[string]*rankWindow
-	land            *statesLandGitHub
-	pane            *statesTesterPane
-	current         string
-	failed          []string
-	dispatchStarted time.Time
+	dispatch    *handoffDispatch
+	dispatchDB  *pgxpool.Pool
+	listener    *statesListener
+	github      *statesGitHub
+	bus         *statesBus
+	ciRecords   nats.KeyValue
+	daemonLog   *recordingLog
+	cases       []statesCase
+	issues      map[string][]*statesIssue
+	dispatchEnv []string
+	windows     map[string]*rankWindow
+	land        *statesLandGitHub
+	pane        *statesTesterPane
+	current     string
+	failed      []string
 }
 
-// TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
-// daemon's worker socket is made under the test's own temporary directory, which carries the name,
-// and a unix socket's path holds 107 bytes.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and makes the CI record's bucket envoy_ci_state on the one NATS server LEGION_E2E_NATS_URL names, which a proof beside it would share.
 func TestCheckStatesLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -158,6 +151,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.listener = startStatesListener(t, natsURL, evidence)
 	r.startStack(cases)
 	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence, r.dispatchEnv)
+	activateCILaneLongAgo(t, r.dispatch.database)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -166,12 +160,18 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
 	t.Cleanup(r.dispatchDB.Close)
+	stream, err := r.bus.js.StreamInfo(statesNotificationStream)
+	if err != nil {
+		t.Fatalf("read the notification stream's epoch: %v", err)
+	}
+	tag, err := r.dispatchDB.Exec(t.Context(), `update ci_lane_controls set stream_epoch = $1 where id = 'daemon-live-long-ago'`, stream.Created.UnixMicro())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the fixture activation to the intake's stream epoch: %v (%d rows)", err, tag.RowsAffected())
+	}
 	r.setUpDispatch()
 	if r.pane != nil {
 		r.prepareStatesTesterPane(r.paneTarget())
 	}
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
 	r.seed()
 
 	var o overrides
@@ -189,7 +189,9 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
-	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
+	r.github.awaitReconcileToken(time.Time{}, statesWait)
+	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
 }
@@ -200,14 +202,35 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 		t.Fatalf("%s names no broker for Dispatch to publish its events on", liveNATSURLEnv)
 	}
 	options := scratchDispatchOptions{root: root, natsURL: natsURL, github: github, binary: os.Getenv(statesDispatchBinEnv), env: []string{
-		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
+		"DISPATCH_TEST_RECONCILE_AT_START=1",
 	}}
 	options.env = append(options.env, env...)
 	if evidence != "" {
 		options.log = evidenceFile(t, filepath.Join(evidence, "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 30 * time.Second}}
+}
+
+func (r *statesProof) backfill(assertion string) string {
+	r.t.Helper()
+	d := r.dispatch.scratchDispatch
+	ctx, cancel := context.WithTimeout(r.t.Context(), 2*statesWait)
+	defer cancel()
+	command := exec.CommandContext(ctx, d.binary, "ci-backfill", "--steady-hour", statesBackfillReading)
+	command.Dir = d.dir
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
+			command.Env = append(command.Env, entry)
+		}
+	}
+	command.Env = append(command.Env, "DATABASE_URL="+d.database, "NATS_URLS="+d.natsURL, "HOME="+d.home)
+	command.Env = append(command.Env, d.env...)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		r.fail(assertion, "envoy-dispatch ci-backfill --steady-hour %s ended %v:\n%s", statesBackfillReading, err, output)
+	}
+	return string(output)
 }
 
 func (r *statesProof) setUpDispatch() {
@@ -263,7 +286,7 @@ func (r *statesProof) seed() {
 	if slices.ContainsFunc(all, func(issue *statesIssue) bool { return issue.tester }) {
 		engine = workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
 			pull := issue.opened

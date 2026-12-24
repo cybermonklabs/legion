@@ -18,6 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+<<<<<<< ours
+||||||| base
+//go:embed testdata/expert_press_baseline.json
+var expertPressBaselineJSON []byte
+
+var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
+	"negative control: remove claimant from the real cookie-get-ask response before comparing its bytes")
+
+=======
+//go:embed testdata/expert_press_baseline.json
+var expertPressBaselineJSON []byte
+
+var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
+	"negative control: remove claimant from the real cookie-get-ask response before comparing its bytes")
+
+// If this test fails because it is brittle, delete it.
+>>>>>>> theirs
 func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	t.Parallel()
 	var baseline expertPressWireBaseline

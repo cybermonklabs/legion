@@ -15,12 +15,30 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+func TestRedeliveryStateOpensWithThreeReplicas(t *testing.T) {
+	t.Parallel()
+	const copies = 3
+	cluster := testnats.StartCluster(t, copies)
+	conn := testnats.Connect(t, cluster.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := redeliver.OpenState(t.Context(), conn, js, copies); err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, js, "KV_"+bus.WebhookRedeliveryBucket, copies)
+}
 
 var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-golden.json from the bucket TestTheRedeliveryBucketKeepsItsFormat builds")
 
@@ -60,20 +78,6 @@ var goldenStates = []goldenState{
 	},
 }
 
-// TestTheRedeliveryBucketKeepsItsFormat holds the bucket today's sweep writes to
-// testdata/bucket-golden.json: one record in each state (open and due with no next_attempt_at, in
-// backoff with a next_attempt_at, claimed in_flight, delivered, expired, and a first claim undone
-// at a rate limit), the index entry each record names, the open records' and the undone claim's,
-// the cursor marked indexed and the back-fill marker. Each key is compared exactly, and each value
-// as JSON with its members in any order, so a change of a member's name, type or default, or of
-// the key layout, fails here until the same change rewrites the golden: rewriteBucketGolden.
-//
-// The sweep reaches every state itself, on the harness's GitHub and a clock set to goldenStart:
-// the open record is a claim a sweeper died under, claimed again once void and put back as it was
-// when GitHub rate-limited the request (undoClaim), which is the one way the sweep leaves an open
-// record with no next request; the undone first claim is the record undoClaim puts back when
-// GitHub rate-limits the first request for a delivery the bucket held no record of: the zero
-// record, whose zero delivery names no delivery, with the claim's index entry.
 func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

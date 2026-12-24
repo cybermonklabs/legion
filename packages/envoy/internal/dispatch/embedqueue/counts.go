@@ -77,15 +77,15 @@ const coverageRecountTimeout = 80 * time.Second
 
 var (
 	// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails. It
-	// is a var for one writer, ShortenCoverageFillTimeoutForTest (testhooks build), which
-	// cmd/dispatch calls under a test's hook in a server process of its own, before the counts loop
-	// starts. No test of this package writes it.
+	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
+	// test's hook in a server process of its own, before the counts loop starts. No test of this
+	// package writes it.
 	coverageFillTimeout = 160 * time.Second
 	// coverageFirstBackoff is the first bound of the wait after a failed fill or recount, the
 	// backoff's base (CountsDeps.backoff), CoverageFirstBackoff unless a test shortened it. It is a
-	// var for one writer, ShortenCoverageBackoffForTest (testhooks build), which cmd/dispatch calls
-	// under a test's hook in a server process of its own, before the counts loop starts. No test of
-	// this package writes it.
+	// var for one writer, ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's
+	// hook in a server process of its own, before the counts loop starts. No test of this package
+	// writes it.
 	coverageFirstBackoff = CoverageFirstBackoff
 )
 

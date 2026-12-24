@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -52,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -124,9 +126,11 @@ type AppContextOptions struct {
 	AnswerModel                  string
 	RewriteDefine                *api.RewriteDefine
 	Events                       *events.Broker
+	Notices                      *pglisten.Hub
 	ResolveWriteDestinations     api.WriteDestinationResolver
 	App                          *auth.AppConfig
 	GitHubAPIBase                string
+	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
 	BrokerTokens                 *ciphertoken.Verifier
@@ -139,25 +143,30 @@ type AppContextOptions struct {
 	AgentSecretsURL              string
 	AgentSecretsTokenFile        string
 	IssueCreateScope             bool
+	OutageIssueProjects          []string
 	ProjectRepositoryReaders     []api.ServiceSubject
+	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	LargeFileStorage             string
 	TestHooks                    api.TestHooks
+	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
 	DefineBound                  time.Duration
 	GoingFrozenSearch            *api.GoingFrozenSearch
 	GoingRunEvents               *api.GoingRunEventSignal
+	Decider                      *api.Decider
 	HorizonStallAfter            time.Duration
 	HorizonWarnEvery             time.Duration
 	ListenerRosterUncached       bool
-	OutboxPublishes              bool
+	StagedCI                     bool
 	CIRecords                    api.CIRecords
 	CheckStatesCurrentHeadExpiry bool
+	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
 	AnswersLatency               *sessionanswers.Latency
 	DevSignIn                    bool
@@ -212,75 +221,81 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                    opts.Store,
-		Identity:                 opts.Identity,
-		IdentityCache:            opts.IdentityCache,
-		AgentTokens:              opts.AgentTokens,
-		CIStamps:                 opts.CIStamps,
-		Admins:                   opts.Admins,
-		AccessAccounts:           opts.AccessAccounts,
-		NewIssueLabel:            opts.NewIssueLabel,
-		NewIssueSession:          opts.NewIssueSession,
-		SpecForm:                 opts.SpecForm,
-		ServerURL:                opts.ServerURL,
-		ServedOrigins:            opts.ServedOrigins,
-		FormerOrigins:            opts.FormerOrigins,
-		WhoamiOrigins:            hosts.origins,
-		EnvoyURL:                 opts.EnvoyURL,
-		EnvoyToken:               opts.EnvoyToken,
-		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
-		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
-		Docs:                     opts.Docs,
-		Embedder:                 opts.Embedder,
-		Answerer:                 opts.Answerer,
-		AnswerModel:              opts.AnswerModel,
-		RewriteDefine:            opts.RewriteDefine,
-		Events:                   opts.Events,
-		ResolveWriteDestinations: opts.ResolveWriteDestinations,
-		MergeWindowRepos:         opts.MergeWindowRepos,
-		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
-		ConflictWorker:           opts.ConflictWorker,
-		App:                      opts.App,
-		GitHubAPIBase:            opts.GitHubAPIBase,
-		GitHubTokenKeys:          opts.SigningKey,
-		GitHubOAuth:              githubOAuth,
-		GitHubRate:               opts.GitHubRate,
-		OIDC:                     opts.OIDC,
-		BrokerTokens:             opts.BrokerTokens,
-		AgentStream:              opts.AgentStream,
-		AgentPublisher:           opts.AgentPublisher,
-		AgentSecretsURL:          opts.AgentSecretsURL,
-		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
-		IssueCreateScope:         opts.IssueCreateScope,
-		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
-		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
-		SearchHedgeAfter:         opts.SearchHedgeAfter,
-		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
-		Files:                    opts.Files,
-		LargeFileStorage:         opts.LargeFileStorage,
-		TestHooks:                opts.TestHooks,
-		RouteRosterTTL:           opts.RouteRosterTTL,
-		CredentialCheck:          opts.CredentialCheck,
-		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
-		DefineBound:              opts.DefineBound,
-		GoingFrozenSearch:        opts.GoingFrozenSearch,
-		GoingRunEvents:           opts.GoingRunEvents,
-		HorizonStallAfter:        opts.HorizonStallAfter,
-		HorizonWarnEvery:         opts.HorizonWarnEvery,
-		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		OutboxPublishes:          opts.OutboxPublishes,
-		CIRecords:                opts.CIRecords,
-		Metrics:                  opts.Metrics,
-		AnswersLatency:           opts.AnswersLatency,
-		DashboardEntry:           opts.DashboardEntry,
-		BuildCommit:              opts.BuildCommit,
-		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
-		DashboardAssets:          dashboardAssets,
-		ParentStatusRule:         opts.ParentStatusRule,
-		Telemetry:                opts.Telemetry,
-
+		Store:                        opts.Store,
+		Identity:                     opts.Identity,
+		IdentityCache:                opts.IdentityCache,
+		AgentTokens:                  opts.AgentTokens,
+		CIStamps:                     opts.CIStamps,
+		Admins:                       opts.Admins,
+		AccessAccounts:               opts.AccessAccounts,
+		NewIssueLabel:                opts.NewIssueLabel,
+		NewIssueSession:              opts.NewIssueSession,
+		SpecForm:                     opts.SpecForm,
+		ServerURL:                    opts.ServerURL,
+		ServedOrigins:                opts.ServedOrigins,
+		FormerOrigins:                opts.FormerOrigins,
+		WhoamiOrigins:                hosts.origins,
+		EnvoyURL:                     opts.EnvoyURL,
+		EnvoyToken:                   opts.EnvoyToken,
+		EnvoyAccountTokenFile:        opts.EnvoyAccountTokenFile,
+		EnvoyGoogleAudience:          opts.EnvoyGoogleAudience,
+		EnvoyCallDeadline:            opts.EnvoyCallDeadline,
+		Docs:                         opts.Docs,
+		Embedder:                     opts.Embedder,
+		Answerer:                     opts.Answerer,
+		AnswerModel:                  opts.AnswerModel,
+		Decider:                      opts.Decider,
+		RewriteDefine:                opts.RewriteDefine,
+		Events:                       opts.Events,
+		Notices:                      opts.Notices,
+		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
+		MergeWindowRepos:             opts.MergeWindowRepos,
+		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
+		ConflictWorker:               opts.ConflictWorker,
+		App:                          opts.App,
+		GitHubAPIBase:                opts.GitHubAPIBase,
+		ResultsGitHubTokenSource:     opts.ResultsGitHubTokenSource,
+		GitHubTokenKeys:              opts.SigningKey,
+		GitHubOAuth:                  githubOAuth,
+		GitHubRate:                   opts.GitHubRate,
+		OIDC:                         opts.OIDC,
+		BrokerTokens:                 opts.BrokerTokens,
+		AgentStream:                  opts.AgentStream,
+		AgentPublisher:               opts.AgentPublisher,
+		AgentSecretsURL:              opts.AgentSecretsURL,
+		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
+		IssueCreateScope:             opts.IssueCreateScope,
+		OutageIssueProjects:          opts.OutageIssueProjects,
+		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
+		SessionMoveConsumers:         opts.SessionMoveConsumers,
+		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
+		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
+		Files:                        opts.Files,
+		LargeFileStorage:             opts.LargeFileStorage,
+		TestHooks:                    opts.TestHooks,
+		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
+		RouteRosterTTL:               opts.RouteRosterTTL,
+		CredentialCheck:              opts.CredentialCheck,
+		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,
+		DefineBound:                  opts.DefineBound,
+		GoingFrozenSearch:            opts.GoingFrozenSearch,
+		GoingRunEvents:               opts.GoingRunEvents,
+		HorizonStallAfter:            opts.HorizonStallAfter,
+		HorizonWarnEvery:             opts.HorizonWarnEvery,
+		ListenerRosterUncached:       opts.ListenerRosterUncached,
+		StagedCI:                     opts.StagedCI,
+		CIRecords:                    opts.CIRecords,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
+		DispatchChecks:               opts.DispatchChecks,
+		Metrics:                      opts.Metrics,
+		AnswersLatency:               opts.AnswersLatency,
+		DashboardEntry:               opts.DashboardEntry,
+		BuildCommit:                  opts.BuildCommit,
+		QuestionMapETagKeys:          opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
+		DashboardAssets:              dashboardAssets,
+		ParentStatusRule:             opts.ParentStatusRule,
+		Telemetry:                    opts.Telemetry,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -411,7 +426,7 @@ func (r *router) now() time.Time {
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {

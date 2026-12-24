@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func testHookAgentStream() agentstream.Source { return nil }
@@ -29,3 +31,9 @@ func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 
 func repairTestHooks(*api.Deps) {}
+
+func applyMigrateRetryBudget(*store.Store, bootConfig) {}
+
+func beforeDeliveryCommit(string) func(context.Context, string, string) error { return nil }
+
+func logDeferredIndexBuildDone() {}

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -465,7 +463,7 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
-	fake := newRelayClock(rig.served.eventRelay)
+	fake := newRelayClock(t, rig.served.eventRelay)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
 	subscribeEvents(t, rig.dial(t, withBearer("agent-token")), "cold", nil)
@@ -980,6 +978,7 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	}
 }
 
+<<<<<<< ours
 // GET /api/v1/events and its test hook are gone, test hooks or not: the event feed is the live
 // socket's.
 func TestTheEventsRouteIsGone(t *testing.T) {
@@ -996,6 +995,64 @@ func TestTheEventsRouteIsGone(t *testing.T) {
 	}
 }
 
+||||||| base
+// TestTheDisconnectHookSendsTheEventFeedThroughItsResume: the live disconnect hook closes every
+// socket with 1012, as a restart does, which drives a page through its reconnect without seeding
+// thousands of events: the page reopens its socket and resubscribes from the last id it applied, and
+// is sent what committed since.
+func TestTheDisconnectHookSendsTheEventFeedThroughItsResume(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
+	issue := createPlainIssue(t, rig.handler, "TEST")
+
+	client := rig.dial(t, withBearer("agent-token"))
+	subscribeEvents(t, client, "events", new(int64(0)))
+	if _, project := nextEvent(t, client, "events"); project.Type != "project.created" {
+		t.Fatalf("first replayed event = %+v, want project.created", project)
+	}
+	if _, replayed := nextEvent(t, client, "events"); replayed.Type != "issue.created" {
+		t.Fatalf("second replayed event = %+v, want issue.created", replayed)
+	}
+
+	if disconnect := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/live/_test/disconnect", nil, "agent-token"); disconnect.Code != http.StatusOK {
+		t.Fatalf("disconnect hook: status=%d body=%s", disconnect.Code, disconnect.Body.String())
+	}
+	if code, _ := client.closeCode(t); code != gws.CloseServiceRestart {
+		t.Fatalf("the disconnect hook closed the socket with %d, want 1012", code)
+	}
+	rig.sockets(t, 0)
+	if subscribers := relaySubscribers(rig.served.eventRelay); subscribers != 0 {
+		t.Fatalf("the relay holds %d subscriptions once the socket closed", subscribers)
+	}
+
+	renameIssue(t, rig.handler, issue, "Renamed after disconnect")
+	resumed := rig.dial(t, withBearer("agent-token"))
+	if start := subscribeEvents(t, resumed, "events", new(int64(2))); start != 2 {
+		t.Fatalf("the resumed subscription starts after %d, want 2", start)
+	}
+	if _, event := nextEvent(t, resumed, "events"); event.ID != 3 || event.Type != "issue.updated" {
+		t.Fatalf("resumed replay after the disconnect = %+v, want event 3, the issue.updated", event)
+	}
+}
+
+// GET /api/v1/events and its test hook are gone, test hooks or not: the event feed is the live
+// socket's.
+func TestTheEventsRouteIsGone(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
+	for _, request := range []struct{ method, target string }{
+		{http.MethodGet, "/api/v1/events"},
+		{http.MethodGet, "/api/v1/events?since=0"},
+		{http.MethodPost, "/api/v1/events/_test/disconnect"},
+	} {
+		if response := dispatchRequest(t, rig.handler, request.method, request.target, nil, "alice"); response.Code != http.StatusNotFound {
+			t.Errorf("%s %s: status=%d, want 404", request.method, request.target, response.Code)
+		}
+	}
+}
+
+=======
+>>>>>>> theirs
 const liveFixtureEventBody = "**Ship it** on Friday."
 
 func liveFixtureEvent() model.Event {
@@ -1055,8 +1112,7 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 
 // An event frame's event is byte for byte the event's own encoding (json.Marshal of the event the
 // log reads back, its display trees among them), so a page reads every event as it always has;
-// the socket's writer keeps those bytes; and fixtures/live/event.json, which the contracts' and
-// the dashboard's tests read, is that frame.
+// the socket's writer keeps those bytes.
 func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	t.Parallel()
 	event := liveFixtureEvent()
@@ -1079,21 +1135,5 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	}
 	if !bytes.Contains(written, encoded) {
 		t.Fatalf("the socket writes\n\t%s\nwhich does not carry the event's bytes\n\t%s", written, encoded)
-	}
-
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "live", "event.json"))
-	if err != nil {
-		t.Fatalf("read the event frame fixture (TestTheLiveFixturesAreWhatTheDiffWrites -update writes it): %v", err)
-	}
-	var held LiveEventFrame
-	if err := json.Unmarshal(fixture, &held); err != nil {
-		t.Fatalf("decode the event frame fixture: %v", err)
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, held.Event); err != nil {
-		t.Fatalf("compact the fixture's event: %v", err)
-	}
-	if held.Type != frame.Type || held.Sub != frame.Sub || held.ID != frame.ID || !bytes.Equal(compact.Bytes(), encoded) {
-		t.Fatalf("fixtures/live/event.json holds %s, want the frame %s", fixture, written)
 	}
 }

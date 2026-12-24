@@ -8,21 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// checkStatesSeqVersion is the version of the migration that adds the cursor of the boot's
-// catch-up of check states, so the test can migrate through everything before it whatever lands
-// beside it; checkStatesSeqRelease names the release it adds, as a failure to read its way back
-// names it.
 const (
 	checkStatesSeqVersion = 20261207134403
 	checkStatesSeqRelease = "the release that keeps the cursor of the boot's catch-up of check states"
 )
 
-// runTheCheckStatesWaysBack runs on conn, newest first, the way back of this migration, which drops
-// issues.check_states_seq, and that of 20261207134402_check_states, which drops check_states and
-// check_state_sets, each with its own version row: the cursor's runs with the check states'
-// whenever that one runs. A test that walks the ways back of every migration above an older one
-// down to that one runs them first of all, before the way back of
-// 20261207001429_production_check_of_each_merge, since the ways back of a rollback run newest first.
 func runTheCheckStatesWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	for _, migration := range []struct {
@@ -35,14 +25,6 @@ func runTheCheckStatesWaysBack(t *testing.T, conn *wayBackConn) {
 	}
 }
 
-// 20261207134403 gives every issue the release before recorded a catch-up cursor of 0, so its
-// first catch-up reads its event log from the start. The column is nullable with a default of 0
-// and refuses a negative number. The release before names no column it adds, and its insert of an
-// issue still lands, at 0.
-//
-// The way back in the header, run as an operator runs it through psql (one exec, the simple
-// protocol), drops the column and deletes the migration's own row, keeping every issue; the
-// roll-forward's Migrate then applies the migration again, and only it, and every cursor is 0.
 func TestTheCheckStatesCursorMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,7 +41,6 @@ func TestTheCheckStatesCursorMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("run %q: %v", statement, err)
 		}
 	}
-	// The release before's insert names no column this migration adds.
 	const releaseBeforesInsert = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values `
 	must(releaseBeforesInsert + `('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
 	if _, err := store.Migrate(ctx); err != nil {

@@ -188,15 +188,6 @@ func markedSurfacesFixture(t *testing.T) string {
 	return ""
 }
 
-// TestWebDisplayFixture writes, or under --check verifies, the display trees the web app's unit
-// tests draw. Every tree is this package's own reading of the markdown beside it, in both modes
-// (ReadForDisplay), encoded as a response carries it (toDisplayJSON), and a snippet's is the
-// reading a search hit gets, highlight marks and all (DisplaySnippetJSON), in DisplayBody for a
-// body (webFixtureBodies), so a view's test draws exactly the bytes the server would have sent it.
-//
-// The display read mints no block id (ReadForDisplay), so this writes the same file on every
-// run and --check answers a stale corpus rather than the clock. The readings go through
-// ReadForDisplay itself rather than DisplayJSON only to keep the kept encoding out of it.
 func TestWebDisplayFixture(t *testing.T) {
 	t.Parallel()
 	texts := webFixtureTexts(t)
@@ -248,13 +239,6 @@ func TestWebDisplayFixture(t *testing.T) {
 	t.Logf("wrote %d texts to %s", len(cases), path)
 }
 
-// TestTheWebFixtureFindsItsFilesFromAnyDirectory runs the two reads of this file with the
-// process standing somewhere else, which is how the compiled test binary is run: `go test` runs
-// a binary in the package's own folder, and gen/differential.sh runs the one it builds from the
-// repository root. Both paths are anchored to this source file (pmdocSourceDir), so neither
-// depends on where the process stands; before that the corpus read ran while the package's
-// variables were built and panicked in init, which failed every test of the binary rather than
-// this one.
 func TestTheWebFixtureFindsItsFilesFromAnyDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if marked := markedSurfacesFixture(t); !strings.Contains(marked, webSnippetStart) {

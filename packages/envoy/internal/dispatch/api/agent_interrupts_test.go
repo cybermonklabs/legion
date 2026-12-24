@@ -119,7 +119,13 @@ func sendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session st
 		t.Fatalf("seed targeted message: %d %s", response.Code, response.Body)
 	}
 	message := decodeBody[model.Message](t, response)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != session {
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("seed targeted message: want one attempt, got %+v", message.Deliveries)
+	}
+	if message.Deliveries[0].State == model.DeliveryStatePending {
+		message.Deliveries[0] = settledMessageDelivery(t, databaseServing(t, handler), message.ID, 1)
+	}
+	if message.Deliveries[0].SessionID != session {
 		t.Fatalf("seed targeted message: want one attempt to %s, got %+v", session, message.Deliveries)
 	}
 	return message
@@ -587,7 +593,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t), relay: true,
 			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			if first := message.Deliveries[0]; first.Attempt != 1 || first.AcceptedAt != nil || first.WithdrawnAt != nil {

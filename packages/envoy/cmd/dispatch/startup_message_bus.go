@@ -1,12 +1,16 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
+	"context"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -27,7 +31,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		if boot.StreamKeepPeriod > 0 {
+			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
+		}
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -38,7 +46,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
+		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
 		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
@@ -60,7 +68,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			state.exitBoot()
 		}
-		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
+		closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
@@ -90,4 +98,15 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+func busGitHubRate(client *bus.Client) githubRateStore {
+	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
+		ack, err := client.PublishGithubRate(ctx, envelope)
+		return ack.Duplicate, err
+	}
+}
+
+func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
+	return client.ClickHouseDurableReads
 }

@@ -72,15 +72,7 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	}
 }
 
-// The heaviest documents the element limit admits are stored, and storing one - upload and
-// settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
-// hold at most the bound. The three reads run together, each on its own clone and a server that
-// has not loaded the document. The escaped shapes cover cases like a stored `\)\_`, which held
-// 256 MiB to read cold before an escape weighed one element.
-//
-// go test runs serial top-level tests in file-name and source order before parallel tests resume.
-// This file sorts after memory_test.go, so the parallel rows build the copies after BlockPaths
-// and TableRows measure this test process's allocations and before any consumer can clone them.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {

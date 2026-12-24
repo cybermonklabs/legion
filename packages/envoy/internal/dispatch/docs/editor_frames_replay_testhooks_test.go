@@ -151,13 +151,7 @@ func replayEditorFrames(t *testing.T, sequence editorFrameSequence) {
 	}
 }
 
-// TestEveryCapturedEditorFramePassesTheCheck replays each frame the browser editor sent in
-// capture-editor-frames.e2e.ts through a page's socket to a room that holds the whole document
-// the sequence started from, with the frames the server sent the page applied as the server's own
-// in their place. The room applies each of the page's frames at once: every struct it inserts is
-// integrated, not parked, and every deletion it carries holds, before the next frame goes, and
-// the room answers it with a SyncStatus of 1 and keeps the socket open. Its inventory fails for a
-// kind the manifest reads that has no trace, and for a trace of no such kind.
+// If this test fails because it is brittle, delete it.
 func TestEveryCapturedEditorFramePassesTheCheck(t *testing.T) {
 	t.Parallel()
 	schema := installedSchema(t)

@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-// A decided suggestion's thread is resolved, by whoever accepted or rejected it, so under
-// decision 8's no-op rule PUT /api/v2/comments/{id}/state {state: resolved} from that person
-// changes nothing - 200, no event, its resolver and its time kept - and from anyone else is 409
-// ALREADY_ACTIONED, as an accept or a reject of it is: the decision keeps the person who made it,
-// and that person's own repeat of {state: accepted} stays a no-op too, answering lost null, since
-// the repeat checked nothing.
 func TestResolvingADecidedSuggestionKeepsItsDecision(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

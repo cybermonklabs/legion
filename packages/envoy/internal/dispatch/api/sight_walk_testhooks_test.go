@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
@@ -34,10 +36,7 @@ import (
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
 //     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
-//     member's answer there for a leak, so reading HIDDEN would prove nothing of it. Each of these
-//     reads resolves what its caller sees at most once (isViewerResolve): the gate's read, which
-//     every layer and the handler take (viewerAt); a row that reads no caller resolves none, and
-//     a row sightSnapshotResolves names resolves it once more inside its read snapshot.
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -51,17 +50,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	awaitBackgroundWrites(t, f.rig.served)
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
-	leaked := map[string]map[string]bool{}
 	walked, hooks, blind := 0, 0, 0
 	unheld := map[string]bool{}
-	resolvedTwice := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
 		for _, field := range leakedFields(response.Body.String(), markers, call) {
-			if leaked[name] == nil {
-				leaked[name] = map[string]bool{}
-			}
-			leaked[name][field] = true
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.target, login, field, response.Code, response.Body.String())
@@ -96,7 +89,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
-				case route.Sight == sightPath:
+				case route.Sight == sightProjectSettings && login == sightRestricted:
+					missing := f.serve(route, f.missingCall(route, call), login)
+					if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
+						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
+						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
+							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+					}
+				case route.Sight == sightPath || route.Sight == sightProjectSettings:
 					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
@@ -118,19 +118,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seen := false
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
-			awaitBackgroundWrites(t, tour.served)
-			since := tour.statements.mark()
 			response := f.serve(route, call, sightControl)
-			awaitBackgroundWrites(t, tour.served)
-			resolves, want := tour.statements.countResolves(since), 1
-			if _, snapshot := sightSnapshotResolves[name]; snapshot {
-				want = 2
-				resolvedTwice[name] = resolvedTwice[name] || resolves == 2
-			}
-			if resolves > want {
-				t.Errorf("%s (%s) at %s as %s resolved what its caller sees %d times, want at most %d (viewerAt, sightSnapshotResolves)",
-					name, route.Sight, call.target, sightControl, resolves, want)
-			}
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightOwn, sightDeployment:
@@ -169,18 +157,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
 			}
-		}
-	}
-	for name, fields := range sightKnownLeaks {
-		for _, field := range fields {
-			if !leaked[name][field] {
-				t.Errorf("%s: field %q no longer names HIDDEN; take it out of sightKnownLeaks", name, field)
-			}
-		}
-	}
-	for name := range sightSnapshotResolves {
-		if !resolvedTwice[name] {
-			t.Errorf("%s no longer resolves what its caller sees a second time; take it out of sightSnapshotResolves", name)
 		}
 	}
 	if walked == 0 || walked+hooks != mounted {

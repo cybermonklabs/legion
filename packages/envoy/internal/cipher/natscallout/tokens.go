@@ -13,11 +13,6 @@ type PlatformTokens struct {
 	Verifiers []identity.CallerVerifier
 }
 
-// Verify answers the caller raw names once the verifier that takes its issuer has verified it:
-// the account, the name of the issuer that signed it, and when the token was issued and expires.
-// The issuer is read before that, with every space removed, as the verifiers read raw
-// (oidc.UnverifiedIssuer), and only picks the verifier. A sound token naming no account its kind
-// reads one from (*identity.NoAccountError) is refused in the verifier's brief words.
 func (p PlatformTokens) Verify(ctx context.Context, raw string) (identity.Caller, error) {
 	issuer, err := oidc.UnverifiedIssuer(raw)
 	if err != nil {

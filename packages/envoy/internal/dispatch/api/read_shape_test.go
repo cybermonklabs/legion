@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,6 +47,10 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 // given and never their values, beside its include= members and its page size, and with no query
 // its page size alone. The /api/v1 issue read names none with no query, and
 // referenced_by_count=none alone when it is read without the issue's own backlink count.
+//
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
@@ -107,6 +110,7 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 // The one Inbox read names its counts form on its access line as read_shape=shape=counts, and its
 // list, the route's default form, names no read_shape; neither line carries an attribute of its
 // own for the form (dispatch://INFRA-1152, the read's production readings compare by read_shape).
+// If this test fails because it is brittle, delete it.
 func TestTheInboxReadNotesItsShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)
@@ -128,6 +132,7 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 		}
 	}
 }
+<<<<<<< ours
 
 var issueReadFamily = []string{
 	"GET /api/v1/issues/{key}",
@@ -298,3 +303,176 @@ func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
 		}
 	}
 }
+||||||| base
+
+var issueReadFamily = []string{
+	"GET /api/v1/issues/{key}",
+	"GET /api/v2/issues/{key}",
+	"GET /api/v1/artifacts/{id}",
+	"GET /api/v1/issues/{key}/artifacts/{slug}",
+	"GET /api/v1/projects/{key}/artifacts/{slug}",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
+	"GET /api/v2/artifacts/{id}",
+	"GET /api/v1/issues/{key}/artifacts",
+	"GET /api/v1/projects/{key}/artifacts",
+	"GET /api/v1/agents/{session_id}/artifacts",
+	"GET /api/v2/issues/{key}/artifacts",
+	"GET /api/v2/projects/{key}/artifacts",
+	"GET /api/v2/agents/{session_id}/artifacts",
+	"GET /api/v1/artifacts/{id}/versions/{number}",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
+	"GET /api/v2/artifacts/{id}/versions/{number}",
+	"GET /api/v1/artifacts/{id}/text",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text",
+	"GET /api/v1/issues/{key}/summary",
+	"GET /api/v1/issues/{key}/steps",
+	"GET /api/v2/issues/{key}/steps",
+	"GET /api/v1/issues/{key}/coverage",
+	"GET /api/v2/issues/{key}/coverage",
+}
+
+type familyQueryMember struct {
+	changesTheRead bool
+	filter         bool
+	send           string
+	left           string
+}
+
+var familyQueryMembers = map[string]familyQueryMember{
+	"include":             {changesTheRead: true},
+	"include_deleted":     {changesTheRead: true, send: "true"},
+	"exclude":             {changesTheRead: true},
+	"blocks":              {changesTheRead: true, send: "true"},
+	"download":            {changesTheRead: true, send: "true"},
+	"limit":               {changesTheRead: true, send: "20"},
+	"referenced_by_count": {changesTheRead: true, send: "none"},
+	"issue":               {filter: true},
+	"slug":                {filter: true},
+	"unlinked":            {filter: true, send: "true"},
+	"offset":              {left: "it moves the page, and a page of one size reads alike at every offset"},
+	"as_of":               {left: "a route of kind asOfAnswers is read at a cut, whatever it declares"},
+}
+
+// Every route of R1's family that reads in more than one form - a route whose query declaration
+// (routeRow.Query for /api/v2, routeShape.Params for /api/v1) holds a member that changes what it
+// reads, or whose readEntry.AsOf is asOfAnswers - names its form on its access line, read through
+// the server's own recorder: a request of each member it notes, sent alone in a form other than
+// its default, writes a read_shape that names that member as readShape's rule spells it, never a
+// filter's value, and a read at a cut writes as_of=set.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "FORMS")
+	issue := createReferenceAPIIssue(t, handler, "FORMS")
+	issueDocument := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "forms-notes.md", "# Forms notes\n\nThe issue's.\n").Artifact
+	projectDocument := uploadDocument(t, handler, "/api/v1/projects/FORMS", "forms-handbook.md", "# Forms handbook\n\nThe project's.\n").Artifact
+	upload := multipartRequest(t, handler, "/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "forms-brief.txt"},
+		"forms-brief.txt", "text/plain", []byte("The session's brief.\n"), "alice")
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("upload the session's file: status=%d body=%s", upload.Code, upload.Body.String())
+	}
+	sessionFile := decodeBody[uploadedArtifact](t, upload).Artifact
+	atTheCut := url.Values{asOfParameter: {cutText(databaseClock(t, database))}}.Encode()
+
+	target := func(pattern string) (string, string) {
+		owner, slug := []string{"{key}", issue.Key, "{id}", issueDocument.ID}, issueDocument.Slug
+		switch {
+		case strings.Contains(pattern, "/projects/{key}"):
+			owner, slug = []string{"{key}", "FORMS"}, projectDocument.Slug
+		case strings.Contains(pattern, "/agents/{session_id}"):
+			owner, slug = []string{"{session_id}", agentSession}, sessionFile.Slug
+		}
+		return strings.NewReplacer(append(owner, "{slug}", slug, "{number}", "1")...).Replace(pattern), slug
+	}
+
+	routes := map[string]apiRoute{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		routes[route.Method+" "+route.Pattern] = route
+	}
+	logged := captureLog(t)
+	for _, name := range issueReadFamily {
+		route, held := routes[name]
+		if !held {
+			t.Errorf("issueReadFamily names %s, which is no route of the server's table", name)
+			continue
+		}
+		declared := route.Query
+		if route.Version == apiV1 {
+			declared = route.Shape.Params
+		}
+		schema, err := compileV2Query(declared)
+		if err != nil {
+			t.Errorf("%s: read its query declaration: %v", name, err)
+			continue
+		}
+		path, slug := target(route.Pattern)
+		type form struct{ query, noted, value string }
+		var forms []form
+		multiForm := route.Read.AsOf == asOfAnswers
+		if multiForm {
+			forms = append(forms, form{query: atTheCut, noted: asOfParameter + "=set"})
+		}
+		for _, field := range schema.fields {
+			member, classed := familyQueryMembers[field.key]
+			if !classed {
+				t.Errorf("%s declares the query member %s, which familyQueryMembers does not class: say whether it changes what the route reads", name, field.key)
+				continue
+			}
+			multiForm = multiForm || member.changesTheRead
+			if member.left != "" {
+				continue
+			}
+			sent, noted := member.send, ""
+			switch {
+			case member.filter:
+				if sent == "" {
+					sent = map[string]string{"issue": issue.Key, "slug": slug}[field.key]
+				}
+				noted = "set"
+			case sent == "" && len(field.enum) > 0:
+				sent = field.enum[0]
+				noted = sent
+			default:
+				noted = sent
+			}
+			if sent == "" {
+				t.Errorf("%s declares the query member %s, and the test has no value to send it with", name, field.key)
+				continue
+			}
+			value := ""
+			if member.filter {
+				value = sent
+			}
+			forms = append(forms, form{query: url.Values{field.key: {sent}}.Encode(), noted: field.key + "=" + noted, value: value})
+		}
+		if !multiForm {
+			continue
+		}
+		for _, form := range forms {
+			request := path + "?" + form.query
+			response := dispatchRequest(t, handler, http.MethodGet, request, nil, "alice")
+			line := lastAccessLine(t, logged, route.Pattern)
+			if response.Code != http.StatusOK {
+				t.Errorf("%s: GET %s answered %d, want 200, so the form was not read: %s", name, request, response.Code, response.Body.String())
+				continue
+			}
+			shape, noted := readShapeOf(t, line)
+			if !noted {
+				t.Errorf("%s read in the form %s writes an access line that names no read_shape: %s", name, form.query, line)
+				continue
+			}
+			if !slices.Contains(strings.Split(shape, ";"), form.noted) {
+				t.Errorf("%s read in the form %s writes read_shape %q, which does not name %s", name, form.query, shape, form.noted)
+			}
+			if form.value != "" && strings.Contains(shape, form.value) {
+				t.Errorf("%s read in the form %s writes read_shape %q, which holds the filter's value %q", name, form.query, shape, form.value)
+			}
+		}
+	}
+}
+=======
+>>>>>>> theirs

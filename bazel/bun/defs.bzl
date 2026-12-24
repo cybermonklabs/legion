@@ -2,8 +2,8 @@
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
-  bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
-  where bazel/test-inventory.sh finds them.
+  bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
+  service runner's data, where bazel/test-inventory.sh finds them.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
@@ -22,7 +22,7 @@ bun_output: the same build action for a command that writes a directory outside 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's workspace list, beside which the runner finds node_modules, and
+install reads), the install's declared store (or its archive for `store_in_copy`), and
 their package's own package.json, not every workspace's manifest: an edit to a field no install
 reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
 those of its package and those that read it by path, which name it. A deadline bounds
@@ -32,8 +32,9 @@ their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
-absolute paths before the runner copies anything: with_tools_test's public test, or, with services,
-the inner. A test with `services` (bazel/go/services.bzl) is built by
+absolute paths before the runner copies anything. A test that needs tar for the copy or to
+extract the install archive declares it too.
+A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
@@ -61,17 +62,10 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
-# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
-# it), and the install's workspace list, which the runner finds node_modules beside and whose
-# bytes change only when the workspaces do.
-_INSTALL = [
-    "@bun_deps//:workspaces.txt",
-    "//:bun_install_key",
-]
+_INSTALL_STORE = "@bun_checkout//:store"
+_INSTALL_MEMBERS = "@bun_checkout//:members.txt"
+_INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
 
-# Each manifest of the install (//:bun_install_inputs), by the directory that holds it: a Bun test
-# holds the one of the directory it runs in, whose scripts `bun run` reads.
 _MANIFESTS = {
     ".": "//:package.json",
     "docs/site": "//docs/site:package.json",
@@ -89,18 +83,8 @@ _MANIFESTS = {
     "packages/test-fixtures": "//packages/test-fixtures:package.json",
 }
 
-# A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
-# the package's built modules): the contracts build in the target's own copy, which then holds
-# //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# The `overlay` of a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
-# the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
-# committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
-# the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
-# among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
-# does not run (--ignore-scripts), built once by a cached action and copied onto the target's copy
-# at its paths, in place of running gen-api.ts in each copy.
 API_GENERATED = "//packages/contracts:api_generated"
 
 def same_test_script(package, want):
@@ -123,15 +107,12 @@ def _tracked_paths_impl(ctx):
     for target in ctx.attr.srcs:
         info = target[DefaultInfo]
         for file in info.files.to_list() + info.default_runfiles.files.to_list():
-            # A file of another repository's runfiles has a short_path of ../<repository>/...
             if file.is_source and not file.short_path.startswith("../"):
                 paths[file.short_path] = None
     listing = ctx.actions.declare_file(ctx.label.name + ".txt")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(paths.keys())]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# What a git_index test's copy indexes (bazel/bun/runner.sh --git-index): the declared source files,
-# which are what CI's clean checkout tracks of them. A generated file is no checkout's.
 _tracked_paths = rule(
     implementation = _tracked_paths_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
@@ -163,9 +144,6 @@ def _runfile_kinds_impl(ctx):
     ctx.actions.write(listing, "".join(["%s\t%s\n" % (path, kinds[path]) for path in sorted(kinds.keys())]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# What each BUN_RUNNER_RUNFILE_ONLY_ file of a target is (bazel/bun/runner.sh --runfile-kinds): the
-# runner leaves a generated one out of its copy and refuses a source one, by File.is_source, not
-# by how the runfiles tree holds the file.
 _runfile_kinds = rule(
     implementation = _runfile_kinds_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
@@ -205,33 +183,29 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: an overlay is copied onto the copy's root, and a run in the checkout has no copy" % name)
         options += ["--overlay", "$(rlocationpath %s)" % overlay]
     for path in output_files:
-        # As in bazel/sh/defs.bzl, quote one word for Bazel's tokenizing of args.
-        # These paths are literal: escape $ against Make-variable expansion too.
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
+
+    if not checkout and "tar" not in tools and (store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+        tools = tools + ["tar"]
     if before:
-        # A native test's env takes Make variables, so each $ of the script is written $$ for it; a
-        # service_test's env takes only $(location)-style expansion (rules_itest's _compute_env), so
-        # there the script goes as written.
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = test_tags(list(tags or []))
 
-    # bazel/test-inventory.sh and .github/scripts/graph_inputs.py select every Bun test target by
-    # this tag, whatever runs first: the runner, deadline.sh before it, or with-tools.sh.
     tags.append("bun-runner")
     if not install:
-        # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
-        # but these.
         tags.append("bun-no-install")
-    # The manifest of the directory the command runs in, where it is one of the install's.
     run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
+    install_data = []
+    if install:
+        install_data = [install_file, "//:bun_install_key"] + manifest
+        if not store_in_copy:
+            install_data.append(_INSTALL_STORE)
 
-    # A file a target names twice (a package glob and a shared list both holding it, or the run
-    # directory's manifest as a file of the package and as the label above) is named once: Bazel
-    # refuses a label given twice in one attribute, however each is written.
     named = {}
-    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []):
         named.setdefault(_canonical(label), label)
     data = list(named.values())
     for service in services:
@@ -243,10 +217,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
     if git_index != None:
-        # The source files the copy holds: those of the data, the runner, with-tools.sh where it
-        # wraps the runner, deadline.sh where it is the test's program (a deadline and no
-        # services: a service owner's timed test runs it only as its executable, under the test's
-        # name), and the services' own targets, each in the runner's runfiles under _main.
         tracked = name + "_tracked"
         _tracked_paths(
             name = tracked,
@@ -263,10 +233,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if git_index == "ids":
             options.append("--git-index-ids")
         data = data + [":" + tracked]
-        # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
-    # Each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, and its kind, which the runner reads
-    # before it leaves the file out of its copy.
     runfile_only = []
     for key in sorted(env.keys()):
         if key.startswith(_RUNFILE_ONLY):
@@ -287,8 +254,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
-        # The root is `.`: Bazel's tokenizing of args drops an empty word.
+        "$(rlocationpath %s)" % install_file if install else "-",
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
     if services:
@@ -298,9 +264,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: a target with services inherits no variable of the job; give it in env" % name)
         runner = _RUNNER
         if tools:
-            # The inner runs with-tools.sh, as with_tools_test's public test does: it resolves each
-            # tool's runfiles to an absolute path and execs the runner (LEGION_WRAPPED_TEST) with
-            # the service_test's args, so the copy the runner makes reads the declared binaries.
             declared = tool_attributes(tools)
             env.update(declared.env)
             env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % _RUNNER
@@ -312,8 +275,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             args = args,
             data = data,
             env = env,
-            # The graph checks select the test that runs the runner by bun-runner: the inner, not
-            # the rules_itest service tests around it.
             tags = [tag for tag in tags if tag != "bun-runner"],
             deadline = deadline,
             services = services,
@@ -333,10 +294,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         **kwargs
     )
     if tools or images or REQUIRES_DOCKER in tags:
-        # with-tools.sh resolves each tool's runfiles to an absolute path, loads the images into
-        # the test's Docker and joins the cgroup CI closes (bazel/sh/defs.bzl, requires-docker),
-        # then execs the runner with these args, so the copy the runner makes reads the declared
-        # binaries.
         with_tools_test(test = _RUNNER, tools = tools, images = images, **runner)
     else:
         deadline_test(src = _RUNNER, **runner)
@@ -385,8 +342,8 @@ def bun_test(
         holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: "objects"
         writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
         object ids alone, writing no object, for a target that only lists or greps a large tree.
-      store_in_copy: put the install's store inside the copy (hard links where the filesystem
-        allows them) for tests that hold what a build reads to paths inside the repository.
+      store_in_copy: extract the install's archive inside the copy for tests that only
+        permit builds to read paths under the repository root.
       env: the environment the tests read beyond the runner's.
       tags: Bazel's tags.
       deadline: the hard outer deadline of the run, in whole seconds.
@@ -462,10 +419,6 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, **kwargs)
 
-# The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
-# Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
-# run holds gigabytes, which Bazel would not count. A resource_set callback must be a top-level
-# function, so each value has its own; bun_build's memory attribute takes only these values.
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
@@ -512,8 +465,6 @@ def _bun_build_impl(ctx):
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
-        # No PATH of the host's beyond the system directories: build.sh puts the pinned Bun first,
-        # as bun, bunx and node.
         env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
         mnemonic = "BunBuild",
         progress_message = "Building %%{label} (%s in %s)" % ("bun run " + ctx.attr.script if ctx.attr.script else " ".join(ctx.attr.command), directory),
@@ -575,8 +526,6 @@ def _bun_output_impl(ctx):
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
-        # No PATH of the host's beyond the system directories: output.sh puts the pinned Bun first,
-        # as bun, bunx and node, and each of tools under its own name.
         env = {
             "BUN_OUTPUT_TOOLS": " ".join([file.path for file in ctx.files.tools]),
             "PATH": "/usr/bin:/bin",

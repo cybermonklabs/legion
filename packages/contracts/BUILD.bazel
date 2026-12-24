@@ -25,16 +25,41 @@ _GENERATED = [
     "src/dispatch-api-v2.generated.ts",
 ]
 
+_IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
+    "fixtures/agent-interrupt-no-answer.json",
+    "fixtures/agent-stream-stop.json",
+    "fixtures/dedupe-keys.json",
+    "fixtures/dispatch-event-body.json",
+    "fixtures/dispatch-events/plan-recorded.json",
+    "fixtures/dispatch-events/step-recorded.json",
+    "fixtures/envoy-native/dead-letter.json",
+    "fixtures/envoy-native/envelope.json",
+    "fixtures/go-unicode-isspace.json",
+    "fixtures/my-answers-v1-f0f64168.schema.json",
+    "fixtures/my-answers-v1-head.json",
+    "fixtures/project-tokens.json",
+]
+
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"] + _GENERATED,
-    ) + _GO_READS + [
-        "//:package.json",
+    data = _IMPORTED_TEST_FIXTURES + glob([
+        "fixtures/approval-readers/*.json",
+        "fixtures/daemon-api/**",
+        "fixtures/envoy-native/*.json",
+        "fixtures/historical-tree/*.json",
+        "testdata/entry-fixture-examples/**",
+    ]) + [
+        "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/subject-project.json",
+        "scripts/openapi-files.ts",
+        ":srcs",
+        "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
+        "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
-        "//skills:tree",
     ],
     overlay = API_GENERATED,
 )
@@ -50,16 +75,31 @@ filegroup(
 
 bun_script_test(
     name = "typecheck",
-    data = [":typecheck_files"],
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
+    data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 bun_script_test(
     name = "build",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ),
-    deadline = 900,
+    size = "small",
+    command = [
+        "bun",
+        "-e",
+        "'await import(\"./dist/index.js\")'",
+    ],
+    data = [":dist"],
+    install = False,
 )
 
 bun_build(
@@ -72,13 +112,19 @@ bun_build(
 
 bun_script_test(
     name = "check_go",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ) + _GO_READS,
-    deadline = 600,
+    size = "small",
+    data = glob(["scripts/gen-go*.ts"]) + [
+        "fixtures/dispatch-frame-verdicts.json",
+        "schemas/block-schema.schema.json",
+        "schemas/dispatch-frame.schema.json",
+        "schemas/envelope.schema.json",
+        "scripts/dispatch-frame-corpus.ts",
+        "scripts/gen-envelope.ts",
+        ":srcs",
+    ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
+    tools = ["gofmt"],
 )
 
 filegroup(
@@ -135,7 +181,6 @@ filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
         "fixtures/priority-ids.json",
-        ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -146,13 +191,13 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
-        ":files_fixtures_dispatch_api_all",
+        "fixtures/agent-stream-stop.json",
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
         "fixtures/approval-readers/write-answers.json",
-        "fixtures/short-thumbprint.json",
-        "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
+        "fixtures/short-thumbprint.json",
+        ":files_fixtures_dispatch_api_all",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -179,7 +224,6 @@ filegroup(
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
-        ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -193,7 +237,6 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -517,12 +560,29 @@ exports_files(
 exports_files(
     [
         "fixtures/daemon-api/plan-rating-cases.json",
-        "fixtures/dedupe-keys.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/dedupe-keys.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/daemon-api/worker-events.json"],
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
 )
 
 # keep
@@ -579,6 +639,7 @@ exports_files(
         "fixtures/session-grant.json",
     ],
     visibility = [
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/natsgrant:__pkg__",
     ],
 )

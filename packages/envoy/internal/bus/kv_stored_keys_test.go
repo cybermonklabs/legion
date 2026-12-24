@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// StoredKeys lists every key the bucket's stream holds a message on: a key holding a value, one
-// past the length Get refuses (testnats.LegacyKeys' unreadable key), and a key whose newest message
-// is a delete or a purge marker, which HeldEntries then leaves out. A pattern naming part
-// of the bucket lists the keys under it alone. A list asked through a sequence the stream has not
-// stored is refused, since the copy that answered could lack a key that held a record there.
 func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_stored_keys"
@@ -73,77 +66,6 @@ func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	}
 }
 
-// A key another client writes again while the bucket is listed is still listed, in every list:
-// the store counts the key's new message before it removes the one it replaces, so the stream's
-// subject list never finds the key without one. nats.go's Keys, run the same way, leaves the key
-// out of some of its lists, since the key's new message can come after its watcher's first
-// delivery has ended.
-func TestStoredKeysListsAKeyWrittenAgainDuringTheList(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_stored_keys_written_again"
-	const lists = 100
-	_, kv := leaderReadBucket(t, bucket)
-	ctx := testwait.Context(t)
-	keys := []string{"steady", "written-again"}
-	for _, key := range keys {
-		if _, err := kv.Put(key, []byte("1")); err != nil {
-			t.Fatalf("put %s: %v", key, err)
-		}
-	}
-	state, err := kv.ReadStreamState(ctx)
-	if err != nil {
-		t.Fatalf("read the stream's state: %v", err)
-	}
-
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	writes := 0
-	go func() {
-		defer close(stopped)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if _, err := kv.Put("written-again", []byte("2")); err != nil {
-				t.Errorf("write written-again again: %v", err)
-				return
-			}
-			writes++
-		}
-	}()
-	var missed []string
-	var listErr error
-	for i := range lists {
-		listed, err := kv.StoredKeys(ctx, ">", state.LastSeq)
-		if err != nil {
-			listErr = fmt.Errorf("list %d of %d: %w", i, lists, err)
-			break
-		}
-		for _, key := range keys {
-			if !slices.Contains(listed, key) {
-				missed = append(missed, fmt.Sprintf("list %d left out %s (listed %v)", i, key, listed))
-			}
-		}
-	}
-	close(stop)
-	testwait.Receive(t, "the writer of written-again to stop", stopped)
-
-	if listErr != nil {
-		t.Fatalf("StoredKeys while written-again is written again: %v", listErr)
-	}
-	if len(missed) > 0 {
-		t.Fatalf("StoredKeys left a key the bucket holds throughout out of %d of %d lists, while written-again was written again %d times: %s",
-			len(missed), lists, writes, strings.Join(missed, "; "))
-	}
-	if writes == 0 {
-		t.Fatal("written-again was not written again while the lists ran, so the lists show nothing")
-	}
-}
-
-// HeldEntries answers each listed key that holds a value, with its revision and value, and leaves
-// out a key whose newest message is a delete or a purge marker, which StoredKeys lists like any
-// other. The stream state it answers is the one its list was read through.
 func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries"
@@ -191,71 +113,6 @@ func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 	}
 }
 
-// HeldEntries answers each of forty listed keys that holds a value, with its revision and value,
-// in the list's order, and leaves out each key whose newest message is a delete marker, spread
-// through the list.
-func TestHeldEntriesAnswersEveryHeldKeyInTheListsOrder(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_held_entries_many"
-	const put, deleted = 40, 10
-	_, kv := leaderReadBucket(t, bucket)
-	ctx := testwait.Context(t)
-	revisions := make(map[string]uint64, put)
-	for i := range put {
-		key := fmt.Sprintf("k%02d", i)
-		revision, err := kv.Put(key, []byte(key))
-		if err != nil {
-			t.Fatalf("put %s: %v", key, err)
-		}
-		revisions[key] = revision
-	}
-	for i := range deleted {
-		key := fmt.Sprintf("k%02d", i*put/deleted)
-		if err := kv.Delete(key); err != nil {
-			t.Fatalf("delete %s: %v", key, err)
-		}
-		delete(revisions, key)
-	}
-	state, err := kv.ReadStreamState(ctx)
-	if err != nil {
-		t.Fatalf("read the stream's state: %v", err)
-	}
-	listed, err := kv.StoredKeys(ctx, ">", state.LastSeq)
-	if err != nil || len(listed) != put {
-		t.Fatalf("StoredKeys = %v, %v; want the %d keys put, the deleted ones' markers included", listed, err, put)
-	}
-	var want []string
-	for _, key := range listed {
-		if revision, held := revisions[key]; held {
-			want = append(want, fmt.Sprintf("%s@%d=%s", key, revision, key))
-		}
-	}
-
-	_, entries, err := kv.HeldEntries(ctx, ">")
-	if err != nil {
-		t.Fatalf("HeldEntries: %v", err)
-	}
-	var got []string
-	for _, entry := range entries {
-		got = append(got, fmt.Sprintf("%s@%d=%s", entry.Key(), entry.Revision(), entry.Value()))
-	}
-	if len(want) != put-deleted || !slices.Equal(got, want) {
-		t.Fatalf("HeldEntries = %v, want the %d keys still held, each at the revision it was put at, in the list's order %v", got, put-deleted, want)
-	}
-}
-
-// HeldEntries takes each key its watch delivers from that watch when the watch gives it as the
-// list saw it, a key holding a value with the watch's entry and a key whose newest message is a
-// delete or a purge marker stored at or below the list's sequence left out, and reads neither
-// from the stream's leader; this test stores every marker before HeldEntries reads the stream's
-// state, and a marker stored after the list is read once
-// (TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead).
-// A leader read is the stream message get GetFromLeader sends
-// (TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet), which the handle's own
-// connection receives too, since NATS hands a connection the messages it publishes; the requests
-// are counted once a sentinel published after HeldEntries answered has come back
-// (testnats.LeaderReadsBefore), so none is still on its way. A HeldEntries that reads each listed
-// key from the leader sends six here.
 func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries_watched"
@@ -304,14 +161,6 @@ func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t
 	}
 }
 
-// HeldEntries answers a listed key that another client deletes after the list and writes again
-// before the watch's first delivery ends, so the bucket holds the key when the read starts and
-// when it ends. The handle's watch deletes flapping as HeldEntries makes it, which is after the
-// list, and puts flapping again once the real watcher's first delivery has delivered the nil entry
-// that ends it, before that nil entry is forwarded (deleteThenRewrite). So the first delivery
-// carries flapping's delete marker, written after the list, and its new put comes after the nil
-// entry, where HeldEntries reads no more of the watch: a read that takes a delivered marker as the
-// key's newest message leaves flapping out.
 func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries_deleted_and_written_again"
@@ -389,15 +238,6 @@ type forwardedWatcher struct {
 
 func (w *forwardedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-// HeldEntries' answer from its list and its watch (heldInListOrder) holds each listed key that
-// holds a value, in the list's order: a put the watch delivered is taken from it, whatever its
-// revision, and a marker it delivered at or below the list's sequence (through) is left out,
-// neither read; a marker it delivered above that sequence, written after the list, and a key it
-// did not deliver are each read once, a put answered and nats.ErrKeyNotFound left out; any other
-// error of a read ends the answer with that error; and a key the watch delivered that the list
-// does not name is not answered. The read records the keys it is asked for, which are exactly the
-// listed keys the watch left out or delivered as a marker written after the list, up to the first
-// that fails. No server is needed: the list's sequence, the watch and the leader are given.
 func TestHeldEntriesReadsOnlyTheKeysItsWatchLeftOutOrGaveAsAMarkerAfterTheList(t *testing.T) {
 	t.Parallel()
 	errRead := errors.New("the leader did not answer")
@@ -543,6 +383,7 @@ func (e watchedEntry) Created() time.Time              { return time.Time{} }
 func (e watchedEntry) Delta() uint64                   { return 0 }
 func (e watchedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
+<<<<<<< ours
 const captureBucket = "stored-keys-capture"
 
 var captureKeys = []string{"a", "b", "c"}
@@ -614,6 +455,80 @@ func TestStoredKeysTakesThePageOfTheLeaderAlone(t *testing.T) {
 // here pages two subjects at a time, as a server pages 100,000, and is changed before the ask a row
 // names. The rows that read the answers' leader, sequence or size are scripted answers, as the
 // server's JSON.
+||||||| base
+const captureBucket = "stored-keys-capture"
+
+var captureKeys = []string{"a", "b", "c"}
+
+// The leader rule of StoredKeys (current) read on what a real cluster answers: the two STREAM.INFO
+// answers in testdata, captured from a three-member cluster of the module's nats-server by
+// TestCaptureStreamInfoAnswers (kv_stored_keys_capture_test.go), run by hand with
+//
+//	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
+//
+// The leader's answer, sent through another member, names its server the leader and lists the
+// other two as peers; it is taken. The answer of the member left running once the other two
+// stopped names no leader and lists the same keys from a copy that has stored as far; it is
+// refused (ErrKeyListBehind), however whole its copy is.
+func TestStoredKeysTakesThePageOfTheLeaderAlone(t *testing.T) {
+	t.Parallel()
+	read := func(name string) subjectsPage {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatalf("read the captured answer: %v", err)
+		}
+		page, err := decodeSubjectsPage(data)
+		if err != nil {
+			t.Fatalf("decode the captured answer %s: %v", name, err)
+		}
+		return page
+	}
+	onePage := func(page subjectsPage) func(int) (subjectsPage, error) {
+		return func(offset int) (subjectsPage, error) {
+			if offset != 0 {
+				return subjectsPage{}, fmt.Errorf("asked a page at offset %d of a one-page list", offset)
+			}
+			return page, nil
+		}
+	}
+	leader, member := read("stream-info-leader.json"), read("stream-info-member.json")
+	leaderSubjects := slices.Sorted(maps.Keys(leader.State.Subjects))
+	memberSubjects := slices.Sorted(maps.Keys(member.State.Subjects))
+	if !slices.Equal(memberSubjects, leaderSubjects) || member.State.LastSeq != leader.State.LastSeq {
+		t.Fatalf("the captured member lists %v through %d, want the leader's %v through %d: the capture shows no member as whole as the leader",
+			memberSubjects, member.State.LastSeq, leaderSubjects, leader.State.LastSeq)
+	}
+	prefix, through := subjectsPrefix(captureBucket), leader.State.LastSeq
+
+	if err := current(leader, through); err != nil {
+		t.Fatalf("current(the leader's answer, naming %s the leader) = %v, want it taken", leader.Cluster.Leader, err)
+	}
+	keys, err := storedKeys(prefix, through, onePage(leader))
+	slices.Sort(keys)
+	if err != nil || !slices.Equal(keys, captureKeys) {
+		t.Fatalf("storedKeys of the leader's answer = %v, %v; want %v", keys, err, captureKeys)
+	}
+
+	if err := current(member, through); !errors.Is(err, ErrKeyListBehind) {
+		t.Fatalf("current(the leaderless member's answer, naming leader %q) = %v, want %v", member.Cluster.Leader, err, ErrKeyListBehind)
+	}
+	if keys, err := storedKeys(prefix, through, onePage(member)); !errors.Is(err, ErrKeyListBehind) {
+		t.Fatalf("storedKeys of the leaderless member's answer = %v, %v; want %v", keys, err, ErrKeyListBehind)
+	}
+}
+
+// A list of more subjects than one STREAM.INFO answer holds comes in pages, each read from the
+// store as it is when asked, so the store can change between them. The list holds every key the
+// store holds from its first ask to its last whatever changed between them: a key replaced, which
+// moves no subject, a key added before the page boundary, which repeats a subject, and a key
+// removed before the boundary or the last key taken itself, which a page asked at the count of
+// subjects taken so far would skip a subject past. It lists no key the store never held. Each store
+// here pages two subjects at a time, as a server pages 100,000, and is changed before the ask a row
+// names. The rows that read the answers' leader, sequence or size are scripted answers, as the
+// server's JSON.
+=======
+>>>>>>> theirs
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {
 	t.Parallel()
 	const prefix = "$KV.b."

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -98,9 +97,6 @@ func assertQueryRefused(t *testing.T, route apiRoute, target string, code apicod
 	}
 }
 
-// A query key the route does not declare is 400 QUERY_KEY_UNKNOWN naming the key and every key
-// the route declares, sorted, session among them, whatever else the query holds: a value the
-// route would refuse beside it does not hide it.
 func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -129,9 +125,6 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	}
 }
 
-// Every key the row declares is read by its type, and every key the query leaves out takes its
-// default or its zero value; session is read beside them on every route, and requestSession
-// answers the decoded one, where a request the decoder did not read names its raw query's.
 func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{Default: 20, Max: 100})
@@ -176,7 +169,6 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	}
 }
 
-// A key given twice is refused unless its field is a slice, which takes every value given.
 func TestTheV2DecoderRefusesARepeatedScalar(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -188,7 +180,6 @@ func TestTheV2DecoderRefusesARepeatedScalar(t *testing.T) {
 	}
 }
 
-// A boolean is true or false and nothing else (R1.6): 1, yes, and an empty value are refused.
 func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -200,8 +191,6 @@ func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 	}
 }
 
-// none is the unset value of a filter (R1.6): a filter left out is unset, one set to none selects
-// the rows whose field is unset, and one set to a value selects that value.
 func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -217,7 +206,6 @@ func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 	}
 }
 
-// A sort names one of the row's sortable fields, ascending or after a - descending (R1.6).
 func TestTheV2DecoderRefusesABadSort(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -229,7 +217,6 @@ func TestTheV2DecoderRefusesABadSort(t *testing.T) {
 	}
 }
 
-// include is a comma list of the row's include members (R1.9), each of which must be one.
 func TestTheV2DecoderRefusesAnUnknownIncludeMember(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -242,7 +229,6 @@ func TestTheV2DecoderRefusesAnUnknownIncludeMember(t *testing.T) {
 	}
 }
 
-// A time is RFC3339 (R1.5); a date alone, a Unix time and words are refused.
 func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -251,9 +237,6 @@ func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 	}
 }
 
-// A limit is held to the row's bounds, naming the bound (R1.4): a row that names none takes 50 and
-// 200, a list whose bounds count (listBounds.Counts) takes 0 as well and nothing below it, and a
-// catalogue read whole takes any limit of 1 or more, answering every item without one.
 func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 	t.Parallel()
 	bounded := widgetListRoute(listBounds{Default: 20, Max: 100})
@@ -291,7 +274,6 @@ func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 	}
 }
 
-// An offset is an integer of 0 or more (R1.4).
 func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
@@ -317,8 +299,6 @@ func rawJSONRequest(method, target, body string) *http.Request {
 	return request
 }
 
-// A state body's state picks the arm it is decoded into; a state the union does not take, or none
-// at all, is 400 STATE_INVALID naming the states it takes.
 func TestTheV2DecoderRefusesAStateUnionWithAnUnknownState(t *testing.T) {
 	t.Parallel()
 	route := madeUpStateRoute()
@@ -337,8 +317,6 @@ func TestTheV2DecoderRefusesAStateUnionWithAnUnknownState(t *testing.T) {
 	}
 }
 
-// An upload's declared fields are read from its multipart body, and a field it does not declare
-// is ignored, as an undeclared JSON member is; its file is read whole.
 func TestTheV2DecoderIgnoresAnUndeclaredUploadField(t *testing.T) {
 	t.Parallel()
 	row := madeUpRow()
@@ -368,8 +346,6 @@ func TestTheV2DecoderIgnoresAnUndeclaredUploadField(t *testing.T) {
 	}
 }
 
-// A JSON body's undeclared member is ignored (R4), and the body is put back as the bytes that
-// were read, so the keyed layer behind the decoder fingerprints what was decoded.
 func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 	t.Parallel()
 	row := madeUpRow()
@@ -396,10 +372,6 @@ func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 	}
 }
 
-// A row whose query or body the decoder cannot read, or whose authority rule could never hold,
-// is refused at mount (undecodableRoutes), naming what is wrong; so is a row the decoder does not
-// read that declares authorities, which no gate would hold a request to: one marked OfINFRA979,
-// at either of its mounts.
 func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	t.Parallel()
 	if faults := undecodableRoutes(slices.Concat(mountRow(madeUpRow()), []apiRoute{widgetListRoute(listBounds{}), madeUpStateRoute()})); len(faults) > 0 {
@@ -493,13 +465,6 @@ type widgetEcho struct {
 	Owner   *string  `json:"owner"`
 }
 
-// A routeRow with no Versions that declares a query, a body and an authority rule is served at
-// both paths by its one declaration (R2), and each path reads, gates and answers it as /api/v2
-// does (apiRoute.decoded): register mounts it (undecodableRoutes refuses nothing of it); a request
-// both paths admit is answered alike, by a handler that reads its query and its body through
-// v2Query and v2Body; a query key the row does not declare is 400 QUERY_KEY_UNKNOWN; and a body
-// value that needs a scope the credential lacks is refused by the authority gate. Neither refusal
-// runs the handler.
 func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -572,6 +537,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	}
 }
 
+<<<<<<< ours
 // Every route the server's table mounts, test hooks included, is one undecodableRoutes refuses
 // nothing of. The rows marked OfINFRA979, whose handlers read their request as /api/v1 wrote it,
 // are left out of the decoder and named by their /api/v1 mounts;
@@ -601,18 +567,43 @@ func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
 	}
 }
 
+||||||| base
+// Every route the server's table mounts, test hooks included, is one undecodableRoutes refuses
+// nothing of. The rows marked OfINFRA979, whose handlers read their request as /api/v1 wrote it,
+// are left out of the decoder and named by their /api/v1 mounts;
+// TestABothVersionRowIsDecodedAndGatedAtBothPaths proves that both mounts of a row served in both
+// versions are decoded and gated.
+func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
+	t.Parallel()
+	served := &server{deps: Deps{TestHooksEnabled: true}}
+	routes := served.routes()
+	if faults := undecodableRoutes(routes); len(faults) > 0 {
+		t.Fatalf("%d route(s) the table mounts are undecodable:\n%s", len(faults), strings.Join(faults, "\n"))
+	}
+	var infra979 []string
+	for _, route := range routes {
+		if route.columns && route.OfINFRA979 && route.Version == apiV1 {
+			infra979 = append(infra979, route.Method+" "+route.Pattern)
+		}
+	}
+	rows := 0
+	for _, row := range served.routeRows() {
+		if row.OfINFRA979 {
+			rows++
+		}
+	}
+	if len(infra979) != rows {
+		t.Errorf("left out the /api/v1 mounts %q, want each of the %d OfINFRA979 rows in rowRegistry", infra979, rows)
+	}
+}
+
+=======
+>>>>>>> theirs
 type renderedWidgetQuery struct {
 	pageQuery
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"mark"`
 }
 
-// A list's include field names in its renders tag the members that render each listed row whole:
-// a renders tag on a field that is no list, naming a member its enum does not hold, on a query that
-// takes no limit, or on two fields is refused at mount (compileQueryField, compileV2Query). The
-// decoder holds the page of a request that names such a member to includedPageMax before any
-// handler runs (holdIncludedPage): a limit past it is 400 INVALID_LIMIT naming the bound and the
-// member, a request that names no limit reads 20, or the row's default where that is smaller, and a
-// limit past 20 without the member is read as given.
 func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 	t.Parallel()
 	type rendersOnAString struct {
@@ -687,6 +678,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 		}
 	}
 }
+<<<<<<< ours
 
 // Every /api/v2 route the table mounts whose query names members that render each listed row (a
 // renders tag) says so from that one declaration where a caller reads it, each worded from the
@@ -751,3 +743,70 @@ func TestIncludedPageLimitTextWordsTheBoundsItIsHanded(t *testing.T) {
 		t.Errorf("includedPageLimitText(listBounds{Default: 10, Max: 100}, renderedWidgetQuery{}) = %q, want %q", said, want)
 	}
 }
+||||||| base
+
+// Every /api/v2 route the table mounts whose query names members that render each listed row (a
+// renders tag) says so from that one declaration where a caller reads it, each worded from the
+// row's own List as the decoder reads it: its description carries the list's own limit (limits)
+// and the page with those members (includedPageText), and the document's limit parameter the same
+// page and members. So a row cannot declare the members and leave its description or the document
+// silent, nor word its page from bounds other than its List. The lists that declare them - an
+// issue's and a project's artifacts, an issue's handoffs, and the lists of asks - are among
+// the routes walked.
+func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
+	t.Parallel()
+	tree, _ := readOpenAPITreeOf(t, apiV2)
+	document, _ := tree.(map[string]any)
+	var rendering []string
+	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		if !route.v2Bound() {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		query, err := compileV2Query(route.Query)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if query.rendering == nil {
+			continue
+		}
+		rendering = append(rendering, name)
+		said := includedPageText(route.List, query.rendering.renders)
+		least, fallback, most := route.List.limits()
+		if described := fmt.Sprintf("limit %d to %d (default %d), and %s, and offset;", least, most, fallback, said); !strings.Contains(route.Description, described) {
+			t.Errorf("%s names renders:%q on its include, and its description does not say %q", name, strings.Join(query.rendering.renders, ","), described)
+		}
+		parameters, _ := openAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method))["parameters"].([]any)
+		limit := ""
+		for _, parameter := range parameters {
+			if declared, _ := parameter.(map[string]any); declared["name"] == "limit" && declared["in"] == "query" {
+				limit, _ = declared["description"].(string)
+			}
+		}
+		if !strings.Contains(limit, said) {
+			t.Errorf("%s names renders:%q on its include, and the document's limit says %q, not %q", name, strings.Join(query.rendering.renders, ","), limit, said)
+		}
+	}
+	for _, list := range []string{
+		"GET /api/v2/issues/{key}/artifacts", "GET /api/v2/projects/{key}/artifacts", "GET /api/v2/issues/{key}/handoffs",
+		"GET /api/v2/asks", "GET /api/v2/issues/{key}/asks", "GET /api/v2/artifacts/{id}/asks",
+	} {
+		if !slices.Contains(rendering, list) {
+			t.Errorf("%s is no route whose query names members that render each listed row; the routes that do are %q", list, rendering)
+		}
+	}
+}
+
+// includedPageLimitText words a list's page from the bounds it is handed. A
+// made-up list bounded at 10 and 100 says its own limit, 1 to 100 (default 10), and the page with
+// the member that renders each listed row its own default under includedPageMax, 1 to 20 (default
+// 10) (includedPageDefault).
+func TestIncludedPageLimitTextWordsTheBoundsItIsHanded(t *testing.T) {
+	t.Parallel()
+	const want = "limit 1 to 100 (default 10), and 1 to 20 (default 10) with include=mark, and offset;"
+	if said := includedPageLimitText(listBounds{Default: 10, Max: 100}, renderedWidgetQuery{}); said != want {
+		t.Errorf("includedPageLimitText(listBounds{Default: 10, Max: 100}, renderedWidgetQuery{}) = %q, want %q", said, want)
+	}
+}
+=======
+>>>>>>> theirs

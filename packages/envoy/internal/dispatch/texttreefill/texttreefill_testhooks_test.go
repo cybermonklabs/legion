@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// A deploy that raises the display parser version is a deploy whose reads miss every stored tree,
-// because a tree is served only at the version that read it. The pass keys on the version this
-// build runs at, finds no finished row for it, and stores the new version's trees beside the old
-// ones.
 func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -46,7 +42,6 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	}
 }
 
-// The bound never rises above the version this build runs at, even when newer trees exist.
 func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)

@@ -18,12 +18,6 @@ func resultFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Ti
 	return owedRowsOf(t, database, "refs_result_forms_owed")
 }
 
-// This build indexed a document that cites a result: its refs row and its block's edge. The
-// previous release then rewrites the document: it keeps the refs row, deletes the block's result
-// edge and settles every forms queue it knows. It also settles a comment it indexed without the
-// result edge. Only the result queue keeps the document and the comment owed. One tick restores
-// the comment's edge and the document's block edge, keeps the document's edge, and leaves every
-// queue empty.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

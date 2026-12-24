@@ -240,20 +240,6 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	}
 }
 
-// The hub's answer to a delivery view goes out before the first frame of an events subscription
-// that takes the view's sub, however the writer's pick falls. The hub queued the answer before the
-// replacement began. Each round holds the writer between a look at the hub's queue that finds
-// nothing waiting and its pick of the next frame, until the answer is on the hub's queue and the
-// replacing subscription's first event is on the stream. Both are then ready at once, and Go's
-// select picks among ready cases at random, so a writer that trusts its earlier look writes the
-// event first in about half of the rounds and passes all of them one time in 2^rounds.
-//
-// One more delivery view, held through every round, keeps the hub's generation running between
-// the rounds: without it each round's replacement dropped the hub's last sub, which stops the
-// generation (dropLocked), and the next round's subscribe started another, which dials a listener
-// connection of its own before it answers. Each wait reads again at the change it waits for, not at
-// the shared wait's pace: the hub's queue at each recompute's end (hubRecomputes), and the stream
-// at the replacing subscription's first send (firstQueued).
 func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testing.T) {
 	t.Parallel()
 	const rounds = 40
@@ -431,6 +417,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	client.refusal(t, "i", "DELIVERY_NOT_CONFIGURED")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(0, 0)
@@ -451,11 +438,6 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	}
 }
 
-// A page that reads nothing holds back an events subscription, which waits for room in the stream
-// queue rather than dropping frames or closing the socket; once the page reads again it is sent
-// every frame, in order. The writer is held inside its first write, as a page that reads nothing
-// holds it (heldWrites, whose held write's deadline moves on by the hold), so no write deadline
-// runs out while the page reads nothing, however long the steps before its read take.
 func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	t.Parallel()
 	const frames = 400
@@ -608,3 +590,113 @@ func awaitReturn(t testing.TB, returned <-chan error) error {
 		return nil
 	}
 }
+<<<<<<< ours
+||||||| base
+
+type contextBoundSubscription struct{ done chan struct{} }
+
+func (s *contextBoundSubscription) stop() { <-s.done }
+
+// Every way a socket ends, the page's close and the server's 4001 among them, ends the context its
+// subscriptions run on before the socket waits for them, so a subscription that ends on that
+// context alone ends, and the socket's handler returns.
+func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(t *testing.T, rig *liveSocketRig, client *socketClient){
+		"the page closes it": func(t *testing.T, _ *liveSocketRig, client *socketClient) {
+			closing := gws.FormatCloseMessage(gws.CloseGoingAway, "")
+			if err := client.conn.WriteControl(gws.CloseMessage, closing, time.Time{}); err != nil {
+				t.Fatalf("the page's close: %v", err)
+			}
+		},
+		"the rotate hook closes it": func(t *testing.T, rig *liveSocketRig, _ *socketClient) {
+			if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/live/_test/rotate", nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("POST /api/v1/live/_test/rotate: status=%d body=%s", response.Code, response.Body.String())
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			started := make(chan *contextBoundSubscription, 1)
+			release := make(chan struct{})
+			bound := liveKind{resumes: true, start: func(ctx context.Context, _ liveStreamer, _ string, _ LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+				running := &contextBoundSubscription{done: make(chan struct{})}
+				go func() {
+					defer close(running.done)
+					select {
+					case <-ctx.Done():
+					case <-release:
+					}
+				}()
+				started <- running
+				return running, nil
+			}}
+			rig := newLiveSocketRig(t, testServerOptions{testHooks: true, liveKinds: map[string]liveKind{liveEventsView: bound}}, nil)
+			testcleanup.Add(t, func() { close(release) })
+			client := rig.dialBuild(t, "dev", asUser("alice"))
+			client.send(t, liveSubscribe("e", eventsView(), ""))
+			testwait.Receive(t, "the events subscription's start", started)
+
+			end(t, rig, client)
+			returned := make(chan struct{})
+			go func() {
+				rig.served.liveSockets.wait()
+				close(returned)
+			}()
+			testwait.Receive(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", returned)
+		})
+	}
+}
+=======
+
+type contextBoundSubscription struct{ done chan struct{} }
+
+func (s *contextBoundSubscription) stop() { <-s.done }
+
+// If this test fails because it is brittle, delete it.
+func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(t *testing.T, rig *liveSocketRig, client *socketClient){
+		"the page closes it": func(t *testing.T, _ *liveSocketRig, client *socketClient) {
+			closing := gws.FormatCloseMessage(gws.CloseGoingAway, "")
+			if err := client.conn.WriteControl(gws.CloseMessage, closing, time.Time{}); err != nil {
+				t.Fatalf("the page's close: %v", err)
+			}
+		},
+		"the rotate hook closes it": func(t *testing.T, rig *liveSocketRig, _ *socketClient) {
+			if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/live/_test/rotate", nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("POST /api/v1/live/_test/rotate: status=%d body=%s", response.Code, response.Body.String())
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			started := make(chan *contextBoundSubscription, 1)
+			release := make(chan struct{})
+			bound := liveKind{resumes: true, start: func(ctx context.Context, _ liveStreamer, _ string, _ LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+				running := &contextBoundSubscription{done: make(chan struct{})}
+				go func() {
+					defer close(running.done)
+					select {
+					case <-ctx.Done():
+					case <-release:
+					}
+				}()
+				started <- running
+				return running, nil
+			}}
+			rig := newLiveSocketRig(t, testServerOptions{testHooks: true, liveKinds: map[string]liveKind{liveEventsView: bound}}, nil)
+			testcleanup.Add(t, func() { close(release) })
+			client := rig.dialBuild(t, "dev", asUser("alice"))
+			client.send(t, liveSubscribe("e", eventsView(), ""))
+			testwait.Receive(t, "the events subscription's start", started)
+
+			end(t, rig, client)
+			returned := make(chan struct{})
+			go func() {
+				rig.served.liveSockets.wait()
+				close(returned)
+			}()
+			testwait.Receive(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", returned)
+		})
+	}
+}
+>>>>>>> theirs

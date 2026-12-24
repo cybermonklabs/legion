@@ -422,26 +422,6 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 	}
 }
 
-// A read of a document's text names the version of the text it answers (R13): the newest version
-// whose stored markdown is the markdown it answers, read after the text is rendered and by that
-// text, so a version minted while the read runs, which stores other text, is not named over it.
-// The write between the reads is made from the test store's query tracer (splitReadHook) just
-// before the statement the read takes its version from: bob's edit, settled; or bob's answer to the
-// document's ask, which writes the answered block and leaves the document's token as it was, so a
-// match by the token would name the answer's version over the text read before it. The control
-// makes none. Each read runs on a document read from the store and on one whose room is open in
-// this process, and on a document whose versions hold no token, as a version written before
-// versions stored one. Text no version holds - a browser's typing in the room - is answered with
-// the newest version and unsettled true; a comment anchored after a version changes the
-// document's token and not its markdown, and is answered with that version and unsettled false.
-// A room read held between a write's commit and its publish reads a tree that lacks the write
-// while the store already holds the write's version, and names the version of the text it read.
-// A read of a document whose ask was answered before it names the version the answer wrote,
-// settled; a reader of asks (Dispatch-Asks: 1) is served that document's markdown with none of
-// the server-owned attributes, which no version stores, and names the same version as the read
-// without the header, since a version stores the kept form, by which the read names it
-// (documentText's versionOfText of docs.AskedText.Kept).
-//
 //nolint:paralleltest // its document service's shutdown settles every room it holds at once on the shared pool (docs.Service.Shutdown, store's shared pool), which held 76 connections in a build Job, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 	f := newOneVersionReadFixture(t)

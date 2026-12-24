@@ -7,25 +7,33 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+<<<<<<< ours
 	"log/slog"
 	"maps"
+||||||| base
+	"log/slog"
+=======
+>>>>>>> theirs
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+<<<<<<< ours
 // TestServedOpenAPIDocument reads GET /api/v2/openapi of a server with no hook turned on and of a
 // server with every route its build declares (everyRouteDeps): in the testhooks build that one
 // mounts the test hooks too. Each serves the public document, which lists no hook
 // (servedOpenAPIRoutes), so each answers the bytes the emitter and the committed v2 entries give.
 //
 //nolint:paralleltest // rendered-once captures the default logger with logtest.SetDefault.
+||||||| base
+//nolint:paralleltest // rendered-once captures the default logger with logtest.SetDefault.
+=======
+>>>>>>> theirs
 func TestServedOpenAPIDocument(t *testing.T) {
+	t.Parallel()
 	mounts := []struct {
 		name string
 		deps Deps
@@ -51,9 +59,22 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				if !bytes.Equal(response.Body.Bytes(), want) {
 					t.Fatal("served bytes differ from the render of the mounted routes")
 				}
+<<<<<<< ours
 				if !bytes.Equal(response.Body.Bytes(), renderOpenAPI(t, apiV2)) || !bytes.Equal(response.Body.Bytes(), committedOpenAPIOf(t, apiV2)) {
 					t.Fatal("served bytes differ from the emitter or the committed v2 document")
 				}
+||||||| base
+				var wantHooks []string
+				if mounted.hooks {
+					if !bytes.Equal(response.Body.Bytes(), renderOpenAPI(t, apiV2)) || !bytes.Equal(response.Body.Bytes(), committedOpenAPIOf(t, apiV2)) {
+						t.Fatal("served bytes with hooks differ from the emitter or the committed v2 document")
+					}
+					wantHooks = testHookNamesAt(apiV2)
+				}
+				marked := map[string]bool{}
+=======
+				marked := map[string]bool{}
+>>>>>>> theirs
 				for path, item := range servedOpenAPIOperations(t, response.Body.Bytes()) {
 					for method, operation := range item {
 						if operation.TestHook != nil || strings.Contains(path, "/_test") {
@@ -62,6 +83,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 						}
 					}
 				}
+<<<<<<< ours
 			})
 		}
 	})
@@ -112,6 +134,57 @@ func TestServedOpenAPIDocument(t *testing.T) {
 					if slices.Sort(got); !slices.Equal(got, want) {
 						t.Errorf("%s %s lists parameters %v, want %v", row.Method, row.Pattern, got, want)
 					}
+||||||| base
+				requireRouteNames(t, "the operations carrying x-test-hook", marked, wantHooks)
+			})
+		}
+	})
+
+	t.Run("operations", func(t *testing.T) {
+		for _, mounted := range mounts {
+			t.Run(mounted.name, func(t *testing.T) {
+				answer := dispatchRequest(t, mounted.mux, http.MethodGet, "/api/v2", nil, "")
+				var index routeIndexV2
+				if err := json.Unmarshal(answer.Body.Bytes(), &index); answer.Code != http.StatusOK || err != nil {
+					t.Fatalf("GET /api/v2 answered %d (decode: %v)", answer.Code, err)
+				}
+				if len(index.Items) != index.Total {
+					t.Fatalf("GET /api/v2 returned %d of %d routes", len(index.Items), index.Total)
+				}
+				names := make([]string, 0, len(index.Items))
+				for _, entry := range index.Items {
+					names = append(names, entry.Method+" "+entry.Path)
+				}
+				response := readServedOpenAPI(t, mounted.mux, "", "")
+				operations := servedOpenAPIOperations(t, response.Body.Bytes())
+				if _, ok := operations["/api/v2/openapi"]["get"]; !ok {
+					t.Error("the document does not list its own operation")
+				}
+				found := map[string]bool{}
+				for path, item := range operations {
+					for method := range item {
+						found[strings.ToUpper(method)+" "+path] = true
+					}
+				}
+				requireRouteNames(t, "the operations in the served document", found, names)
+				for _, row := range mounted.rows {
+					operation, ok := operations[row.Pattern][strings.ToLower(row.Method)]
+					if !ok {
+						t.Errorf("the mounted route %s %s has no operation", row.Method, row.Pattern)
+						continue
+					}
+					got := make([]string, 0, len(operation.Parameters))
+					for _, param := range operation.Parameters {
+						got = append(got, param.In+":"+param.Name)
+					}
+					want := declaredOpenAPIParameters(t, row)
+					if slices.Sort(got); !slices.Equal(got, want) {
+						t.Errorf("%s %s lists parameters %v, want %v", row.Method, row.Pattern, got, want)
+					}
+=======
+				if !mounted.hooks {
+					requireRouteNames(t, "the operations carrying x-test-hook", marked, nil)
+>>>>>>> theirs
 				}
 			})
 		}
@@ -180,6 +253,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		}
 	})
 
+<<<<<<< ours
 	t.Run("rendered-once", func(t *testing.T) {
 		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
@@ -212,6 +286,41 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		t.Log(strings.TrimSpace(lines))
 	})
 
+||||||| base
+	t.Run("rendered-once", func(t *testing.T) {
+		var logs logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
+		const message = "dispatch: rendered the /api/v2 OpenAPI document"
+		mux := http.NewServeMux()
+		background := Register(mux, t.Context(), Deps{TestHooksEnabled: true})
+		if lines := logs.Lines(message); lines != "" {
+			t.Fatalf("Register rendered the document: %s", lines)
+		}
+		if err := background.PrepareOpenAPI(); err != nil {
+			t.Fatal(err)
+		}
+		if lines := logs.Lines(message); strings.Count(lines, message) != 1 {
+			t.Fatalf("PrepareOpenAPI did not render exactly once: %q", lines)
+		}
+		for _, encoding := range []string{"", "gzip"} {
+			ok := readServedOpenAPI(t, mux, "", encoding)
+			cached := requestServedOpenAPI(t, mux, "", encoding, []string{ok.Header().Get("ETag")})
+			if cached.Code != http.StatusNotModified {
+				t.Errorf("conditional GET with Accept-Encoding %q answered %d, want 304", encoding, cached.Code)
+			}
+		}
+		if err := background.PrepareOpenAPI(); err != nil {
+			t.Fatal(err)
+		}
+		lines := logs.Lines(message)
+		if strings.Count(lines, message) != 1 {
+			t.Fatalf("reads and the second PrepareOpenAPI rendered again: %q", lines)
+		}
+		t.Log(strings.TrimSpace(lines))
+	})
+
+=======
+>>>>>>> theirs
 	t.Run("if-none-match", func(t *testing.T) {
 		encodings := [2]string{"", "gzip"}
 		answers := [2]*httptest.ResponseRecorder{
@@ -314,11 +423,7 @@ func requireServedOpenAPIHeaders(t *testing.T, response *httptest.ResponseRecord
 }
 
 type servedOpenAPIOperation struct {
-	TestHook   *bool `json:"x-test-hook"`
-	Parameters []struct {
-		Name string `json:"name"`
-		In   string `json:"in"`
-	} `json:"parameters"`
+	TestHook *bool `json:"x-test-hook"`
 }
 
 func servedOpenAPIOperations(t *testing.T, body []byte) map[string]map[string]servedOpenAPIOperation {
@@ -330,30 +435,4 @@ func servedOpenAPIOperations(t *testing.T, body []byte) map[string]map[string]se
 		t.Fatal(err)
 	}
 	return document.Paths
-}
-
-func declaredOpenAPIParameters(t *testing.T, row apiRoute) []string {
-	t.Helper()
-	parameters := []string{"query:session"}
-	for segment := range strings.SplitSeq(row.Pattern, "/") {
-		if name := strings.Trim(segment, "{}"); name != segment {
-			parameters = append(parameters, "path:"+name)
-		}
-	}
-	if row.decoded() {
-		query, err := compileV2Query(row.Query)
-		if err != nil {
-			t.Fatalf("%s %s: %v", row.Method, row.Pattern, err)
-		}
-		for _, field := range query.fields {
-			parameters = append(parameters, "query:"+field.key)
-		}
-	} else if shape := row.shape(); shape.Params != nil {
-		structure := reflect.TypeOf(shape.Params)
-		for i := range structure.NumField() {
-			parameters = append(parameters, "query:"+structure.Field(i).Tag.Get("query"))
-		}
-	}
-	slices.Sort(parameters)
-	return parameters
 }

@@ -251,6 +251,7 @@ type SendInput struct {
 	Urgency        string
 	ExpectsReply   contracts.ExpectsReply
 	ConnectedOnly  bool
+	DirectSend     *listenerwire.DirectSend
 	Role           string
 }
 
@@ -276,6 +277,7 @@ type SendResult struct {
 	Recipient  string
 	Duplicate  bool
 	State      string
+	Kept       bool
 }
 
 // Client reads live session metadata from the Envoy listener.
@@ -288,7 +290,6 @@ type Client struct {
 	clock        clock.Clock
 	callDeadline clock.Deadline
 	logger       *slog.Logger
-	recordsSends bool
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -360,14 +361,6 @@ func WithClock(clock clock.Clock) Option {
 // have none.
 func WithCallDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.callDeadline = deadline }
-}
-
-// WithSendRecorder lists every send (Send, PublishToRole) in the SendRecorder its context carries
-// (RecordSendsIn), from before its listener call until it returns, and past that for a send whose
-// context had ended (SendRecorder). Only dispatchd-test gives it, with its test hooks on (api's
-// testHookEnvoyOptions, under DepsInput.TestHooks.Enabled).
-func WithSendRecorder() Option {
-	return func(c *Client) { c.recordsSends = true }
 }
 
 // WithToken sets the bearer every listener call sends (cmd/dispatch: ENVOY_TOKEN). Without it, or
@@ -865,6 +858,57 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+// LiveMoveRegistration reads the leader's evidence for a move. A 404 gives no live evidence;
+// an unanswered read is not a 404 and cannot trigger a stopped-owner lookup.
+func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (listenerwire.LiveMoveRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "?view="+listenerwire.LiveMoveRegistrationView)
+	if err != nil {
+		return listenerwire.LiveMoveRegistration{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.LiveMoveRegistration{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.LiveMoveRegistration{}, unavailableGetStatus(response, route)
+	}
+	var registration listenerwire.LiveMoveRegistration
+	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
+		return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: decode live move registration: %v", ErrUnavailable, err)
+	}
+	if registration.SessionID == sessionID && registration.RegistrationPrincipal != "" {
+		return registration, nil
+	}
+	return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
+}
+
+// StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.
+// Never use it to prove a live registration for a reservation.
+func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "?view="+listenerwire.StoppedMoveOwnerView)
+	if err != nil {
+		return listenerwire.StoppedMoveOwner{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.StoppedMoveOwner{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.StoppedMoveOwner{}, unavailableGetStatus(response, route)
+	}
+	var owner listenerwire.StoppedMoveOwner
+	if err := json.NewDecoder(response.Body).Decode(&owner); err != nil {
+		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: decode stopped move owner: %v", ErrUnavailable, err)
+	}
+	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
+		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
+		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
+	}
+	return owner, nil
+}
+
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)
@@ -1005,13 +1049,11 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
-	if c.recordsSends {
-		defer recordSend(ctx, input.IdempotencyKey)()
-	}
 	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
+		DirectSend:    input.DirectSend,
 		Role:          input.Role,
 	})
 	if err != nil {
@@ -1116,9 +1158,6 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 			"role", input.Role, "post_kind", input.Post.Kind, "post_id", input.Post.ID, "error", err.Error())
 		return RolePublishResult{}, err
 	}
-	if c.recordsSends {
-		defer recordSend(ctx, input.IdempotencyKey)()
-	}
 	keep := true
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, listenerwire.PublishRequest{
@@ -1192,7 +1231,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)
 	}
-	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient}, nil
+	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient, Kept: true}, nil
 }
 
 func sendTransportError(route string, err error, requestWritten bool) error {

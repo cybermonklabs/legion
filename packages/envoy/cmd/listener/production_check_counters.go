@@ -7,20 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// productionCheckCounters names the bucket writes the production check measures: the interest
-// reaper's stops, row deletes and chunk collection (store.WithReaperCounters), and the known-session
-// sweep's touches and chunk collection (session.WithKnownSessionCounters). Each counts a write as it
-// is sent, and a key the bucket handle refuses before sending takes no count (kvchunk.Sent).
-//
-// Beside them are the registrations by the path they take and the writes of the paths that write
-// the session, interest and known-session buckets on a request's or a reap's behalf, each
-// labelled by its term where one counter holds several: Registrations by path ("full",
-// "unchanged"), FullRegistrationWrites by bucket ("sessions", "interests", "known_sessions"),
-// RecordWrites by term ("clean_stop", "unsubscribe", "interest_admin_delete", "role_claim",
-// "edge_prune", "registration_refused"), EdgeSessionWrites by kind ("renewal", "gap_mark_set",
-// "gap_mark_clear"), and KnownSessionReapWrites and SessionConsumerRepairRewrites with no label. A
-// write path is handed one series of them (sentSeries, or the counter itself where it carries no
-// label), so each sent attempt belongs to exactly one path.
 type productionCheckCounters struct {
 	InterestReaperStopped       *metrics.Counter
 	InterestReaperDeleted       *metrics.Counter
@@ -36,8 +22,6 @@ type productionCheckCounters struct {
 	SessionConsumerRepairRewrites *metrics.Counter
 }
 
-// newProductionCheckCounters registers the eleven counters on met, once at the listener's start, so
-// each has its TYPE line on /metrics, with no sample, before any write moves it.
 func newProductionCheckCounters(met *metrics.Registry) productionCheckCounters {
 	return productionCheckCounters{
 		InterestReaperStopped:       met.NewCounter("envoy_interest_reaper_stopped_total", "Bucket writes sent to stop interest rows."),
@@ -55,7 +39,6 @@ func newProductionCheckCounters(met *metrics.Registry) productionCheckCounters {
 	}
 }
 
-// reaper maps the listener's production-check counters onto store.WithReaperCounters.
 func (c productionCheckCounters) reaper() store.ReaperCounters {
 	return store.ReaperCounters{
 		Stopped:         c.InterestReaperStopped,
@@ -64,7 +47,6 @@ func (c productionCheckCounters) reaper() store.ReaperCounters {
 	}
 }
 
-// knownSessions maps the listener's production-check counters onto session.WithKnownSessionCounters.
 func (c productionCheckCounters) knownSessions() session.KnownSessionCounters {
 	return session.KnownSessionCounters{
 		Refreshes:       c.KnownSessionRefreshes,
@@ -72,14 +54,10 @@ func (c productionCheckCounters) knownSessions() session.KnownSessionCounters {
 	}
 }
 
-// sentSeries is the one series of counter whose label name has value, as a write path counts its
-// sends (bus.Sent, kvchunk.Sent): kvchunk and bus call Inc with no label, and each Inc moves that
-// series. A label an Inc passes is added after it.
 func sentSeries(counter *metrics.Counter, name, value string) bus.Sent {
 	return labelledSent{counter: counter, label: [2]string{name, value}}
 }
 
-// labelledSent is sentSeries' series: counter, moved under label.
 type labelledSent struct {
 	counter *metrics.Counter
 	label   [2]string

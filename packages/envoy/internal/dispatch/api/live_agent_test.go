@@ -136,21 +136,6 @@ func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline 
 	return endedReasonOf(t, decodeSocketFrame(t, arrival.data), sub), true
 }
 
-// Core NATS keeps nothing: a frame a session publishes while Dispatch's agent-stream connection is
-// down reaches no view, and nats.go's reconnect resumes each subscription with no word of what it
-// missed. A page can prove two frames adjacent only within one subscription, so the loss ends
-// every view that was open, as behind, as a view that fell past its budget ends, within
-// agentViewLossBound of the moment the NATS client reports the disconnect, and the page's
-// subscribe rebuilds it from the session's replay once the connection is back.
-//
-// The connection is Dispatch's own, dialled with cmd/dispatch's options to a real NATS server
-// through a proxy the test cuts, and each view, one on each of two sockets, has read its responder
-// before the cut. The bound runs from just before the cut: the client cannot report the disconnect
-// before it, so a view that has ended by then has ended within the bound of the report too. Each
-// socket's next frame is taken as the socket reads it (arrival), so neither view's end waits on the
-// test's read of the other's. The server's clock is a fake no one moves, so no re-arm of a view
-// runs here.
-//
 //nolint:paralleltest // it holds each view's end to agentViewLossBound's 2 s after the cut of the NATS connection, a wall-clock bound the load of the tests beside it could make it miss.
 func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testing.T) {
 	_, url := testnats.Start(t)

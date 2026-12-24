@@ -449,22 +449,6 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 	t.Logf("%s: the answer wrote version %d, whose block opens %q, and the document reads %s", what, afterNumber, blockOpener(after, blockID), approvalState(approvalOf(t, p, artifactID)))
 }
 
-// A person's answer is held once, on the ask's node (c-one-answer). The test registers no other
-// build, so processes.Live shows the whole fleet on this build: the answer route appends the
-// answer to the ask's node, the asks row is its projection, and the version the answer writes
-// changes only the block's state, answered_by and answered_at, which R5 keeps for one release,
-// and carries an approval. While a process of the base release is registered, the roll window
-// keeps the eight attributes of the block in step with the asks row; once it is gone the helper
-// writes nothing. A block the browser's room writes, which fails the strict read and claims an
-// answer, puts none on the node and none in the stored version. A resolve and a decline each write
-// one version changing only the block's state. An issue's close and reopen each write one version
-// of each document, changing only its open ask's state; the close withdraws an approval request
-// and leaves an approval stale, and the reopen restores the request with the person and carries
-// the approval back. A copy is one copied_from tuple and no attribute on any node; its stored block
-// keeps its provenance, which the text route takes off, and it settles again once its source is
-// answered. The whole case holds again over asks the base release wrote and this head's boot step
-// carried forward. That the source of docs and pmdoc declares neither deleted writer is the
-// code-rule analyzer deletedwriters' (internal/lint/deletedwriters).
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

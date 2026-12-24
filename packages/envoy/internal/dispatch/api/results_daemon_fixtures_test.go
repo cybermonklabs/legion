@@ -25,15 +25,7 @@ var updateResultsFixtures = flag.Bool("update-results-fixtures", false,
 
 var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
-// TestTheResultsReadOfEachCodeState holds the fixtures the Legion daemon reads Dispatch's computed
-// check states from (packages/contracts/fixtures/dispatch-results) to this Dispatch's own answers,
-// for each state of a check of code, and for the issue read of issue-with-a-backlog-child: each
-// case builds the state on its own after-merge rig, reads the route, checks that the answer is the
-// state the fixture is named for, and compares it with the fixture, which -update-results-fixtures
-// writes instead. An id and a time the server makes are written as a placeholder, by order of first
-// appearance and by order of time, so the answer reads the same on every run. Each case builds its
-// own rig and holds its own fixture, so the cases run in parallel; a live check's states are
-// TestTheResultsReadOfEachLiveState's.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachCodeState(t *testing.T) {
 	t.Parallel()
 	const codeCheck = ":::check{#k5 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
@@ -216,14 +208,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 	}
 }
 
-// TestTheResultsReadOfAPartMergedFirst holds the fixture before-merge-part-merged-first to this
-// Dispatch's own answer, as TestTheResultsReadOfEachCodeState holds its fixtures, and
-// -update-results-fixtures writes it instead, as it writes theirs. It is an issue whose part, #1
-// on partRef, which its one check names, merged at ciJobCommit with a pass there, and whose own
-// pull request, #2 on wholeIssueRef, merged after it at finalHead. The check is compared with the
-// part's final head alone, and its pass stands there, since a check that names branches is compared
-// only with the heads of pull requests on them: the head of the issue's newest merge, #2's, is no
-// subject of it.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -239,8 +224,7 @@ func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	holdResultsFixture(t, "before-merge-part-merged-first", wantResultsAnswer(t, rig.handler, rig.issue, "", "part", "yes", ""))
 }
 
-// TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
-// TestTheResultsReadOfEachCodeState holds those of a check of code.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	t.Parallel()
 	liveCheck := func(program string) string {

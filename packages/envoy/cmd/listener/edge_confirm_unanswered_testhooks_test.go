@@ -18,27 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A leader read that confirms a session's stored record (edgeScope.showsConfirmed,
-// sessionInProject) and does not answer is the bus-unavailable 503 at every edge route that reads
-// one, and that 503 names no session: the read's own error names the session it read, which the
-// read did not confirm and the request did not name (edgeScope.confirmUnanswered). The session is
-// an in-house session of PUB whose record the server re-published listing PRIV, so the cache shows
-// it to a PRIV token while the stream's leader holds no writer's record of it. It holds a PRIV role
-// and is the replacement of a PRIV Legion agent. Each route is asked twice by an outside session of
-// PRIV, the foreign session's leader read driven through the registry's seam:
-//   - answering, as the server-written record it is: the route reads the confirmation and hides the
-//     session (the control: a 503 under the fault is that read's, and the route shows nothing of the
-//     session when the read answers);
-//   - not answering: the route's 503, with Retry-After: 1, whose whole body names no foreign
-//     session.
-//
-// The routes are the role read, both 409 branches of a claim (a soft claim of a held role, and a
-// claim naming a revision the claim is not at), the session list, the Legion issue listing, the
-// Legion role-token listing, and a Legion agent's session read through its replacement. The role
-// send, which forwards to the holder whatever it names, answers either way naming no holder
-// (roleSend.shownHolder reads a failed confirmation as a role no claim holds). Control: with the
-// confirmation's error passed to the answer as it is (edgeScope.showsConfirmed and
-// showsAgentConfirmed returning err), every 503 names the foreign session and the row fails.
 func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})

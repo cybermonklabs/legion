@@ -32,14 +32,6 @@ func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	return mux
 }
 
-// Every route the server serves is mounted by one function (mount), the API's table among them,
-// so the census reads the routes from that mounting rather than from a list kept beside it. Each
-// that serves a write - a POST or PATCH pattern, a PUT or DELETE one under /api/v2,
-// or one that names
-// no method and so serves every method - is a row of the API's table, which the API wraps in its
-// keyed layer where keyedMethod keys it and walks row by row (the api package's
-// TestAKeyedWriteNeverRunsUnkeyed), or one of browserWrites. A write mounted later beside them
-// fails here, as the control's does.
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("control", func(t *testing.T) {

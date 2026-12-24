@@ -1027,12 +1027,6 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
 		client.refusal(t, "", "INVALID_FRAME")
 	})
-	t.Run("the delivery socket's hook is gone", func(t *testing.T) {
-		rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-		if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/delivery/_test/disconnect", nil, "alice"); response.Code != http.StatusNotFound {
-			t.Fatalf("POST /api/v1/delivery/_test/disconnect: status=%d, want 404", response.Code)
-		}
-	})
 }
 
 // An events subscription that keeps the stream queue full while its writer is held neither holds

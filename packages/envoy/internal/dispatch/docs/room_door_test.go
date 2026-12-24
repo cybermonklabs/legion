@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+<<<<<<< ours
 // The loss check of an edit merges the room into a copy of the write's fork, to find an operation
 // whose text a browser has since deleted or moved. A room that is stale is no concurrent change of
 // the document: what its browsers typed while the document was deleted is not in the store the
@@ -20,6 +21,119 @@ import (
 // met no room; a browser's keystroke into that room, deleting the paragraph the edit rewrites, is
 // no loss of the edit's. The loss check asks the one door, by the count the write read, and a valid
 // edit is not refused 409 EDIT_LOST_TO_CONCURRENT_CHANGE.
+||||||| base
+// A room that stays open across a document's delete and its restore holds what its browsers typed
+// while the document was deleted, which the store never will: its instance is behind the
+// document's count of deletes, and the restore cleared the mark that said so. Every reader that
+// takes document state from a room asks the one door (residentRoomAt, residentRoom), which answers
+// such an instance as absent, so a read of the document answers the stored text.
+func TestAReadBesideAStaleRoomAnswersTheStoredDocument(t *testing.T) {
+	t.Parallel()
+	room := openRoomAcrossDelete(t)
+	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
+		t.Fatal(err)
+	}
+	room.requireHeldAcrossTheRestore(t)
+	if got := residentRoomMarkdown(t, room.service, room.artifactID); !strings.Contains(got, refusedKeystrokeText) {
+		t.Fatalf("the room holds %q, want what alice typed while the document was deleted: nothing here is tested", got)
+	}
+
+	text, err := room.service.Text(context.Background(), room.artifactID)
+	if err != nil || strings.Contains(text, refusedKeystrokeText) {
+		t.Fatalf("a read of the restored document beside the room that outlived the delete answered %q (%v), want the stored text %q",
+			text, err, room.text)
+	}
+}
+
+// A room's cached rendering and schema verdict belong to its instance, not to the document after
+// a delete and restore. Neither reader may use the cache of an instance behind the row's count.
+func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"rendering", "schema verdict"} {
+		t.Run(reader, func(t *testing.T) {
+			room := openRoomAcrossDelete(t)
+			if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
+				t.Fatal(err)
+			}
+			room.requireHeldAcrossTheRestore(t)
+			rendering := room.service.renderingOf(room.service.srv.GetDoc(room.artifactID))
+			if rendering == nil || schemaVerdict(rendering.verdict.Load()) == verdictUnknown {
+				t.Fatal("the stale room has no cached rendering verdict, so the read below proves nothing")
+			}
+			switch reader {
+			case "rendering":
+				live, rendered, err := room.service.residentRendering(context.Background(), room.artifactID)
+				if err != nil || live != nil || rendered != nil {
+					t.Fatalf("read the stale room's rendering = %p, %p, %v; want no resident document or rendering", live, rendered, err)
+				}
+			case "schema verdict":
+				verdict, err := room.service.residentVerdict(context.Background(), room.artifactID)
+				if err != nil || verdict != verdictUnknown {
+					t.Fatalf("read the stale room's schema verdict = %v, %v; want unknown", verdict, err)
+				}
+			}
+		})
+	}
+}
+
+// The loss check of an edit merges the room into a copy of the write's fork, to find an operation
+// whose text a browser has since deleted or moved. A room that is stale is no concurrent change of
+// the document: what its browsers typed while the document was deleted is not in the store the
+// write forked from, and never will be. A room whose load read the count of deletes before a
+// delete is published after the write read the document, so the write forked from the store and
+// met no room; a browser's keystroke into that room, deleting the paragraph the edit rewrites, is
+// no loss of the edit's. The loss check asks the one door, by the count the write read, and a valid
+// edit is not refused 409 EDIT_LOST_TO_CONCURRENT_CHANGE.
+=======
+func TestAReadBesideAStaleRoomAnswersTheStoredDocument(t *testing.T) {
+	t.Parallel()
+	room := openRoomAcrossDelete(t)
+	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
+		t.Fatal(err)
+	}
+	room.requireHeldAcrossTheRestore(t)
+	if got := residentRoomMarkdown(t, room.service, room.artifactID); !strings.Contains(got, refusedKeystrokeText) {
+		t.Fatalf("the room holds %q, want what alice typed while the document was deleted: nothing here is tested", got)
+	}
+
+	text, err := room.service.Text(context.Background(), room.artifactID)
+	if err != nil || strings.Contains(text, refusedKeystrokeText) {
+		t.Fatalf("a read of the restored document beside the room that outlived the delete answered %q (%v), want the stored text %q",
+			text, err, room.text)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"rendering", "schema verdict"} {
+		t.Run(reader, func(t *testing.T) {
+			room := openRoomAcrossDelete(t)
+			if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
+				t.Fatal(err)
+			}
+			room.requireHeldAcrossTheRestore(t)
+			rendering := room.service.renderingOf(room.service.srv.GetDoc(room.artifactID))
+			if rendering == nil || schemaVerdict(rendering.verdict.Load()) == verdictUnknown {
+				t.Fatal("the stale room has no cached rendering verdict, so the read below proves nothing")
+			}
+			switch reader {
+			case "rendering":
+				live, rendered, err := room.service.residentRendering(context.Background(), room.artifactID)
+				if err != nil || live != nil || rendered != nil {
+					t.Fatalf("read the stale room's rendering = %p, %p, %v; want no resident document or rendering", live, rendered, err)
+				}
+			case "schema verdict":
+				verdict, err := room.service.residentVerdict(context.Background(), room.artifactID)
+				if err != nil || verdict != verdictUnknown {
+					t.Fatalf("read the stale room's schema verdict = %v, %v; want unknown", verdict, err)
+				}
+			}
+		})
+	}
+}
+
+>>>>>>> theirs
 func TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

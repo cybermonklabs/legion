@@ -19,22 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser's update that the room's persistence reports not stored (StoreUpdateStored) gets no
-// positive answer: ygo answers it with a SyncStatus of 0 while its socket is open
-// (Server.AnswerOnceStored). Each drop of the rule closes the room: a failed room and a failed
-// append through the failed room's eviction (failRoom, evictFailed), and a closed issue's refusal
-// and cut through the close of the refused room instance (refuseClosedIssueAppend,
-// closeRefusedAppendRoom). ygo's CloseRoom closes each socket of the room before it flushes the
-// room's persistence, so on a real process the 0 races that close. Here each row holds the close
-// where it starts (beforeFailedEviction, beforeRefusedAppendClose), and a page's socket reads the
-// SyncStatus (Hocuspocus message type 8) of each drop: an update of a room that has failed, a
-// run a closed issue refuses whole, an update past a closed issue's cut, and an update whose
-// append failed. The page sends its token as the dashboard's provider does as its socket opens,
-// since a socket joins its room read-only and the answer to its token makes it writable
-// (Service.authorizeSchemaVersion). The room answers the page's probe 1 first, so the socket is
-// writable and a 0 is the drop's. Each row then checks that no stored update carries the dropped
-// edit, that the drop started the close the row expects, and lets that close go on, which ends the
-// page's socket.
 func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

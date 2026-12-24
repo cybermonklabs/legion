@@ -76,10 +76,6 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	settleAskAsTheCatchUp(t, database, askID, change)
 }
 
-// An answer to an ask of a document a database holds marked deleted is refused 410
-// ARTIFACT_DELETED, a change of an answered ask's answer and a first answer, a decline and a
-// resolve of an open ask alike, at /api/v1 and /api/v2; each ask's row stays as it was, and the
-// document keeps the versions it held.
 func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -128,9 +124,6 @@ func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A close, then a mark a build of the marked delete left on one document, then a reopen: the close
-// withdraws every ask, and the reopen opens the asks of the live document and none of the marked
-// one's (restorableAsk), an ask of it an earlier release's close left withdrawn by hand among them.
 func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -154,3 +147,84 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	requireAskReads(t, handler, designAsk, "design.md's ask after the reopen", "resolved", model.AskResolutionWithdrawn)
 	requireAskReads(t, handler, earlier, "the marked document's ask an earlier close left withdrawn", "resolved", model.AskResolutionWithdrawn)
 }
+<<<<<<< ours
+||||||| base
+
+// The ask repair opens no ask of a document a database holds marked deleted: an issue reopened
+// once, an ask of a marked document and one of a live document each left withdrawn as an earlier
+// release's close leaves one. The repair, run for the issue through its test hook, opens the live
+// document's ask and answers it, leaves the marked document's closed, and its candidates name the
+// issue no more.
+func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	issue := createInteractionIssue(t, handler, "RPAR", "A repair and a deleted document", "The spec.\n").Key
+	setIssueStatus(t, handler, issue, "done")
+	setIssueStatus(t, handler, issue, "backlog")
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+		askBlockText("repaired_q", "Which store keeps the repaired records?"))).Artifact
+	live := uploadDocument(t, handler, "/api/v1/issues/"+issue, "live.md", documentOf("The live notes",
+		askBlockText("control_q", "Which store keeps the control records?"))).Artifact
+	awaitSettled(t, database, design.ID, live.ID)
+	repaired := requireBlockAsk(t, handler, issue, design.ID, "repaired_q")
+	control := requireBlockAsk(t, handler, issue, live.ID, "control_q")
+	markDeleted(t, database, design.ID, 1)
+	withdrawByHand(t, database, repaired, issue)
+	withdrawByHand(t, database, control, issue)
+
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/_test/ask-repair", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/issues/{key}/_test/ask-repair: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if opened := decodeBody[askRepairHookAnswer](t, response).Opened; !slices.Equal(opened, []string{control}) {
+		t.Fatalf("the repair opened %v, want the live document's ask %s alone", opened, control)
+	}
+	requireAskReads(t, handler, control, "the live document's ask", "open", "")
+	requireAskReads(t, handler, repaired, "the marked document's ask", "resolved", model.AskResolutionWithdrawn)
+	var candidates []string
+	var began time.Time
+	if err := database.Pool.QueryRow(context.Background(), issueAskRepairCandidates, nil, nil).Scan(&began, &candidates); err != nil {
+		t.Fatalf("list the repair's candidates: %v", err)
+	}
+	if slices.Contains(candidates, issue) {
+		t.Fatalf("the repair's candidates %v name %s, whose one withdrawn ask is the marked document's", candidates, issue)
+	}
+}
+=======
+
+func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	issue := createInteractionIssue(t, handler, "RPAR", "A repair and a deleted document", "The spec.\n").Key
+	setIssueStatus(t, handler, issue, "done")
+	setIssueStatus(t, handler, issue, "backlog")
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+		askBlockText("repaired_q", "Which store keeps the repaired records?"))).Artifact
+	live := uploadDocument(t, handler, "/api/v1/issues/"+issue, "live.md", documentOf("The live notes",
+		askBlockText("control_q", "Which store keeps the control records?"))).Artifact
+	awaitSettled(t, database, design.ID, live.ID)
+	repaired := requireBlockAsk(t, handler, issue, design.ID, "repaired_q")
+	control := requireBlockAsk(t, handler, issue, live.ID, "control_q")
+	markDeleted(t, database, design.ID, 1)
+	withdrawByHand(t, database, repaired, issue)
+	withdrawByHand(t, database, control, issue)
+
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/_test/ask-repair", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/issues/{key}/_test/ask-repair: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if opened := decodeBody[askRepairHookAnswer](t, response).Opened; !slices.Equal(opened, []string{control}) {
+		t.Fatalf("the repair opened %v, want the live document's ask %s alone", opened, control)
+	}
+	requireAskReads(t, handler, control, "the live document's ask", "open", "")
+	requireAskReads(t, handler, repaired, "the marked document's ask", "resolved", model.AskResolutionWithdrawn)
+	var candidates []string
+	var began time.Time
+	if err := database.Pool.QueryRow(context.Background(), issueAskRepairCandidates, nil, nil).Scan(&began, &candidates); err != nil {
+		t.Fatalf("list the repair's candidates: %v", err)
+	}
+	if slices.Contains(candidates, issue) {
+		t.Fatalf("the repair's candidates %v name %s, whose one withdrawn ask is the marked document's", candidates, issue)
+	}
+}
+>>>>>>> theirs

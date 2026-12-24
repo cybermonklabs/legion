@@ -28,6 +28,37 @@ const (
 	settlementEndedOnRefusal   = "dispatch: document settlement ended on a room update its closed issue refused"
 )
 
+<<<<<<< ours
+||||||| base
+func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
+	t.Parallel()
+	t.Run("AppendInsideTheCloseMargin", settleAnAppendInsideTheCloseMargin)
+	t.Run("RoomLoad", settleOnARoomLoad)
+	t.Run("Resumption", settleOnTheResumption)
+	t.Run("ArmedBeforeTheClose", settleWhatTheCloseStopped)
+	t.Run("ReplacedHistory", settleAReplacedHistory)
+	t.Run("RefusedUpdateAfterTheMargin", func(t *testing.T) {
+		t.Run("TheSettlementsStoreWriteIsRefused", settleAfterItsStoreWriteIsRefused)
+		t.Run("TheRoomsPersistenceIsRefusedFirst", settleAfterTheRoomsPersistenceIsRefused)
+	})
+}
+
+=======
+// If this test fails because it is brittle, delete it.
+func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
+	t.Parallel()
+	t.Run("AppendInsideTheCloseMargin", settleAnAppendInsideTheCloseMargin)
+	t.Run("RoomLoad", settleOnARoomLoad)
+	t.Run("Resumption", settleOnTheResumption)
+	t.Run("ArmedBeforeTheClose", settleWhatTheCloseStopped)
+	t.Run("ReplacedHistory", settleAReplacedHistory)
+	t.Run("RefusedUpdateAfterTheMargin", func(t *testing.T) {
+		t.Run("TheSettlementsStoreWriteIsRefused", settleAfterItsStoreWriteIsRefused)
+		t.Run("TheRoomsPersistenceIsRefusedFirst", settleAfterTheRoomsPersistenceIsRefused)
+	})
+}
+
+>>>>>>> theirs
 type closedSettlementFixture struct {
 	database   *store.Store
 	service    *Service

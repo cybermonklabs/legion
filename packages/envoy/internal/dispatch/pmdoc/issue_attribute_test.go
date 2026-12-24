@@ -48,8 +48,6 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 	}
 }
 
-// Each row observes a different scalar path. In particular, losing the encoder arm must not
-// erase the other attributes of a block, and an issue is not a same-issue block pointer.
 func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse(issueTask)
