@@ -169,8 +169,7 @@ func seedLaterMovedRetry(t *testing.T, db *store.Store, rig *relayRig, session, 
 	}
 	claim := laterClaimAttempt(t, db.Pool, "the Retry's claim, aged past the claims' renewal, on the message side and as the "+
 		"mirror copies it", post, 2, laterAgedClaim, target)
-	laterExec(t, db, "that claim on the Retry's intent", `update delivery_intents set claimed_at = $2 where id = $1`,
-		committed[0].ID, claim)
+	laterClaimIntent(t, db, "that claim on the Retry's intent", committed[0].ID, claim)
 	return post
 }
 
@@ -300,7 +299,7 @@ func seedLaterEdit(t *testing.T, db *store.Store, rig *relayRig, post string) in
 		                              reason, delivery, dedupe_id, claimed_at)
 		select 'comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7, d.claimed_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, post, target, edit.ID, relayIssue, edit.Seq, laterEdited, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	`, post, target, edit.ID, relayIssue, edit.Seq, laterEdited, model.MessageIdempotencyKey(post, "steer"))
 	return edit.ID
 }
 
@@ -369,8 +368,7 @@ func retryLaterReplyInOrder(t *testing.T, db *store.Store, rig *relayRig, reply 
 	`, reply, target)
 	claim := laterClaimAttempt(t, db.Pool, "the lapse of both claims of attempt 2 and of its opening", reply, 2,
 		10*time.Minute, target)
-	laterExec(t, db, "the lapse of its intent's claim with them", `update delivery_intents set claimed_at = $2 where id = $1`,
-		retry.ID, claim)
+	laterClaimIntent(t, db, "the lapse of its intent's claim with them", retry.ID, claim)
 	requireLaterInStep(t, db, "the reply's attempt 2", reply, target, 2, retry.ID)
 	return retry.ID
 }
@@ -395,6 +393,11 @@ func laterClaimAttempt(t *testing.T, q store.Queryer, what, post string, attempt
 		t.Fatalf("write %s: %v", what, err)
 	}
 	return claimed
+}
+
+func laterClaimIntent(t *testing.T, db *store.Store, what, intent string, claim time.Time) {
+	t.Helper()
+	laterExec(t, db, what, `update delivery_intents set claimed_at = $2 where id = $1`, intent, claim)
 }
 
 func requireLaterInStep(t *testing.T, db *store.Store, what, post, target string, attempt int, intent string) {

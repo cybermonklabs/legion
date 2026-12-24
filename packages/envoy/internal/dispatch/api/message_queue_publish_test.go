@@ -770,7 +770,7 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 		t.Fatalf("hold the attempt's row: %v", err)
 	}
 	answerSend()
-	storetest.WaitForStatementBehind(t, database, holder, lockMessageAttemptSQL)
+	storetest.WaitForStatementBehindBeforeAnswer(t, database, holder, lockMessageAttemptSQL, "the relay", relayed)
 	fake.Set(bound.Add(time.Minute))
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the attempt's row: %v", err)

@@ -146,7 +146,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		}
 		slices.Sort(intents)
 		wantIntents := []string{
-			"comment attempt 1 " + reply + ":session:s1:steer sent",
+			"comment attempt 1 " + model.MessageIdempotencyKey(reply, "steer") + " sent",
 			"message attempt 2 " + reply + ":" + mirrorMode + " sent",
 		}
 		if want := "1 sent, 2 pending"; attempts != want {
@@ -160,7 +160,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	}
 	var relayedKeys []string
 	for _, reply := range replies {
-		relayedKeys = append(relayedKeys, reply+":session:s1:steer", reply+":"+mirrorMode)
+		relayedKeys = append(relayedKeys, model.MessageIdempotencyKey(reply, "steer"), reply+":"+mirrorMode)
 	}
 	slices.Sort(relayedKeys)
 	if keys := keysOf(sends); !slices.Equal(keys, relayedKeys) {
@@ -299,9 +299,9 @@ func (rig sweepRig) laterRetriedCarriedPost(issue, ago, mode string) string {
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', d.comment_id, d.target, d.attempt, 'issue:' || $2, 's1', 'mention', d.delivery,
-		       d.comment_id::text || ':session:s1:steer', d.claimed_at, d.created_at
+		       $3, d.claimed_at, d.created_at
 		from comment_deliveries d where d.comment_id = $1
-	`, post, issue)
+	`, post, issue, model.MessageIdempotencyKey(post, mode))
 	rig.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
 		select comment_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by
@@ -340,11 +340,11 @@ func (rig sweepRig) laterMirroredReply(issue, thread, ago string) string {
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
 		                              reason, delivery, dedupe_id, claimed_at, created_at)
 		select 'comment', d.comment_id, d.target, d.attempt, e.id, 'issue:' || e.issue_key, e.seq, 's1',
-		       'mention', d.delivery, d.comment_id::text || ':session:s1:steer', d.claimed_at, d.created_at
+		       'mention', d.delivery, $3, d.claimed_at, d.created_at
 		from comment_deliveries d
 		join events e on e.issue_key = $2 and e.type = 'comment.created' and e.payload ->> 'id' = d.comment_id::text
 		where d.comment_id = $1 and d.attempt = 1
-	`, reply, issue)
+	`, reply, issue, model.MessageIdempotencyKey(reply, "steer"))
 	return reply
 }
 

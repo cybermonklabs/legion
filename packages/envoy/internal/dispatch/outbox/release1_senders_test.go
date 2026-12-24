@@ -362,7 +362,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t: t, listener: listener, statements: statements, database: db, parked: adopted,
 		made: map[string][]laterRelay{},
 	}
-	ownerLockAsks := &laterLockAsks{key: store.IssueOwner(laterOwnedIssue).LockKey()}
+	ownerLockAsks := laterAskingOwnerLock(store.IssueOwner(laterOwnedIssue).LockKey())
 	traced := tracedStore(t, db, multitracer.New(statements, relays, ownerLockAsks))
 	deps.Store, deps.IntentStore = traced, traced
 	deps.KeptLanes = keptLanes
@@ -446,7 +446,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 	expiry := testwait.Until(t, "the expiry pass to read past the notices of the later release's carried role posts, "+
 		"to queue behind "+laterOwnedIssue+"'s owner lock, or to end short of them", func() (laterExpiryPass, bool) {
-		queued, err := ownerLockAsks.queuedBehind(ctx, ownerLock)
+		queued, err := storetest.QueuedAmong(ctx, ownerLock, ownerLockAsks.backends())
 		if err != nil {
 			t.Fatalf("read the backends queued behind %s's owner lock: %v", laterOwnedIssue, err)
 		}
@@ -770,8 +770,15 @@ func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uui
 
 func laterPostRows(t *testing.T, db *store.Store, posts, tables []string, reads ...string) map[string]string {
 	t.Helper()
-	rows := storetest.LaterReleaseRows(t, db, posts, slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)...)
-	maps.DeleteFunc(rows, func(name, _ string) bool { return !slices.Contains(tables, name) })
+	sides := storetest.LaterReleaseRows(t, db, posts, slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)...)
+	rows := map[string]string{}
+	for _, table := range tables {
+		held, ok := sides[table]
+		if !ok {
+			t.Fatalf("no read of a post's comment side or message side answers %q, a table these rows name", table)
+		}
+		rows[table] = held
+	}
 	maps.Copy(rows, storetest.LaterReleaseRows(t, db, posts, reads...))
 	return rows
 }

@@ -204,44 +204,82 @@ func (r *laterRelays) passesOf(id string) []int {
 	return passes
 }
 
-type laterLockAsks struct {
-	key  string
-	mu   sync.Mutex
-	pids []uint32
+type laterRunning struct {
+	matches func(sql string, args []any) bool
+	mu      sync.Mutex
+	running map[uint32]int
 }
 
-func (l *laterLockAsks) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != store.OwnerLockStatement || !slices.ContainsFunc(data.Args, l.asks) {
+func laterRunningStatement(fragment string) *laterRunning {
+	return &laterRunning{
+		matches: func(sql string, _ []any) bool { return strings.Contains(sql, fragment) },
+		running: map[uint32]int{},
+	}
+}
+
+func laterAskingOwnerLock(key string) *laterRunning {
+	return &laterRunning{
+		matches: func(sql string, args []any) bool {
+			return sql == store.OwnerLockStatement && slices.ContainsFunc(args, func(arg any) bool {
+				keys, ok := arg.([]string)
+				return ok && slices.Contains(keys, key)
+			})
+		},
+		running: map[uint32]int{},
+	}
+}
+
+func (r *laterRunning) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return r.start(ctx, conn, r.matches(data.SQL, data.Args))
+}
+
+func (r *laterRunning) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	r.end(ctx)
+}
+
+func (r *laterRunning) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return r.start(ctx, conn, slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool {
+		return r.matches(query.SQL, query.Arguments)
+	}))
+}
+
+func (*laterRunning) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *laterRunning) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	r.end(ctx)
+}
+
+func (r *laterRunning) start(ctx context.Context, conn *pgx.Conn, matched bool) context.Context {
+	if !matched {
 		return ctx
 	}
-	l.mu.Lock()
-	if pid := conn.PgConn().PID(); !slices.Contains(l.pids, pid) {
-		l.pids = append(l.pids, pid)
-	}
-	l.mu.Unlock()
-	return ctx
+	pid := conn.PgConn().PID()
+	r.mu.Lock()
+	r.running[pid]++
+	r.mu.Unlock()
+	return context.WithValue(ctx, r, pid)
 }
 
-func (l *laterLockAsks) asks(arg any) bool {
-	keys, ok := arg.([]string)
-	return ok && slices.Contains(keys, l.key)
+func (r *laterRunning) end(ctx context.Context) {
+	pid, ok := ctx.Value(r).(uint32)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running[pid]--; r.running[pid] <= 0 {
+		delete(r.running, pid)
+	}
 }
 
-func (l *laterLockAsks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *laterRunning) backends() []uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Collect(maps.Keys(r.running))
+}
 
-func (l *laterLockAsks) queuedBehind(ctx context.Context, holder pgx.Tx) ([]uint32, error) {
-	l.mu.Lock()
-	asked := slices.Clone(l.pids)
-	l.mu.Unlock()
-	var queued []uint32
-	for _, pid := range asked {
-		behind, err := storetest.QueuedBehind(ctx, holder, pid)
-		if err != nil {
-			return nil, err
-		}
-		if behind {
-			queued = append(queued, pid)
-		}
-	}
-	return queued, nil
+func (r *laterRunning) runs(pid uint32) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running[pid] > 0
 }

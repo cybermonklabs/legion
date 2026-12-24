@@ -5,8 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -35,7 +33,7 @@ func laterRelayAcrossTheRetry(t *testing.T, race laterRace) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	listener := newStandInListener(t, map[string]string{laterRaced: answersStored}, nil)
-	relayReads := &laterRunning{text: laterRelayLockedRead, running: map[uint32]int{}}
+	relayReads := laterRunningStatement(laterRelayLockedRead)
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) { input.Store = tracedStore(t, input.Store, relayReads) })
 	run := &laterRaceRun{
 		rig: rig, post: seedLaterCommentRetryOfAMirror(t, rig.database, rig), relayReads: relayReads,
@@ -96,8 +94,7 @@ func laterRetryCommits(_ context.Context, t *testing.T, run *laterRaceRun) func(
 		target := "session:" + laterRaced
 		claim := laterClaimAttempt(t, run.rig.database.Pool, "the Retry's claim, lapsed on the message side and as the "+
 			"mirror copies it", run.post, 2, 2*model.DeliveryClaimLapse, target)
-		laterExec(t, run.rig.database, "that claim on the Retry's message intent",
-			`update delivery_intents set claimed_at = $2 where id = $1`, committed[0].ID, claim)
+		laterClaimIntent(t, run.rig.database, "that claim on the Retry's message intent", committed[0].ID, claim)
 		requireLaterInStep(t, run.rig.database, "the attempt 2 the Retry took", run.post, target, 2, committed[0].ID)
 	}
 	run.before = run.rows(t)
@@ -110,8 +107,9 @@ func laterTakeQueuesTheRelay(ctx context.Context, t *testing.T, run *laterRaceRu
 	return func() {
 		queued := testwait.Receive(t, "the take to commit once the relay's locked read queued behind it or the pass ended", ended)
 		if !queued.relay {
-			t.Errorf("the relay's locked read never queued behind the transaction that took the attempt, the "+
-				"statements queued behind it being %q, want that read to wait for it", queued.others)
+			t.Errorf("the relay's locked read never queued behind the transaction that took the attempt, the statements "+
+				"queued behind it on backends not in the earlier snapshot of that read's backends being %q, want that "+
+				"read to wait for it", queued.others)
 		}
 		laterNeitherClaimedNorSent(t, run)
 	}
@@ -212,22 +210,23 @@ type laterQueuedBehind struct {
 func (q *laterQueuedBehind) read(
 	ctx context.Context, t *testing.T, db *store.Store, take pgx.Tx, holder int64, relayReads *laterRunning,
 ) (bool, error) {
-	running := []int64{}
-	for _, pid := range relayReads.backends() {
-		queued, err := storetest.QueuedBehind(ctx, take, pid)
-		if err != nil {
-			return false, err
-		}
-		if queued && relayReads.runs(pid) {
-			q.relay = true
-			return true, nil
-		}
-		running = append(running, int64(pid))
+	snapshot := relayReads.backends()
+	queued, err := storetest.QueuedAmong(ctx, take, snapshot)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(queued, relayReads.runs) {
+		q.relay = true
+		return true, nil
+	}
+	earlier := make([]int64, len(snapshot))
+	for index, pid := range snapshot {
+		earlier[index] = int64(pid)
 	}
 	rows, err := db.Pool.Query(ctx, `
 		select query from pg_stat_activity
 		where datname = current_database() and $1::bigint = any(pg_blocking_pids(pid)) and pid <> all($2::bigint[])
-	`, holder, running)
+	`, holder, earlier)
 	if err != nil {
 		return false, err
 	}
@@ -237,50 +236,10 @@ func (q *laterQueuedBehind) read(
 	}
 	for _, statement := range statements {
 		if !slices.Contains(q.others, statement) {
-			t.Logf("a statement other than the relay's locked read queued behind the take: %s", statement)
+			t.Logf("a backend not in the earlier snapshot of the relay's locked read's backends queued behind the take: %s",
+				statement)
 			q.others = append(q.others, statement)
 		}
 	}
 	return false, nil
-}
-
-type laterRunning struct {
-	text    string
-	mu      sync.Mutex
-	running map[uint32]int
-}
-
-func (r *laterRunning) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, r.text) {
-		return ctx
-	}
-	pid := conn.PgConn().PID()
-	r.mu.Lock()
-	r.running[pid]++
-	r.mu.Unlock()
-	return context.WithValue(ctx, r, pid)
-}
-
-func (r *laterRunning) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	pid, ok := ctx.Value(r).(uint32)
-	if !ok {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running[pid]--; r.running[pid] <= 0 {
-		delete(r.running, pid)
-	}
-}
-
-func (r *laterRunning) backends() []uint32 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Collect(maps.Keys(r.running))
-}
-
-func (r *laterRunning) runs(pid uint32) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.running[pid] > 0
 }

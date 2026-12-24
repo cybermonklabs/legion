@@ -154,9 +154,9 @@ func (rig sweepRig) mirroredPendingPair(issue string) string {
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', d.comment_id, d.target, d.attempt, 'issue:' || $2, 's1', 'mention', d.delivery,
-		       d.comment_id::text || ':session:s1:steer', d.claimed_at, d.created_at
+		       $3, d.claimed_at, d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.attempt = 2
-	`, post, issue)
+	`, post, issue, model.MessageIdempotencyKey(post, "aside"))
 	rig.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
 		select comment_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by

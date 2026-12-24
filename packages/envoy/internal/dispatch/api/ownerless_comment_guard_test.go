@@ -48,7 +48,11 @@ type ownerlessControl struct {
 	ref                  string
 }
 
-func (control ownerlessControl) blockRef() string { return control.ref + "#b-" + control.tailBlock }
+func (control ownerlessControl) blockRef() string { return control.blockRefUnder(control.ref) }
+
+func (control ownerlessControl) blockRefUnder(ref string) string {
+	return ref + "#b-" + control.tailBlock
+}
 
 const (
 	ownerlessHead  = "Heronsong"
@@ -233,7 +237,11 @@ func longCommentBody(t *testing.T, head, tail string) string {
 }
 
 func (thread ownerlessThread) ref(id, suffix string) string {
-	return "dispatch://" + thread.issue + "/comment/" + id + suffix
+	return commentRefUnder(thread.issue, id, suffix)
+}
+
+func commentRefUnder(key, id, suffix string) string {
+	return "dispatch://" + key + "/comment/" + id + suffix
 }
 
 var ownerlessReaders = []struct {
@@ -1298,16 +1306,16 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 				return "GET " + path + " as " + reader.name, readTreesAs(thread.handler, path, reader.request)
 			}
 			for _, key := range []string{thread.issue, unheld} {
-				comment := "dispatch://" + key + "/comment/" + thread.post
-				block := comment + "#b-" + thread.tailBlock
+				comment := commentRefUnder(key, thread.post, "")
+				block := commentRefUnder(key, thread.post, "#b-"+thread.tailBlock)
 				for _, query := range []url.Values{{"to": {comment}}, {"to": {block}}, {"from": {comment}}, {"from": {block}}} {
 					step, answer := references(query)
 					requireOwnerlessRefused(t, step, answer, http.StatusNotFound, "NOT_FOUND")
 				}
 			}
 			for _, control := range thread.controls {
-				for _, ref := range []string{control.ref, "dispatch://" + unheld + "/comment/" + control.id} {
-					block := ref + "#b-" + control.tailBlock
+				for _, ref := range []string{control.ref, commentRefUnder(unheld, control.id, "")} {
+					block := control.blockRefUnder(ref)
 					for _, read := range []struct {
 						query url.Values
 						word  string
