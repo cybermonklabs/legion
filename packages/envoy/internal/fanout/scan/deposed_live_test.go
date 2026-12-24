@@ -343,18 +343,21 @@ func requireNoAlert(t *testing.T, logs *logtest.Recorder, what string) {
 }
 
 // awaitBCopies waits until the session's mailbox in its first context holds a copy of each source
-// of want, once each and in that order, and nothing else, failing the test at once where B's run
-// ends first.
-func (r *gapRig) awaitBCopies(t *testing.T, what string, b *bRun, want ...uint64) {
+// of want, once each and in that order, and nothing else. It fails the test at once where B's run
+// ends first, or where logs, B's log, holds a damage alert first: an owner that alerts holds its
+// slot, so its run does not end, and it copies again only once a read store.DamageRelease later
+// finds the damage ended.
+func (r *gapRig) awaitBCopies(t *testing.T, what string, b *bRun, logs *logtest.Recorder, want ...uint64) {
 	t.Helper()
 	copied := testwait.Until(t, fmt.Sprintf("%s: the copies %v in the mailbox", what, want), func() ([]uint64, bool) {
-		if b.ended() {
+		if _, _, alerted := fanouttest.DamageAlert(logs.Records()); alerted || b.ended() {
 			return nil, true
 		}
 		got := r.copiedSources(t, r.sid, ctxN(1))
 		return got, slices.Equal(got, want)
 	})
 	if copied == nil {
+		requireNoAlert(t, logs, fmt.Sprintf("%s, before the mailbox held the copies %v", what, want))
 		t.Fatalf("%s: B's owner ended its run with %v before the mailbox held the copies %v", what, b.err, want)
 	}
 }
@@ -390,9 +393,9 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 	requireNoAlert(t, &logs, "on a record its stale reads could not weigh")
 	at.Release()
 	info.Release()
-	r.awaitBCopies(t, "once B's reads answer without another delivery", b, r.m1, m2, m3)
+	r.awaitBCopies(t, "once B's reads answer without another delivery", b, &logs, r.m1, m2, m3)
 	m4 := r.directMail(t, r.sid)
-	r.awaitBCopies(t, "after the recovered gap", b, r.m1, m2, m3, m4)
+	r.awaitBCopies(t, "after the recovered gap", b, &logs, r.m1, m2, m3, m4)
 }
 
 // (dl13) Fan-out's layout durables have no filter, so the owner reads each sequence a delivery
@@ -428,7 +431,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		m2 := r.directMail(t, r.sid)
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
-		r.awaitBCopies(t, "B's copy of m2 past the deleted f", b, r.m1, m2)
+		r.awaitBCopies(t, "B's copy of m2 past the deleted f", b, &logs, r.m1, m2)
 		requireNoAlert(t, &logs, "at a sequence the deleted list names")
 	})
 	t.Run("a sequence one read dropped", func(t *testing.T) {
@@ -440,7 +443,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
 		fanouttest.RequireReplaced(t, "B's first read of f", at)
-		r.awaitBCopies(t, "B's copy of m2 once its read of f again returns f", b, r.m1, m2)
+		r.awaitBCopies(t, "B's copy of m2 once its read of f again returns f", b, &logs, r.m1, m2)
 		if reads := at.Requests(); reads < 2 {
 			t.Fatalf("B read f %d times before it copied m2, want a read again after the one that answered no message", reads)
 		}
@@ -458,7 +461,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
 		fanouttest.RequireReplaced(t, "B's first read of the deleted list", info)
-		r.awaitBCopies(t, "B's copy of m2 once a deleted list names f", b, r.m1, m2)
+		r.awaitBCopies(t, "B's copy of m2 once a deleted list names f", b, &logs, r.m1, m2)
 		if reads := info.Requests(); reads < 2 {
 			t.Fatalf("B read the deleted list %d times before it copied m2, want a read again after the stale one", reads)
 		}
