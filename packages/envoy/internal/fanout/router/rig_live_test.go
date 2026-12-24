@@ -136,7 +136,6 @@ func (w *world) config(holder string) router.Config {
 			Holder:       holder,
 			ContextCap:   contextCap,
 			ScopePermits: native.ScopePermits,
-			Visibility:   privateProjects{},
 			Authority: store.AuthorityConfig{
 				Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{},
 				PassEvery: time.Second,
@@ -301,7 +300,8 @@ func (w *world) startArm(t *testing.T, member int, cfg router.Config) (*router.A
 	return arm, r
 }
 
-// privateProjects is the project visibility reader the owners take: every project private.
+// privateProjects is the authority writer's reader of each project's visibility the owners take:
+// every project private.
 type privateProjects struct{}
 
 func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {

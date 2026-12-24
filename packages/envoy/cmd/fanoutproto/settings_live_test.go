@@ -30,7 +30,7 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := armConfig(v, nil, nil, nil, nil).Batch; got != 256 {
+	if got := armConfig(v, nil, nil, nil).Batch; got != 256 {
 		t.Fatalf("the arm's Batch with %s unset is %d, want 256", batchSetting, got)
 	}
 	for _, value := range []string{"1", "3", "4096"} {
@@ -38,7 +38,7 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readSettings with %s=%s: %v", batchSetting, value, err)
 		}
-		if got := armConfig(v, nil, nil, nil, nil).Batch; strconv.Itoa(got) != value {
+		if got := armConfig(v, nil, nil, nil).Batch; strconv.Itoa(got) != value {
 			t.Fatalf("the arm's Batch with %s=%s is %d", batchSetting, value, got)
 		}
 	}
@@ -65,7 +65,7 @@ func TestTheDispatchSettingsAreWhereAndAsWhomTheWriterReadsEachProjectsVisibilit
 		t.Fatal(err)
 	}
 	want := protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 4}
-	if got, err := armConfig(v, nil, nil, nil, nil).Authority.Visibility.Visibility(testwait.Context(t), "INFRA"); err != nil || got != want {
+	if got, err := armConfig(v, nil, nil, nil).Authority.Visibility.Visibility(testwait.Context(t), "INFRA"); err != nil || got != want {
 		t.Fatalf("the writer's read of INFRA's visibility = %+v, %v; want %+v", got, err, want)
 	}
 	without := func(name string) []string {

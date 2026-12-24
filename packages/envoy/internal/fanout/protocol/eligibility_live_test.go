@@ -609,19 +609,16 @@ func TestEachCopyCarriesTheSessionContextsItsSourceIsCopiedToAndNoMarkerDoes(t *
 }
 
 // Every decision of what a context's scope permits is the contracts' predicate the core is given,
-// with the origin project's visibility from the reader it is given: a core missing either is
-// refused; a predicate that permits nothing leaves direct mail, a project-less direct message, an
-// agent input above the cut and a topic copied nowhere, each asked of it once with the context's
-// approve-only flag and the copy's origin project, subject and that project's visibility; and under
-// native.ScopePermits a topic of a public, a private and an unread project reaches a context of each
-// scope as its rules say.
+// with the origin project's visibility from the pass line in force at the source: a core missing
+// the predicate is refused; a predicate that permits nothing leaves direct mail, a project-less
+// direct message, an agent input above the cut and a topic copied nowhere, each asked of it once
+// with the context's approve-only flag and the copy's origin project, subject and that project's
+// visibility; and under native.ScopePermits a topic of a public, a private and an unread project
+// reaches a context of each scope as its rules say.
 func TestEveryScopeDecisionIsTheGivenPredicates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		if _, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, Visibility: testVisibility{}}, protocol.State{}); err == nil {
+		if _, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1}, protocol.State{}); err == nil {
 			t.Fatal("a core with no scope predicate was made")
-		}
-		if _, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{}); err == nil {
-			t.Fatal("a core with no visibility reader was made")
 		}
 		type asked struct {
 			approveOnly      bool
@@ -637,6 +634,7 @@ func TestEveryScopeDecisionIsTheGivenPredicates(t *testing.T) {
 		approving := scope("INFRA")
 		approving.ApproveOnly = true
 		step(t, p, registration(t, 1, "ses_a", ctxID(1), approving, "notifications.team.>"))
+		step(t, p, passRecord(t, 2, at(9), []string{"INFRA"}, nil))
 		sources := []asked{
 			{true, "INFRA", contracts.AgentSubject("INFRA", "ses_a"), native.ProjectVisibilityPrivate},
 			{true, "", contracts.AgentSubject(contracts.NoProject, "ses_a"), native.ProjectVisibilityUnknown},
@@ -664,6 +662,7 @@ func TestEveryScopeDecisionIsTheGivenPredicates(t *testing.T) {
 		for i, sc := range scopes {
 			step(t, settled, registration(t, uint64(i+1), "ses_a", ctxID(i+1), sc, "notifications.dispatch.>", "notifications.team.>"))
 		}
+		step(t, settled, passRecord(t, 5, at(9), []string{publicProject, privateProject, unreadProject}, nil))
 		names := map[string]string{ctxID(1): "public", ctxID(2): "person", ctxID(3): "named", ctxID(4): "read-person"}
 		issue := func(project string) string {
 			return "notifications.dispatch.issue." + project + "." + project + "-1.updated"
@@ -684,6 +683,72 @@ func TestEveryScopeDecisionIsTheGivenPredicates(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A project's visibility is the newest trusted pass line that names it before the source, held
+// within the freshness window: ses_b's context, whose scope is public and lists another project,
+// takes a copy of the project's topic only while that line is public and fresh, and ses_a's, whose
+// scope lists the project, takes each copy. A private line decides, though the private projects
+// bucket the core once read says public (the tests' old reader answers OPEN public); a later public
+// line, fresh, sends the copy; a line with no visibility makes the visibility unknown, and an older
+// public line still fresh does not outlive it, whether the newer line is of a failed read or one
+// the writer's lagging rule emptied; and a public line older than the freshness window is unknown.
+// Controls: visibility-read-from-the-bucket fails the private line's row, and
+// no-visibility-line-keeps-the-older-line the older public line's rows.
+func TestAProjectsVisibilityIsThePassLineInForceAtTheSource(t *testing.T) {
+	issue := "notifications.dispatch.issue." + publicProject + "." + publicProject + "-1.updated"
+	names := map[string]string{ctxID(1): "listed", ctxID(2): "public"}
+	type passLine struct {
+		at         int
+		outcome    listenerwire.CatchupPassOutcome
+		visibility native.ProjectVisibility
+		revision   uint64
+	}
+	const (
+		read   = listenerwire.CatchupPassSucceeded
+		failed = listenerwire.CatchupPassFailed
+	)
+	listedOnly, both := []string{"ses_a/listed"}, []string{"ses_a/listed", "ses_b/public"}
+	cases := []struct {
+		name   string
+		passes []passLine
+		source int
+		want   []string
+	}{
+		{"a private line though the bucket says public", []passLine{{5, read, native.ProjectVisibilityPrivate, 7}}, 15, listedOnly},
+		{"a later public line, fresh", []passLine{{5, read, native.ProjectVisibilityPrivate, 7}, {25, read, native.ProjectVisibilityPublic, 8}}, 35, both},
+		{"a line with no visibility, of a failed read", []passLine{{5, failed, native.ProjectVisibilityUnknown, 0}}, 15, listedOnly},
+		{"an older public line, then a newer one of a failed read", []passLine{{5, read, native.ProjectVisibilityPublic, 8}, {15, failed, native.ProjectVisibilityUnknown, 0}}, 25, listedOnly},
+		{"an older public line, then a newer one the lagging rule emptied", []passLine{{5, read, native.ProjectVisibilityPublic, 8}, {15, read, native.ProjectVisibilityUnknown, 0}}, 25, listedOnly},
+		{"a public line older than the freshness window", []passLine{{5, read, native.ProjectVisibilityPublic, 8}}, 66, listedOnly},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := onePartition(t, protocol.Config{})
+				step(t, p, registration(t, 1, "ses_a", ctxID(1), scope(publicProject), "notifications.dispatch.>"))
+				step(t, p, registration(t, 2, "ses_b", ctxID(2), protocol.Scope{Scope: native.ProjectScopePublic, Projects: []string{privateProject}}, "notifications.dispatch.>"))
+				seq := uint64(3)
+				for _, line := range c.passes {
+					readProjects, failedProjects := []string{publicProject}, []string(nil)
+					if line.outcome == failed {
+						readProjects, failedProjects = nil, readProjects
+					}
+					step(t, p, passRecordShaped(t, seq, 0, 1, at(line.at), readProjects, failedProjects, func(rec *listenerwire.CatchupPassRecord) {
+						rec.Projects[0].Visibility, rec.Projects[0].VisibilityRevision = native.ProjectVisibilityUnknown, nil
+						if line.visibility != native.ProjectVisibilityUnknown {
+							rec.Projects[0].Visibility, rec.Projects[0].VisibilityRevision = line.visibility, &line.revision
+						}
+					}))
+					seq++
+				}
+				result := step(t, p, source(seq, issue, at(c.source)))
+				if got := copiedTo(result.Writes, names); !slices.Equal(got, c.want) {
+					t.Errorf("OPEN's topic at t=%d is copied to %q, want %q", c.source, got, c.want)
+				}
+			})
+		})
+	}
 }
 
 // sessionsOf is n session ids of partition among partitions.

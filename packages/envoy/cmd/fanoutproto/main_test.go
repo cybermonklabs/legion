@@ -24,7 +24,7 @@ func TestEachWindowLineBeginsAtTheTimeOfTheLineBeforeIt(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&logs, nil))
-			arm, err := newArm(nil, v, nil, nil, logger, nil, nil)
+			arm, err := newArm(nil, v, nil, logger, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

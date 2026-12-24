@@ -602,7 +602,8 @@ type bearer string
 
 func (b bearer) Read() (string, error) { return string(b), nil }
 
-// privateProjects is the project visibility reader the arms take: every project private.
+// privateProjects is the authority writer's reader of each project's visibility the arms take:
+// every project private.
 type privateProjects struct{}
 
 func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {

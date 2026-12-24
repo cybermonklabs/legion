@@ -20,6 +20,21 @@
 // Authority records use listenerwire's shared codecs, every scope decision calls
 // Config.ScopePermits, and every publisher-source decision Config.PublisherSourceAllowed; the core
 // reads no store and keeps no private scope rule or lane.
+//
+// Each origin project's visibility, which the core asks Config.ScopePermits with, is the one the
+// pass records give at the source: the newest trusted pass line that names the project, applied at
+// or before the source, while that line's covered time is within the freshness window before the
+// source, the freshness rule of a repository set. A line with no visibility, of a failed read or
+// one the writer's lagging rule emptied, makes the visibility unknown, and an older line does not
+// outlive it: unlike a repository set, which a failed read keeps while it is fresh, a visibility
+// fails closed. A pass under new identities clears every project's visibility, as it clears each
+// project's last successful pass. A GitHub source held for the first pass after it takes each
+// project's visibility from that pass's line, and a backfilled one from the newest line among the
+// passes that decide it at its position, or from the first deciding pass after it where none
+// covered its window. Any other source decided behind the partition's position, by DecideAt or in
+// a backfill, takes the line in force at that position, which counts as within the window when it
+// covers a position after the source. An unknown visibility permits nothing beyond a scope's
+// listed projects and project-less mail, and a copy of no project has no visibility.
 package protocol
 
 import (
@@ -104,9 +119,6 @@ type Config struct {
 	// each copy of an agent input, direct mail, a project-less direct message and a topic, and the
 	// projects of a GitHub source's set in force a context sees; required.
 	ScopePermits ScopePermits
-	// Visibility reads each origin project's visibility, which the core passes to ScopePermits;
-	// required.
-	Visibility VisibilityReader
 	// SourceCheck is the program's ENVOY_FANOUT_SOURCE_CHECK: on, the core judges the publisher an
 	// envelope names by PublisherSourceAllowed before it writes any copy or marker of a source; off,
 	// it judges none.
@@ -438,8 +450,8 @@ func New(cfg Config, state State) (*Partition, error) {
 	if cfg.Partitions == 0 || cfg.Partition >= cfg.Partitions {
 		return nil, fmt.Errorf("protocol: partition %d of %d", cfg.Partition, cfg.Partitions)
 	}
-	if cfg.ScopePermits == nil || cfg.Visibility == nil {
-		return nil, errors.New("protocol: a core takes the contracts' ScopePermits predicate and a project visibility reader, and one was not given")
+	if cfg.ScopePermits == nil {
+		return nil, errors.New("protocol: a core takes the contracts' ScopePermits predicate, and none was given")
 	}
 	if cfg.SourceCheck && cfg.PublisherSourceAllowed == nil {
 		return nil, errors.New("protocol: a core whose source check is on takes the contracts' PublisherSourceAllowed table, and none was given")

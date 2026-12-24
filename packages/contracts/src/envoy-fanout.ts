@@ -892,9 +892,9 @@ export const FANOUT_SHAPES = {
     maxBytes: FANOUT_AUTHORITY_STATE_MAX_BYTES,
     together: [
       ["pass_seq", "pass_at"],
-      ["pass_visibility", "pass_visibility_revision"],
+      ["pass_visibility", "pass_visibility_revision", "pass_visibility_at"],
     ],
-    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force and its last successful pass, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
+    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force, its last successful pass and its visibility in force, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
     fields: [
       {
         name: "project",
@@ -927,7 +927,7 @@ export const FANOUT_SHAPES = {
         go: "PassVisibility",
         type: { of: "enum", list: "project_visibility" },
         optional: true,
-        doc: "The project's visibility in force for this partition: the visibility of the newest trusted pass line for the project that the partition read; absent where that line carries none. Not partition 0's floor.",
+        doc: "The project's visibility in force for this partition: the visibility of the newest trusted pass line for the project that the partition read, whatever that line's read of the project's repositories; absent where that line carries none, and after a pass under new identities of ENVOY_NOTIFICATIONS or ENVOY_CONTROL. Not partition 0's floor.",
       },
       {
         name: "pass_visibility_revision",
@@ -935,6 +935,13 @@ export const FANOUT_SHAPES = {
         type: seq(0),
         optional: true,
         doc: "The visibility_revision of that pass line, which only rises; present exactly where pass_visibility is.",
+      },
+      {
+        name: "pass_visibility_at",
+        go: "PassVisibilityAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "The covered time (covered_at) of that pass line's record, from which the visibility holds for the freshness window; present exactly where pass_visibility is. pass_at serves only a line that read the project's repositories.",
       },
     ],
   },
@@ -1127,6 +1134,7 @@ export interface FanoutAuthorityState extends Kept {
   readonly pass_at?: string;
   readonly pass_visibility?: (typeof PROJECT_VISIBILITIES)[number];
   readonly pass_visibility_revision?: number;
+  readonly pass_visibility_at?: string;
 }
 
 export interface FanoutLiveness extends Kept {

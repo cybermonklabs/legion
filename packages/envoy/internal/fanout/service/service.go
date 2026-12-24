@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -103,13 +102,13 @@ var omit func(subject string, seq uint64) bool
 
 // armConfig is the scan arm's configuration of o: the settings' partition count, holder, Batch,
 // context cap, agent-input cut and publisher-source check, judging by the contracts' lane table
-// (native.PublisherSourceAllowed); the contracts' scope predicate with the private projects
-// bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
-// and each project's visibility from Dispatch's membership answer, as the projected token each
-// token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; each owner's wait for its restore boundary set on boundaryWait; and the
-// omitted-source fault's hook, omit.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, boundaryWait *metrics.FixedGauge) scan.Config {
+// (native.PublisherSourceAllowed); the contracts' scope predicate, which the core asks with each
+// project's visibility from the pass records; partition 0's authority writer reading the settings'
+// projects from Cipher and each project's visibility from Dispatch's membership answer, as the
+// projected token each token file holds; o's times; the pinned connection; the guard's unreadable
+// subjects counted on unreadable; each owner's wait for its restore boundary set on boundaryWait;
+// and the omitted-source fault's hook, omit.
+func (o Options) armConfig(logger *slog.Logger, unreadable *metrics.Counter, boundaryWait *metrics.FixedGauge) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -118,7 +117,6 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		TTL:                    o.CopyTTL,
 		Batch:                  v.Batch,
 		ScopePermits:           native.ScopePermits,
-		Visibility:             &privateProjects{js: js},
 		SourceCheck:            v.SourceCheck,
 		PublisherSourceAllowed: native.PublisherSourceAllowed,
 		AgentInputAfter:        v.AgentInputAfter,
@@ -199,14 +197,10 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		return nil, err
 	}
 	logger := cmp.Or(opts.Logger, slog.Default())
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return nil, fmt.Errorf("service: open JetStream: %w", err)
-	}
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
-	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions)))
+	arm, err := scan.New(conn, opts.armConfig(logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions)))
 	if err != nil {
 		return nil, err
 	}

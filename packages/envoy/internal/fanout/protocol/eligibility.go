@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -19,14 +18,6 @@ type Scope struct {
 	ReadOnly    bool
 	ApproveOnly bool
 	Projects    []string
-}
-
-// VisibilityReader reads a project's visibility from Dispatch's project record: the core reads it
-// for the scope predicate, and partition 0's authority writer for each project's line of its pass
-// record. A read that fails answers its error, which the core takes as
-// native.ProjectVisibilityUnknown and the writer as a line that names no visibility.
-type VisibilityReader interface {
-	Visibility(ctx context.Context, project string) (ProjectVisibility, error)
 }
 
 // ProjectVisibility is one read of a project's visibility: native.ProjectVisibilityPublic or

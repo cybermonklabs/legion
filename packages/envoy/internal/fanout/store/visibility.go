@@ -29,8 +29,15 @@ const (
 	dispatchErrorExcerpt = 512
 )
 
+// VisibilityReader reads a project's visibility from Dispatch's project record, for the project's
+// line of each pass record of partition 0's authority writer (AuthorityConfig.Visibility). A read
+// that fails answers its error, which the writer takes as a line that names no visibility.
+type VisibilityReader interface {
+	Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error)
+}
+
 // DispatchVisibility reads each project's visibility from Dispatch's project record
-// (protocol.VisibilityReader): Dispatch's membership answer, GET /api/v2/projects/{key}/membership
+// (VisibilityReader): Dispatch's membership answer, GET /api/v2/projects/{key}/membership
 // asked with no person, which Dispatch serves to an account DISPATCH_ACCESS_ACCOUNTS lists,
 // presenting fan-out's own Dispatch account as its bearer. Its caller bounds each read through its
 // context.

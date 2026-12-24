@@ -1816,6 +1816,7 @@ func TestARestoreOfNotificationsWaitsForTheFirstNewPass(t *testing.T) {
 			r := &restoreRig{world: w}
 			cipher := startCipher(t, "P01")
 			cipher.dispatch.answer("P01", "acme/pub")
+			cipher.records.Set("P01", "public", 1)
 			var snap testnats.StreamSnapshot
 			if row.early {
 				snap = r.snapshot(t, bus.Stream)
@@ -1917,7 +1918,7 @@ func requireCopiedAfterThePasses(t *testing.T, w *world, owner *store.Owner) {
 	cw := writerOf(t, owner, 0)
 	reg := registrationOf(contracts.GithubRepositoryPrefix("acme", "pub") + ".>")
 	reg.Scope = &protocol.Scope{Scope: native.ProjectScopePublic}
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{"P01"}}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -2025,7 +2026,7 @@ type freshness struct {
 // context now.
 func newFreshness(t *testing.T, w *world, owner *store.Owner, window time.Duration) *freshness {
 	t.Helper()
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{"P01"}, FreshnessWindow: window}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, FreshnessWindow: window}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -2137,6 +2138,7 @@ func TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass(t *testing.T) 
 	r := &restoreRig{world: w}
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	cipher.records.Set("P01", "public", 1)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 	pass(t, a)
@@ -2190,6 +2192,7 @@ func TestALatePassIsNotFresh(t *testing.T) {
 			w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
 			cipher := startCipher(t, "P01")
 			cipher.dispatch.answer("P01", "acme/pub")
+			cipher.records.Set("P01", "public", 1)
 			owner, _, _ := w.acquire(t, 0, config(0, holderA))
 			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 			f := newFreshness(t, w, owner, window)
@@ -2238,6 +2241,7 @@ func TestASlowPassCoversOnlyWhatItsReadsSaw(t *testing.T) {
 	w := startWorld(t)
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	cipher.records.Set("P01", "public", 1)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{ReadTimeout: time.Minute}, "P01")
 	f := newFreshness(t, w, owner, window)
@@ -2275,6 +2279,7 @@ func TestASourceBeforeAWaitingPassIsHeldForAFreshOne(t *testing.T) {
 	w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	cipher.records.Set("P01", "public", 1)
 	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 	f := newFreshness(t, w, owner, window)

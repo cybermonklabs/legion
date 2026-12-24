@@ -49,7 +49,7 @@ func transferRegistration(start uint64, floorUnknown bool) protocol.ContextRecor
 func coreWithCut(t *testing.T, cut *protocol.Position) *protocol.Partition {
 	t.Helper()
 	p, err := protocol.New(protocol.Config{
-		Partition: 0, Partitions: 1, AgentInputAfter: cut, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		Partition: 0, Partitions: 1, AgentInputAfter: cut, ScopePermits: native.ScopePermits,
 	}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)

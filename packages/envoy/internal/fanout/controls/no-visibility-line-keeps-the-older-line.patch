@@ -1,0 +1,18 @@
+Control no-visibility-line-keeps-the-older-line of fanout-v-eligibility: a pass line with no
+visibility, of a failed read or one the writer's lagging rule emptied, leaves the project's older
+line's visibility in force, so an older public line still fresh outlives it.
+It must fail TestAProjectsVisibilityIsThePassLineInForceAtTheSource, its rows of an older public line:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAProjectsVisibilityIsThePassLineInForceAtTheSource$/^an_older_public_line,' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -215,7 +215,8 @@
+ 			seq := src.Seq
+ 			state.PassSeq, state.PassAt = &seq, rec.CoveredAt
+ 		}
+-		state.PassVisibility, state.PassVisibilityRevision, state.PassVisibilityAt = "", nil, time.Time{}
++		// Control no-visibility-line-keeps-the-older-line: a line with no visibility leaves the
++		// older line's visibility in force.
+ 		if visible {
+ 			revision := *line.VisibilityRevision
+ 			state.PassVisibility, state.PassVisibilityRevision, state.PassVisibilityAt = listenerwire.FanoutProjectVisibility(line.Visibility), &revision, rec.CoveredAt

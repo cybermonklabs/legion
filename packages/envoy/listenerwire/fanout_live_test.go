@@ -452,10 +452,10 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 }
 
 // One project's authority state is bounded by its encoding rather than by a count of keys: a state
-// with its pass and its visibility in force at their longest, the visibility private and its
-// revision JSONSequenceMax, whose keys bring it to exactly FanoutAuthorityStateMaxBytes is written
-// and read back, and one key more is refused by the encoder, and one byte more by the decoder, each
-// naming the record and its bound.
+// with its pass and its visibility in force at their longest, the visibility private, its revision
+// JSONSequenceMax and its covered time with nine fraction digits, whose keys bring it to exactly
+// FanoutAuthorityStateMaxBytes is written and read back, and one key more is refused by the
+// encoder, and one byte more by the decoder, each naming the record and its bound.
 func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	state := listenerwire.FanoutAuthorityState{
@@ -465,6 +465,7 @@ func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T)
 		PassAt:                 maximalTime,
 		PassVisibility:         listenerwire.FanoutProjectVisibilityPrivate,
 		PassVisibilityRevision: &maximalSeq,
+		PassVisibilityAt:       maximalTime,
 	}
 	key := func(i int) string { return fmt.Sprintf("o%07d.r", i) }
 	base := fanoutEncodedSize(t, state)

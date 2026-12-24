@@ -129,7 +129,7 @@ func (r *restoreRig) arm(t *testing.T, cw *store.CopyWriter, chain listenerwire.
 	t.Helper()
 	core, err := protocol.New(protocol.Config{
 		Partition: 0, Partitions: 1, AgentInputAfter: r.cut, Recovery: chain,
-		ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		ScopePermits: native.ScopePermits,
 	}, state)
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)

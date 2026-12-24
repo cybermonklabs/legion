@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -125,22 +124,14 @@ func TopicHolds(topic, subject string) bool {
 	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(topic))
 }
 
-// permits asks the contracts' predicate whether st's scope permits a copy of project and subject.
-func (p *Partition) permits(st ContextState, project, subject string) bool {
-	return p.permitsScope(st.Scope, project, subject)
+// permits asks the contracts' predicate whether st's scope permits a copy of src of project.
+func (p *Partition) permits(st ContextState, project string, src Source) bool {
+	return p.permitsScope(st.Scope, project, src.Subject, p.visibilityAt(project, src))
 }
 
 // permitsScope asks the contracts' predicate whether scope permits a copy of project and subject,
-// with the project's visibility from the reader, unknown where its read fails; a copy of no project
-// has no visibility to read.
-func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
-	visibility := native.ProjectVisibilityUnknown
-	if project != "" {
-		// The core decides with no context of its own: the reader bounds its own read.
-		if read, err := p.cfg.Visibility.Visibility(context.Background(), project); err == nil {
-			visibility = read.Visibility
-		}
-	}
+// with the project's visibility; a copy of no project has none.
+func (p *Partition) permitsScope(scope Scope, project, subject string, visibility native.ProjectVisibility) bool {
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }
 
@@ -258,7 +249,7 @@ func (p *Partition) sessionRecipients(src Source, cls Classification, notice boo
 	var out []recipient
 	for _, key := range p.sessionContexts(cls.Session) {
 		st := p.state.Contexts[key]
-		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src.Subject)) {
+		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src)) {
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
@@ -272,7 +263,7 @@ func (p *Partition) topicRecipients(src Source, cls Classification) []recipient 
 	var out []recipient
 	for _, key := range p.order {
 		st := p.state.Contexts[key]
-		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src.Subject) {
+		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src) {
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})

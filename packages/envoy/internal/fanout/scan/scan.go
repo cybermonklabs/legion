@@ -160,10 +160,9 @@ type Config struct {
 	// Records reads the chains of recovery records, nil for each stream's configuration
 	// (store.WriterConfig.Records).
 	Records store.RecoveryRecords
-	// ScopePermits is the contracts' scope predicate (native.ScopePermits) and Visibility the
-	// reader of each project's visibility the core asks it with; both required.
+	// ScopePermits is the contracts' scope predicate (native.ScopePermits), which the core asks with
+	// each project's visibility from the pass records; required.
 	ScopePermits protocol.ScopePermits
-	Visibility   protocol.VisibilityReader
 	// SourceCheck and PublisherSourceAllowed are the core's publisher-source check and the lane
 	// table it judges by (protocol.Config.SourceCheck, protocol.Config.PublisherSourceAllowed),
 	// which each owner the replica runs takes; the table is required while the check is on.
@@ -294,8 +293,8 @@ func (cfg Config) check() error {
 		return errors.New("scan: the arm's configuration names no partition count")
 	case cfg.Holder == "":
 		return errors.New("scan: the arm's configuration names no holder")
-	case cfg.ScopePermits == nil || cfg.Visibility == nil:
-		return errors.New("scan: the arm's configuration has no scope predicate or no project visibility reader")
+	case cfg.ScopePermits == nil:
+		return errors.New("scan: the arm's configuration has no scope predicate")
 	case cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:
 		return errors.New("scan: an interval or the batch of the arm's configuration is negative")
 	}

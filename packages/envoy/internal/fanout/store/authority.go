@@ -75,7 +75,7 @@ type AuthorityConfig struct {
 	HTTPClient *http.Client
 	// Visibility reads each project's visibility from Dispatch's project record in each pass, as
 	// fan-out's own Dispatch account (DispatchVisibility); required.
-	Visibility protocol.VisibilityReader
+	Visibility VisibilityReader
 	// Partitions is the partition count, every one of whose committed checkpoints passes a pass
 	// record before a line names that record's revision applied (fanout_applied_revision); 0
 	// confirms no revision.
@@ -725,17 +725,21 @@ func (a *AuthorityWriter) standingKeys() map[string]bool {
 	return keys
 }
 
-// widestPassAt is a stored time of the widest encoding a FanoutAuthorityState's pass_at takes:
-// every digit of its nanoseconds written.
+// widestPassAt is a stored time of the widest encoding a FanoutAuthorityState's pass_at and
+// pass_visibility_at take: every digit of its nanoseconds written.
 var widestPassAt = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 
 // authorityStateFits refuses repositories, a project's repositories sorted and each once, where the
-// project's authority state with every one of them and the widest last pass would pass
-// listenerwire.FanoutAuthorityStateMaxBytes. A partition's state of the project holds at most those
-// repositories: a repository's set names the project only where the project's answer names it.
+// project's authority state with every one of them, the widest last pass and the widest visibility
+// in force would pass listenerwire.FanoutAuthorityStateMaxBytes. A partition's state of the project
+// holds at most those repositories: a repository's set names the project only where the project's
+// answer names it.
 func authorityStateFits(project string, repositories []string) error {
 	widestSeq := uint64(native.JSONSequenceMax)
-	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: project, Keys: repositories, PassSeq: &widestSeq, PassAt: widestPassAt})
+	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{
+		Project: project, Keys: repositories, PassSeq: &widestSeq, PassAt: widestPassAt,
+		PassVisibility: listenerwire.FanoutProjectVisibilityPrivate, PassVisibilityRevision: &widestSeq, PassVisibilityAt: widestPassAt,
+	})
 	return err
 }
 

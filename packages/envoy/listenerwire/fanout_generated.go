@@ -549,13 +549,13 @@ type FanoutContextState struct {
 }
 
 // FanoutAuthorityState is the value of envoy_fanout's key authority.<partition>.<project>: one
-// project's repository keys in force and its last successful pass, as the partition's owner read
-// them from the authority change and pass records at its own source position, so each partition's
-// state matches its own checkpoint. It holds no other project's set. Its encoding is at most
-// FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.
-// Compatibility: a field added later is optional; a reader keeps each field it does not know in
-// Unknown and writes it back unchanged after its own fields when it writes the record again, and
-// refuses a record that lacks a required field.
+// project's repository keys in force, its last successful pass and its visibility in force, as the
+// partition's owner read them from the authority change and pass records at its own source
+// position, so each partition's state matches its own checkpoint. It holds no other project's set.
+// Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder
+// refuses a longer one. Compatibility: a field added later is optional; a reader keeps each field
+// it does not know in Unknown and writes it back unchanged after its own fields when it writes the
+// record again, and refuses a record that lacks a required field.
 type FanoutAuthorityState struct {
 	// The project, which the key names too.
 	Project string `json:"project"`
@@ -567,12 +567,17 @@ type FanoutAuthorityState struct {
 	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	PassAt time.Time `json:"pass_at,omitzero"`
 	// The project's visibility in force for this partition: the visibility of the newest trusted pass
-	// line for the project that the partition read; absent where that line carries none. Not partition
-	// 0's floor.
+	// line for the project that the partition read, whatever that line's read of the project's
+	// repositories; absent where that line carries none, and after a pass under new identities of
+	// ENVOY_NOTIFICATIONS or ENVOY_CONTROL. Not partition 0's floor.
 	PassVisibility FanoutProjectVisibility `json:"pass_visibility,omitempty"`
 	// The visibility_revision of that pass line, which only rises; present exactly where
 	// pass_visibility is.
 	PassVisibilityRevision *uint64 `json:"pass_visibility_revision,omitempty"`
+	// The covered time (covered_at) of that pass line's record, from which the visibility holds for
+	// the freshness window; present exactly where pass_visibility is. pass_at serves only a line that
+	// read the project's repositories.
+	PassVisibilityAt time.Time `json:"pass_visibility_at,omitzero"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -742,13 +747,14 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "presence_at", goName: "PresenceAt", kind: fanoutTime, optional: true},
 		{json: "absence_ms", goName: "AbsenceMs", kind: fanoutSeq, min: 0},
 	}},
-	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}, {"pass_visibility", "pass_visibility_revision"}}, fields: []fanoutField{
+	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}, {"pass_visibility", "pass_visibility_revision", "pass_visibility_at"}}, fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},
 		{json: "keys", goName: "Keys", kind: fanoutList, item: &fanoutField{kind: fanoutAuthorityKey}, minItems: 0, sorted: true},
 		{json: "pass_seq", goName: "PassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "pass_at", goName: "PassAt", kind: fanoutTime, optional: true},
 		{json: "pass_visibility", goName: "PassVisibility", kind: fanoutEnum, list: "project_visibility", optional: true},
 		{json: "pass_visibility_revision", goName: "PassVisibilityRevision", kind: fanoutSeq, min: 0, optional: true},
+		{json: "pass_visibility_at", goName: "PassVisibilityAt", kind: fanoutTime, optional: true},
 	}},
 	"FanoutLiveness": {fields: []fanoutField{
 		{json: "holder", goName: "Holder", kind: fanoutHolder},

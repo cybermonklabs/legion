@@ -340,7 +340,7 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 		switch {
 		case unknown:
 			result.ContextLost = append(result.ContextLost, key)
-		case copied && (notice || p.permitsScope(f.Scope, project, src.Subject)):
+		case copied && (notice || p.permitsScope(f.Scope, project, src.Subject, p.visibilityAt(project, src))):
 			recipients = append(recipients, recipient{key: key, project: project})
 		}
 	}

@@ -8,7 +8,6 @@
 package store_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -155,24 +155,11 @@ func requireVisibility(t *testing.T, what string, lines map[string]listenerwire.
 	}
 }
 
-// linesVisibility is a project visibility reader that answers each project's visibility as its
-// line names it, and an error for a line that names none: the visibility every delivery path takes
-// from the pass record.
-type linesVisibility map[string]listenerwire.CatchupPassProject
-
-func (l linesVisibility) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
-	line, ok := l[project]
-	if !ok || line.VisibilityRevision == nil {
-		return protocol.ProjectVisibility{}, errors.New("the pass record names no visibility of the project")
-	}
-	return protocol.ProjectVisibility{Visibility: line.Visibility, Revision: *line.VisibilityRevision}, nil
-}
-
 // (case 1) A project Dispatch answers closing, its visibility kept public while its switch to
 // private closes, is written private at its revision: F1's line names private at 7. A GitHub event
-// of F1's repository, decided by the protocol core from the stored records with F1's visibility as
-// that line names it, is copied to the context whose token lists F1, and to no context whose token
-// does not list it: a public scope's.
+// of F1's repository, decided by the protocol core from the stored records, which takes F1's
+// visibility from that line, is copied to the context whose token lists F1, and to no context
+// whose token does not list it: a public scope's.
 func TestAClosingProjectIsWrittenPrivateAtItsRevisionAndCopiesNothingToAnUnlistedContext(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -197,7 +184,7 @@ func TestAClosingProjectIsWrittenPrivateAtItsRevisionAndCopiesNothingToAnUnliste
 		stored = append(stored, w.storedSource(t, rec.msg.Sequence))
 	}
 
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: linesVisibility(lines)}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -289,6 +276,151 @@ func TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls(t *testing.T) {
 	if want := []string{"absent", "absent", "5", "5", "7", "7"}; !slices.Equal(got, want) {
 		t.Errorf("F1's applied revisions across the passes are %v, want %v", got, want)
 	}
+}
+
+// A line names fanout_applied_revision r only once every partition has decided a source after the
+// first pass record that names r by that record's line, and committed a checkpoint past it. Each
+// partition's core decides from the stored records, with each project's visibility from the pass
+// lines alone, and has one context that lists F1 and one whose public scope lists G1 alone, each
+// following F1's issue topic. Pass 1 names F1 public at 4, and each partition copies the topic's
+// next source to both contexts and commits past it. Dispatch makes F1 private at 5, which pass 2
+// names, applying 4. Partition 0 decides the topic's next source by that line, copying it to its
+// listed context alone, and commits past it. Partition 1 decides it the same way, but the rig's
+// proxy holds its copy, so its checkpoint stays behind pass 2: pass 3 still applies 4, and neither
+// of partition 1's mailboxes holds a copy of that source. Once the proxy lets the copy through and
+// partition 1 commits past the source, pass 4 applies 5, and partition 1's public context still
+// holds no copy of it. TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls moves each
+// checkpoint itself and decides no source, so it shows the writer's rule and not this premise.
+func TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALineAtOrAboveIt(t *testing.T) {
+	const partitions = 2
+	const topic, subject = "notifications.dispatch.>", "notifications.dispatch.issue.F1.F1-1.updated"
+	w := startWorld(t)
+	type partitionRig struct {
+		owner *store.Owner
+		proxy *testnats.Proxy
+		core  *protocol.Partition
+		cw    *store.CopyWriter
+		sid   string
+	}
+	sessionOf := func(partition uint32) string {
+		for n := range uint32(10000) {
+			if candidate := sid(n); native.FanoutPartition(candidate, partitions) == partition {
+				return candidate
+			}
+		}
+		t.Fatalf("no fixture session belongs to partition %d", partition)
+		return ""
+	}
+	rigs := make([]partitionRig, partitions)
+	for p := range uint32(partitions) {
+		owner, _, proxy := w.acquire(t, int(p), config(p, holderA))
+		core, err := protocol.New(protocol.Config{Partition: p, Partitions: partitions, ScopePermits: native.ScopePermits}, protocol.State{})
+		if err != nil {
+			t.Fatalf("protocol.New(partition %d): %v", p, err)
+		}
+		rigs[p] = partitionRig{owner: owner, proxy: proxy, core: core, cw: writerOf(t, owner, 0), sid: sessionOf(p)}
+	}
+	cipher := startCipher(t, "F1")
+	cipher.dispatch.answer("F1", "acme/f1")
+	m := startMembership(t)
+	m.set("F1", "public", false, 4)
+	a := m.writer(t, rigs[0].owner, cipher, store.AuthorityConfig{Partitions: partitions}, "F1")
+
+	listedCtx, publicCtx := ctxN(1), ctxN(2)
+	var first []protocol.Source
+	for _, r := range rigs {
+		listed, public := registrationOf(topic), registrationOf(topic)
+		listed.Scope = &protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{"F1"}}
+		public.Scope = &protocol.Scope{Scope: native.ProjectScopePublic, Projects: []string{"G1"}}
+		first = append(first, w.contextRecord(t, r.sid, listedCtx, listed), w.contextRecord(t, r.sid, publicCtx, public))
+	}
+	pass := func(what, want string) []protocol.Source {
+		t.Helper()
+		after := w.lastSeq(t)
+		_, lines := w.visibilityPass(t, what, a)
+		requireVisibility(t, what, lines, "F1", want)
+		var records []protocol.Source
+		for _, rec := range w.authorityRecords(t, after) {
+			records = append(records, w.storedSource(t, rec.msg.Sequence))
+		}
+		return records
+	}
+	topicSource := func() protocol.Source {
+		t.Helper()
+		return w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: subject, Data: []byte(`{"test":"F1's issue"}`)}))
+	}
+	type owed struct {
+		write protocol.Write
+		src   protocol.Source
+	}
+	decide := func(r partitionRig, sources []protocol.Source) []owed {
+		t.Helper()
+		var copies []owed
+		for _, src := range sources {
+			for _, write := range mailboxWrites(t, r.core, src) {
+				if write.Kind == protocol.WriteCopy {
+					copies = append(copies, owed{write: write, src: src})
+				}
+			}
+		}
+		return copies
+	}
+	requireCopies := func(what string, r partitionRig, listed, public []uint64) {
+		t.Helper()
+		for _, c := range []struct {
+			name, ctx string
+			want      []uint64
+		}{{"listed", listedCtx, listed}, {"public", publicCtx, public}} {
+			if got := w.copiedSources(t, &fanouttest.HeadContext{SID: r.sid, Ctx: c.ctx}); !slices.Equal(got, c.want) {
+				t.Errorf("%s: %s's %s context holds copies of the sources %v, want %v", what, r.sid, c.name, got, c.want)
+			}
+		}
+	}
+
+	first = append(first, pass("pass 1, F1 public at 4", "public at 4")...)
+	publicSource := topicSource()
+	first = append(first, publicSource)
+	for p, r := range rigs {
+		for _, o := range decide(r, first) {
+			storeOne(t, r.cw, o.write, o.src)
+		}
+		w.advanceTo(t, r.owner, publicSource.Seq)
+		requireCopies(fmt.Sprintf("partition %d, the source after pass 1", p), r, []uint64{publicSource.Seq}, []uint64{publicSource.Seq})
+	}
+
+	m.set("F1", "private", false, 5)
+	second := pass("pass 2, F1 private at 5", "private at 5, applied 4")
+	privateSource := topicSource()
+	second = append(second, privateSource)
+	for _, o := range decide(rigs[0], second) {
+		storeOne(t, rigs[0].cw, o.write, o.src)
+	}
+	w.advanceTo(t, rigs[0].owner, privateSource.Seq)
+	requireCopies("partition 0, the source after pass 2", rigs[0], []uint64{publicSource.Seq, privateSource.Seq}, []uint64{publicSource.Seq})
+
+	held := rigs[1]
+	hold := held.proxy.Withhold(mailboxOf(t, held.sid, listedCtx), "")
+	t.Cleanup(hold.Release)
+	copies := decide(held, second)
+	if len(copies) != 1 || copies[0].write.Context != listedCtx || copies[0].src.Seq != privateSource.Seq {
+		t.Fatalf("partition 1 owes the copies %+v after pass 2, want one copy of the source at %d to its listed context", copies, privateSource.Seq)
+	}
+	stored := make(chan error, 1)
+	go func() {
+		_, err := held.cw.Store(testnats.Context(t), copies[0].write, copies[0].src)
+		stored <- err
+	}()
+	testwait.Receive(t, "partition 1's copy of the source after pass 2 to reach the proxy", hold.Held())
+	pass("pass 3, partition 1's copy held", "private at 5, applied 4")
+	requireCopies("partition 1, its copy held", held, []uint64{publicSource.Seq}, []uint64{publicSource.Seq})
+
+	hold.Release()
+	if err := testwait.Receive(t, "partition 1's held copy to be stored", stored); err != nil {
+		t.Fatalf("store partition 1's copy of the source at %d: %v", privateSource.Seq, err)
+	}
+	w.advanceTo(t, held.owner, privateSource.Seq)
+	pass("pass 4, both partitions past pass 2", "private at 5, applied 5")
+	requireCopies("partition 1, past the source after pass 2", held, []uint64{publicSource.Seq, privateSource.Seq}, []uint64{publicSource.Seq})
 }
 
 // (case 3) Where the writer's last line for a project is public and Dispatch answers it private or

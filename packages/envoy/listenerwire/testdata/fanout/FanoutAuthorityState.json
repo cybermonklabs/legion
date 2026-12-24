@@ -6,12 +6,12 @@
       "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.widget\",\"acme.zeta\"],\"pass_seq\":880,\"pass_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
-      "name": "a project whose visibility in force for the partition is private at revision 42",
-      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.widget\"],\"pass_seq\":880,\"pass_at\":\"2026-12-12T04:00:30.5Z\",\"pass_visibility\":\"private\",\"pass_visibility_revision\":42}"
+      "name": "a project whose visibility in force for the partition is private at revision 42, by the line of its last successful pass",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.widget\"],\"pass_seq\":880,\"pass_at\":\"2026-12-12T04:00:30.5Z\",\"pass_visibility\":\"private\",\"pass_visibility_revision\":42,\"pass_visibility_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
-      "name": "a project whose visibility in force is public at revision 0",
-      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"public\",\"pass_visibility_revision\":0}"
+      "name": "a project whose visibility in force is public at revision 0, by a line whose read of its repositories failed",
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"public\",\"pass_visibility_revision\":0,\"pass_visibility_at\":\"2026-12-12T04:01:00Z\"}"
     },
     {
       "name": "a project with no set in force and no pass yet",
@@ -78,19 +78,27 @@
     },
     {
       "name": "a visibility in force with no revision",
-      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"private\"}"
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"private\",\"pass_visibility_at\":\"2026-12-12T04:00:30Z\"}"
     },
     {
       "name": "a visibility revision with no visibility",
-      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility_revision\":42}"
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility_revision\":42,\"pass_visibility_at\":\"2026-12-12T04:00:30Z\"}"
+    },
+    {
+      "name": "a visibility and its revision with no covered time",
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"private\",\"pass_visibility_revision\":42}"
+    },
+    {
+      "name": "a visibility's covered time with no visibility",
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility_at\":\"2026-12-12T04:00:30Z\"}"
     },
     {
       "name": "a visibility outside public and private",
-      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"closing\",\"pass_visibility_revision\":42}"
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"closing\",\"pass_visibility_revision\":42,\"pass_visibility_at\":\"2026-12-12T04:00:30Z\"}"
     },
     {
       "name": "a visibility revision that is a string",
-      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"private\",\"pass_visibility_revision\":\"42\"}"
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_visibility\":\"private\",\"pass_visibility_revision\":\"42\",\"pass_visibility_at\":\"2026-12-12T04:00:30Z\"}"
     }
   ]
 }

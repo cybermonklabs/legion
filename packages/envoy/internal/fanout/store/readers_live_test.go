@@ -91,7 +91,7 @@ type checked struct {
 // minute short of protocol.AbsenceLimit, as its former owner left the clock.
 func nearLimit(t *testing.T, sid string, partitions uint32) *protocol.Partition {
 	t.Helper()
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits, Visibility: privateProjects{}}, protocol.State{
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits}, protocol.State{
 		Contexts: map[protocol.ContextKey]protocol.ContextState{{Session: sid, Context: ctxN(1)}: {
 			Status: listenerwire.FanoutContextStatusRegistered, Change: newChangeID(), Cut: 1, Revision: 1, Epoch: 1, Parts: 1,
 			Scope: testScope, Absence: protocol.AbsenceLimit - time.Minute,
@@ -525,7 +525,7 @@ func TestAnAbsenceCheckEndsUnderSteadyPresenceWrites(t *testing.T) {
 		t.Fatalf("the owner's presence reader: %v", err)
 	}
 	t.Cleanup(reader.Stop)
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits, Visibility: privateProjects{}}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}

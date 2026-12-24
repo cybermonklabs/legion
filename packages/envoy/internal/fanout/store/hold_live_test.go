@@ -148,7 +148,6 @@ func startHeldRun(t *testing.T, arm heldArmCase, pinnedLog *slog.Logger) *heldRu
 		Holder:       holderA,
 		ContextCap:   contextCap,
 		ScopePermits: native.ScopePermits,
-		Visibility:   privateProjects{},
 		Authority: store.AuthorityConfig{
 			Projects: []string{project}, CipherURL: cipher.url, CipherAccount: cipher.account, Visibility: privateProjects{},
 			PassEvery: 500 * time.Millisecond,
