@@ -305,6 +305,7 @@ go_test(
                 }],
             },
         ]),
+        "LOADTEST_TENFOLD_COUNTS_CORPUS": "1",
     },  # keep
     services = ["postgres"],
     deps = [

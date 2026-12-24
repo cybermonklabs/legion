@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +18,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain makes Production's seeded template before the tests where
+// ISSUELISTSEED_PRODUCTION_TEMPLATE is set, as issuelistseed_test sets it, so the profile test
+// that reads it does not pay its seed inside Bazel's 60 s case cap; every other run seeds it in the
+// first test that asks.
+func TestMain(m *testing.M) {
+	var eager []storetest.Filled
+	if os.Getenv("ISSUELISTSEED_PRODUCTION_TEMPLATE") != "" {
+		eager = append(eager, productionTemplate)
+	}
+	os.Exit(storetest.MainEager(m, eager...))
+}
+
+var productionSeed struct {
+	sync.Mutex
+	corpus Corpus
+}
+
+var productionTemplate = storetest.Filled{Key: "issuelistseed.production", Fill: func(ctx context.Context, database *store.Store) error {
+	corpus, err := Seed(ctx, database.Pool, Production)
+	if err != nil {
+		return err
+	}
+	productionSeed.Lock()
+	defer productionSeed.Unlock()
+	productionSeed.corpus = corpus
+	return nil
+}}
+
+func seededProduction(t *testing.T) (*store.Store, Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, productionTemplate)
+	productionSeed.Lock()
+	defer productionSeed.Unlock()
+	return database, productionSeed.corpus
+}
 
 func seeded(t *testing.T, profile Profile) (*store.Store, Corpus) {
 	t.Helper()
@@ -173,7 +208,7 @@ func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projec
 // append leaves them.
 func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	t.Parallel()
-	database, corpus := seeded(t, Production)
+	database, corpus := seededProduction(t)
 	ctx := context.Background()
 	projects := corpus.ProjectKeys()
 

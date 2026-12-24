@@ -36,9 +36,15 @@ import (
 )
 
 // TestMain removes the binaries the tests built (cmdtest) and runs the tests through
-// storetest.Main, which storetest.Open needs.
+// storetest.MainEager, which storetest.Open needs. Where LOADTEST_TENFOLD_COUNTS_CORPUS is set, as
+// loadtest_test sets it, it makes TestTheV2TenfoldCountsCountWhatTheFormsKeep's seeded template
+// before the tests, so that test does not pay its seed inside Bazel's 60 s case cap.
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
+	var eager []storetest.Filled
+	if os.Getenv("LOADTEST_TENFOLD_COUNTS_CORPUS") != "" {
+		eager = append(eager, tenfoldCountsTemplate)
+	}
+	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m, eager...) }))
 }
 
 const (

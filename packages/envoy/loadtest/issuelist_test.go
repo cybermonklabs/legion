@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -937,6 +938,37 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	}
 }
 
+var tenfoldCountsSeed struct {
+	sync.Mutex
+	corpus  issuelistseed.Corpus
+	private issuelistseed.ProjectSize
+}
+
+var tenfoldCountsTemplate = storetest.Filled{Key: "loadtest.tenfold-counts", Fill: func(ctx context.Context, database *store.Store) error {
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
+	if err != nil {
+		return err
+	}
+	if err := issuelistseed.WriteLargestProjectReader(ctx, database.Pool, corpus); err != nil {
+		return err
+	}
+	if _, err := writeRestrictedReader(ctx, database.Pool, corpus); err != nil {
+		return err
+	}
+	private, err := writePrivateProject(ctx, database.Pool, corpus)
+	if err != nil {
+		return err
+	}
+	corpus.PrivateProject = private.Key
+	if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
+		return err
+	}
+	tenfoldCountsSeed.Lock()
+	defer tenfoldCountsSeed.Unlock()
+	tenfoldCountsSeed.corpus, tenfoldCountsSeed.private = corpus, private
+	return nil
+}}
+
 // TestTheV2TenfoldCountsCountWhatTheFormsKeep runs routes-INFRA-7548-v2-tenfold.counts.sql on
 // Production's corpus (issuelistseed.Production) in a database of its own, beside the walk reader,
 // the restricted reader and the private project as the Tenfold seed writes them
@@ -979,25 +1011,10 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 // first-hand, since they read the listener's roster.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	ctx := context.Background()
-	db := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, db.Pool, issuelistseed.Production)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := issuelistseed.WriteLargestProjectReader(ctx, db.Pool, corpus); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err != nil {
-		t.Fatal(err)
-	}
-	private, err := writePrivateProject(ctx, db.Pool, corpus)
-	if err != nil {
-		t.Fatal(err)
-	}
-	corpus.PrivateProject = private.Key
-	if corpus, err = issuelistseed.WriteBoard(ctx, db.Pool, corpus); err != nil {
-		t.Fatal(err)
-	}
+	db := storetest.OpenFilled(t, tenfoldCountsTemplate)
+	tenfoldCountsSeed.Lock()
+	corpus, private := tenfoldCountsSeed.corpus, tenfoldCountsSeed.private
+	tenfoldCountsSeed.Unlock()
 	t.Logf("the private project: %s, %d issues (%d open); the board: %d open asks, %d read marks", private.Key, private.Issues, private.Open, corpus.OpenAsks, corpus.ReadMarks)
 	values := v2TenfoldCountValues(t, corpus)
 	type rowQuerier interface {
