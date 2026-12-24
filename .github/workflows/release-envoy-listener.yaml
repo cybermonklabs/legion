@@ -124,24 +124,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # Go for go-envoy's restore below, whose key carries the version this step sets up.
       - &setup_go_envoy
-        id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - &restore_go_envoy
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
@@ -208,10 +197,8 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # go-envoy, as in build, for the smoke test's build: go-envoy-test holds more of it, and
-      # restored slower than the build it saved.
+      # Go for the smoke test's build.
       - *setup_go_envoy
-      - *restore_go_envoy
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
@@ -777,9 +764,7 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      # go-envoy, as in build: the grant's packages are all but one among the listener's.
       - *setup_go_envoy
-      - *restore_go_envoy
       - name: Render the Dispatch grant
         run: go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
         working-directory: packages/envoy

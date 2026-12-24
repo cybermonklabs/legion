@@ -79,10 +79,10 @@ filegroup(
     srcs = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        ":context_tree",
+        ":tree",
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
-        "//packages/design:src/theme.css",
+        "//packages/design:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
