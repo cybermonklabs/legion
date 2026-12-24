@@ -3,8 +3,8 @@ export type ExclusionReason = "unsubscribed" | "refused" | "child-only";
 
 /**
  * The fate of one subject a session's record knows: undecided with the delivery clock its session
- * file, its last relay or a role opening that left the record kept, followed with the clock the
- * session itself has followed it since, or excluded with the reason.
+ * file or its last relay kept, followed with the clock the session itself has followed it since,
+ * or excluded with the reason.
  */
 export type SubjectFate =
   | { readonly kind: "undecided"; readonly clock: number }
@@ -39,8 +39,6 @@ export interface SubjectFates {
   readonly ruleOut: (subject: string) => void;
   /** Forgets a followed or undecided subject; answers whether the session followed it. */
   readonly drop: (subject: string) => boolean;
-  /** A role opening that followed a subject left this record: a followed subject keeps its clock, undecided. */
-  readonly suspend: (subject: string) => void;
   /** The session's own unsubscribe; answers whether the session followed the subject or had not decided it. */
   readonly unsubscribe: (subject: string) => boolean;
   /** A task subagent took a subject this record does not know, so the session itself keeps out of it. */
@@ -138,10 +136,6 @@ export function createSubjectFates(): SubjectFates {
       if (fate === undefined || fate.kind === "excluded") return false;
       set(subject, undefined);
       return fate.kind === "followed";
-    },
-    suspend: (subject) => {
-      const fate = fates.get(subject);
-      if (fate?.kind === "followed") set(subject, { kind: "undecided", clock: fate.clock });
     },
     unsubscribe: (subject) => {
       leave(subject);

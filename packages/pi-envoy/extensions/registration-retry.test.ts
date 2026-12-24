@@ -1167,8 +1167,13 @@ describe("envoy OMP extension", () => {
                 details:
                   reason === "stay"
                     ? { added: [], refused: [topic] }
-                    : { added: [], registrationError: expect.any(String) },
+                    : { added: [], pending: [topic] },
               });
+              if (reason !== "stay") {
+                expect(await subscribed).toMatchObject({
+                  content: [{ text: expect.stringContaining(`Not sent yet: ${topic}`) }],
+                });
+              }
               const refusedNotices = () =>
                 [
                   ...host.fixture.entries.map((entry) => entry.data),
@@ -2165,8 +2170,11 @@ describe("envoy OMP extension", () => {
               session.answerAll(FIRST, "accept");
               const later = await session.reconnect();
               const settledIt = first !== "refused";
+              const told = answered.content[0]?.text ?? "";
               expect({
                 added: answered.details.added,
+                pending: answered.details.pending ?? [],
+                toldNotSent: told.includes(`Not sent yet: ${FIRST}`),
                 remembered,
                 registeredByOther: byOther.length > 0,
                 carriedByOther: byOther.some(({ topics }) => topics.includes(FIRST)),
@@ -2178,6 +2186,8 @@ describe("envoy OMP extension", () => {
                 noticed: session.notices(FIRST),
               }).toEqual({
                 added: [],
+                pending: at === "queued" ? [FIRST] : [],
+                toldNotSent: at === "queued",
                 remembered: false,
                 registeredByOther: true,
                 carriedByOther: false,
@@ -2185,6 +2195,62 @@ describe("envoy OMP extension", () => {
                 followed: settledIt,
                 carriedLater: settledIt,
                 noticed: 0,
+              });
+            },
+            { transcripts: true, rows: true }
+          )
+        )()
+    );
+
+    test.each([
+      ["the host leaves the session while that registration waits", "switch"],
+      ["the host stays (control)", "stay"],
+    ] as const)(
+      "an unsubscribe whose registration waits behind another answers what the session keeps when that registration is never sent, and a return to the session leaves the topic out: %s",
+      (_case, kind) =>
+        inRow(() =>
+          withToolTopics(
+            `tool-unsubscribe-unsent-${kind}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              await session.tool("envoy_subscribe", { topics: [FIRST] });
+              const held = session.hold(`notifications.agent.${id}`);
+              const holding = session.reconnect();
+              await until(
+                "the registration the unsubscribe waits behind",
+                rowProbe(() => held.at() >= 0)
+              );
+              const asking = session.tool("envoy_unsubscribe", { topics: [FIRST] });
+              await settle();
+              const switched =
+                kind === "switch" ? session.host.switchTo(`${id}_b`, "new") : undefined;
+              await settle();
+              held.release();
+              await switched;
+              await holding;
+              const answered = await asking;
+              const told = answered.content[0]?.text ?? "";
+              const returned = session.received.length;
+              if (kind === "switch") await session.host.switchTo(id, "resume");
+              await session.reconnect();
+              expect({
+                removed: answered.details.removed,
+                pending: answered.details.pending ?? [],
+                toldNotSent: told.includes("Not sent yet"),
+                failed: answered.details.registrationError,
+                unsubscribed: session.unsubscribed.includes(FIRST),
+                carriedOnReturn: session.received
+                  .slice(returned)
+                  .some(({ sessionID, topics }) => sessionID === id && topics.includes(FIRST)),
+                followed: (await session.followed()).includes(FIRST),
+              }).toEqual({
+                removed: [FIRST],
+                pending: kind === "switch" ? [FIRST] : [],
+                toldNotSent: kind === "switch",
+                failed: undefined,
+                unsubscribed: true,
+                carriedOnReturn: false,
+                followed: false,
               });
             },
             { transcripts: true, rows: true }
@@ -4165,61 +4231,6 @@ describe("envoy OMP extension", () => {
         })()
     );
 
-    test.each([
-      ["answered after the host left the session and came back to it", "returned"],
-      ["answered within the session's own visit (control)", "stay"],
-    ] as const)(
-      "a session's first role claim %s is taken into that session only within the visit that made it",
-      (_case, kind) =>
-        inRow(() => {
-          const query = `first-claim-${kind}`;
-          const id = idOf(query);
-          const next = `${id}_b`;
-          return withRoleTopics({ [REVIEWER]: [REVIEWS] }, () =>
-            withToolTopics(
-              query,
-              async (session) => {
-                const claim = session.holdClaim();
-                const claiming = ignored(session.tool("envoy_role_set", { role: REVIEWER }));
-                await until(
-                  "the session's claim at the listener",
-                  rowProbe(() => claim.arrived())
-                );
-                const from = session.received.length;
-                const unsubscribedFrom = session.unsubscribes.length;
-                let forked: Promise<unknown> | undefined;
-                let returned: Promise<unknown> | undefined;
-                if (kind === "returned") {
-                  forked = ignored(session.host.switchTo(next, "new"));
-                  await until(
-                    "the next session's first registration",
-                    rowProbe(() => registrationsOf(session, next, from).length > 0)
-                  );
-                  returned = ignored(session.host.switchTo(id, "resume"));
-                  await settle();
-                }
-                claim.release();
-                await claiming;
-                await forked;
-                await returned;
-                await session.reconnect();
-                const taken = kind === "stay";
-                expect({
-                  followed: (await session.followed()).includes(REVIEWS),
-                  carried: registrationsOf(session, id, from).some((topics) =>
-                    topics.includes(REVIEWS)
-                  ),
-                  closed: session.unsubscribes
-                    .slice(unsubscribedFrom)
-                    .some(({ topics }) => topics.includes(REVIEWS)),
-                }).toEqual({ followed: taken, carried: taken, closed: false });
-              },
-              { transcripts: true }
-            )
-          );
-        })()
-    );
-
     const claimedByItself = (sessionID: string, role: string) =>
       Response.json(
         { error: `role ${role} is held by ${sessionID}`, role, holder: sessionID },
@@ -4544,54 +4555,402 @@ describe("envoy OMP extension", () => {
     );
 
     test.each([
-      ["after the host moved back to the session, before the session's rebind", "back"],
-      ["while the host was still on the session it switched to (control)", "away"],
+      ["the first read of the role's holder fails", "unknown", 1],
+      ["the first read of the role's holder names another session (control)", "other", 0],
     ] as const)(
-      "a session's first role claim answered %s leaves that session without the role once the host is back on it",
-      (_case, kind) =>
+      "a topic of the session's recorded role that its row holds keeps the delivery clock of its session file through the check of the role's topics while no read of the role's holder has decided it: %s",
+      (_case, first, between) =>
         inRow(() => {
-          const query = `first-claim-rebind-${kind}`;
+          const query = `role-clock-row-${first}`;
           const id = idOf(query);
-          const next = `${id}_b`;
-          return withRoleTopics({ [REVIEWER]: [REVIEWS] }, () =>
+          const fileClock = Date.now() - 120_000;
+          return withRoleTopic(() =>
             withToolTopics(
               query,
               async (session) => {
-                const claim = session.holdClaim();
-                const claiming = ignored(session.tool("envoy_role_set", { role: REVIEWER }));
-                await until(
-                  "the session's claim at the listener",
-                  rowProbe(() => claim.arrived())
+                session.host.dropWrites((customType) => customType === CONSUMER_STATE_ENTRY);
+                session.answerReads(id, [agent(id), ROLE_TOPIC]);
+                session.answerClaims(claimedByItself);
+                session.answerRoleReads(first === "unknown" ? "unknown" : { holder: "ses_other" });
+                await session.host.start();
+                const checked = session.unsubscribes.some(
+                  ({ sessionID, topics }) => sessionID === id && topics.includes(ROLE_TOPIC)
                 );
-                const forkedFrom = session.received.length;
-                const forked = ignored(session.host.switchTo(next, "new"));
-                await until(
-                  "the next session's first registration",
-                  rowProbe(() => registrationsOf(session, next, forkedFrom).length > 0)
-                );
-                if (kind === "back") session.host.moveTo(id);
-                claim.release();
-                await claiming;
-                await forked;
-                if (kind === "away") session.host.moveTo(id);
-                const from = session.received.length;
-                await session.host.run(() => SESSION_HEARTBEAT_MS);
-                await until(
-                  "the session's registration once the host is back on it",
-                  rowProbe(() => registrationsOf(session, id, from).length > 0)
-                );
-                await settle();
-                expect({
-                  followed: (await session.followed()).includes(REVIEWS),
-                  carried: registrationsOf(session, id, from).some((topics) =>
-                    topics.includes(REVIEWS)
-                  ),
-                }).toEqual({ followed: false, carried: false });
+                await session.host.switchTo(`${id}_b`, "new");
+                session.answerReads(id, [agent(id)]);
+                session.answerRoleReads("unheld");
+                const got = await sixtySecondsOn(async () => {
+                  await session.host.switchTo(id, "resume");
+                  await session.reconnect();
+                  return {
+                    followed: (await session.followed()).includes(ROLE_TOPIC),
+                    between: await session.frame(
+                      ROLE_SUBJECT,
+                      `role-clock-row-${id}`,
+                      new Date(fileClock + 60_000)
+                    ),
+                  };
+                });
+                expect({ checked, ...got }).toEqual({ checked: true, followed: true, between });
+              },
+              {
+                transcripts: {
+                  [id]: [roleClaim(ROLE), consumerState(id, { [ROLE_TOPIC]: fileClock })],
+                },
+                started: false,
+              }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["the session file records a removal of it", true, 0],
+      ["the session file records no removal of it (control)", false, 1],
+    ] as const)(
+      "a topic only the session file's delivery clocks name, while the first read of the session's row fails, shows a frame only while no record rules it out: %s",
+      (_case, removed, shown) =>
+        inRow(() => {
+          const query = `undecided-removal-${removed ? "recorded" : "none"}`;
+          const id = idOf(query);
+          const fileClock = Date.now() - 120_000;
+          return withToolTopics(
+            query,
+            async (session) => {
+              session.answerReads(id, "unknown");
+              await session.host.start();
+              expect(await session.frame(OWN, `undecided-removal-${id}`)).toBe(shown);
+            },
+            {
+              transcripts: {
+                [id]: [
+                  consumerState(id, { [OWN]: fileClock }),
+                  {
+                    type: "custom",
+                    customType: REPLAY_STATE_ENTRY,
+                    data: { topics: [agent(id)], ...(removed ? { unfollowed: [OWN] } : {}) },
+                  },
+                ],
+              },
+              started: false,
+            }
+          );
+        })()
+    );
+
+    test.each([
+      ["the fork moved the hold to another role before the host came back", "moved", 0],
+      ["the fork kept the hold (control)", "kept", 1],
+    ] as const)(
+      "a held role's configured topic keeps the delivery clock of the session that opened it, across a fork the hold continued into, only while that hold lasts: %s",
+      (_case, kind, between) =>
+        inRow(() => {
+          const query = `role-clock-hold-${kind}`;
+          const id = idOf(query);
+          return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                const openedAt = Date.now();
+                await session.tool("envoy_role_set", { role: ROLE });
+                await session.host.switchTo(`${id}_b`, undefined);
+                if (kind === "moved") await session.tool("envoy_role_set", { role: REVIEWER });
+                session.answerRoleReads("unheld");
+                const got = await sixtySecondsOn(async () => {
+                  await session.host.switchTo(id, "resume");
+                  await session.reconnect();
+                  return {
+                    followed: (await session.followed()).includes(ROLE_TOPIC),
+                    between: await session.frame(
+                      ROLE_SUBJECT,
+                      `role-clock-hold-${id}`,
+                      new Date(openedAt + 30_000)
+                    ),
+                  };
+                });
+                expect(got).toEqual({ followed: true, between });
               },
               { transcripts: true }
             )
           );
         })()
+    );
+
+    test.each([
+      [
+        "the fork moved the hold to another role, and the listener allows the topic by then",
+        "moved",
+        { carried: true, followed: true, noticed: 1 },
+      ],
+      [
+        "the fork kept the hold, and the listener allows the topic by then (control)",
+        "kept",
+        { carried: false, followed: false, noticed: 1 },
+      ],
+    ] as const)(
+      "a role's configured topic refused for one hold is followed again only by a claim of the role after that hold ended: %s",
+      (_case, kind, want) =>
+        inRow(() => {
+          const query = `role-refused-reclaimed-${kind}`;
+          const id = idOf(query);
+          return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                const refusing = session.answerAll(ROLE_TOPIC, "refused");
+                await session.tool("envoy_role_set", { role: ROLE });
+                await session.host.switchTo(`${id}_b`, undefined);
+                if (kind === "moved") await session.tool("envoy_role_set", { role: REVIEWER });
+                refusing();
+                session.answerRoleReads("unheld");
+                const from = session.received.length;
+                await session.host.switchTo(id, "resume");
+                await session.reconnect();
+                expect({
+                  carried: registrationsOf(session, id, from).some((topics) =>
+                    topics.includes(ROLE_TOPIC)
+                  ),
+                  followed: (await session.followed()).includes(ROLE_TOPIC),
+                  noticed: session.notices(ROLE_TOPIC),
+                }).toEqual(want);
+              },
+              { transcripts: true }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["the session the hold continues into follows the notice's topic itself", true],
+      ["the session the hold continues into does not follow it (control)", false],
+    ] as const)(
+      "a plugin notice whose registration fails after its hold continued into another session takes back only its own mark there: %s",
+      (_case, own) =>
+        inRow(() => {
+          const query = `notice-failed-own-${own ? "followed" : "none"}`;
+          const id = idOf(query);
+          const holder = `${id}_b`;
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                const held = session.hold(NOTICE, () => "unavailable");
+                const answerAgain = session.answerAll(NOTICE, "unavailable");
+                const noticing = subscribeLegionNotice(id, NOTICE, session.host.context, ROLE).then(
+                  () => "subscribed",
+                  () => "failed"
+                );
+                await until(
+                  "the notice's registration at the listener",
+                  rowProbe(() => held.at() >= 0)
+                );
+                const switched = ignored(session.host.switchTo(holder, "resume"));
+                await settle();
+                held.release();
+                await switched;
+                const outcome = await noticing;
+                answerAgain();
+                const from = session.received.length;
+                await session.reconnect();
+                expect({
+                  outcome,
+                  carried: registrationsOf(session, holder, from).some((topics) =>
+                    topics.includes(NOTICE)
+                  ),
+                  followed: (await session.followed()).includes(NOTICE),
+                }).toEqual({ outcome: "failed", carried: own, followed: own });
+              },
+              {
+                transcripts: {
+                  [holder]: [roleClaim(ROLE), ...(own ? recorded([agent(holder), NOTICE]) : [])],
+                },
+              }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["the hold continues into a fork and comes back", "continues"],
+      ["the host stays (control)", "stay"],
+    ] as const)(
+      "a plugin notice the listener refused is registered again by nothing while its hold lasts: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `notice-refused-${kind}`;
+          const id = idOf(query);
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                session.answerAll(NOTICE, "refused");
+                await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE).catch(
+                  () => undefined
+                );
+                const refusedOnce = session.notices(NOTICE);
+                const from = session.received.length;
+                if (kind === "continues") {
+                  await session.host.switchTo(`${id}_b`, undefined);
+                  await session.host.switchTo(id, "resume");
+                }
+                await session.reconnect();
+                expect({
+                  refusedOnce,
+                  carriedAgain: session.received
+                    .slice(from)
+                    .some(({ topics }) => topics.includes(NOTICE)),
+                  followed: (await session.followed()).includes(NOTICE),
+                  noticed: session.notices(NOTICE),
+                }).toEqual({ refusedOnce: 1, carriedAgain: false, followed: false, noticed: 1 });
+              },
+              { transcripts: true }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["another role's configured topic", "other", 0],
+      ["the configured topic of the role whose holder read failed (control)", "own", 1],
+    ] as const)(
+      "a failed read of one role's holder keeps only that role's configured topics undecided, with the clocks of the session file: %s",
+      (_case, kind, shown) =>
+        inRow(() => {
+          const query = `holder-unread-${kind}`;
+          const id = idOf(query);
+          const fileClock = Date.now() - 120_000;
+          const [topic, subject] =
+            kind === "other"
+              ? [REVIEWS, "notifications.slack.T1.C0REVIEWS.message"]
+              : [ROLE_TOPIC, ROLE_SUBJECT];
+          return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                session.answerClaims(claimedByItself);
+                session.answerRoleReads("unknown");
+                await session.host.start();
+                expect(await session.frame(subject, `holder-unread-${id}`)).toBe(shown);
+              },
+              {
+                transcripts: { [id]: [roleClaim(ROLE), consumerState(id, { [topic]: fileClock })] },
+                started: false,
+              }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["another session holds the role by the return", "held", false],
+      ["no session holds it (control)", "unheld", true],
+    ] as const)(
+      "the topics a session opened for a role it does not hold go into its registrations on its return only while its recovery opens the role again: %s",
+      (_case, kind, carried) =>
+        inRow(() => {
+          const query = `unheld-return-${kind}`;
+          const id = idOf(query);
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                session.answerClaims(claimedByItself);
+                await session.host.start();
+                const opened = (await session.followed()).includes(ROLE_TOPIC);
+                await session.host.switchTo(`${id}_b`, "new");
+                session.answerRoleReads(kind === "held" ? { holder: "ses_other" } : "unheld");
+                const from = session.received.length;
+                await session.host.switchTo(id, "resume");
+                await session.reconnect();
+                expect({
+                  opened,
+                  carried: registrationsOf(session, id, from).some((topics) =>
+                    topics.includes(ROLE_TOPIC)
+                  ),
+                  followed: (await session.followed()).includes(ROLE_TOPIC),
+                }).toEqual({ opened: true, carried, followed: carried });
+              },
+              { transcripts: { [id]: [roleClaim(ROLE)] }, unheldRoles: true, started: false }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["the hold continued into a fork and back before it ended", "continues"],
+      ["the hold ended with no fork (control)", "stay"],
+    ] as const)(
+      "a plugin notice stays the hold's, so a session that recovered its row while it held the notice follows it no more once the hold ends: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `notice-ends-${kind}`;
+          const id = idOf(query);
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE);
+                if (kind === "continues") {
+                  await session.host.switchTo(`${id}_b`, undefined);
+                  await session.host.switchTo(id, "resume");
+                }
+                const noticed = (await session.followed()).includes(NOTICE);
+                await session.host.switchTo(`${id}_c`, "new");
+                await session.host.switchTo(id, "resume");
+                await session.reconnect();
+                expect({
+                  noticed,
+                  followed: (await session.followed()).includes(NOTICE),
+                }).toEqual({ noticed: true, followed: false });
+              },
+              { transcripts: true, rows: true }
+            )
+          );
+        })()
+    );
+
+    test(
+      "a role's configured topic keeps the older clock its session's relay had when the host left, so a return shows a frame stored since that clock and none from before it",
+      inRow(() => {
+        const query = "role-relay-clock-kept";
+        const id = idOf(query);
+        const fileClock = Date.now() - 120_000;
+        return withRoleTopic(() =>
+          withToolTopics(
+            query,
+            async (session) => {
+              session.host.dropWrites((customType) => customType === CONSUMER_STATE_ENTRY);
+              session.answerClaims(claimedByItself);
+              await session.host.start();
+              await session.host.switchTo(`${id}_b`, "new");
+              await session.host.switchTo(id, "resume");
+              await session.reconnect();
+              expect({
+                between: await session.frame(
+                  ROLE_SUBJECT,
+                  `relay-clock-between-${id}`,
+                  new Date(fileClock + 60_000)
+                ),
+                before: await session.frame(
+                  ROLE_SUBJECT,
+                  `relay-clock-before-${id}`,
+                  new Date(fileClock - 60_000)
+                ),
+              }).toEqual({ between: 1, before: 0 });
+            },
+            {
+              transcripts: {
+                [id]: [roleClaim(ROLE), consumerState(id, { [ROLE_TOPIC]: fileClock })],
+              },
+              unheldRoles: true,
+              started: false,
+            }
+          )
+        );
+      })
     );
 
     const passes: Record<

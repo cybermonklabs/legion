@@ -85,33 +85,6 @@ describe("drop", () => {
   });
 });
 
-describe("suspend", () => {
-  test("keeps a followed subject's clock with the subject undecided, and leaves any other fate", () => {
-    const fates = createSubjectFates();
-    fates.follow([T], 1);
-    fates.keepFileClocks({ [U]: 2 });
-    fates.unsubscribe("notifications.team.v");
-    for (const subject of [T, U, "notifications.team.v"]) fates.suspend(subject);
-    expect([fates.followed(), fates.undecided(), fates.liveClocks()]).toEqual([
-      [],
-      [T, U],
-      { [T]: 1, [U]: 2 },
-    ]);
-    expect(fates.isExcluded("notifications.team.v")).toBe(true);
-    fates.follow([T], 10);
-    expect(fates.followedSince(T)).toBe(1);
-  });
-
-  test("leaves a refusal of a send that carried the subject before it with nothing to decide", () => {
-    const fates = createSubjectFates();
-    fates.follow([T], 1);
-    const carried = fates.carry([T]);
-    fates.suspend(T);
-    expect(fates.refused(carried, [T])).toEqual({ excluded: [], held: [] });
-    expect(fates.undecided()).toEqual([T]);
-  });
-});
-
 describe("unsubscribe", () => {
   test("answers that the session held a followed or an undecided subject, and not one it did not know", () => {
     const fates = createSubjectFates();
