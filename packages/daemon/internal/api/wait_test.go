@@ -698,7 +698,6 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatalf("stored session selectors = (%q, %q, %v), want (%q, running)", requestID, state, err, mergerRequest)
 	}
 	for _, predicate := range []record.WaitPredicate{
-		{Type: "merge_queue.entry_changed", RequestID: mergerRequest},
 		{Type: "issue.close_basis", ID: "not-an-id-bearing-event"},
 	} {
 		invalid := req
@@ -707,8 +706,6 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
 	}
 	for i, predicate := range []record.WaitPredicate{
-		{Type: "merge_queue.entry_changed"},
-		{Type: "merge_queue.entry_changed", ID: "entry-42"},
 		{Type: "issue.close_basis"},
 	} {
 		typed := req

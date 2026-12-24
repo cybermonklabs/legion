@@ -146,32 +146,6 @@ func (r *clockedEngineWaits) settle(minutes int, want ...string) {
 	}
 }
 
-func TestQueueStillWakesOnlyItsOwnArchitectsAtTheirDeadlines(t *testing.T) {
-	t.Parallel()
-	r := newClockedEngineWaits(t)
-	one, two, three := r.attempt(215), r.attempt(216), r.attempt(217)
-	kind := "merge_queue.entry_changed"
-	declare := func(a record.SessionAttempt, id, entry string) string {
-		return r.declare(a, id, 180*time.Minute, record.WaitPredicate{Type: kind, ID: entry})
-	}
-	first := declare(one, "still", "E1")
-	second := declare(two, "still", "E2")
-	third := declare(three, "still", "E3")
-	r.settle(0)
-	r.settle(169)
-	r.now = r.start.Add(170 * time.Minute)
-	r.event(two.Issue, kind, `{"entry_id":"E2","state":"building"}`)
-	r.event(three.Issue, "comment.created", `{"body":"A new comment is not queue progress."}`)
-	r.event(three.Issue, "issue.labels_changed", `{"legion":true}`)
-	r.settle(170, second)
-	second = declare(two, "after-group-start", "E2")
-	r.settle(179)
-	r.settle(180, first, third)
-	r.settle(349)
-	r.settle(350, second)
-	r.settle(351)
-}
-
 func TestReviewWaitWakesItsArchitectAndOnlyForTheBoundRoundOrDeadline(t *testing.T) {
 	t.Parallel()
 	r := newClockedEngineWaits(t)

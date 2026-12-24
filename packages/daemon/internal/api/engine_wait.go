@@ -87,7 +87,7 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 
 func validEngineWaitPredicate(predicate record.WaitPredicate) bool {
 	switch predicate.Type {
-	case "work.obligation_opened", "merge_queue.entry_changed":
+	case "work.obligation_opened":
 		return predicate.RequestID == "" && predicate.State == ""
 	case "issue.close_basis":
 		return predicate.ID == "" && predicate.RequestID == "" && predicate.State == ""

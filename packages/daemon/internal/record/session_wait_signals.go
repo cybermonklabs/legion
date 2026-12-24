@@ -30,5 +30,5 @@ const engineWaitSignalMatches = `exists (
 				or (s.event_type = 'session.fact_recorded' and s.match_id = (lower(p->>'request_id') || ':' || (p->>'state')))
 				or (s.event_type in ('review.ready_changed', 'evidence.standing_changed')
 					and s.match_id = p->>'id' and s.event_seq > w.declared_event_seq)
-				or (s.event_type in ('merge_queue.entry_changed', 'issue.close_basis')
+				or (s.event_type = 'issue.close_basis'
 					and (p->>'id' is null or s.match_id = p->>'id') and s.event_seq > w.declared_event_seq))))))`

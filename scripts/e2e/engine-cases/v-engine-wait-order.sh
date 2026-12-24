@@ -19,8 +19,6 @@ if ! (cd "$root/packages/daemon" && go test -p 1 -json -count=1 -run '^TestEngin
   exit 1
 fi
 if ! jq -e -s '
-  any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/merger-any-entry") and
-  any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/merger-exact-entry") and
   any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/close-basis-a1") and
   any(.[]; .Action == "pass" and .Test == "TestEngineWaitOrderE5/close-basis-a2") and
   all(.[]; .Action != "skip" or .Test == null)

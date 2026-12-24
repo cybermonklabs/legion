@@ -39,13 +39,11 @@ cat >"$work/go" <<'EOF'
 set -euo pipefail
 [[ $1 == test && $* == *'^TestEngineWaitOrder'* ]]
 printf '%s\n' '{"Action":"pass","Test":"TestEngineWaitOrderE5/close-basis-a1"}'
-printf '%s\n' '{"Action":"pass","Test":"TestEngineWaitOrderE5/close-basis-a2"}'
-printf '%s\n' '{"Action":"pass","Test":"TestEngineWaitOrderE5/merger-exact-entry"}'
 case "$WAIT_ORDER_FIXTURE" in
-  complete) printf '%s\n' '{"Action":"pass","Test":"TestEngineWaitOrderE5/merger-any-entry"}';;
+  complete) printf '%s\n' '{"Action":"pass","Test":"TestEngineWaitOrderE5/close-basis-a2"}';;
   incomplete) ;;
   test-first)
-    printf '%s\n' '{"Action":"fail","Test":"TestEngineWaitOrderE5/merger-any-entry"}'
+    printf '%s\n' '{"Action":"fail","Test":"TestEngineWaitOrderE5/close-basis-a2"}'
     exit 1
     ;;
 esac

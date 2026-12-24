@@ -14,13 +14,10 @@ import (
 
 func TestEngineWaitOrderE5(t *testing.T) {
 	for _, tc := range []struct {
-		name, kind, selector, payload, mode string
-		between                             bool
+		name, kind, payload, mode string
 	}{
-		{"merger-any-entry", "merge_queue.entry_changed", "", `"entry_id":"other","state":"building"`, "a2", true},
-		{"merger-exact-entry", "merge_queue.entry_changed", "other", `"entry_id":"other","state":"building"`, "a2", false},
-		{"close-basis-a1", "issue.close_basis", "", `"holds":true,"basis_revision":2,"verification_version":null`, "a1", false},
-		{"close-basis-a2", "issue.close_basis", "", `"holds":true,"basis_revision":2,"verification_version":null`, "a2", false},
+		{"close-basis-a1", "issue.close_basis", `"holds":true,"basis_revision":2,"verification_version":null`, "a1"},
+		{"close-basis-a2", "issue.close_basis", `"holds":true,"basis_revision":2,"verification_version":null`, "a2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, _, _ := newEngineRequestFixture(t)
@@ -29,9 +26,9 @@ func TestEngineWaitOrderE5(t *testing.T) {
 			const issue = "TEST-215"
 			const attempt = "00000000-0000-4000-8000-000000000095"
 			const claim = "legion-test-test-215-merger"
-			wait := record.EngineWait{ID: "entry-change", AttemptID: attempt, Issue: issue, SessionID: "merger-session",
+			wait := record.EngineWait{ID: "close-basis", AttemptID: attempt, Issue: issue, SessionID: "merger-session",
 				RunEpoch: 2, ModeEpoch: 1, WaitingOn: tc.kind, DeclaredAt: at, Deadline: at.Add(time.Hour),
-				DeclaredEventSeq: 10, EndsOn: []record.WaitPredicate{{Type: tc.kind, ID: tc.selector}}}
+				DeclaredEventSeq: 10, EndsOn: []record.WaitPredicate{{Type: tc.kind}}}
 			key := record.EngineWaitKey{AttemptID: attempt, WaitID: wait.ID}
 			transact := func(fn func(pgx.Tx) error) {
 				t.Helper()
@@ -64,28 +61,20 @@ func TestEngineWaitOrderE5(t *testing.T) {
 			apply(10, 2, issue, tc.payload)
 			apply(11, 2, "TEST-216", tc.payload)
 			apply(12, 1, issue, tc.payload)
-			if tc.selector != "" {
-				apply(13, 2, issue, `"entry_id":"wrong","state":"building"`)
-			}
-			if tc.between {
-				apply(14, 2, issue, tc.payload)
-			}
 			transact(func(tx pgx.Tx) error {
 				if _, accepted, err := record.RegisterEngineWait(ctx, tx, wait); err != nil || !accepted {
 					t.Fatalf("register wait: %t, %v", accepted, err)
 				}
 				return record.MarkEngineWaitFact(ctx, tx, key, at)
 			})
-			if !tc.between {
-				transact(func(tx pgx.Tx) error {
-					ready, err := record.ReadyEngineWaits(ctx, tx, at)
-					if err == nil && len(ready) != 0 {
-						t.Fatalf("a wrong issue, stale run, old sequence or wrong entry woke %v", ready)
-					}
-					return err
-				})
-				apply(14, 2, issue, tc.payload)
-			}
+			transact(func(tx pgx.Tx) error {
+				ready, err := record.ReadyEngineWaits(ctx, tx, at)
+				if err == nil && len(ready) != 0 {
+					t.Fatalf("a wrong issue, stale run or old sequence woke %v", ready)
+				}
+				return err
+			})
+			apply(14, 2, issue, tc.payload)
 			transact(func(tx pgx.Tx) error {
 				ready, err := record.ReadyEngineWaits(ctx, tx, at)
 				if err != nil || len(ready) != 1 || ready[0] != key {

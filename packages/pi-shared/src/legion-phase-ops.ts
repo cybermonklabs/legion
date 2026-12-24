@@ -462,7 +462,6 @@ export function a2LegionDescription(architect: boolean) {
     "For a child's status use {type: 'issue.status_changed', id: CHILD_KEY}. " +
     "For review readiness use {type: 'review.ready_changed', id: REVIEW_ID}. " +
     "For evidence standing use {type: 'evidence.standing_changed', id: EVIDENCE_ID}. " +
-    "For a queue change use {type: 'merge_queue.entry_changed'} and include id only to select one entry. " +
     "For a close-basis change use {type: 'issue.close_basis'} without an id. " +
     "For a session state use {type: 'session.fact_recorded', request_id: REQUEST_ID, state: STATE}. " +
     "Use read_build to inspect the plugin build and the contract version reported by the daemon. " +

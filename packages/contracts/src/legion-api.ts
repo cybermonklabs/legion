@@ -178,7 +178,6 @@ export const LegionWaitEnd = z
       "issue.status_changed",
       "review.ready_changed",
       "evidence.standing_changed",
-      "merge_queue.entry_changed",
       "issue.close_basis",
       "session.fact_recorded",
     ]),
@@ -197,10 +196,7 @@ export const LegionWaitEnd = z
     ({ type, id }) =>
       type === "issue.close_basis"
         ? id === undefined
-        : type === "work.obligation_opened" ||
-          type === "merge_queue.entry_changed" ||
-          type === "session.fact_recorded" ||
-          id !== undefined,
+        : type === "work.obligation_opened" || type === "session.fact_recorded" || id !== undefined,
     {
       path: ["id"],
       message:
