@@ -1,7 +1,7 @@
 -- pgmigrate:non-transactional
 -- The snapshot reads each done issue's retained close without paging the project journal.
 --
--- drop index concurrently if exists events_engine_issue_status_replay;
+-- Run the matching .down.sql outside a transaction before clearing the version.
 -- delete from schema_migrations where version = 20261224035114;
 
 create index concurrently if not exists events_engine_issue_status_replay

@@ -181,7 +181,7 @@ func TestEngineSnapshotReadsTheStoredModeState(t *testing.T) {
 	if got := readModeState(); got != "active" {
 		t.Fatalf("new issue mode state = %q, want active", got)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode_state='draining' where key=$1`, issue.Key); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into issue_mode_states (issue_key,mode_state) values ($1,'draining')`, issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	if got := readModeState(); got != "draining" {
@@ -243,5 +243,43 @@ func TestEngineSnapshotCarriesOnlyTheCurrentMarkedA1Close(t *testing.T) {
 			(issue.Key != marked && issue.WriteID != nil) {
 			t.Errorf("snapshot of %s answered %+v, want done with only %s carrying %s", issue.Key, issue, marked, id)
 		}
+	}
+}
+
+func TestEngineSnapshotOmitsTheArchitectGrantOfAStoppedRun(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	project := brokerTestProject
+	daemon := "daemon-" + project
+	issue := rig.issue(t, project, "Architect grant at a stop", nil)
+	issuePath := "/api/v2/issues/" + issue.Key
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, issuePath, map[string]any{"status": "in_progress"}), http.StatusOK)
+	fact := engineevent.EngineArchitectAuthorityRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1,
+		ExpectedRevision: int64(issueLastSeq(t, rig.database, issue.Key)), AuthorityEpoch: 2, SessionAttempt: uuid.NewString()}
+	requireWorkEngineStatus(t, rig.send(t, daemon, http.MethodPost, issuePath+"/architect-authority", fact), http.StatusOK)
+	snapshot := func() engineevent.EngineSnapshot {
+		t.Helper()
+		reply := rig.send(t, daemon, http.MethodGet, "/api/v2/engine/snapshot?project="+project, nil)
+		requireWorkEngineStatus(t, reply, http.StatusOK)
+		return decodeBody[engineevent.EngineSnapshot](t, reply)
+	}
+	if view := snapshot(); len(view.ArchitectAuthority) != 1 || view.ArchitectAuthority[0].IssueKey != issue.Key ||
+		view.ArchitectAuthority[0].SessionAttempt != fact.SessionAttempt || view.ArchitectAuthority[0].AuthorityEpoch != fact.AuthorityEpoch {
+		t.Fatalf("grant missing before stop: %+v", view.ArchitectAuthority)
+	}
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, issuePath, map[string]any{"status": "backlog"}), http.StatusOK)
+	view := snapshot()
+	if len(view.Issues) != 1 || view.Issues[0].RunEpoch != fact.RunEpoch+1 || len(view.ArchitectAuthority) != 0 {
+		t.Fatalf("snapshot after stop: issues %+v, active architect grants %+v", view.Issues, view.ArchitectAuthority)
+	}
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, issuePath, map[string]any{"status": "todo"}), http.StatusOK)
+	fact.RequestID, fact.SessionAttempt = uuid.NewString(), uuid.NewString()
+	fact.RunEpoch++
+	fact.AuthorityEpoch++
+	fact.ExpectedRevision = int64(issueLastSeq(t, rig.database, issue.Key))
+	requireWorkEngineStatus(t, rig.send(t, daemon, http.MethodPost, issuePath+"/architect-authority", fact), http.StatusOK)
+	if got := snapshot().ArchitectAuthority; len(got) != 1 || got[0].SessionAttempt != fact.SessionAttempt ||
+		got[0].AuthorityEpoch != fact.AuthorityEpoch {
+		t.Fatalf("snapshot did not replace the retired grant with the new run's grant: %+v", got)
 	}
 }

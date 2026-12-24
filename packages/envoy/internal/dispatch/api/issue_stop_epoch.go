@@ -18,7 +18,7 @@ func isWorkStopStatus(status string) bool {
 	}
 }
 
-const workStopEpochSQL = "run_epoch = run_epoch + 1, architect_session_attempt = null"
+const workStopEpochSQL = "run_epoch = run_epoch + 1"
 
 func openDescendantProjects(ctx context.Context, tx pgx.Tx, descendants []refs.IssueDescendant) ([]string, error) {
 	if len(descendants) == 0 {

@@ -35,8 +35,10 @@ func (s *server) postArchitectAuthority(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), req, nil, func(ctx context.Context, tx pgx.Tx, issue engineIssue, _ model.Actor) (engineevent.EngineHTTPAnswer, error) {
-		if _, err := tx.Exec(ctx, `update issues set architect_authority_epoch = $2, architect_session_attempt = $3 where key = $1`,
-			issue.Key, in.AuthorityEpoch, in.SessionAttempt); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issue_architect_authority (issue_key,run_epoch,authority_epoch,session_attempt)
+			values ($1,$2,$3,$4) on conflict (issue_key) do update set
+			run_epoch=excluded.run_epoch, authority_epoch=excluded.authority_epoch, session_attempt=excluded.session_attempt`,
+			issue.Key, in.RunEpoch, in.AuthorityEpoch, in.SessionAttempt); err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
 		}
 		return committedWorkFactAnswer(engineevent.EngineRequestArchitectAuthorityResult{AuthorityEpoch: in.AuthorityEpoch})
