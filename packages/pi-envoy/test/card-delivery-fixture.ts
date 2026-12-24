@@ -288,6 +288,7 @@ async function startSession(
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
+    readonly trace?: (phase: string) => void;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -299,7 +300,9 @@ async function startSession(
     heldCommand = false,
   } = options;
   const { binary, nats } = setup();
+  options.trace?.("making the isolated host root");
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
+  options.trace?.("isolated host root is ready");
 
   const startupHold = holdStartup ? Promise.withResolvers<void>() : undefined;
   let startupEnd: string | undefined;
@@ -430,6 +433,7 @@ async function startSession(
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config);
+  options.trace?.("stand-in profile is ready");
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
@@ -553,11 +557,14 @@ export default function (pi) {
   const registered = (seen: number): Promise<string> =>
     until("the session's registration with the listener", () => registrations()[seen], closed);
   await start([]);
+  options.trace?.("host spawned; waiting for listener registration");
   let sid = await registered(0);
+  options.trace?.("host registered with the listener");
 
   const connection: NatsConnection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
+  options.trace?.("fixture NATS connection is ready");
   const codec = StringCodec();
   const stored = (): string => `notifications.agent.${sid}`;
 

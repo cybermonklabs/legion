@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import {
@@ -9,10 +9,40 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { createCardDeliveryFixture, type Turn, text } from "../test/card-delivery-fixture";
+import {
+  type CardSession,
+  createCardDeliveryFixture,
+  type Turn,
+  text,
+} from "../test/card-delivery-fixture";
 
 const { cleanupRow, skip, startSession } = createCardDeliveryFixture();
-afterEach(cleanupRow);
+let cleanupScenario: string | undefined;
+afterEach(async () => {
+  const started = performance.now();
+  console.error(`reply phase ${cleanupScenario ?? "unknown"}: cleanup starts`);
+  await cleanupRow();
+  console.error(
+    `reply phase ${cleanupScenario ?? "unknown"}: cleanup ends after ${Math.round(performance.now() - started)}ms`
+  );
+});
+
+const peerFixture = createCardDeliveryFixture();
+afterAll(peerFixture.cleanupRow);
+let replyPeer: Promise<CardSession> | undefined;
+
+async function startReplyPeer() {
+  const started = performance.now();
+  const trace = (phase: string) =>
+    console.error(`reply phase shared peer: ${phase} +${Math.round(performance.now() - started)}ms`);
+  const peer = await peerFixture.startSession({ trace });
+  await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
+  const waiting = await peer.nextTurn("the peer's first model request");
+  waiting.reply([text("Ready.")]);
+  await peer.settled();
+  trace("initial model turn finished");
+  return peer;
+}
 
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
@@ -26,11 +56,17 @@ for (const scenario of [
   "[worker-thread] parked",
 ] as const) {
   test.skipIf(skip)(`task subagent direct reply: ${scenario}`, async () => {
+    const started = performance.now();
+    cleanupScenario = scenario;
+    const trace = (phase: string) =>
+      console.error(`reply phase ${scenario}: ${phase} +${Math.round(performance.now() - started)}ms`);
+    trace("case starts");
     const supported = scenario !== "legacy listener";
     const parkedWorker = scenario === "[worker-thread] parked";
     const parked = scenario === "parked" || parkedWorker;
     const workerThread = scenario === "[worker-thread]" || parkedWorker;
     const session = await startSession({
+      trace,
       answerNonToolCalls: true,
       subagentDirect: supported,
       watchAgentParking: parked,
@@ -49,7 +85,8 @@ for (const scenario of [
           }
         : {}),
     });
-    const peer = await startSession();
+    const peer = await (replyPeer ??= startReplyPeer());
+    trace("both sessions are ready");
     const assignment = "Ask the peer a question.";
     const assignments = workerThread
       ? Array.from({ length: 9 }, (_, index) => `[task-thread ${index + 1}] ${assignment}`)
@@ -70,11 +107,6 @@ for (const scenario of [
       call("write", { path: `xd://${name}`, content: JSON.stringify(args) });
     const sessionTool = workerThread ? call : tool;
 
-    await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
-    const waiting = await peer.nextTurn("the peer's first model request");
-    waiting.reply([text("Ready.")]);
-    await peer.settled();
-
     await session.command({ type: "prompt", message: parentPrompt });
     const first = await session.nextTurn("the parent's first model request");
     first.reply([
@@ -88,6 +120,7 @@ for (const scenario of [
         })),
       }),
     ]);
+    trace("parent requested its task");
     let child: Turn;
     let workerSessionId: string | undefined;
     if (workerThread) {
@@ -134,8 +167,10 @@ for (const scenario of [
           childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
       );
     }
+    trace("worker started");
     child.reply([sessionTool("envoy_whoami", {})]);
     const identified = await session.nextTurn("the worker reads its Envoy address", childTurn);
+    trace("worker reported its Envoy address");
     const whoami = toolResultsIn(identified.request).at(-1);
     if (whoami === undefined || whoami.is_error) {
       throw new Error(newestMessage(identified.request.body));
@@ -149,6 +184,7 @@ for (const scenario of [
       }),
     ]);
     const sent = await session.nextTurn("the worker reads the send confirmation", childTurn);
+    trace("worker confirmed its send");
     const outbound = session.agentSends.find((event) => event.payload === question);
     if (outbound === undefined) throw new Error(newestMessage(sent.request.body));
     expect(outbound.source_session).toBe(identity.session_id);
@@ -168,6 +204,7 @@ for (const scenario of [
         (turn) => !childTurn(turn)
       );
       parent.reply([text("Done.")]);
+      trace("legacy parent result answered");
       return;
     }
     expect(identity.session_id).not.toBe(session.sid);
@@ -282,5 +319,7 @@ for (const scenario of [
         session.turns.filter((turn) => conversation(turn.request).includes(answer)).every(childTurn)
       ).toBe(true);
     }
+    await peer.settled();
+    trace("shared peer settled and assertions finished");
   });
 }
