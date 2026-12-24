@@ -1,12 +1,15 @@
 # Tests that start containers
 
-A test that starts containers is tagged `requires-docker` and names each image in `images`: an `oci_load` target of `//bazel/images`.
-`bazel/images/images.MODULE.bazel` pins each pulled image by digest; `bazel/images/tags.bzl` sets its local tag.
+A test that starts containers is tagged `requires-docker` and names each image in `images`: a registered `oci_load` target.
+`bazel/images/images.MODULE.bazel` pins each pulled image by digest; `bazel/images/tags.bzl` sets each pulled tag and derives each built tag from its loader.
 When an image changes, update the pull and its loader together.
 `go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
 A `go_test_part` with `deadline = 0` loads none, so it is refused images, its base's included; one with `shared = True` loads them under its own wrapper.
 The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
-The test starts each image by its tag, which its target passes in `env` from `IMAGE_TAGS` (`LEGION_TEST_PG_IMAGE` for `packages/envoy/internal/testpg`, `LEGION_TEST_NATS_IMAGE` for `packages/envoy-client`), never by its digest: a loaded tarball records no registry digest, so a digest makes Docker pull.
+The test starts each image by its local tag, never by a registry digest: a loaded tarball records no registry digest, so a digest makes Docker pull.
+Use `IMAGE_TAGS` for a pulled image and `built_image_tag` for a built one.
+Outside Bazel, run `bazel run //bazel/images/postgres:postgres_built_load` before starting the PostgreSQL fixture.
+The fixture runs the same PostgreSQL 18, pgvector and pg_textsearch binaries as the native Bazel PostgreSQL service.
 Testcontainers' reaper is off (`TESTCONTAINERS_RYUK_DISABLED=true`), since its own image would be one more pull.
 A file the test gives a container goes in by `docker cp` (Testcontainers' copy to a container), not by a bind mount: the daemon reads a mount's source on its own host, where the sandbox's `/tmp` is not.
 `requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a Go service owner (`services`) may take images, and then runs in the runner's network namespace rather than under `block-network`, while a `harness_test` or `bun_test` owner takes none, since its runner loads none; each of `images` is a loader of `bazel/images/tags.bzl`; and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.

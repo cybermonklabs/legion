@@ -1,4 +1,6 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
+# shellcheck source-path=SCRIPTDIR source=postgres-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/postgres-fixture.sh"
 
 rig_service_wait=300
 
@@ -14,11 +16,12 @@ session_environment_names() {
 }
 
 start_docker_postgres() {
+  load_postgres_fixture || fail "could not load the PostgreSQL fixture"
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
-  rig_postgres_id=$(docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
+  rig_postgres_id=$(docker run --pull=never -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
-    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
+    -p "127.0.0.1::5432" "$postgres_fixture_image" -c pg_textsearch.compress_segments=off) ||
     fail "docker could not start $pg_container"
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=

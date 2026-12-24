@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
@@ -16,18 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
+const fixtureImage = "legion-built/bazel/images/postgres:postgres"
 
-const imageEnv = "LEGION_TEST_PG_IMAGE"
+const imageEnv = "POSTGRES_FIXTURE_IMAGE"
 
 func ImageFor(loaded string) (string, error) {
-	if loaded == "" {
-		return Image, nil
+	if loaded == "" || loaded == fixtureImage {
+		return fixtureImage, nil
 	}
-	if want := "-" + Image[strings.LastIndex(Image, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
-		return "", fmt.Errorf("%s is %s, which does not end in %s, the start of Image's digest: the target loads another image than Image (%s)", imageEnv, loaded, want, Image)
-	}
-	return loaded, nil
+	return "", fmt.Errorf("%s is %q; want the locally built fixture %q", imageEnv, loaded, fixtureImage)
 }
 
 func image(t testing.TB) string {
@@ -66,12 +62,21 @@ type Server struct {
 }
 
 func StartContainer(ctx context.Context, image string, command ...string) (Server, error) {
+	docker, err := testcontainers.NewDockerClientWithOpts(ctx)
+	if err != nil {
+		return Server{}, fmt.Errorf("open Docker for the PostgreSQL fixture: %w", err)
+	}
+	localImage, err := docker.ImageInspect(ctx, image)
+	_ = docker.Close()
+	if err != nil {
+		return Server{}, fmt.Errorf("find the local PostgreSQL fixture %s: run bazel run //bazel/images/postgres:postgres_built_load: %w", image, err)
+	}
 	if len(command) == 0 {
 		command = []string{"postgres", "-c", "pg_textsearch.compress_segments=off"}
 	}
 	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        image,
+			Image:        localImage.ID,
 			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},

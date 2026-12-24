@@ -176,9 +176,11 @@ if [ -z "$omp" ]; then
 fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
 
-image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+# shellcheck source-path=SCRIPTDIR source=lib/postgres-fixture.sh
+. "$root/scripts/e2e/lib/postgres-fixture.sh"
+load_postgres_fixture || die "could not load the PostgreSQL fixture"
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-docker run --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$image" \
+docker run --pull=never --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$postgres_fixture_image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"
 ready=false

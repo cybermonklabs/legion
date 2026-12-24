@@ -511,6 +511,7 @@ function imageProvider(
         try {
           const running = execFileAsync("docker", [
             "run",
+            "--pull=never",
             "--detach",
             "--shm-size",
             "1g",

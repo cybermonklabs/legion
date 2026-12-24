@@ -413,13 +413,13 @@ every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, w
 starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
 server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 The command then creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+That script uses Bazel to build and load the PostgreSQL 18 fixture with pgvector and `pg_textsearch`.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
 Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
 A migration creates each of the three extensions.
 A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
-The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
+The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the locally built image.
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
 unset, the OS chooses each, so two instances never collide.
 Set, the port is used as given, and an occupied one fails with `address already in use`.
@@ -457,11 +457,11 @@ wrong sessions (`e2e/global-setup.ts`). With `PLAYWRIGHT_BASE_URL` set that hook
 fake Envoy and the plain-HTTP proxy, the latter on a
 port the OS chooses. The fake Envoy makes subscriber, Agents-page, and fixture-hook rows exercise
 the deployed server instead of a real session. Fake GitHub rows still skip because the acceptance
-service does not configure that listener. Its Postgres is PostgreSQL 18 on the volume
-`dispatch-acceptance-pg18`; a volume `dispatch-acceptance-pg` left from before holds PostgreSQL 16
-data no longer used, and `docker volume rm <project>_dispatch-acceptance-pg` removes it.
+service does not configure that listener. PostgreSQL 18 uses the named volume
+`dispatch-acceptance-pg18` and the locally loaded Bazel fixture image.
 
 ```bash
+bazel run //bazel/images/postgres:postgres_built_load
 cd packages/envoy/deploy/compose
 acceptance_envoy_port=19061
 acceptance_dispatch_port=18767

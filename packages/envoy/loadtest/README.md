@@ -2341,11 +2341,13 @@ does on the copy. Dispatch's access lines on a machine are its container's stand
 #### Who runs it
 
 - dispatch://INFRA-7364, for its memory check at ten times, on a copy whose Dispatch has the limit
-  production's pods had on 2026-11-30 (21 GiB):
+  production's pods had on 2026-11-30 (21 GiB).
+  Set `postgres_image` as in [The one command](#the-one-command).
 
   ```bash
   packages/envoy/loadtest/cluster/cluster.sh up --namespace <ns> --storage-class <sc> \
-    --dispatch-commit <sha> --pg-major <n> --production-repo <owner/repo> --dispatch-memory 21Gi
+    --dispatch-commit <sha> --pg-major 18 --pg-image "$postgres_image" \
+    --production-repo <owner/repo> --dispatch-memory 21Gi
   packages/envoy/loadtest/cluster/cluster.sh seed --namespace <ns>
   packages/envoy/loadtest/cluster/cluster.sh open-docs --namespace <ns> ten --multiple 10 --duration 1h
   ```
@@ -4206,9 +4208,13 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
 
 ### The one command
 
+Set `postgres_image` to the `PostgreSQL fixture` digest reference in the successful [Release Packages](https://github.com/cybermonklabs/legion/actions/workflows/release.yaml) run summary.
+`up` checks the manifest's digest and verifies the release workflow's main-branch attestation before it takes the namespace lock.
+The copy records and uses that digest and never resolves a tag for PostgreSQL.
+
 ```bash
 packages/envoy/loadtest/cluster/cluster.sh all --namespace loadtest --storage-class premium-rwo \
-  --dispatch-commit <sha> --pg-major <n> --production-repo <owner/repo> \
+  --dispatch-commit <sha> --pg-major 18 --pg-image "$postgres_image" --production-repo <owner/repo> \
   --profile full
 ```
 
@@ -4232,7 +4238,8 @@ hold `cluster.sh hold --namespace <ns> --for <duration>` extends while you type 
 | `--namespace` | The namespace of the copy. Required. |
 | `--storage-class` | The storage class of the Postgres and NATS claims. Required. For GKE: `premium-rwo`. |
 | `--dispatch-commit` | The full 40-hex commit whose envoy image Dispatch runs. Required. |
-| `--pg-major` | `16` or `18`. Required. It must equal production's major (`databaseVersion` in the deployment repository), else `up` refuses and names both. |
+| `--pg-major` | `18`. Required. It must equal production's major (`databaseVersion` in the deployment repository), else `up` refuses and names both. |
+| `--pg-image` | The immutable PostgreSQL fixture reference from the release run summary. Required. |
 | `--production-repo` | The deployment repository, `owner/repo`. Required. |
 | `--pg-volume` | The size of the Postgres data volume, a whole number of Gi (`100Gi`). Default `100Gi`. `up` refuses more than `240Gi`, which is what the namespace's quota leaves beside NATS's three 20Gi claims. `db-size` keeps the claim, so one run has one volume size. |
 | `--dispatch-memory` | Dispatch's memory request and limit, a whole number of Gi from 1 to 96 (`21Gi`). Default `32Gi`. `up` refuses any other value. `state.json` keeps it as `dispatch_memory`, and `redeploy` renders Dispatch with it. |

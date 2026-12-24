@@ -90,15 +90,6 @@ oci.pull(
     ],
 )
 oci.pull(
-    name = "ci_pgvector_textsearch",
-    digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-oci.pull(
     name = "ci_playwright_v1_64_1_noble",
     digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
     image = "mcr.microsoft.com/playwright",
@@ -166,9 +157,6 @@ use_repo(
     "ci_nats_2_15_4_alpine_linux_arm64_v8",
     "ci_nats_2_15_4_linux_amd64",
     "ci_nats_2_15_4_linux_arm64_v8",
-    "ci_pgvector_textsearch",
-    "ci_pgvector_textsearch_linux_amd64",
-    "ci_pgvector_textsearch_linux_arm64",
     "ci_playwright_v1_64_1_noble",
     "ci_playwright_v1_64_1_noble_linux_amd64",
     "ci_playwright_v1_64_1_noble_linux_arm64",

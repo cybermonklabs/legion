@@ -19,7 +19,7 @@ import (
 
 const (
 	dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-	postgresImageEnv       = "LEGION_TEST_PG_IMAGE"
+	postgresImageEnv       = "POSTGRES_FIXTURE_IMAGE"
 )
 
 func DispatchDatabaseURL(t testing.TB) string {

@@ -111,6 +111,7 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   `docker/Dockerfile` (the server with `-tags testhooks`, under the local name
   `legion-dispatchd-test`); it is separate so production Compose commands need no
   acceptance-only harness variables, and the acceptance recipe none of production's.
+  [The acceptance recipe](../../dispatch/README.md#acceptance-run-against-an-image-built-from-this-tree) loads the Bazel PostgreSQL fixture before starting Compose.
 - `scripts/up-listener.sh` — starts the listener with `docker compose`.
 - `scripts/up-dispatch.sh` — starts Dispatch with `docker compose`.
 - `scripts/sync-host.sh` — rsyncs `deploy/` to a remote host.

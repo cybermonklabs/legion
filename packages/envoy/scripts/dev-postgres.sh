@@ -3,11 +3,14 @@ set -euo pipefail
 
 # shellcheck source-path=SCRIPTDIR source=lib/pg-compression.sh
 . "$(dirname "$0")/lib/pg-compression.sh"
+# shellcheck source-path=SCRIPTDIR/../../.. source=scripts/e2e/lib/postgres-fixture.sh
+. "$(dirname "$0")/../../../scripts/e2e/lib/postgres-fixture.sh"
+load_postgres_fixture >&2
 
 container="dispatch-pg"
-image="ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
-run_flags=(-d --name "$container" --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
-server_args=(-c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_prepared_transactions=10)
+image=${postgres_fixture_image:?PostgreSQL fixture tag is unset}
+run_flags=(--pull=never --stop-signal SIGINT -d --name "$container" --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
+server_args=(-c 'shared_preload_libraries=pg_stat_statements,pg_textsearch' -c pg_textsearch.compress_segments=off -c max_prepared_transactions=10)
 database_url="postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable"
 
 refuse() {
@@ -27,23 +30,32 @@ quote() {
   printf '%s' "${words[*]}"
 }
 
+wait_ready=(docker exec "$container" pg_isready -h 127.0.0.1 -U postgres)
+await_postgres() {
+  for _ in $(seq 1 30); do
+    if "${wait_ready[@]}" >/dev/null; then return; fi
+    sleep 1
+  done
+  refuse "$container did not accept TCP connections"
+}
+
 if ! docker container inspect "$container" >/dev/null 2>&1; then
   docker run "${run_flags[@]}" "$image" "${server_args[@]}" >/dev/null
+  await_postgres
   printf '%s\n' "DATABASE_URL=$database_url"
   exit 0
 fi
 
 container_image_id="$(docker container inspect -f '{{.Image}}' "$container")"
-pinned_image_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
+pinned_image_id="$(docker image inspect -f '{{.Id}}' "$image")"
 running="$(docker container inspect -f '{{.State.Running}}' "$container")"
-wait_ready=(docker exec "$container" pg_isready -h 127.0.0.1 -U postgres)
 if [ "$container_image_id" != "$pinned_image_id" ]; then
   container_image="$(docker container inspect -f '{{.Config.Image}}' "$container")"
-  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded."
+  reason="$container runs $container_image (image $container_image_id), not the Bazel-built $image (image $pinned_image_id)."
 else
   shm_size="$(docker container inspect -f '{{.HostConfig.ShmSize}}' "$container")"
   if [ "$shm_size" -lt 1073741824 ]; then
-    reason="$container runs the pinned $image, but its /dev/shm is $shm_size bytes, not 1 GiB. Docker sets /dev/shm only when it creates a container, so $container must be created again."
+    reason="$container has $shm_size bytes at /dev/shm, not 1 GiB. Docker sets /dev/shm only when it creates the container, so $container must be created again."
   elif [ "$running" != "true" ] && ! pg_container_compression_off "$container"; then
     reason="$container was created without pg_textsearch.compress_segments=off, so starting it would enable compression. The server takes the setting from the arguments passed at container creation, so $container must be created again."
   else
@@ -51,12 +63,7 @@ else
       docker start "$container" >/dev/null
       running=true
     fi
-    for _ in $(seq 1 30); do
-      if "${wait_ready[@]}" >/dev/null; then
-        break
-      fi
-      sleep 1
-    done
+    await_postgres
     preload="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show shared_preload_libraries')"
     max_prepared="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show max_prepared_transactions')"
     if ! [[ "$max_prepared" =~ ^[0-9]+$ ]] || [ "$max_prepared" -lt 10 ]; then
@@ -115,7 +122,7 @@ steps+=(
   "  $(quote rm "$dump")"
 )
 refuse "$reason" \
-  "To move every database in it to a new $container on the pinned image, from any image or PostgreSQL major and with no volume needed, run these in order; the old container stays, stopped, as $backup:" \
+  "To move every database in it to a new $container on the Bazel-built image, run these in order; the old container stays, stopped, as $backup:" \
   "${steps[@]}" \
   "The old one can come back: once it is renamed, \`$(quote docker rm -f -v "$container")\` removes the new one, with its anonymous data volume, if you created it, then \`$(quote docker rename "$backup" "$container")\` and \`$(quote docker start "$container")\` put the old one back." \
   "The old container stays, stopped, as $backup; once Dispatch works on the new container, \`$(quote docker rm -v "$backup")\` deletes it and its data."
