@@ -23,6 +23,8 @@ go_library(
 
 go_test(
     name = "graphmigrationtest_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "graph_accounting_test.go",
         "graph_execute_test.go",
