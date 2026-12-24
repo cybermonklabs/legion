@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The CI result command no longer sends a retry of a write inside the time it keeps for its last attempt: a write that Dispatch answered with no route ends with that answer, or as an unsettled write where an earlier attempt may have landed.
+time: 2026-12-24T05:47:53Z
+custom:
+    Issue: INFRA-7125

@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
+  NO_ROUTE_MESSAGE_PREFIX,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -1056,6 +1058,81 @@ describe("dispatch result --project, as a CI job writes it", () => {
       askedAgain: true,
       askedInReserve: [],
       endedBeforeReserve: true,
+    });
+  });
+
+  const noRoute = (): Response =>
+    Response.json(
+      { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST /api/v1/projects/ACME/results` },
+      { status: 404 }
+    );
+
+  test("a no-route answer is asked again only while the retry starts before the reserve, and ends naming no route", async () => {
+    const bound = shortBound(10_000, 8_000);
+    const lastAsk = bound.totalMs - bound.reserveMs;
+    const askedAt: number[] = [];
+    let elapsed = (): number => Number.NaN;
+    dispatchAnswer = () => {
+      askedAt.push(elapsed());
+      return noRoute();
+    };
+    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
+      elapsed = clock.elapsed;
+      return eachWait(clock);
+    });
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      asks: askedAt.length,
+      retriedAfterItsWait: askedAt[1] !== undefined && askedAt[1] >= 750 && askedAt[1] <= 1_250,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      withinTheBound: ran.ms !== undefined && ran.ms < bound.totalMs,
+    }).toEqual({
+      code: 1,
+      stdout: `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}\n`,
+      stderr: "",
+      asks: 2,
+      retriedAfterItsWait: true,
+      askedInReserve: [],
+      withinTheBound: true,
+    });
+  });
+
+  test("a write that may have landed and then meets no route ends as an outcome unknown", async () => {
+    const bound = shortBound(10_000, 8_500);
+    const lastAsk = bound.totalMs - bound.reserveMs;
+    const askedAt: number[] = [];
+    let elapsed = (): number => Number.NaN;
+    dispatchAnswer = () => {
+      askedAt.push(elapsed());
+      return askedAt.length === 1
+        ? new Response("<html><body>504 Gateway Time-out</body></html>", {
+            status: 504,
+            headers: { "Content-Type": "text/html" },
+          })
+        : noRoute();
+    };
+    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
+      elapsed = clock.elapsed;
+      return eachWait(clock);
+    });
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      asks: askedAt.length,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      withinTheBound: ran.ms !== undefined && ran.ms < bound.totalMs,
+    }).toEqual({
+      code: 1,
+      stdout: `${JSON.stringify({ write_outcome_unknown: "NOT_FOUND" })}\n`,
+      stderr: "",
+      asks: 2,
+      askedInReserve: [],
+      withinTheBound: true,
     });
   });
 

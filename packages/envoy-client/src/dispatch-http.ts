@@ -3495,6 +3495,10 @@ export class DispatchClient {
         case "retry-at-once":
           deadTokenTold = true;
           credential.stale?.(undefined, last.sent?.with);
+          if (this.#now() > (runUntil ?? lastAsk)) {
+            event = "exhausted";
+            continue;
+          }
           last = await next();
           event = last.event;
           continue;
@@ -3509,6 +3513,10 @@ export class DispatchClient {
           } catch (error) {
             last = waitStopped(error);
             event = last.event;
+            continue;
+          }
+          if (this.#now() > (runUntil ?? lastAsk)) {
+            event = "exhausted";
             continue;
           }
           started = this.#now();
