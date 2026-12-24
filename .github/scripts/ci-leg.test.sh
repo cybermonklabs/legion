@@ -1028,15 +1028,14 @@ check "  and holds the base" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=unset LEGION_KEPT_PROPERTY_RUNS=unset LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 
 
-new_case "validate finds the change base under HEAD and the previous release in the checkout, fetches nothing, and points origin/main at the base"
+new_case "validate finds the change base under HEAD, fetches nothing, and points origin/main at the base"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "it reads that the checkout is whole, holds base.txt's commit under HEAD and previous-release.txt's commit, and sets origin/main to the base" \
+check "it reads that the checkout is whole and holds base.txt's commit under HEAD, and sets origin/main to the base" \
   "$(is "$git_calls" "rev-parse --is-shallow-repository
 cat-file -e $base_sha^{commit}
 merge-base --is-ancestor $base_sha $head_sha
-cat-file -e $previous_sha^{commit}
 update-ref refs/remotes/origin/main $base_sha")"
 check "says so" "$(contains "$out" "the checkout holds the change base $base_sha under HEAD $head_sha, and origin/main is that base")"
 
@@ -1077,16 +1076,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names git's answer" \
   "$(contains "$err" "git could not read whether the change base $base_sha is an ancestor of $head_sha (git merge-base --is-ancestor exited 128)")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
-
-new_case "a previous release the checkout does not hold fails validate by name"
-select_leg test-arm64 1 '["//:pass_test"]'
-export STUB_COMMIT_MISSING=$previous_sha
-leg validate test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the commit and the file" \
-  "$(contains "$err" "the checkout holds no commit $previous_sha, the previous release $temp/ci-targets/previous-release.txt names")"
-check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
-check "fetches nothing" "$(is "$(count "$git_calls" "fetch")" 0)"
 
 real=$work/real-git
 mkdir -p "$real"
@@ -1171,7 +1160,7 @@ real_validate() {
     > "$temp/ci-targets/selection.json"
   printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
   printf '%s\n' "$2" > "$temp/ci-targets/base.txt"
-  printf '%s\n' "${3:-$release}" > "$temp/ci-targets/previous-release.txt"
+  printf '%s\n' "$release" > "$temp/ci-targets/previous-release.txt"
   status=0
   out=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=1 GITHUB_SHA="$group_head" GITHUB_EVENT_NAME=merge_group GITHUB_REF="$group_ref" \
@@ -1206,16 +1195,6 @@ check "names the commit the checkout does not hold" \
 check "fetches nothing: the checkout still lacks the side commit" "$(is "$(real_stored "$dir" "$side")" false)"
 check "origin/main is not moved: it is still main's tip, as the history step fetched it" \
   "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$main_then")"
-
-echo "case: a previous-release.txt commit the checkout lacks, which origin holds, is refused as missing and is not fetched"
-dir=$(real_checkout history)
-check "the control holds: the checkout holds the release and lacks the side commit" \
-  "$(is "$(real_stored "$dir" "$release") $(real_stored "$dir" "$side")" "true false")"
-real_validate "$dir" "$main_then" "$side"
-check "validate exits 1" "$(is "$status" 1)"
-check "names the commit and the file" \
-  "$(contains "$err" "the checkout holds no commit $side, the previous release $temp/ci-targets/previous-release.txt names")"
-check "fetches nothing: the checkout still lacks the side commit" "$(is "$(real_stored "$dir" "$side")" false)"
 
 echo "case: a base.txt commit the checkout holds that is no ancestor of the group's head fails validate"
 rgit -C "$real/build" push -q -f "$real/origin.git" "$newer:refs/heads/main"

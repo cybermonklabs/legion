@@ -62,7 +62,7 @@ def materialize(root, files, listing, env):
             raise subprocess.CalledProcessError(git.returncode, command)
 
 
-def stage(root, commit, destination, fetch_missing_blobs, repository, commits):
+def stage(root, destination, fetch_missing_blobs, repository, commits):
     if destination.exists():
         raise ValueError(f"snapshot destination already exists: {destination}")
     configs = declarations(root / "MODULE.bazel")
@@ -87,7 +87,7 @@ def stage(root, commit, destination, fetch_missing_blobs, repository, commits):
         staged_count = 0
         for name, config in configs.items():
             variable = config.pop("commit_variable")
-            at = commit if variable == "LEGION_BASE_SHA" else commits.get(variable)
+            at = commits.get(variable)
             if not at:
                 print(f"Not staging {name}: no --commit {variable}=<commit>")
                 continue
@@ -111,7 +111,7 @@ def stage(root, commit, destination, fetch_missing_blobs, repository, commits):
                         entry.size = os.fstat(data.fileno()).st_size
                         output.addfile(entry, data)
         staged.rename(destination)
-    print(f"Staged {staged_count} change-base snapshots for {commit} in {destination}")
+    print(f"Staged {staged_count} change-base snapshots for {commits['LEGION_BASE_SHA']} in {destination}")
 
 
 def main():
@@ -133,14 +133,14 @@ def main():
         help="the commit of each declaration whose commit_variable is VARIABLE, such as LEGION_PREVIOUS_RELEASE_SHA; a declaration of another variable with none is not staged",
     )
     args = parser.parse_args()
-    commits = {}
+    commits = {"LEGION_BASE_SHA": args.commit}
     for entry in args.variable_commits:
         variable, sep, value = entry.partition("=")
         if not sep or not variable:
             parser.exit(2, f"stage-change-base: --commit {entry!r} is not VARIABLE=COMMIT\n")
         commits[variable] = value
     try:
-        stage(HERE.parent, args.commit, args.destination.absolute(), args.fetch_missing_blobs, args.repository, commits)
+        stage(HERE.parent, args.destination.absolute(), args.fetch_missing_blobs, args.repository, commits)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"stage-change-base: {error}\n")
 

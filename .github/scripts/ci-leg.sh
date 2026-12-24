@@ -471,10 +471,6 @@ point_origin_main() {
     1) fail "the change base $LEGION_BASE_SHA, which the targets job's base.txt names, is no ancestor of $GITHUB_SHA, the commit this leg tests" ;;
     *) fail "git could not read whether the change base $LEGION_BASE_SHA is an ancestor of $GITHUB_SHA (git merge-base --is-ancestor exited $status)" ;;
   esac
-  if [ -n "${LEGION_PREVIOUS_RELEASE_SHA:-}" ]; then
-    GIT_NO_LAZY_FETCH=1 git cat-file -e "$LEGION_PREVIOUS_RELEASE_SHA^{commit}" 2> /dev/null ||
-      fail "the checkout holds no commit $LEGION_PREVIOUS_RELEASE_SHA, the previous release $previous_file names"
-  fi
   git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
   echo "ci-leg: $job leg $leg: the checkout holds the change base $LEGION_BASE_SHA under HEAD $GITHUB_SHA, and origin/main is that base"
 }
