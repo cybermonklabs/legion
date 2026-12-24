@@ -41,7 +41,7 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 	if _, err := pool.Exec(t.Context(), `create table runner_test_writes (run_id text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -173,7 +173,7 @@ type runnerConsumerRig struct {
 func newRunnerConsumerRig(t *testing.T) *runnerConsumerRig {
 	t.Helper()
 	pool := runnerConsumerPool(t)
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -204,15 +204,19 @@ func newReconnectingRunnerConsumerRig(t *testing.T, urls []string, connect strin
 	return &runnerConsumerRig{pool: pool, conn: conn, js: js, url: urls[0]}
 }
 
+var runnerConsumerDB = storetest.Filled{
+	Key: "merge-bot runner consumer writes",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := database.Pool.Exec(ctx, `create table runner_consumer_writes (run_id text not null, event text not null)`)
+		return err
+	},
+}
+
 // runnerConsumerPool is the test's database, with the table the rig's handlers write.
 func runnerConsumerPool(t *testing.T) *store.Pool {
 	t.Helper()
 	requireDatabaseInCI(t)
-	pool := storetest.Open(t).Pool
-	if _, err := pool.Exec(t.Context(), `create table runner_consumer_writes (run_id text not null, event text not null)`); err != nil {
-		t.Fatal(err)
-	}
-	return pool
+	return storetest.OpenFilled(t, runnerConsumerDB).Pool
 }
 
 func (r *runnerConsumerRig) consumer(t *testing.T, repos ...string) *mergebot.RunnerConsumer {
