@@ -925,7 +925,7 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
@@ -935,7 +935,7 @@ go_binary(
     name = "dispatch_twobuild_plain",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
 )
 
@@ -946,7 +946,7 @@ go_binary(
     name = "dispatch_test_rank_cutover",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
 )
@@ -1098,7 +1098,7 @@ go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _BASEBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
