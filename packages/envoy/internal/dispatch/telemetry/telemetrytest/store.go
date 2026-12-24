@@ -238,11 +238,19 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 var prebuiltLeased atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
-	err := admin.Exec(ctx, "CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version")
-	if telemetry.IsCode(err, 529) {
-		return false, nil
+	for _, statement := range []string{
+		"SYSTEM SYNC DATABASE REPLICA events",
+		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
+	} {
+		err := admin.Exec(ctx, statement)
+		if telemetry.IsCode(err, 159) || telemetry.IsCode(err, 529) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 	}
-	return err == nil, err
+	return true, nil
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.Server) error {
