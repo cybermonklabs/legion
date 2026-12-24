@@ -26,6 +26,7 @@ type FlowEntry struct {
 	Known       bool      `json:"known"`
 	Reasons     []string  `json:"reasons"`
 	Force       bool      `json:"force"`
+	Resume      bool      `json:"resume"`
 }
 
 func WriteFlowEntry(ctx context.Context, tx pgx.Tx, project string, decision FlowEntry) (FlowEntry, error) {
@@ -33,10 +34,11 @@ func WriteFlowEntry(ctx context.Context, tx pgx.Tx, project string, decision Flo
 		decision.Reasons = []string{}
 	}
 	err := tx.QueryRow(ctx, `insert into admission_flow_entries
-		(project,at,kind,issue,run_id,repo,in_flight,delivered,target_hours,flow_limit,holds_on,known,reasons,force)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id`,
+		(project,at,kind,issue,run_id,repo,in_flight,delivered,target_hours,flow_limit,holds_on,known,reasons,force,resume)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning id`,
 		project, decision.At, decision.Kind, decision.Issue, decision.RunID, decision.Repo, decision.InFlight,
-		decision.Delivered, decision.TargetHours, decision.Limit, decision.HoldsOn, decision.Known, decision.Reasons, decision.Force).Scan(&decision.ID)
+		decision.Delivered, decision.TargetHours, decision.Limit, decision.HoldsOn, decision.Known, decision.Reasons, decision.Force,
+		decision.Resume).Scan(&decision.ID)
 	if err != nil {
 		return FlowEntry{}, fmt.Errorf("record %s of %s at the flow decision: %w", decision.Kind, decision.Issue, err)
 	}
@@ -103,7 +105,7 @@ func FlowEntriesTx(ctx context.Context, tx pgx.Tx, project string, at time.Time)
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select id,at,kind,issue,run_id,repo,in_flight,delivered,target_hours,flow_limit,holds_on,known,reasons,force
+	rows, err := tx.Query(ctx, `select id,at,kind,issue,run_id,repo,in_flight,delivered,target_hours,flow_limit,holds_on,known,reasons,force,resume
 		from admission_flow_entries where project=$1 and at>$2 and at<=$3 order by id`, project, at.Add(-FlowDeliveryWindow), at)
 	if err != nil {
 		return nil, fmt.Errorf("read the flow decisions of %s: %w", project, err)
@@ -111,7 +113,7 @@ func FlowEntriesTx(ctx context.Context, tx pgx.Tx, project string, at time.Time)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (FlowEntry, error) {
 		var e FlowEntry
 		err := row.Scan(&e.ID, &e.At, &e.Kind, &e.Issue, &e.RunID, &e.Repo, &e.InFlight, &e.Delivered, &e.TargetHours,
-			&e.Limit, &e.HoldsOn, &e.Known, &e.Reasons, &e.Force)
+			&e.Limit, &e.HoldsOn, &e.Known, &e.Reasons, &e.Force, &e.Resume)
 		return e, err
 	})
 }

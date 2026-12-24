@@ -825,6 +825,7 @@ const legionFlowEntry = z.object({
   known: z.boolean(),
   reasons: z.array(nonEmptyString),
   force: z.boolean(),
+  resume: z.boolean(),
 });
 
 const legionAdmission = z.object({

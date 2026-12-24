@@ -34,6 +34,7 @@
         "admission.flow.entries.*.reasons",
         "admission.flow.entries.*.reasons.*",
         "admission.flow.entries.*.repo",
+        "admission.flow.entries.*.resume",
         "admission.flow.entries.*.runId",
         "admission.flow.entries.*.targetHours",
         "admission.flow.holds",

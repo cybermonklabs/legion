@@ -510,6 +510,7 @@ test.each(["9223372036854775807", "41666666666666666666666666666"])(
       holdsOn: true,
       known: true,
       force: false,
+      resume: false,
     };
     const state = LegionStateResponse.parse({
       ...fixtureBody("state.json"),

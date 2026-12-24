@@ -20,7 +20,9 @@ create table admission_flow_entries (
   known boolean not null,
   reasons text[] not null,
   force boolean not null,
-  check ((kind = 'start') = (run_id is not null))
+  resume boolean not null,
+  check ((kind = 'start') = (run_id is not null)),
+  check (kind = 'start' or not resume)
 );
 create index admission_flow_entries_window on admission_flow_entries(project,at,id);
 create trigger admission_flow_entries_tree_fence after insert or update or delete on admission_flow_entries

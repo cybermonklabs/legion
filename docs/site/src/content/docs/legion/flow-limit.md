@@ -87,7 +87,10 @@ The periodic tick does not start a new run in a repository where the flow limit 
 - `entries` lists starts and first holds from the last 24 hours.
   Each entry has its own `id`, the time (`at`), its `kind`, the `issue`, and the `repo`.
   A hold has a null `runId`, because the run has not started.
-  The entry's counts, `targetHours`, `limit`, `holdsOn`, `known`, `reasons`, and `force` describe the decision, not the repository's current reading.
+  The entry's counts, `targetHours`, `limit`, `holdsOn`, `known`, `reasons`, `force`, and `resume` describe the decision, not the repository's current reading.
+  `resume` is true only on the start of a parked issue in verification that resumes.
+  The flow limit does not hold such a start, so its counts can stand at or above its limit.
+  To check that ordinary starts kept to the limit, compare only the starts whose `force` and `resume` are both false.
   The entry also gives its `limit` as an exact integer string, or null if no target was configured.
   The daemon also logs these values as `admit: flow start` or `admit: flow hold`.
   Incremental admission events include the entries written since the previous published state.

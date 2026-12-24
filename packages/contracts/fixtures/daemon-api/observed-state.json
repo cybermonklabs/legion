@@ -356,7 +356,8 @@
           "reasons": [
             "merges-before-record"
           ],
-          "force": false
+          "force": false,
+          "resume": false
         }
       ]
     },
