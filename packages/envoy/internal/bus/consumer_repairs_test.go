@@ -98,7 +98,10 @@ func (rig *repairRig) restartCalls(t *testing.T, h *repairHolder) consumerRepair
 			}
 			return info, ackFloor(info)+1 > state.lastSeq+1, nil
 		},
-		delete: func(ctx context.Context) error { return s.delete(ctx, name) },
+		delete: func(ctx context.Context) error {
+			_, err := s.delete(ctx, name)
+			return err
+		},
 		create: func(ctx context.Context) (SessionConsumerStart, error) {
 			state, err := s.streamState(ctx)
 			if err != nil {

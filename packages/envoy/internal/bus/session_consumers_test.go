@@ -678,6 +678,13 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckResetsTheConsumer(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
 	}
+	if before.Delivered.Stream != held || before.Delivered.Consumer == 0 {
+		t.Fatalf("control: the consumer before the reset reports its last delivery at %d after %d deliveries, want %d after at least one", before.Delivered.Stream, before.Delivered.Consumer, held)
+	}
+	if start.PriorDelivered != before.Delivered.Stream || start.PriorSent != before.Delivered.Consumer || !start.PriorCreated.Equal(before.Created) {
+		t.Fatalf("the reset's start reports its prior consumer as delivered to %d after %d deliveries and created at %s, want %d, %d and %s from the consumer's info before the reset, so a copy of another relay's frame still counts as redelivered",
+			start.PriorDelivered, start.PriorSent, start.PriorCreated, before.Delivered.Stream, before.Delivered.Consumer, before.Created)
+	}
 	reset := SessionConsumerStart{Name: fixedName(t, session), CreatedAt: before.Created, StartSeq: held, AckFloor: held - 1, StreamID: streamIDOf(t, consumers), Redeliver: true, LastSeq: held,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer}
 	if start != reset {

@@ -154,9 +154,9 @@ func leavePastTheEndAfter(t *testing.T, conn *natsgo.Conn, consumers *bus.Sessio
 func leavePastTheEndOf(t *testing.T, conn *natsgo.Conn, sessionID string) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
-	name, err := bus.SessionConsumerName(sessionID)
-	if err != nil {
-		t.Fatalf("name the consumer of %s: %v", sessionID, err)
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("session %s has no fixed consumer name", sessionID)
 	}
 	js, err := jetstream.New(conn)
 	if err != nil {

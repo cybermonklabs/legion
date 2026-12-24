@@ -477,7 +477,7 @@ func (s *SessionConsumers) repairCalls(sessionID, name string, filters []string,
 		},
 		delete: func(ctx context.Context) error {
 			s.setPendingStart(name, startSeq)
-			if err := s.delete(ctx, name); err != nil {
+			if _, err := s.delete(ctx, name); err != nil {
 				if errors.Is(err, errDeleteUnanswered) {
 					s.reportUnansweredDelete(ctx, sessionID, name, passedOver)
 				}

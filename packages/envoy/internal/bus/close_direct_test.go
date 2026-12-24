@@ -276,7 +276,7 @@ func TestAPullRequestOnARunningClientsClosedConnectionIsLost(t *testing.T) {
 	_, consumers, hold := heldSessionConsumers(t, sessionID)
 	pull := pullSession(t, consumers, sessionID)
 	closeHeld(t, consumers.client, hold)
-	err := pull.pull()
+	err := pull.pull(testwait.Context(t))
 	requireLost(t, "a pull's request on the closed connection", err, consumers.client, true, nats.ErrConnectionClosed)
 	requireReconnected(t, "the pull's request", hold, err)
 }

@@ -2313,7 +2313,7 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	if ok, reset := m.resetHandedOver(run, pull); ok {
 		// The RESET gave back every message the run held, or nothing awaited an ack, so the
 		// frames and the pull's queue are dropped with no nak.
-		held := len(m.forget(run))
+		held := len(m.forget(run, relayForgetHandOver))
 		fromPull, pullErr := pull.Leave(m.handOverCtx)
 		returnedBy, err = "reset", pullErr
 		if reset {

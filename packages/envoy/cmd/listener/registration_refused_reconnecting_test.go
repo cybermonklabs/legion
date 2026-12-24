@@ -93,9 +93,9 @@ func cutSessionConsumers(t *testing.T, rig *sessionConsumerRig, hold *testnats.R
 	})
 }
 
-// postRegistration sends body to /v1/interests/subscribe on a goroutine of its own and returns the
-// channel its answer comes on.
-func postRegistration(rig *sessionConsumerRig, body string) <-chan *httptest.ResponseRecorder {
+// postRegistrationAsync sends body to /v1/interests/subscribe on a goroutine of its own and returns
+// the channel its answer comes on.
+func postRegistrationAsync(rig *sessionConsumerRig, body string) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
@@ -130,7 +130,7 @@ func TestARegistrationWhoseConsumerCallNATSRefusedWhileReconnectingAnswers200Onc
 	consumers.SetInfoFault(refusal.fault)
 	t.Cleanup(func() { consumers.SetInfoFault(nil) })
 
-	answered := postRegistration(rig, registration)
+	answered := postRegistrationAsync(rig, registration)
 	testwait.Receive(t, "the registration's read of "+sessionID+"'s consumer to reach its fault", refusal.refusing)
 	cutSessionConsumers(t, rig, hold)
 	refusal.letGo()
@@ -180,7 +180,7 @@ func TestARegistrationWhoseConsumerCreateNATSRefusedWhileReconnectingAnswers200O
 	consumers.SetCreateFault(refusal.fault)
 	t.Cleanup(func() { consumers.SetCreateFault(nil) })
 
-	answered := postRegistration(rig, consumerRegistration(sessionID, "epoch-1"))
+	answered := postRegistrationAsync(rig, consumerRegistration(sessionID, "epoch-1"))
 	testwait.Receive(t, "the create of "+sessionID+"'s consumer to reach its fault", refusal.refusing)
 	cutSessionConsumers(t, rig, hold)
 	grace.AwaitArmedAt(t, "the registration's grace for the create of "+sessionID+"'s consumer", graceEnds)
@@ -247,7 +247,7 @@ func TestARegistrationWhoseStoreRequestNATSRefusedWhileReconnectingAnswers200Onc
 	t.Cleanup(restoreReadUp)
 	t.Cleanup(hold.Restore)
 
-	answered := postRegistration(rig, registration)
+	answered := postRegistrationAsync(rig, registration)
 	if err := testwait.Receive(t, "the registration's first store call under the session's lock to read the main connection up", refused); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestARegistrationWhoseAdmissionReadLostItsConnectionAnswers200OnceTheHubIsB
 
 	admission := hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + bus.KnownSessionBucket)
 	t.Cleanup(hold.Restore)
-	answered := postRegistration(rig.sessionConsumerRig, registration)
+	answered := postRegistrationAsync(rig.sessionConsumerRig, registration)
 	testwait.Receive(t, "the hold to withhold the reply to the admission read of "+sessionID+"'s registration", admission.Withheld())
 	hold.Cut()
 	testwait.Until(t, "the listener's main connection to read down once the hub was cut (the last read is whether it still read up)", func() (bool, bool) {
@@ -463,7 +463,7 @@ func TestARegistrationWhoseAdmissionReadNATSRefusedWhileReconnectingAnswers200On
 	rig.subscribe(t, registration)
 
 	refusal.armed.Store(true)
-	answered := postRegistration(rig.sessionConsumerRig, registration)
+	answered := postRegistrationAsync(rig.sessionConsumerRig, registration)
 	if err := testwait.Receive(t, "the admission read of "+sessionID+"'s registration to meet the planted refusal", refused); err != nil {
 		t.Fatal(err)
 	}

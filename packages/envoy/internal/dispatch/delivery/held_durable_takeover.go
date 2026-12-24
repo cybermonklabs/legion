@@ -80,7 +80,7 @@ func (d *heldDurable) takeOver(ctx context.Context, wanted natsgo.ConsumerConfig
 		if d.recorded.start == 0 && d.createdAtTip != nil {
 			if err := d.createdAtTip(ctx); err != nil {
 				d.tuning.log.Error("dispatch delivery: record that the durable is created at the stream's next message", "name", name, "error", err)
-				return
+				return takeOverEnd{}
 			}
 		}
 		create = startingAt(wanted, plan.start)

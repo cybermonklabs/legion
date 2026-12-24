@@ -448,7 +448,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		s.reportNarrowed(sessionID, passedOver)
-		start, err := s.published(ctx, replaced, result, filters)
+		start, err = s.published(ctx, replaced, result, filters)
 		if err != nil {
 			return start, err
 		}
