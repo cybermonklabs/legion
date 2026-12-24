@@ -63,6 +63,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A change of scope's new context holds a mailbox the old one still works at once, but reads, decides and receipts nothing of it until the old context has handed it over: no copy of it with the host, and each receipt the old context owes for it durable or ended.
   The old context's receipt queue of that mailbox outlives its handover, and the old context retires only after it has handed over each mailbox the new context holds, unless the session ends first.
 
+- A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
+  So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.
+  The retry it owes is one registration, never a heartbeat tick, so it does not depend on a tick having started or on the steps a tick takes before it registers.
+  A visit is distinct from its session id: leaving and returning to an id cannot revive an old registration, caller or acceptance.
+  A DELETE ends the current visit before the host changes its id, and a new registration of that id waits for every earlier DELETE.
+  Once a session's DELETE begins, its registration on the wire sends no further attempt and no resend.
+  A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
+  A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
+  Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.

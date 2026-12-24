@@ -49,24 +49,29 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 	}
 }
 
-// WithCredential has every connection the client makes present credential, the option of a
-// natscred credential, in place of the one its environment names, with keeper beside each
-// connection from its first connect until it closes (keepAlongside). A client made with
-// WithoutReconnect runs no keeper: a keeper moves its connection to a later token by a reconnect
-// in place (nats.Conn.ForceReconnect), which nats.go makes even on a connection made with no
-// reconnect, so such a client's owner ends its connection before the token lapses and dials
-// another.
-func WithCredential(credential nats.Option, keeper natscred.Keeper) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.credential, o.keeper = credential, keeper })
+// WithCredential has a client connect as option, a credential the caller holds, such as the one
+// natscred.Session returns for a broker session, in place of the one the environment names, with
+// keeper running beside each connection the client makes until it closes (keepAlongside); a nil
+// keeper runs none, and a nil option presents no credential. With it the client reads none of the
+// credential variables, set or not (NATS_NKEY_SEED_FILE, NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE
+// and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process connects as the one identity it was
+// handed and never falls back to another. Every other setting the environment names still applies
+// as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
+// and the SOCKS5 proxy (socks5Proxy). A client made with WithoutReconnect runs no keeper: a keeper
+// moves its connection to a later token by a reconnect in place (nats.Conn.ForceReconnect), which
+// nats.go makes even on a connection made with no reconnect, so such a client's owner ends its
+// connection before the token lapses and dials another.
+func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
+	return func(o *connectOpts) { o.credential, o.keeper = allOf(option), keeper }
 }
 
 // presentedCredential is the credential every connection of the client presents: WithCredential's,
-// with its keeper unless the client is made WithoutReconnect, or else the one its environment
-// names (credential).
-func (o connectOpts) presentedCredential() (nats.Option, error) {
+// with its keeper unless the client is made WithoutReconnect, or else the one environment names
+// (credential).
+func (o connectOpts) presentedCredential(environment func(string) (string, bool)) (nats.Option, error) {
 	switch {
 	case o.credential == nil:
-		return credential(o.environment)
+		return credential(environment)
 	case o.keeper == nil || o.withoutReconnect:
 		return o.credential, nil
 	}

@@ -129,6 +129,10 @@ _DISPATCH_TESTS = glob(
     exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
 )
 
+_SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
+
+_TRANSPORT_TESTS = glob(["src/__tests__/transport*.test.ts"])
+
 _CONNECTION_TESTS = glob(
     [
         "src/__tests__/broker-*.test.ts",
@@ -136,7 +140,7 @@ _CONNECTION_TESTS = glob(
         "src/__tests__/nats-*.test.ts",
         "src/__tests__/transport*.test.ts",
     ],
-    exclude = _LONG + _NATS_LIVE + _STACK_TESTS,
+    exclude = _LONG + _NATS_LIVE + _STACK_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS,
 ) + ["src/token-file-credential.test.ts"]
 
 _DELIVERY_TESTS = [
@@ -187,12 +191,14 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _NATIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_device_login", _DEVICE_LOGIN),
+        ("bun_test_settings", _SETTINGS_TESTS),
+        ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
         ("bun_test_dispatch_io", _DISPATCH_IO),

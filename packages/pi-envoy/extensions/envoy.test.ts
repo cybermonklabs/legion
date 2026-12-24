@@ -115,7 +115,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { nkeys } from "@nats-io/nats-core";
+import { errors, nkeys } from "@nats-io/nats-core";
 import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -140,13 +140,14 @@ import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
+  capAttemptTimeout,
   configDirectory,
   contextTimers,
+  countLoopbackDials,
   createPi,
   followedTopics,
   forwardedRoleEnvelope,
   hostBuiltins,
-  listenCountingDials,
   NATS_DEFAULT_PORT,
   onTestClock,
   type PiFixture,
@@ -165,6 +166,7 @@ import {
 import {
   currentRow,
   fromEndedRow,
+  heldUntilAborted,
   natsState,
   originalFetch,
   pushNatsStatus,
@@ -197,6 +199,8 @@ const LISTENER_TOKEN = fixtureSecret("listener");
 const FILE_LISTENER_TOKEN = fixtureSecret("listener");
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
+const HELD_ATTEMPT_MS = 1_000;
+const UNDER_ONE_ATTEMPT_MS = HELD_ATTEMPT_MS - 200;
 
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -10309,7 +10313,7 @@ describe("envoy OMP extension", () => {
           const { reached, release } = parked;
           registrationHold = undefined;
           reached();
-          await release;
+          await heldUntilAborted(release, init?.signal);
           const refusedOnRelease = refusedByOutage();
           if (refusedOnRelease !== undefined) return refusedOnRelease;
         }
@@ -12356,7 +12360,8 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a settle abandoned mid-hand-back leaves the hold a session event inserted behind it", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
+      capAttemptTimeout(HELD_ATTEMPT_MS);
       const {
         fixture,
         live,
@@ -14559,16 +14564,20 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("two registrations refused the same topic at once tell the session once, and the tool still names it", async () => {
+  test("two registrations asked for while the edge refuses a topic tell the session once, and the tool still names it", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const held: (() => void)[] = [];
+    let sends = 0;
+    let refusedSends = 0;
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (url.pathname === "/v1/interests/subscribe") {
+        sends += 1;
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
         if (refused.length > 0) {
+          refusedSends += 1;
           const { promise, resolve } = Promise.withResolvers<void>();
           held.push(resolve);
           await promise;
@@ -14607,12 +14616,17 @@ describe("envoy OMP extension", () => {
         topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
       });
       await until("the tool's registration in flight", () => held.length === 1);
+      const sentBefore = sends;
       intervals[0]?.();
-      await until("the heartbeat's registration in flight", () => held.length === 2);
       for (const release of held.splice(0)) release();
       const subscribed = await subscribing;
+      await until(
+        "the tool's resend and the heartbeat's registration",
+        () => sends >= sentBefore + 2
+      );
       await settle();
 
+      expect(refusedSends).toBe(1);
       expect(told()).toHaveLength(1);
       expect(subscribed.details).toMatchObject({
         added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
@@ -14623,13 +14637,67 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a tool subscription queued behind a heartbeat pass names the topic the pass's registration was refused", async () => {
+    const refusedRoot = "notifications.github.acme.priv";
+    let holding = false;
+    let release: (() => void) | undefined;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (url.pathname === "/v1/interests/subscribe") {
+        if (holding) {
+          holding = false;
+          const { promise, resolve } = Promise.withResolvers<void>();
+          release = resolve;
+          await promise;
+        }
+        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
+        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
+        if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?edge-refused-behind-pass"
+    );
+    const fixture = createPi();
+    const intervals: (() => void)[] = [];
+    const context: SessionContext = {
+      ...sessionContext("ses_edge_refused_behind_pass"),
+      setInterval: (callback) => intervals.push(callback),
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
+    try {
+      holding = true;
+      const first = subscribeTool.execute("", {
+        topics: ["notifications.dispatch.issue.PRIV-2.>"],
+      });
+      await until("the first registration held", () => release !== undefined);
+      intervals[0]?.();
+      await settle();
+      const subscribing = subscribeTool.execute("", { topics: [`${refusedRoot}.>`] });
+      await settle();
+      release?.();
+      await first;
+      const subscribed = await subscribing;
+      expect(subscribed.details).toMatchObject({ refused: [refusedRoot, `${refusedRoot}.>`] });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a topic unsubscribed while the tool's registration is in flight is reported subscribed, not refused", async () => {
     const kept = "notifications.dispatch.issue.PRIV-1";
     const held: (() => void)[] = [];
+    let unsubscribed = false;
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = JSON.parse(String(init?.body ?? "{}"));
+      if (url.pathname === "/v1/interests/unsubscribe") unsubscribed = true;
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         if (topics.includes(`${kept}.>`) && held.length === 0) {
@@ -14655,8 +14723,10 @@ describe("envoy OMP extension", () => {
     try {
       const subscribing = subscribeTool.execute("", { topics: [`${kept}.>`] });
       await until("the tool's registration in flight", () => held.length === 1);
-      await unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
+      const unsubscribing = unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
+      await until("the unsubscribe to reach the listener", () => unsubscribed);
       for (const release of held.splice(0)) release();
+      await unsubscribing;
       const subscribed = await subscribing;
 
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
@@ -15156,7 +15226,8 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("the first healthy tick after a stall re-asserts the role once as a re-registration", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
+      capAttemptTimeout(HELD_ATTEMPT_MS);
       const role = "legion-controller";
       let wedgeRegistration = false;
       const answered = Promise.withResolvers<void>();
@@ -15179,7 +15250,7 @@ describe("envoy OMP extension", () => {
         if (url.pathname === "/v1/interests/subscribe") {
           if (wedgeRegistration) {
             wedgeRegistration = false;
-            await answered.promise;
+            await heldUntilAborted(answered.promise, init?.signal);
           } else registrations += 1;
         }
         return responseWithRegistration(input, init, {});
@@ -23257,6 +23328,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a stale subagent registration cannot drop the address installed after a parent switch", async () => {
+    capAttemptTimeout(HELD_ATTEMPT_MS);
     const fixture = transcriptFixture();
     const standIn = rowFetch();
     const entered = Promise.withResolvers<void>();
@@ -23270,7 +23342,7 @@ describe("envoy OMP extension", () => {
       if (!held && topics.includes(`notifications.agent.${alias}`)) {
         held = true;
         entered.resolve();
-        await release.promise;
+        await heldUntilAborted(release.promise, init?.signal);
       }
       return response({ ...(await result.json()), subagent_direct: true });
     });
@@ -24240,15 +24312,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
   });
 
-  const dialProbe = listenCountingDials(NATS_DEFAULT_PORT);
-  if (dialProbe === null) {
-    console.warn(
-      `127.0.0.1:${NATS_DEFAULT_PORT} is already in use: the rows that count what dials nats.js's ` +
-        "default port are skipped. Every other row of this file still runs."
-    );
-  }
-  afterAll(() => dialProbe?.stop());
-
   for (const { slug, name, configure, why } of [
     {
       slug: "seed-refused",
@@ -24305,18 +24368,19 @@ describe("envoy OMP extension", () => {
       await bothSubscribesRefuse("refusals");
     });
 
-    test.skipIf(dialProbe === null)(
-      `with ${name}, nothing dials nats.js's default 127.0.0.1:${NATS_DEFAULT_PORT}`,
-      async () => {
-        if (dialProbe === null) {
-          throw new Error(`nothing of this file's own listens on 127.0.0.1:${NATS_DEFAULT_PORT}`);
-        }
-        natsState.realConnect = true;
-        const before = dialProbe.dialed();
-        await bothSubscribesRefuse("dials");
-        expect(dialProbe.dialed()).toBe(before);
-      }
-    );
+    test(`with ${name}, nothing dials nats.js's default 127.0.0.1:${NATS_DEFAULT_PORT}`, async () => {
+      const dials = countLoopbackDials(NATS_DEFAULT_PORT);
+      natsState.realConnect = true;
+      await bothSubscribesRefuse("dials");
+      expect(dials.dialed()).toBe(0);
+      const [defaultDial] = await Promise.allSettled([realConnect()]);
+      if (defaultDial.status === "fulfilled") await defaultDial.value.close();
+      expect(defaultDial.status).toBe("rejected");
+      const refusal = defaultDial.status === "rejected" ? defaultDial.reason : undefined;
+      expect(refusal).toBeInstanceOf(errors.ConnectionError);
+      expect(refusal?.message).toBe("connection refused");
+      expect(dials.dialed()).toBe(1);
+    });
   }
 
   for (const { slug, name, configure } of [
