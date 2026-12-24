@@ -327,9 +327,9 @@ func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 
 // TestAPaneRegistrationOfAReservedSessionIsRefused: a session name that is another caller's own is
 // refused 400 SESSION_INVALID and writes nothing, since a pane that traded under it would act as
-// that caller: the daemon's own fixed session, another project's Legion daemon session and a
-// person's pod's session. The twin: the same daemon's registration of an ordinary name is answered
-// 200, and the pane trades under it.
+// that caller: the daemon's own fixed session, the fixed session of another machine's exchange
+// entry, another project's Legion daemon session and a person's pod's session. The twin: the same
+// daemon's registration of an ordinary name is answered 200, and the pane trades under it.
 func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -339,6 +339,7 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	k := thumbprintOf(t, key)
 	for _, reserved := range []struct{ what, session string }{
 		{"the daemon's own fixed session", ciphertest.DaemonExchangeSession},
+		{"another machine's fixed session", ciphertest.ExchangeSession},
 		{"another project's Legion daemon session", oauthwire.LegionDaemonSessionPrefix + ciphertest.OtherProject},
 		{"a person's pod's session", oauthwire.PersonPodSessionPrefix + "example-pod-uid"},
 	} {

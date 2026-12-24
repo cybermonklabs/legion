@@ -900,9 +900,9 @@ session or thumbprint and a negative generation among them; a machine the list d
 `403 PANE_REGISTRAR_NOT_LISTED`, naming it, the one `403` of the route that the Legion daemon's
 renewal tries again; a machine whose exchange entry names no person or gives a job list
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
-another caller's own, a `legion-daemon:` name, a person's pod's name or the session the
-machine's own entry fixes, `400 SESSION_INVALID`, since a pane that traded under it would act as
-that caller.
+another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
+entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
+since a pane that traded under it would act as that caller.
 
 A session name belongs, for good, to the machine that first registered it (the table
 `pane_session_registrars`, migration 0070). Another machine's registration of it is refused
@@ -922,14 +922,15 @@ put another key on a live registration.
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
 key. The exchange admits that trade only under a live, unreleased registration of that machine
-and session bound to that key, and only while an exchange entry lists the machine, names a person,
-gives no job list and fixes a session other than the pane's. The token is that session's own,
-built from the entry as a registered pod's trade is: the entry's person and project under the
-named scope, and never `legion-status`, the `issue-create` scope or a launcher credential. So a
-pane holds neither the machine's token nor any way to mint the daemon's own session's token. Every
-other pane trade is refused `400 invalid_grant`, in one sentence that names the session alone, so
-a caller cannot tell an unregistered session from a released one, a registration bound to another
-key, an entry that no longer qualifies, the entry's own fixed session or a `legion-daemon:` name.
+and session bound to that key, only while an exchange entry lists the machine, names a person and
+gives no job list, and only when no exchange entry fixes the pane's session. The token is that
+session's own, built from the entry as a registered pod's trade is: the entry's person and
+project under the named scope, and never `legion-status`, the `issue-create` scope or a launcher
+credential. So a pane holds neither the machine's token nor any way to mint the daemon's own
+session's token. Every other pane trade is refused `400 invalid_grant`, in one sentence that
+names the session alone, so a caller cannot tell an unregistered session from a released one, a
+registration bound to another key, an entry that no longer qualifies, a session an exchange
+entry fixes or a `legion-daemon:` name.
 A trade proved with a key other than the registration's also logs `broker: the token exchange
 refused a pane's trade proved with a key other than the one its registration is bound to` at
 WARN, naming the machine, the session and both thumbprints. A pane trade that asks for `read`
@@ -2005,9 +2006,11 @@ The setting grants the dedicated account one fixed project and session.
 Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
 Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
 The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
+It refuses every registrar's pane session registration of the pilot's session, `400 SESSION_INVALID`, and every pane's trade under that session, `400 invalid_grant`, also when a registration row already exists and whether or not the broker holds the name for the pilot.
 If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
 The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
+From that registration on, the broker holds the session name for the pilot account alone. It refuses every other identity's trade under the name, also that of an identity that held it before. Tokens already issued to that identity keep their expiry (`BROKER_ACCESS_TOKEN_SECONDS`), and the broker logs the take.
 The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
 The answer carries `binding_id`, `owner` and `binding_generation`.
 To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
