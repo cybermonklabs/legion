@@ -19,5 +19,6 @@ WHERE project IN (SELECT project_key FROM events.public_projects)
     AND (source != 'github' OR ((SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
         AND repository NOT IN (SELECT repository FROM events.private_repositories)))
     AND (source != 'dispatch' OR kind NOT IN ('result.recorded', 'result.retracted')
-        OR ref NOT IN (SELECT toString(event_id) FROM events.check_results
-            WHERE project NOT IN (SELECT project_key FROM events.public_projects)));
+        OR ref NOT IN (SELECT toString(event_id) FROM events.issue_facts
+            WHERE type IN ('result.recorded', 'result.retracted')
+                AND splitByChar('-', result_issue)[1] NOT IN (SELECT project_key FROM events.public_projects)));

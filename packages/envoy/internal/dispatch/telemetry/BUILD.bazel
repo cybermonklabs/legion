@@ -81,6 +81,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_check_attempts_test": [
         "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
+        "TestAResultStoredBeforeCheckAttemptsReachesNoPublicView",
         "TestTimelineCheckAttempts",
     ],
     "telemetry_containers_timeline_volume_test": [
