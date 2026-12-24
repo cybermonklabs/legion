@@ -314,7 +314,7 @@ test("the open-asks hook reports when its detached read reaches the deadline", a
   })
   expect(result.exitCode).toBe(0)
   expect(result.stdout).toMatch(
-    /^Dispatch authored-ask summary unavailable: .* had not finished \d+ ms after the hook started/,
+    /^Could not list open Dispatch asks you authored: .* had not finished \d+ ms after the hook started/,
   )
 })
 

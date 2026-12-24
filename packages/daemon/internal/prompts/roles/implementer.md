@@ -19,14 +19,14 @@ Finish useful work that does not need another pull request to merge. Tell the ar
 3. **Contract census.** For each changed contract, find every producer and consumer, including in other repositories. Contracts include fields, endpoints, commands, refusal behavior and file formats that consumers rely on. Include code that builds the changed form indirectly. Update each producer and consumer, or keep the old form readable for deployed clients.
 
    For a contract change, include `## Contract change census` when opening the pull request. Update it at each push. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
-4. **Read the whole final diff before handoff.** Read each base merge's resolutions too. Recheck the census against the diff.
+4. **Read the diff before handoff.** Read the whole diff before the first handoff. On returns, read the changes since the last handoff. Read each base merge's resolutions too. Recheck the census against the diff.
 
    Apply the comment rule in that review. Delete dead code and needless steps in changed files. Keep comments and docs true in the same commit as the code. Change `AGENTS.md` only to keep a fact true.
 
    If the plan has no later reviewer step:
    - Run `skill://ce-simplify-code` once.
-   - Give the spec, plan and whole diff to a reader new to the work.
-   - Fix findings the evidence supports. Give the fixes to a new reader.
+   - Give a fresh reader the spec, plan and whole diff at the first handoff. On returns, brief the reader under “Repeat checks”.
+   - Fix findings the evidence supports. Give each fix to a new reader under “Repeat checks” until it passes.
 5. **Prove the change.** Exercise the real command, endpoint, page or job. Run each non-CI `before_merge` check on the interface named in the issue's Verification document. Show that each such check fails without the required behavior. Record each non-CI result at the handoff head, including reused passes. Confirm in Dispatch results that each pass stands at that commit.
 
    In each reused result, cite its earlier head and failing control. Show the diff cannot affect the check. CI supplies its own results.
@@ -42,5 +42,5 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
 - **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
-- **Returned work:** Use `skill://executing-plans`. Preserve the tester's failing check. Send proposed check changes to the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
+- **Returned work:** Use `skill://executing-plans` for findings or failed checks. Repeat steps 4 to 6 under “Repeat checks”. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
 - **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing code or sending the task back.

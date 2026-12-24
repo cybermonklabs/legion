@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| Any change | Use `skill://legion-fast-feedback` to plan each task's fast checks, then `skill://writing-plans`. Use `skill://legion-plan-review` on the finished plan and on versions that add, remove or change task steps or scope. |
+| Any change | Use `skill://legion-fast-feedback` to plan each task's fast checks, then `skill://writing-plans`. Use `skill://legion-plan-review` on the finished plan. After a pass, review again only if task steps or scope change. |
 | Role prompt, skill or task agent change (such as `packages/pi-legion/agents/plan-reviewer.md`) | Name `skill://writing-skills` on each task that writes the text. |
 
 - **Component map:** Read the root `ARCHITECTURE.md` and each affected package's `ARCHITECTURE.md`. The package guides link their `.dispatch/architecture/<id>.md` notes. Use these sources to name the component that owns each new responsibility.

@@ -16,7 +16,7 @@
 
 ### Workflow
 
-- **Recorded decisions.** Record questions, departures from the task, spec or plan, and decisions in the affected task's Dispatch thread. Use the issue if no thread fits. Notify the responsible role. Act on architect decisions once recorded, without waiting for a plan revision. Only the root architect posts in the person's issue-tree status thread.
+- **Recorded decisions.** Record questions, departures from the task, spec or plan, and decisions in the affected task's Dispatch thread. Use the issue if no thread fits. Mention the responsible role with `dispatch comment --mention-role <role>`, using the part of its role topic after `notifications.role.`. Or send only the comment link to that topic. Act on architect decisions once recorded, without waiting for a plan revision. Only the root architect posts in the person's issue-tree status thread.
 - **Overlapping work.** Send overlapping paths and evidence to the architect of the other issue tree.
 
 #### Three rounds, then a step back

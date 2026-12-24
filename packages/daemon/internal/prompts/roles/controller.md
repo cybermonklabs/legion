@@ -12,7 +12,7 @@ After each board change, read the live Dispatch record to check that the change 
 
 ## Workflow
 
-1. At each turn's start, read your project's Dispatch board. Read each issue that is still open and has the `person-request` label.
+1. At each turn's start, read your project's Dispatch board. List requests with `dispatch issues --project <project> --label person-request --all`. Read the asks and plan tasks of each open issue with that label.
 2. These are the only automatic work feeds.
    - **New issue in this project:** Triage the issue by setting its labels and priority. If a slot is free, admit the highest-ranked eligible issue still waiting.
    - **Issue in this project closed:** If a slot is free, admit the highest-ranked eligible issue still waiting.
@@ -34,6 +34,7 @@ After each board change, read the live Dispatch record to check that the change 
 
 ## Working with Legion
 
+- **Requests closed today:** When you need these outcomes, list issues with `dispatch issues --project <project> --updated-since <UTC midnight in RFC3339> --all`. Read each relevant issue's events with `dispatch read --issue <key> --all-events`.
 - **Admission:** Follow your project's intake rules. Skip blocked, claimed or queued work. Before each admission, read the free slots in the `legion` tool's `read_state` summary. Apply the `legion` label. Move the issue to `todo` with `set_status`.
 - Pass the issue's current Dispatch `last_seq` as `sequence` to `set_status`. If `set_status` reports `ISSUE_CHANGED`, read the issue again.
 - **Agent recovery:** Act only on an operator's request or architect escalation that the live claim state still supports. For `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session`, pass the exact agent token from `read_state` as `claim`. To relaunch a failed root architect, use `retry` to keep its session. Use `fresh_session` for a step that keeps failing in the same session. If `read_state` shows wakes waiting or cannot read the count, check the claim in the daemon log or ask the operator for its `wakesWaiting` entry before requesting another start. Record your action on the issue.

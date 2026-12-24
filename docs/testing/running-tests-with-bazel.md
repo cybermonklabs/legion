@@ -18,7 +18,7 @@ CI chooses its tests from the Bazel graph alone; no other list of targets exists
 The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below).
 It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job, less those tagged `merge-group-excluded` on all but a schedule; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
 Every route leaves out the tests tagged `ci-shared-image` or `graph-audit`, and Bazel's test cache answers each cacheable test whose inputs did not change.
-A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs ([the pull-request selection](../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
+A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs (`pull_request_left_out` in [`.github/scripts/ci-targets/targets.py`](../../.github/scripts/ci-targets/targets.py)).
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A test runs under its own `HOME`.
@@ -79,7 +79,9 @@ bazel --output_user_root="$TMPDIR/bazel" shutdown
 ```
 
 For an uncached full-suite run on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
-The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel. It stops if the limits are missing or unlimited. Give it an explicit Bazel label to test the invocation without running the whole suite.
+The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
+It stops if the limits are missing or unlimited.
+Give it an explicit Bazel label to test the invocation without running the whole suite.
 
 ## How many tests an edit reruns
 

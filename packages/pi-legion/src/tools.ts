@@ -53,7 +53,6 @@ import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import type { z } from "zod";
 import pkg from "../package.json";
-import { REQUEST_LABEL } from "./controller-open-records";
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
 
@@ -94,7 +93,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "stop_task",
     "release_children",
     "request_backward_move",
-    "retry_or_escalate",
     "escalate",
     "sign_off",
     "report_defect",
@@ -145,7 +143,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
@@ -570,17 +567,16 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "Give the plan_task block ID or default for the project's default steps. stop_task always requires task. For retry_or_escalate, give task if several tasks are held. For sign_off or request_backward_move, give task if several tasks have open steps or several are in accepting."
+        "Give the plan_task block ID or default for the project's default steps. stop_task always requires task. For sign_off or request_backward_move, give task if several tasks have open steps or several are in accepting."
       )
       .optional(),
     to: phaseOp.to,
     reason: z
       .string()
       .describe(
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound, confirm_pod_release and discard_give_up. Optional for retry_or_escalate. For register_gate, give reason with basis and basisVersion, or omit all three. For rerun_child, put the reason in a Dispatch comment on the child."
+        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound, confirm_pod_release and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three. For rerun_child, put the reason in a Dispatch comment on the child."
       )
       .optional(),
-    decision: z.enum(["retry", "escalate"]).optional(),
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
@@ -952,15 +948,13 @@ export function createLegionTool(deps: {
         "To restart a stopped task, register a new plan version that changes it. You can replace the task only if it has no implementation work. " +
         "A person can also set a root held for the stop to `todo`. The task restarts at its first step. " +
         "If the task never started, it still waits for its gate and admission.\n" +
-        "A task whose plan role uses a model the deployment no longer lists stays stopped. `retry_or_escalate` does not restart stopped tasks.\n" +
+        "A task whose plan role uses a model the deployment no longer lists stays stopped.\n" +
         "  - Use a new plan version instead on a root awaiting its first human decision. You can stop the task after that answer. " +
         "Act on the children instead for a parent in `awaiting_children`. An experiment group that runs default steps refuses stops. " +
         "On `TASK_STALE_GENERATION`, read the issue again before deciding whether to stop a task.\n" +
         "  - Stopping a task does not free its step's admission slot. To pause work, ask the controller to move the issue to backlog under the deployment's status-write rules.\n" +
-        "- `retry_or_escalate (issue, decision, task?, reason?)`: Decide what to do with a task held after its worker failed. " +
-        "Use `retry` to restart its worker in the phase where it failed. Use `escalate` to keep it held and notify the controller. " +
-        "Legion includes an optional reason in the restarted worker's task or the controller's notice. " +
-        "The issue stays held with the task only if no other task runs.\n" +
+        "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
+        "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
         "- `escalate (reason)`: Ask your project's controller to act on an agent or move a tree to backlog. " +
         "Use `resume_agent` yourself for a suspension Legion placed on an agent of an issue you own. " +
         "Name the agent or tree, the action and the evidence. Legion queues a notice on your issue but takes no action directly. " +
@@ -981,13 +975,11 @@ export function createLegionTool(deps: {
         "On `CLOSE_CHECKS_NOT_PASSING`, record each named check's pass or change the Verification document before retrying.\n" +
         "- Resolve holds in order before accepting or closing:\n" +
         "  1. Finish issues below yours that are still in the workflow.\n" +
-        "  2. Wait for roots that rely on your approval to finish or leave the workflow.\n" +
-        "  3. Finish or end open Dispatch children, including children running as their own trees.\n" +
+        "  2. Finish or end open Dispatch children, including children running as their own trees.\n" +
         "  For `sign_off`, issues in `verifying` do not count in the first check. " +
         "Prove that the parent's tested base contains every merge it needs from its children. " +
         "If evidence is missing, use the architect's acceptance procedure to identify the proof and who independently decides each check. " +
         "Missing evidence alone needs no backward move.\n" +
-        "Only the architect of a root that relies on your approval, or a person, can move that root. " +
         "If a child belongs to another project, its architect or a person acts instead. " +
         "To start that child, its project's daemon needs Dispatch status `todo` and the `legion` label. Its architect comes from that project. " +
         "Leave that child out of your release.\n" +
@@ -1064,7 +1056,8 @@ export function createLegionTool(deps: {
         "It also lists recorded issues, including each active issue's slot, hold, gate, claims and last turn times. " +
         "For full records, supply exactly one of `issue`, `issues`, `phase` or `settings: true`.\n" +
         "- `set_status (issue, status, sequence)`: Move an issue in your project to `todo`, `backlog` or `icebox`. " +
-        `For each open request from a person, put the \`${REQUEST_LABEL}\` label on the issue that records it. The controller's re-read uses this label to find the request after a restart or compaction. ` +
+        "Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
+        "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
         "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
         "On `ISSUE_CHANGED`, read the issue again, decide again and use its new `last_seq`. " +
@@ -1420,26 +1413,6 @@ export function createLegionTool(deps: {
             }
             const grantId = await mintClaimGrant(client, active);
             return jsonSuccess(await client.waveRelease({ grantId, issues }));
-          }
-          case "retry_or_escalate": {
-            const decision = parameters.decision;
-            if (decision !== "retry" && decision !== "escalate") {
-              throw new Error("retry_or_escalate requires decision retry or escalate");
-            }
-            const reason =
-              parameters.reason === undefined
-                ? {}
-                : { reason: requiredString(parameters, operation, "reason") };
-            const task = namedTask(parameters, operation);
-            const grantId = await mintClaimGrant(client, active);
-            await client.phaseRetry({
-              grantId,
-              issue: requiredString(parameters, operation, "issue"),
-              decision,
-              ...reason,
-              ...task,
-            });
-            return jsonSuccess({});
           }
           case "escalate": {
             const reason = requiredString(parameters, operation, "reason");

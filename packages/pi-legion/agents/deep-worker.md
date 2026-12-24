@@ -74,7 +74,8 @@ You are done when the required local checks pass and you see the changed behavio
    Fix each defect within your assignment's scope, including prose your edits make false.
    Read the final diff for the comment rule in step 3, including any fixes and merge resolutions already present.
    Check each consumer against the changed contract.
-   Rerun named local checks that later edits can affect.
+   After a fix, rerun only failed checks and those the diff since their last run can affect.
+   If that means all checks, say why.
    For unaffected checks, reuse earlier evidence that meets the check's criteria.
 
 5. **REQUIRED: Report.**
@@ -91,6 +92,8 @@ You are done when the required local checks pass and you see the changed behavio
    - What you saw when you used the change.
 
    - What you could not do, every departure from the assignment and anything you are not sure of.
+
+   Your caller runs the checks and reads the diff.
 
 ## Working with Legion
 

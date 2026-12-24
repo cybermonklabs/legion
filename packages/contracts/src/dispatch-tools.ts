@@ -201,27 +201,42 @@ const ARTIFACT_DOCUMENT_BYTES_ORDER =
 
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe("Token for the exact canonical document returned by dispatch doc-read.")
-        .optional(),
-      blocks: z
-        .array(
-          z.object({
-            id: z.string({ min: 1 }).describe("Stable block id dispatch doc-read --blocks lists."),
-            token: z
-              .string({ min: 1 })
-              .describe("That block's full-state token, including inline marks."),
-          }),
-          { min: 1 }
-        )
-        .describe(
-          "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
-        )
-        .optional(),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe("Token for the exact canonical document returned by dispatch doc-read.")
+          .optional(),
+        blocks: z
+          .array(
+            z.object({
+              id: z
+                .string({ min: 1 })
+                .describe("Stable block id dispatch doc-read --blocks lists."),
+              token: z
+                .string({ min: 1 })
+                .describe("That block's full-state token, including inline marks."),
+            }),
+            { min: 1 }
+          )
+          .describe(
+            "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
+          )
+          .optional(),
+      },
+      { strict: true }
+    )
     .describe("Optional optimistic-concurrency guard; select exactly one of document or blocks.")
+    .optional();
+}
+
+function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .number({ int: true, min: 0 })
+    .describe(
+      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+    )
     .optional();
 }
 
@@ -245,13 +260,16 @@ function asOfArgument<E extends SchemaNode<E>>(
 
 function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe(
-          "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
-        ),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe(
+            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
+          ),
+      },
+      { strict: true }
+    )
     .describe(
       "For an ordinary replacement, use the version token from dispatch doc-read. Omit it for a new name or when no token exists. " +
         "When converting an issue's plan or Verification file or picture to a document, use --force without a token."
@@ -1390,6 +1408,7 @@ export const dispatchToolSpecs = [
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
+      delete_count: deleteCountArgument(z),
     }),
     validation: {
       check: (value) => {
@@ -1848,7 +1867,8 @@ export const dispatchToolSpecs = [
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
-      "Use the returned `Document token:` for the next document guard. The edit preview has at most 2,000 characters, including block notes. " +
+      "Use the returned `Document token:` and, if shown, `Delete count:` as the next edit's `precondition` and `delete_count`. " +
+      "The edit preview has at most 2,000 characters, including block notes. " +
       "Moved, empty or removed blocks can have a note instead of Markdown. If the result says text is not shown, use dispatch doc-read. " +
       "A no-op batch creates no version and lists the operations that did nothing. " +
       "On EDIT_LOST_TO_CONCURRENT_CHANGE, nothing was written. Read the live document and decide again. " +
@@ -1951,6 +1971,7 @@ export const dispatchToolSpecs = [
           `Give an array of edits in the order to apply them. Use only the keys the operation takes. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
     }),
     validation: documentEditValidation,
@@ -1960,7 +1981,8 @@ export const dispatchToolSpecs = [
     example: { issue: "DSP-1" },
     description:
       "Read a live document, an uploaded file, or a version of either. Use dispatch read for issue status, events or an individual ask. " +
-      "For a live document, use its `Document token:` to guard a dispatch doc-edit. Use --blocks for IDs, block tokens and table indexes.\n\n" +
+      "For a live document, use its `Document token:` and, if shown, `Delete count:` to guard a dispatch doc-edit. " +
+      "Use --blocks for IDs, block tokens and table indexes.\n\n" +
       "Live Markdown omits ask states and answers. `Answered` names the block, answerer, time, selected options and answer. `Resolved` names the block. " +
       "After the Markdown, Dispatch prints every open comment or ask thread anchored to the document. It omits answered and resolved asks. " +
       "Read a version for the stored Markdown that the approval hash describes. A version read has no separate `Answered` or `Resolved` lines.\n\n" +
@@ -2092,8 +2114,8 @@ export const dispatchToolSpecs = [
     description:
       "Record the plan review's approval of an issue's plan at the version it reviewed. " +
       "Use this command instead of asking a person to approve the plan. Dispatch refuses request-approval on a plan with PLAN_APPROVED_BY_REVIEW. " +
-      "The review records approval at the named version. Dispatch can carry it to a later version, for example after an exact undo. " +
-      "Read `Approval:` with dispatch doc-read. Run the plan review again if the current plan lacks approval. " +
+      "A later plan version makes this approval stale. Read `Approval:` with dispatch doc-read. " +
+      "Run the plan review again if the current plan lacks approval. In Legion, skill://legion-plan-review says which reviewers to call. " +
       "On NOT_PLAN_DOCUMENT, select the issue's Plan document. On INVALID_REVIEW, check that the version exists and matches the review. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -2102,9 +2124,7 @@ export const dispatchToolSpecs = [
         .string()
         .describe("Plan document ID, slug or filename. The issue's Plan document is the default.")
         .optional(),
-      version: z
-        .number({ int: true, min: 1 })
-        .describe("The plan version the review read and approved."),
+      version: z.number({ int: true, min: 1 }).describe("The plan version the review approved."),
     }),
   },
   {
@@ -2543,6 +2563,7 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional version summary.").optional(),
     }),
     validation: {
@@ -2559,7 +2580,9 @@ export const dispatchToolSpecs = [
       "Removal cannot be undone. It frees the name for a new upload and adds artifact.removed to issue history. " +
       "Dispatch keeps a document with text, a later version, a pending edit, a comment, ask, review, approval request, check result, read mark or link. " +
       "It also keeps the spec, plan and other documents with a role, files, pictures, project documents and documents on closed issues. " +
-      "If Dispatch already marked the document deleted, this call reports that state and changes nothing.",
+      "If Dispatch already marked the document deleted, this call reports that state and changes nothing. " +
+      "TRANSACTION_TIMEOUT means the delete did not reach commit and changed nothing. " +
+      "TRANSACTION_OUTCOME_UNKNOWN means the commit may have succeeded; read the document to check. Repeating the delete after either refusal is safe.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z

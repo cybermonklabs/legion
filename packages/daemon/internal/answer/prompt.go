@@ -149,7 +149,9 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	b.WriteString("Call `reply` as soon as you can answer. Include `kind`, `text` and `needs`. " +
 		"Legion takes the first valid reply even if the call shows as aborted when the run ends. " +
 		"If the tool rejects your fields and you have another model call, correct the fields and retry.\n\n" +
-		"Put your answer only in `reply`. When Legion posts a reply, it sends `text` in your name to the original thread, ask, message or Envoy session.\n\n")
+		"Put your answer only in `reply`. Do not post a copy with another tool. " +
+		"When Legion posts a reply, it sends `text` in your name. " +
+		"It uses the original comment thread, ask, Dispatch direct post or Envoy session.\n\n")
 	b.WriteString("- `answered`: Give the answer in `text`. Set `needs` to \"\".\n")
 	b.WriteString("- `not_answered`: If your conversation and tools cannot answer, explain what is missing in `text`. Name what you need in `needs`.\n")
 	b.WriteString("- `needs_work`: If you cannot do the requested work, explain why and what you need in `text`. Name the work in `needs`. Do not promise it later.\n")

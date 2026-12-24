@@ -4,17 +4,17 @@
 role_replay_case() {
   local -a ids=()
   IFS=, read -ra ids <<<"${SKILL_SCENARIOS_ROLE_REPLAY_CASE:-${SKILL_SCENARIOS_ROLE_REPLAY_CASES:-}}"
-  bun "$here/role-replay.ts" cases "${ids[@]}"
+  "$bun_bin" "$here/role-replay.ts" cases "${ids[@]}"
 }
 
 role_replay_arm() {
-  bun "$here/role-replay.ts" arm "$1"
+  "$bun_bin" "$here/role-replay.ts" arm "$1"
 }
 
 role_replay_cell() {
   local arm
   arm=$(role_replay_arm "$1") || return
-  bun "$here/role-replay.ts" cell "$work" "$2" "$arm" "$1" "$3"
+  "$bun_bin" "$here/role-replay.ts" cell "$work" "$2" "$arm" "$1" "$3"
 }
 
 role_replay_services() {
@@ -75,7 +75,7 @@ batch_role_replay() {
               bash "$here/rig.sh" run role-replay "$label" "$n" "$i" "$start" || status=$?
             if [ "$status" != 0 ]; then
               scored_rig_error "role-replay-$id-$arm-$label-$n" "$label" "$id-$arm" "replay launch returned $status" role-replay
-              bun "$here/role-replay.ts" failed "$maps/runs/role-replay-$id-$arm-$label-$n" "role-replay-$id-$arm-$label-$n"
+              "$bun_bin" "$here/role-replay.ts" failed "$maps/runs/role-replay-$id-$arm-$label-$n" "role-replay-$id-$arm-$label-$n"
               [ "${SKILL_SCENARIOS_SMOKE:-}" != 1 ] || exit "$status"
             fi
           ) &
@@ -105,11 +105,11 @@ role_replay_env() {
 }
 
 run_role_replay() {
-  local name=$1 id=${2%%-*} key tree role project port phase repo timeout_seconds bun_real started_ms group
+  local name=$1 id=${2%%-*} key tree role project port phase repo timeout_seconds started_ms group
   local rpc_reports_activity=0
   timeout_seconds=${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}
   base_env "$R/bin" "$R/tmp"
-  bun "$here/role-replay.ts" prepare "$co" "$R" "$id" || fail "could not prepare replay case $id"
+  "$bun_bin" "$here/role-replay.ts" prepare "$co" "$R" "$id" || fail "could not prepare replay case $id"
   read -r key project tree role < <(jq -r '[.key,.project,.tree,.role] | @tsv' "$R/replay-pane.json")
   local replay_lock replay_lock_fd
   mkdir -p "$work/role-replay-locks"
@@ -122,12 +122,11 @@ run_role_replay() {
   group=${SKILL_SCENARIOS_ROLE_REPLAY_GROUP:-$(jq -er --arg id "$id" '.[] | select(.id == $id) | .group' "$here/worlds/role-replay/cases.json")}
   standins
   pod_standins credentials
-  bun_real=$(bun -e 'console.log(process.execPath)')
   {
-    printf '#!/usr/bin/env bash\nexec %q --no-install --no-env-file %q "$@"\n' "$bun_real" "$here/role-replay-dispatch.ts"
+    printf '#!/usr/bin/env bash\nexec %q --no-install --no-env-file %q "$@"\n' "$bun_bin" "$here/role-replay-dispatch.ts"
   } >"$R/bin/dispatch"
   {
-    printf '#!/usr/bin/env bash\nexec %q --no-install --no-env-file %q production %q "$@"\n' "$bun_real" "$here/role-replay.ts" "$R"
+    printf '#!/usr/bin/env bash\nexec %q --no-install --no-env-file %q production %q "$@"\n' "$bun_bin" "$here/role-replay.ts" "$R"
   } >"$R/bin/curl"
   chmod +x "$R/bin/dispatch" "$R/bin/curl"
   : >"$R/dispatch-calls.jsonl"
@@ -157,7 +156,7 @@ run_role_replay() {
     [ -z "$phase" ] || phase_arg=("$phase")
     owner_daemon "${project,,}" "$key" "$role" "$repo" main "${phase_arg[@]}" \
       --tree "$tree" --label "$co" --replay "$R/daemon-world.json"
-    bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "${project,,}" "$key" "$role" "$co" "$R" "$R/bin/gh"
+    "$bun_bin" "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "${project,,}" "$key" "$role" "$co" "$R" "$R/bin/gh"
     cat "$R/worker.env" >>"$R/pane.env"
   fi
   role_replay_env "$port" "$repo" >>"$R/pane.env"
@@ -168,5 +167,5 @@ run_role_replay() {
   started_ms=$(date +%s%3N)
   launch_rpc "$timeout_seconds" "$R/prompt.txt" --
   capture_controller_envoy "$started_ms" "$R/envoy-sent.jsonl"
-  bun "$here/role-replay.ts" collect "$R" "$name" "$group" || fail "could not collect $name"
+  "$bun_bin" "$here/role-replay.ts" collect "$R" "$name" "$group" || fail "could not collect $name"
 }

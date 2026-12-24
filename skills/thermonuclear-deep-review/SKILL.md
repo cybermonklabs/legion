@@ -16,7 +16,9 @@ Use `skill://thermonuclear-code-quality` to create and remove your private scrat
 ## Scope
 
 Audit the supplied range, or the checked-out branch against its base if none is supplied.
-Report defects still present at the reviewed head from earlier commits of this PR if you see them, even outside the required range.
+Report defects the pull request causes in changed code, consumers it breaks or claims in its body.
+On a repeat, check the open findings and only what the diff since your last review can affect.
+Report a blocking defect that you notice elsewhere, but do not search for one.
 
 ## Checks
 

@@ -13,8 +13,10 @@ Assign each requirement to a task that delivers it in full. Leave requirements m
 3. **Tests.** Research which test types best check this kind of system. Plan to write tests before the code they check. State each test's level, where it runs and its CI cost, such as added run time.
 4. **Tasks.** Reuse code where patterns repeat. Order small tasks by real dependencies. Put the riskiest tasks first among those that can start. Record merge dependencies in the plan. End each task with usable work that passes its checks.
 5. **Plan.** Use `skill://writing-plans` to write or revise the issue's `plan.md`. Name repository and deployment skills and docs for each task and step. Name `writing-skills` for skill changes.
-6. **Review.** Check the finished plan with `skill://legion-plan-review` for requirements and Design boundaries. After a pass, review versions that add, remove or change task steps or scope.
-7. **Completion.** Complete the phase with your task's handoff after plan review passes.
+6. **Review.** Use `skill://legion-plan-review` on the finished plan. Count review rounds across edits. After a pass, review again only if task steps or scope change. Record the final version with `dispatch plan-approve` only when both approvals stand.
+7. **Completion.** Complete with your task's handoff when the review ends. After round three, record in the plan what the tester or reviewer must check in code for each open blocker. Wait for the architect's decision if a blocker makes the work impossible or requires crossing a Design boundary or changing scope.
+
+After three returns from the tester or reviewer, follow “Three rounds, then a step back” in “In an issue's pod”. Start the review of the joint repair plan at round one. Tell the implementer, tester and reviewer when the repair plan is ready.
 
 ## Working with Legion
 

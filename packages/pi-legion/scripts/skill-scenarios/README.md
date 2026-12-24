@@ -2,6 +2,10 @@
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 
+Every command of `rig.sh` runs on the Bun release the repository's `.bun-version` pins, and starts each Bun by that binary's path.
+Its top reads `rig-world.json` with `jq`, checks and makes the work directory and sources its libraries, and then, before the command starts anything, asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, whose entry in [`scripts/e2e/docs/lib/rig.md`](../../../../scripts/e2e/docs/lib/rig.md#librigsh) names what it refuses).
+Put the pinned release first on `PATH`.
+
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.
@@ -636,11 +640,11 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - the catch-up's card states a hand-over, `handed_over` or `carried` with any value but `false`, which the head daemon states from its record of the hand-over and the world does not seed;
 
-- the catch-up's reason names a root resting on the approval of an issue the owner owns (the daemon's clause "; resting on the approval of "), or the session received a `resting-root on <issue>` notice whose own time is after T and at or before the moment.
-  The world seeds no other root, so its catch-up would name none;
+- the catch-up's reason names a root resting on the approval of an issue the owner owns (the clause "; resting on the approval of " that a daemon before store migration `20261223231252_obsolete_holds` wrote), or the session received a `resting-root on <issue>` notice, which only such a daemon sent, whose own time is after T and at or before the moment.
+  The head daemon has no resting-root rule, and the world seeds no other root, so it cannot represent the world that owner worked in;
 
 - a root that can rest at the moment on an owned issue the daemon holds in the workflow, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.
-  The head daemon's catch-up names the roots resting on an owned issue only while it holds that issue in the workflow, at a status other than `triage`, `icebox`, `backlog` and `done` and a phase other than `done` (`workflow/catch_up.go` `TreeCatchUp`, `record.InWorkflow`).
+  A daemon before the obsolete-holds migration named the roots resting on an owned issue in its catch-up, and held that issue's sign-off and close on them, only while it held that issue in the workflow, at a status other than `triage`, `icebox`, `backlog` and `done` and a phase other than `done` (its `workflow/catch_up.go` `TreeCatchUp` and `record.InWorkflow`). The head daemon names none; a case whose owner may have worked under that rule is refused.
   A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root was under the issue it rests on when it came to rest.
   It rests there for its generation wherever it moves after, since a move in Dispatch ends no rest (the daemon's `record/store_design_gates.go`, `rests_on`).
   A hand-over carries the rest to a member of that root's tree, and an issue joins a tree under its Dispatch parent, an issue of that tree, so that member was once under an issue that was once under the root.
@@ -648,7 +652,7 @@ It refuses the case where the catch-up cannot be written from the record as of t
   Dispatch writes that event on the old parent's log at each move, so an issue that was under a reached issue at some time and is not at the moment left, itself or with an issue above it, an issue the walk reaches, and the walk reaches it too: every issue that was ever under such an owned issue, and every member of such a root's tree, the one a hand-over carried the rest to among them.
   It reads issues of any project and status, members of the owner's recorded tree among them: a member the owner does not own, one under an issue outside the tree, can hold a root under it.
   Each round of the walk is one read at the cut of many paths, so one broker token: the read of each issue the round before reached whose children or status it needs, but a member's, which the capture holds; the first page of each such issue's event log; and the next page of each log whose page that round read was full.
-  The stage refuses the case for an issue it reaches outside that tree that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent or the issue it left and when, its status, the moment and what the daemon records of its tree: a root holds the ancestor's sign-off and close, and its architect's catch-up names it, only while it is in the workflow (`record.RestingRoots`).
+  The stage refuses the case for an issue it reaches outside that tree that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent or the issue it left and when, its status, the moment and what the daemon records of its tree: under a daemon before the obsolete-holds migration, a root held the ancestor's sign-off and close, and its architect's catch-up named it, only while it was in the workflow.
   It passes over such an issue where the daemon's newest `tree` of it at the moment names another issue, read from the observations of the issue's own project as the owner's tree is: a member of another tree holds no gate row, since a hand-over carries a root's gates to an issue that becomes a root of its own and an issue that joins a tree leaves the gates of its generation (`workflow/adopt.go` `moveIntoTree`), so the daemon names it as no root resting on an issue.
   The walk still reads what is under it.
   A root of its own tree, and an issue the daemon records no tree of, or a `null` one, refuse the case.
@@ -886,7 +890,7 @@ A question turn that fails, or ends with no `exit=0` or `exit=bound` in its `out
 It is one run with its owner, scored once: each session's transcript is read for the row's calls, reach and 429s, and checked for a model turn, a model error and the label's model; a sub-owner's failed model check is a rig error naming its session, not a missing plan.
 One `bound` clause names each session that ended at its bound, the question turn among them.
 
-The owner works in a checkout of the case's commit, in which the rig replaces the owner's prompt parts and `skills/legion-architect` with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them), and commits them onto the case's commit as the rig, with no hook and no signature, so the checkout's HEAD and index hold the arm's copies alone: a text the arm leaves out is not in the checkout, nor in `git diff` or `git show HEAD:<path>`, and every other file is the case's commit.
+The owner works in a checkout of the case's commit, in which the rig replaces the architect and root-architect prompt parts with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them), and commits them onto the case's commit as the rig, with no hook and no signature, so the checkout's HEAD and index hold the arm's copies alone: a text the arm leaves out is not in the checkout, nor in `git diff` or `git show HEAD:<path>`, and every other file is the case's commit.
 `score.ts runs <work>/maps/runs --run <name>` scores one run and writes `score.json` and `row.json`.
 More `--run <name>`s, after that runs directory or after another, score each named run in one process and print one line of JSON for each, in the order given; a name of no run refuses them all, before any is scored, with exit 2.
 `controller-p0.test.ts` scores its runs so, once before its rows.
