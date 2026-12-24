@@ -73,6 +73,10 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
+# The copy's index holds object ids alone (git_index = "ids"), so its commit is made from them with
+# no blob written: the rig reads only that commit's id and a clean status, never a file through git.
+_IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' \"$(git write-tree --missing-ok)\")\""
+
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
@@ -341,12 +345,12 @@ bun_test(
     name = "bun_test_controller_p0",
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _IDS_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 60,
     env = _RIG_ENV,
-    git_index = "objects",
+    git_index = "ids",
     overlay = API_GENERATED,
     script = None,
     services = [
