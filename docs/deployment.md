@@ -2549,14 +2549,6 @@ Kubernetes clusters, and no test boots a daemon of the tmux runtime after a rele
 by hand as it says
 ([Releasing a project's pods](kubernetes/releasing-a-projects-pods.md#releasing-a-projects-pods)).
 
-## Starting a project paused
-
-`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
-A daemon on an empty database then admits nothing and starts nothing until `legion project resume --operator-token-file <file>`.
-It is how a project moves to a new release paused: set the key, start the new release, read `legion state`, and resume.
-A pause holds on every runtime, tmux included: the operator's pause, which this key opens, stops each session with its conversation kept, the controller's included, and the resume starts again each queued owner of an open step whose issue is still in the workflow, never one in backlog.
-A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
-
 ## Rotating broker-held App keys
 
 Rotate the keys in the broker's `github-app` secrets, not on the daemon's machine:

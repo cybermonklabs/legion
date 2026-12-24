@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestArchitectHandshakeStallDoesNotNotifyController(t *testing.T) {
@@ -35,7 +36,7 @@ func TestArchitectDesignReminderDoesNotRequireAController(t *testing.T) {
 	admission := quiet(t, 1)
 	const root = "LEGION-820"
 	fixture := architectWakeRoot(root)
-	since := fixedNow.Add(-ArchitectGateWake - 2*time.Minute)
+	since := fixedNow.Add(-workflow.ArchitectGateWake - 2*time.Minute)
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
 	seedArchitectWakeRoot(t, pool, fixture)
 

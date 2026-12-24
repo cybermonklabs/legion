@@ -20,7 +20,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
-	kind, cut := daemonEnd, "the daemon ended the session in its turn: the issue moved to backlog"
+	kind, cut := daemonEnd, "the daemon ended the session in its turn: "+reason
 	if request.ProjectRelease {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}

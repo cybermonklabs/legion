@@ -151,11 +151,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
-			Name: "start_paused", Default: "`false`: the daemon boots its project running", RequiredBy: "no",
-			Description: "Whether the daemon opens a pause of its project by the operator at its boot, before its first admission pass and before any launch, where no pause is open; the daemon then starts nothing until `legion project resume`, which is how a project moves to a new release paused.",
-			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.StartPaused = v }),
-		},
-		{
 			Name: "instructions", Default: "nothing is appended to an agent's system prompt", RequiredBy: "no",
 			Description: "A Markdown file of the deployment's standing rules — required checks, deploy and smoke commands, scope — appended to every agent's system prompt; it must hold no secret. The daemon reads it at boot and again before each launch, so an edit reaches the next launch with no restart, and an edit that leaves it missing or blank keeps the text last read.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.Instructions = v }),

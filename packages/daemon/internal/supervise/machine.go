@@ -429,17 +429,8 @@ type Deps struct {
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
-	TurnOver                func(c TurnOverClaim)
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-}
-
-type TurnOverClaim struct {
-	Token      claim.Token
-	Tree       string
-	Issue      string
-	Role       claim.Role
-	Generation uint64
 }
 
 func (d Deps) check() error {
@@ -624,7 +615,6 @@ type Machine struct {
 	helloKey              helloKey
 	stale                 map[string]bool
 	endRetires            string
-	inTurn                atomic.Bool
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
@@ -752,7 +742,6 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.askFirst = true
 	}
-	m.inTurn.Store(m.turnRuns())
 	m.publish()
 }
 
@@ -1432,30 +1421,11 @@ func (m *Machine) unlock() {
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
-	over, turnOver := m.turnOverLocked()
 	m.mu.Unlock()
 	if callback != nil {
 		callback(m)
 	}
-	if turnOver != nil {
-		turnOver(over)
-	}
 }
-
-func (m *Machine) turnRuns() bool {
-	return m.claim.State == StateWorking || m.resultPending()
-}
-
-func (m *Machine) turnOverLocked() (TurnOverClaim, func(TurnOverClaim)) {
-	now := m.turnRuns()
-	if was := m.inTurn.Swap(now); !was || now || m.deps.TurnOver == nil {
-		return TurnOverClaim{}, nil
-	}
-	c := &m.claim
-	return TurnOverClaim{Token: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}, m.deps.TurnOver
-}
-
-func (m *Machine) InTurn() bool { return m.inTurn.Load() }
 
 func ClaimOver(c *Claim) bool { return c.State == StateQueued && c.Over }
 

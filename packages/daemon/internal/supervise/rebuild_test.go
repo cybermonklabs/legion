@@ -397,7 +397,6 @@ var rebuildFields = map[string]string{
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,
-	"inTurn":                built,
 	"unansweredAsks":        built,
 	"asked":                 built,
 	"askConfirmed":          built,

@@ -140,7 +140,6 @@ type Config struct {
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
 	Hooks                       []Hook
-	StartPaused                 bool
 	Warnings                    []string
 }
 
@@ -252,7 +251,6 @@ type fileConfig struct {
 	Controller                  *string
 	ConsumerNames               *string
 	ControllerP0                *bool
-	StartPaused                 *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
 	Counts                      map[string]int
@@ -948,7 +946,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		WorkerBackground:        defaultWorkerBackground,
 		ControllerTurnBound:     defaultControllerTurnBound,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
-		StartPaused:             file.StartPaused != nil && *file.StartPaused,
 		Warnings:                file.Warnings,
 	}
 	if file.Project == nil || strings.TrimSpace(*file.Project) == "" {

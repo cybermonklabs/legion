@@ -9,14 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAHeldReviewerWhoseHandoffStandsIsReleasedAsACompletedStepThroughMigration(t *testing.T) {
@@ -42,7 +38,6 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	const role, task, work = claim.RoleReviewer, "default", "Review the recorded head and submit its verdict."
 	const subject = key + "/default/4/reviewer/7"
 	const session = "review-session"
-	const reviewApp = "legion-reviewer[bot]"
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool, records := st.Pool(), record.NewStore()
@@ -73,8 +68,6 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
 		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
 		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewApp}, quietLogger(), workflowtest.Core)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPhase(ctx, tx, report); err != nil {
 			return err
@@ -102,10 +95,13 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		}); err != nil {
 			t.Fatalf("record the reviewer's submission to GitHub: %v", err)
 		}
-		applyFact(t, pool, "github", "held-review-approved", intake.PullRequestReview{
-			Repo: repo, Number: 42, ID: submitted.ReviewID, State: state, CommitID: head, HeadSHA: head,
-			Author: reviewApp, Body: "Approved.", SubmittedAt: approvalAt, Submitted: &submitted,
-		}, engine)
+		if _, err := pool.Exec(ctx, `update phases set decision=jsonb_build_object('state',$6::text,'body','Approved.','head',$7::text,
+			'reviewId',$8::bigint,'pullRequest',jsonb_build_object('repo',$9::text,'pull_request',$10::integer)),
+			reviewed_head=$7, reviewed_heads=jsonb_build_object($5::text,jsonb_build_object('head',$7::text,'entry',$11::bigint))
+			where (issue,step_task,step_place,role,claim)=($1,$2,$3,$4,$5)`, key, task, place, role, token, state,
+			submitted.Head, submitted.ReviewID, submitted.Repo, submitted.Number, held.Entry.Entry); err != nil {
+			t.Fatalf("record the reviewer's approval as main's daemon did: %v", err)
+		}
 	}
 
 	assertHandoff := func() {
@@ -149,9 +145,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	}
 	assertHandoff()
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the held review: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	if issue := readIssue(t, pool, key); issue == nil || issue.Phase != phase.Reviewing || issue.Generation != generation {
 		t.Fatalf("after migration, issue = %+v; want its hold cleared, still reviewing at generation 1", issue)
 	}
@@ -170,12 +164,15 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		t.Fatalf("after migration, %s has %d obligations and %d points, task %s waiting for %q; want no debt for %s and the task running with no wait",
 			key, obligations, points, taskState, wait, subject)
 	}
+	if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen || run.Entry != held.Entry || run.Claim != token {
+		t.Fatalf("migration changed the open review run: before %+v; after %+v", held, run)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the held review: %v", err)
+	}
 	after, ok, err := st.ClaimOfProject(ctx, "legion", token)
 	if err != nil || !ok || after.State != supervise.StateFailed || after.GivenEntry != entry ||
 		after.ServedEntry != entry || after.Pending != nil {
 		t.Fatalf("after migration, reviewer claim = %+v (found %t, error %v); want it as it was: failed with entry 7 given and served, no pending delivery", after, ok, err)
-	}
-	if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen || run.Entry != held.Entry || run.Claim != token {
-		t.Fatalf("migration changed the open review run: before %+v; after %+v", held, run)
 	}
 }

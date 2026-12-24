@@ -133,7 +133,7 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 		status, notRestarted = http.StatusOK, fmt.Sprintf("%s is back in a new session, and nothing restarted its phase: could not read the production check of %s: %v",
 			token, back.Issue, err)
 	case !owes:
-		if phaseStatus, refusal, waits, restarted := s.restartWorkedPhase(r, token, back, false); restarted {
+		if phaseStatus, refusal, waits, restarted := s.restartWorkedPhase(r, token, back, before.State == supervise.StateQueued); restarted {
 			status = phaseStatus
 			switch {
 			case refusal != "":

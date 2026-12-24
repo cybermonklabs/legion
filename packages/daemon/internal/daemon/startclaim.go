@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -51,15 +50,6 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 
 func resumeOrWake(payload record.SuperviseRequest) bool {
 	return payload.RuleResume || payload.WakeKind != ""
-}
-
-func sessionWakeStale(payload record.SuperviseRequest, held supervise.Claim) bool {
-	switch payload.WakeKind {
-	case pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic:
-	default:
-		return false
-	}
-	return payload.Role == claim.RoleArchitect && !payload.RetroWake && held.State != supervise.StateQueued
 }
 
 func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.OutboxRow, issue record.Issue,
