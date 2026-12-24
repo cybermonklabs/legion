@@ -272,8 +272,10 @@ func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead
 }
 
 // layer gives each of tests the layer of one function it calls in its own body that another of
-// tests calls too: of those, the one whose layer holds the most bodies, ties broken by its name.
-// each runs its function on 0 to n-1, at once where it may; the layers are built through it.
+// tests calls too: of those, the one whose closure in the binary's call graph, past the seed's
+// bodies, holds the most bodies, ties broken by its name. Only a function that two or more tests
+// take gets a layer, so no layer is built that one test alone would read. each runs its function on
+// 0 to n-1, at once where it may; the layers are built through it.
 func (b *binary) layer(tests []*funcNode, each func(n int, build func(i int))) {
 	seed := b.seed()
 	callers := map[*funcNode]int{}
@@ -284,8 +286,40 @@ func (b *binary) layer(tests []*funcNode, each func(n int, build func(i int))) {
 			callers[h]++
 		}
 	}
+	inSeed := make([]bool, b.p.funcs+1)
+	for _, fn := range seed.reachable() {
+		inSeed[fn.id] = true
+	}
+	marks := make([]bool, b.p.funcs+1)
+	sizes := map[*funcNode]int{}
+	size := func(h *funcNode) int {
+		if n, ok := sizes[h]; ok {
+			return n
+		}
+		reached := b.closure([]*funcNode{h}, marks, inSeed)
+		for _, fn := range reached {
+			marks[fn.id] = false
+		}
+		sizes[h] = len(reached)
+		return len(reached)
+	}
+	picks := make([]*funcNode, len(tests))
+	takers := map[*funcNode]int{}
+	for i := range tests {
+		for _, h := range calls[i] {
+			if callers[h] < 2 {
+				continue
+			}
+			if best := picks[i]; best == nil || size(h) > size(best) || size(h) == size(best) && holderName(h) < holderName(best) {
+				picks[i] = h
+			}
+		}
+		if picks[i] != nil {
+			takers[picks[i]]++
+		}
+	}
 	var helpers []*funcNode
-	for h, n := range callers {
+	for h, n := range takers {
 		if n > 1 {
 			helpers = append(helpers, h)
 		}
@@ -299,18 +333,8 @@ func (b *binary) layer(tests []*funcNode, each func(n int, build func(i int))) {
 	}
 	b.layers, b.testLayer = built, map[*funcNode]*layer{}
 	for i, test := range tests {
-		var best *layer
-		for _, h := range calls[i] {
-			l := byHelper[h]
-			if l == nil {
-				continue
-			}
-			if best == nil || len(l.state.order) > len(best.state.order) || len(l.state.order) == len(best.state.order) && l.name < best.name {
-				best = l
-			}
-		}
-		if best != nil {
-			b.testLayer[test] = best
+		if l := byHelper[picks[i]]; l != nil {
+			b.testLayer[test] = l
 		}
 	}
 }
