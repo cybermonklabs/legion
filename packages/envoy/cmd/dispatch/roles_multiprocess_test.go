@@ -1001,6 +1001,48 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	defer endPolls()
 	polls := make(chan splitRolePoll, len(targets)*int((beforeKill+afterKill)/period+1))
 	started := time.Now()
+	var sampleMu sync.Mutex
+	var samples []string
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stopPolls:
+				return
+			case <-t.Context().Done():
+				return
+			case <-tick.C:
+			}
+			rows, err := database.Pool.Query(t.Context(), `select application_name, state, coalesce(wait_event_type, '') || ':' || coalesce(wait_event, ''), count(*),
+				coalesce(round(extract(epoch from max(now() - query_start) filter (where state <> 'idle')) * 1000), 0)::bigint,
+				coalesce(left(regexp_replace(max(query) filter (where state <> 'idle'), '\s+', ' ', 'g'), 140), '')
+				from pg_stat_activity where application_name like 'split-%' group by 1, 2, 3 order by 1, 2, 3`)
+			if err != nil {
+				continue
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s", time.Now().UTC().Format("15:04:05.000"))
+			for rows.Next() {
+				var app, state, wait, query string
+				var n, oldest int64
+				if rows.Scan(&app, &state, &wait, &n, &oldest, &query) == nil {
+					fmt.Fprintf(&b, " | %s %s %s n=%d oldest=%dms %s", app, state, wait, n, oldest, query)
+				}
+			}
+			rows.Close()
+			sampleMu.Lock()
+			samples = append(samples, b.String())
+			sampleMu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		if t.Failed() {
+			sampleMu.Lock()
+			defer sampleMu.Unlock()
+			t.Logf("DIAG pg_stat_activity of the split processes every 100 ms:\n%s", strings.Join(samples, "\n"))
+		}
+	})
 	go pollSplitRoles(t.Context(), stopPolls, period, targets, polls)
 	select {
 	case <-time.After(time.Until(started.Add(beforeKill))):
