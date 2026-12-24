@@ -6,7 +6,7 @@ It must fail TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck in bot
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -483,6 +483,9 @@ func (a *Arm) acquire(ctx context.Context, partition uint32) {
+@@ -547,6 +547,9 @@
  			delete(a.acquiring, partition)
  			a.mu.Unlock()
  		}()
@@ -18,15 +18,7 @@ It must fail TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck in bot
  }
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -10,6 +10,7 @@ import (
- 	"slices"
- 	"sync"
- 	"sync/atomic"
-+	"time"
- 
- 	"github.com/nats-io/nats.go"
- 	"github.com/nats-io/nats.go/jetstream"
-@@ -164,6 +165,9 @@ func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Conte
+@@ -189,6 +189,9 @@
  			delete(a.acquiring, slot)
  			a.mu.Unlock()
  		}()

@@ -9,7 +9,7 @@ It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedA
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -557,6 +557,9 @@
+@@ -582,6 +582,9 @@
  				"partition", partition, "holder", a.cfg.Holder, "error", err)
  		}
  		p.Close()
@@ -21,15 +21,7 @@ It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedA
  		a.ended.add(p.Counts())
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -10,6 +10,7 @@
- 	"slices"
- 	"sync"
- 	"sync/atomic"
-+	"time"
- 
- 	"github.com/nats-io/nats.go"
- 	"github.com/nats-io/nats.go/jetstream"
-@@ -249,6 +250,9 @@
+@@ -257,6 +257,9 @@
  		}
  		a.log.Warn("a partition's owner stopped; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder, "error", err)
  		o.Close()

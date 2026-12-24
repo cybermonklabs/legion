@@ -78,3 +78,14 @@ func (p *Partition) Tick(now time.Time) []Write {
 	}
 	return out
 }
+
+// RetirementOwed reports whether session sid's context cid still owes the retirement request
+// naming revision that a tick answered: the core holds the context registered at that revision,
+// and no presence of the session came since the request came due. A request no longer owed is
+// sent no more.
+func (p *Partition) RetirementOwed(sid, cid string, revision uint64) bool {
+	key := ContextKey{Session: sid, Context: cid}
+	st, ok := p.state.Contexts[key]
+	named, owed := p.owed[key]
+	return ok && st.Status == listenerwire.FanoutContextStatusRegistered && st.Revision == revision && owed && named == revision
+}
