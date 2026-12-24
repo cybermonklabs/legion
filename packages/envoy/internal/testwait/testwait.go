@@ -286,6 +286,17 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	return value, nil
 }
 
+func ReceiveInCleanup[T any](t testing.TB, what string, ch <-chan T) {
+	t.Helper()
+	if !t.Failed() {
+		Receive(t, what, ch)
+		return
+	}
+	if _, answered := Within(ch, CleanupShare); !answered {
+		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare)
+	}
+}
+
 const whyNoProofReaches = "which of the test's state, synctest.Wait and a later action's effect does not reach the code, and why"
 
 func requireWhy(t testing.TB, function, why, says string) {
