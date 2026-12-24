@@ -113,6 +113,7 @@ func dispatchTriggers() []triggerListing {
 		{"refs_forms_owed", "refs_forms_owed_decisions_relay", "refs_decisions_forms_relay", "references"},
 		{"refs_forms_owed", "refs_forms_owed_store_relay", "refs_store_forms_relay", "references"},
 		{"refs_forms_owed", "refs_forms_owed_result_relay", "refs_result_forms_relay", "references"},
+		{"refs_forms_owed", "refs_forms_owed_one_source_relay", "refs_one_source_relay", "references"},
 		{"projects", "projects_question_revisions_changed", "projects_question_revisions", "question map"},
 	}
 	add := func(table, name, function, class string) {
@@ -173,6 +174,9 @@ func dispatchTriggers() []triggerListing {
 		add(table, table+"_block_grammar_owed", "block_grammar_owe", "block index")
 		add(table, table+"_item_blocks_owed", "item_blocks_owe", "block index")
 	}
+	for _, event := range []string{"added", "gone", "moved"} {
+		add("document_blocks", "document_blocks_asks_refs_forms_"+event, "document_blocks_owe_asks_"+event, "references")
+	}
 	for _, table := range []string{"issues", "artifact_versions", "comments", "asks", "messages"} {
 		add(table, table+"_search", table+"_search", "keyword")
 	}
@@ -228,6 +232,10 @@ func dispatchTriggers() []triggerListing {
 	add("issues", "check_states_owe_issue_tree", "check_states_owe_issue_tree", "check states")
 	add("projects", "check_states_owe_project", "check_states_owe_project", "check states")
 	add("pull_request_former_heads", "check_states_owe_former_head", "check_states_owe_former_head", "check states")
+	add("artifact_reviews", "check_states_owe_verification_approval", "check_states_owe_verification_approval", "check states")
+	add("issues", "check_states_owe_reparented_approval", "check_states_owe_reparented_approval", "check states")
+	add("projects", "check_states_owe_project_approval_requirement", "check_states_owe_project_approval_requirement", "check states")
+	add("check_state_serials", "check_states_notify_unstamped_publication", "check_states_notify_unstamped_publication", "check states")
 	add("ci_check_map_heads", "ci_check_map_heads_owe_insert", "ci_check_map_heads_owe", "check states")
 	add("ci_check_map_heads", "ci_check_map_heads_owe_update", "ci_check_map_heads_owe", "check states")
 	add("pull_request_heads", "pull_request_heads_ci_record_expiry", "pull_request_heads_ci_record_expiry", "GitHub")
@@ -246,6 +254,7 @@ func dispatchTriggers() []triggerListing {
 	add("merge_bot_tells", "merge_bot_notice_told", "merge_bot_mark_notice_told", "merge bot")
 	add("artifact_versions", "artifact_versions_version_count_insert", "artifact_versions_version_count", "version counts")
 	add("artifact_versions", "artifact_versions_version_count_delete", "artifact_versions_version_count", "version counts")
+	add("artifact_versions", "artifact_versions_file_text", "artifact_versions_file_text", "file text")
 	add("pull_request_window_facts", "pull_request_window_unread_causes", "pull_request_window_unread_causes", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_version", "pull_request_window_checks_version", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_insert", "pull_request_window_checks_cause", "delivery")
