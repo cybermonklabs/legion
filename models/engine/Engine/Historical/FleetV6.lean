@@ -499,7 +499,7 @@ theorem mixedTraceWithChildObligationRemoved (n : Nat) :
     have step : Move (produced n) .dispatch (.reportRecorded n) t :=
       .recordReport (produced n) n n (workReport n) oneParent
         (by simp [produced, entriesBefore]) rfl rfl (prefixAt n) (prefixAt n)
-        ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
+        ⟨rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩, Or.inl rfl⟩
     have same : t = productive (n + 1) := by
       simp only [t, prefixNext] <;> rfl
     exact same ▸ step

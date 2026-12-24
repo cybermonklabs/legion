@@ -270,9 +270,13 @@ def World.currentArchitect (s : World) (key : EscalationKey) (id : SessionId) : 
   s.daemon.architectAuthority key = some id ∧
     s.daemon.attempts id = some ⟨key, .architect, .running⟩
 
+/-- The report's attempt is an attempt of its request: the request's first
+attempt or a retry whose ticket records that request (R49). -/
 def World.reportMayCommit (s : World) (id : Nat) (r : AuthoredReport) (x : Issue) : Prop :=
   x.stepless = true ∧ r.modeEpoch = x.modeEpoch ∧ r.request.runEpoch = r.key.epoch ∧
-    (s.dispatch.work r.key.issue r.request |>.map (·.worker)) = some r.attempt ∧
+    (∃ work, s.dispatch.work r.key.issue r.request = some work ∧
+      (work.worker = r.attempt ∨
+        ∃ mode, s.daemon.workerTickets r.attempt = some ⟨r.key, r.request, work, r.attempt, mode⟩)) ∧
     (s.daemon.attempts r.attempt = some ⟨r.key, .worker, .running⟩ ∨
       s.dispatch.acceptedLate id = some r)
 

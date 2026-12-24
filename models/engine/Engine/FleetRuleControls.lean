@@ -1077,7 +1077,7 @@ theorem releaseDrainControl :
   refine ⟨begin, complete, fun _ => releaseCanPauseOnlyAfterOwedStartsAreSent rfl (by decide : 0 < 1) rfl owed,
     send, daemonCanPauseAfterDraining releaseSent 1 2 (.operator 4) rfl (by decide) ?_⟩
   intro unpaid
-  rcases unpaid with pending | architect | worker
+  rcases unpaid with pending | architect | worker | retry
   · obtain ⟨id, ticket, known, notSent, _⟩ := pending
     have registered := known.1
     change (if id = 8 then some clock else none) = some ticket at registered
@@ -1095,6 +1095,8 @@ theorem releaseDrainControl :
     exact notStarted ⟨8, ⟨root, .architect, .pending⟩, rfl, rfl, rfl, Or.inr rfl⟩
   · obtain ⟨_, _, _, _, _, _, impossible, _⟩ := worker
     cases impossible
+  · obtain ⟨_, _, _, _, _, _, ⟨_, _, found, _⟩, _⟩ := retry
+    cases found
 
 private theorem reserveGuard {s t : State} {id : Nat}
     (step : Step s .daemon (.base (.admission (.reserve id))) t) :

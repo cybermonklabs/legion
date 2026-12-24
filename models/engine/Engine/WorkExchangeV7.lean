@@ -215,11 +215,11 @@ private def reportRun : WorkRun where
     match n with
     | 0 =>
       exact .enqueue source 5 (.deliver 4)
-        ⟨report, reportIssue, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩⟩ rfl
+        ⟨report, reportIssue, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩, Or.inl rfl⟩⟩ rfl
     | 1 =>
       exact .execute sentReport 5 (.deliver 4) recordedReport rfl rfl
         (.recordReport source.engine.world 4 0 report reportIssue rfl rfl rfl rfl rfl
-          ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩)
+          ⟨rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩, Or.inl rfl⟩)
     | _ + 2 =>
       exact .engine recorded .daemon (.engine .reboot) recorded.engine
         (.engine recorded.engine .daemon .reboot recordedReport (.reboot _) rfl)

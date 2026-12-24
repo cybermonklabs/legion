@@ -159,14 +159,21 @@ def State.steplessKey (s : State) (key : EscalationKey) : Prop :=
     key = row.key key.issue ∧ row.stepless = true
 
 -- After the first completed release, the daemon drains eligible starts
--- before pausing again. Attempts already sent or obsolete are not owed.
+-- before pausing again. Attempts already sent or obsolete are not owed. A
+-- due retry of a worker run that is not exhausted is an owed start (R49).
 def State.unsentStartOwed (s : State) : Prop :=
   (∃ id ticket, s.pending id ticket ∧ s.sent id = none ∧ s.current ticket.key) ∨
   (∃ key, s.steplessKey key ∧ s.fleet.admission.wanted key ∧ ¬ LiveOrReplacing s.fleet.engine.world key ∧
     ((s.fleet.engine.retries key).getD {}).nextAt ≤ s.now) ∨
   (∃ key request work, s.steplessKey key ∧ s.current key ∧ s.fleet.hasAdmittedSlot key ∧
     s.fleet.engine.world.dispatch.work key.issue request = some work ∧ request.runEpoch = key.epoch ∧
-    s.fleet.engine.world.daemon.attempts work.worker = none)
+    s.fleet.engine.world.daemon.attempts work.worker = none) ∨
+  (∃ key request, s.steplessKey key ∧ s.current key ∧ s.fleet.hasAdmittedSlot key ∧
+    request.runEpoch = key.epoch ∧ s.fleet.engine.world.daemon.workerRetryOf key request ∧
+    (∀ other turn, s.fleet.engine.world.daemon.workerTickets other = some turn → turn.key = key →
+      turn.request = request → s.fleet.engine.failures other ≠ none) ∧
+    ((s.fleet.engine.workerRetries (key.issue, request)).getD {}).consecutive < s.workerBudget ∧
+    ((s.fleet.engine.workerRetries (key.issue, request)).getD {}).nextAt ≤ s.now)
 
 def State.canPauseForRelease (s : State) : Prop :=
   s.drainReleaseStarts = false ∨ s.fleet.release = .ready 0 ∨ ¬ s.unsentStartOwed

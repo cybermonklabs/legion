@@ -10,7 +10,7 @@ inductive FleetFact where
   | workRequests | workReplies | finalRequests | finalReplies | refusalActs
   | release | parentPending | parentOwed | parentRefused | parentDecisions | parentChoices | cancelledParentChoices
   | parentEffects
-  | retry | failures | capacity
+  | retry | workerRetries | failures | capacity
   | time | limits | starts | startOutbox | startResults | releaseActor | deliveries | releasePolicy
   | refusalDuties | refusalDecisions
 
@@ -37,9 +37,10 @@ def FleetFact.Value : FleetFact → Type
   | .parentRefused => Table ParentDutyKey Unit
   | .parentDecisions => Table ParentDutyKey ParentDecision
   | .retry => Table EscalationKey Retry
+  | .workerRetries => Table (IssueId × V3.RequestKey) Retry
   | .failures => Table SessionId FailureCause
   | .capacity | .time => Nat
-  | .limits => Nat × Nat
+  | .limits => Nat × Nat × Nat
   | .starts => Table SessionId StartClock
   | .startOutbox => Table SessionId Unit
   | .startResults => Table SessionId StartResult
@@ -69,10 +70,11 @@ def State.read (s : State) : (f : FleetFact) → f.Value
   | .parentRefused => s.fleet.engine.refused
   | .parentDecisions => s.fleet.engine.decisions
   | .retry => s.fleet.engine.retries
+  | .workerRetries => s.fleet.engine.workerRetries
   | .failures => s.fleet.engine.failures
   | .capacity => s.fleet.engine.capacity
   | .time => s.now
-  | .limits => (s.startLimit, s.backoffCap)
+  | .limits => (s.startLimit, s.backoffCap, s.workerBudget)
   | .starts => s.starts
   | .startOutbox => s.sent
   | .startResults => s.results

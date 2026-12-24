@@ -1674,14 +1674,20 @@ def ReleaseSafe {rules : Rules} (r : Runner rules) : Prop :=
     (fleet (r.state (n + 1))).release = .ready episode) ∧
   (∀ n episode, (fleet (r.state n)).release = .active episode →
     (¬ ∃ id, Seen r n (.send id)) ∧
-    (¬ ∃ key id, Seen r n (.start key id) ∨ Seen r n (.worker key id)))
+    (¬ ∃ key id, Seen r n (.start key id) ∨ Seen r n (.worker key id) ∨
+      ∃ req, Seen r n (.retryWorker key req id)))
 
+/-- Every worker attempt is the first attempt of a committed request or a
+lawful retry of that request (R49), whose ticket records it. -/
 def WorkerRequested {rules : Rules} (r : Runner rules) : Prop :=
-  ∀ n key attempt, Seen r n (.worker key attempt) ∨
+  ∀ n key attempt, (Seen r n (.worker key attempt) ∨ (∃ req, Seen r n (.retryWorker key req attempt)) ∨
     ((world (r.state (n + 1))).daemon.attempts attempt = some ⟨key, .worker, .running⟩ ∧
-      (world (r.state n)).daemon.attempts attempt ≠ some ⟨key, .worker, .running⟩) →
+      (world (r.state n)).daemon.attempts attempt ≠ some ⟨key, .worker, .running⟩)) →
     ∃ req w, (world (r.state n)).dispatch.work key.issue req = some w ∧
-      req.runEpoch = key.epoch ∧ w.worker = attempt
+      req.runEpoch = key.epoch ∧
+      (w.worker = attempt ∨
+        (∃ mode, (world (r.state (n + 1))).daemon.workerTickets attempt = some ⟨key, req, w, attempt, mode⟩) ∧
+          (world (r.state n)).daemon.workerRetryOf key req)
 
 def RetrySafe {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n id, r.event n = .request (.retry id) →
@@ -1841,39 +1847,43 @@ def RecoveryActionStamp (origin before : RuleRunner.State) (issue : IssueId) (ac
       stamp.epoch = (match req with | .close _ _ epoch _ | .stop _ _ epoch _ => epoch) ∧
       (origin.native.drain.rows issue).effects (.terminalRequest, id) = some stamp
   | .worker req =>
-    ∃ work ticket, (world origin).dispatch.work issue req = some work ∧
+    ∃ work attempt ticket, (world origin).dispatch.work issue req = some work ∧
       (world before).dispatch.work issue req = some work ∧ key.epoch = req.runEpoch ∧
-      before.fleet.starts work.worker = some ticket ∧ ticket.key = key ∧ ticket.role = .worker ∧
-      stamp.id = work.worker ∧ (stamp.kind = .start ∨ stamp.kind = .executionGrant)
+      (attempt = work.worker ∨
+        ∃ mode, (world before).daemon.workerTickets attempt = some ⟨key, req, work, attempt, mode⟩) ∧
+      before.fleet.starts attempt = some ticket ∧ ticket.key = key ∧ ticket.role = .worker ∧
+      stamp.id = attempt ∧ (stamp.kind = .start ∨ stamp.kind = .executionGrant)
   | .cancel _ => False
 
-/-- The typed worker stamp comes from this request's actual worker ticket.
-The distinct first-turn grant comes from a later send of that very ticket. -/
+/-- The typed worker stamp comes from the actual ticket of an attempt of this
+request: its first attempt or a retry (R49). The distinct first-turn grant
+comes from a later send of that very ticket. -/
 def RecoveryWorkerIssuance {rules : Rules} (r : Runner rules) (origin before issue : Nat)
     (action : ActionId) (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) : Prop :=
   match action with
   | .worker req =>
-    ∃ work ticket authored row,
+    ∃ work attempt ticket authored row,
       origin ≤ authored ∧ authored < before ∧
       (world (r.state origin)).dispatch.work issue req = some work ∧
       (world (r.state authored)).dispatch.work issue req = some work ∧
       (world (r.state authored)).dispatch.issues issue = some row ∧ row.key issue = key ∧
-      Seen r authored (.worker key work.worker) ∧
-      (timed (r.state authored)).starts work.worker = none ∧
-      (timed (r.state (authored+1))).starts work.worker = some ticket ∧
-      (timed (r.state before)).starts work.worker = some ticket ∧
+      (Seen r authored (.worker key attempt) ∧ attempt = work.worker ∨
+        Seen r authored (.retryWorker key req attempt)) ∧
+      (timed (r.state authored)).starts attempt = none ∧
+      (timed (r.state (authored+1))).starts attempt = some ticket ∧
+      (timed (r.state before)).starts attempt = some ticket ∧
       ticket.key = key ∧ ticket.role = .worker ∧
-      (world (r.state (authored+1))).daemon.workerTickets work.worker =
-        some ⟨key, req, work, work.worker, row.modeEpoch⟩ ∧
-      let start : OpaqueModeDrain.Effect := ⟨work.worker, .start, NativeDrain.issueMode row, row.modeEpoch⟩
-      ((r.state (authored+1)).native.drain.rows issue).effects (.start, work.worker) = some start ∧
+      (world (r.state (authored+1))).daemon.workerTickets attempt =
+        some ⟨key, req, work, attempt, row.modeEpoch⟩ ∧
+      let start : OpaqueModeDrain.Effect := ⟨attempt, .start, NativeDrain.issueMode row, row.modeEpoch⟩
+      ((r.state (authored+1)).native.drain.rows issue).effects (.start, attempt) = some start ∧
       (stamp = start ∨
-        ∃ send, authored < send ∧ send < before ∧ Seen r send (.send work.worker) ∧
-          (timed (r.state send)).starts work.worker = some ticket ∧
-          ((r.state send).native.drain.rows issue).effects (.start, work.worker) = some start ∧
+        ∃ send, authored < send ∧ send < before ∧ Seen r send (.send attempt) ∧
+          (timed (r.state send)).starts attempt = some ticket ∧
+          ((r.state send).native.drain.rows issue).effects (.start, attempt) = some start ∧
           stamp = { start with kind := .executionGrant } ∧
           NativeDrain.captureQueue (r.state send).native.drain (timed (r.state send))
-            (timed (r.state (send+1))) (.send work.worker) issue (.executionGrant, work.worker) = some stamp)
+            (timed (r.state (send+1))) (.send attempt) issue (.executionGrant, attempt) = some stamp)
   | _ => True
 
 def RecoveryActionDrainAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n issue : Nat)
@@ -1945,18 +1955,21 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
   | .drained => RecoveryActionDrainAt r b origin n issue action
 
 /-- Allocation and send use the same per-launch joint recovery condition.
-The committed request fixes the reserved attempt, and only its actual
-issued ticket supplies the later send condition. -/
+The committed request fixes the first attempt; a retry (R49) is a fresh
+attempt of the same request, and the INFRA-3570 owner (2026-12-24 14:41Z)
+scoped this condition to allocating and sending that exact retry ticket.
+Only an actually issued ticket supplies the later send condition. -/
 def RecoveryActionLaunchAvailable {rules : Rules} (r : Runner rules) (b : Boundary)
     (origin : Nat) (issue : IssueId) : ActionId → Prop
   | .worker req => ∀ work, (world (r.state origin)).dispatch.work issue req = some work →
       let key : EscalationKey := ⟨issue, req.runEpoch⟩
       JointLaunchAvailability r b (.worker key work.worker) ∧
-      ∀ m ≥ origin, ∀ ticket, ticket.key = key → ticket.role = .worker →
-        Seen r m (.worker key work.worker) →
-        (∃ mode, (world (r.state (m+1))).daemon.workerTickets work.worker =
-          some ⟨key, req, work, work.worker, mode⟩) →
-        SubmittedStart r b m work.worker ticket → JointLaunchAvailability r b (.send work.worker ticket)
+      JointLaunchAvailability r b (.retry key req) ∧
+      ∀ m ≥ origin, ∀ attempt ticket, ticket.key = key → ticket.role = .worker →
+        (Seen r m (.worker key attempt) ∧ attempt = work.worker ∨ Seen r m (.retryWorker key req attempt)) →
+        (∃ mode, (world (r.state (m+1))).daemon.workerTickets attempt =
+          some ⟨key, req, work, attempt, mode⟩) →
+        SubmittedStart r b m attempt ticket → JointLaunchAvailability r b (.send attempt ticket)
   | _ => True
 
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=

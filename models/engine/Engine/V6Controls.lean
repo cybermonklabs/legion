@@ -42,7 +42,7 @@ theorem reportWhileArchitectAbsentControl :
     recorded.dispatch.recordedReports 8 = some report ∧
     recorded.dispatch.obligations 10 = some ⟨⟨0, 0⟩, 0, none⟩ :=
   ⟨.authorReport workerOnly 8 report ⟨worker, rfl, rfl, rfl⟩ activeIssue rfl rfl rfl rfl rfl, rfl,
-    .recordReport authored 8 0 report activeIssue rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩,
+    .recordReport authored 8 0 report activeIssue rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩, Or.inl rfl⟩,
     rfl, rfl⟩
 
 private def parentWait : WaitDeclaration := ⟨22, 1, ⟨0, 0⟩, 2, 9, []⟩

@@ -78,7 +78,7 @@ theorem reportCommitWithNoArchitect :
     ¬ LiveOrReplacing submitted.fleet.engine.world ⟨0, 0⟩ ∧
     accepted.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, none⟩ := by
   have allowed : source.fleet.engine.world.reportMayCommit 4 report issue :=
-    ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
+    ⟨rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩, Or.inl rfl⟩
   refine ⟨.base source .daemon _ _ (.work source.fleet .daemon _ _ (.enqueue source.fleet.work 5 (.deliver 4)
     ⟨report, issue, rfl, rfl, rfl, rfl, rfl, allowed⟩ rfl) trivial) trivial trivial,
     .base submitted .dispatch _ _ (.work submitted.fleet .dispatch _ _ (.execute submitted.fleet.work 5 (.deliver 4)
@@ -150,7 +150,7 @@ theorem lateReportControl :
     cases absent
   have refused := WorkStep.refuse workerEnded.fleet.work 5 (.deliver 4) rfl rfl notReady notDone
   have allowed : expresslyApproved.fleet.engine.world.reportMayCommit 4 report issue :=
-    ⟨rfl, rfl, rfl, rfl, Or.inr rfl⟩
+    ⟨rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩, Or.inr rfl⟩
   have record := Move.recordReport expresslyApproved.fleet.engine.world 4 0 report issue rfl rfl
     rfl rfl rfl allowed
   have yes := WorkStep.execute expresslyApproved.fleet.work 5 (.deliver 4) _ rfl rfl record
