@@ -9,7 +9,7 @@
 ["TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing"]	300
 ["TestAHandedBackWaitStartsOnEveryGuardClearingPath"]	300
 ["TestAHandedOverIssueEndsItsOldRun"]	300
-["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]	300
+["TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots"]	300
 ["TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves"]	300
 ["TestAMergingIssueStartsItsMerger"]	300
 ["TestAParentBelowTheRootWaitsForItsOwnChild"]	300

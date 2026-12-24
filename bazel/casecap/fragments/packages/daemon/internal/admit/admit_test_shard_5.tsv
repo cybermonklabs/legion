@@ -17,7 +17,7 @@
 ["TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd"]	300
 ["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]	300
 ["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]	300
-["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]	300
+["TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot"]	300
 ["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300
 ["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300
 ["TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped"]	300

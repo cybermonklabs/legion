@@ -756,7 +756,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedBackWaitStartsOnEveryGuardClearingPath"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverIssueEndsItsOldRun"]	300	-
-//packages/daemon/internal/admit:admit_test	go	["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]	300	-
+//packages/daemon/internal/admit:admit_test	go	["TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAMergingIssueStartsItsMerger"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAParentBelowTheRootWaitsForItsOwnChild"]	300	-
@@ -1084,7 +1084,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd"]	300	-
 //packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]	300	-
 //packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]	300	-
-//packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]	300	-
+//packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]]
 //packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300	-
 //packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300	-
 //packages/daemon/internal/admit:admit_test_shard_5	go	["TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped"]	300	-
