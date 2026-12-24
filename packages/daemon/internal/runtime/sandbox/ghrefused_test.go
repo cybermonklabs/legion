@@ -127,11 +127,6 @@ func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) 
 	}
 }
 
-// A launch whose issue's own owner GitHub refuses every lease of fails as that refusal, which the
-// supervisor holds rather than charges (appauth.LaunchFailure, runtime.CredentialRefused): its
-// roles would start with no token for the repository they work. A provisioning token under
-// GitHub's trouble fails the launch as a wait (runtime.CredentialWaits), whichever of the launch's
-// mints meets it, and one that failed for a reason appauth does not read is neither, and is charged.
 func TestALaunchWhoseMintGitHubRefusesOrTroublesFailsAsAHoldOrAWait(t *testing.T) {
 	t.Parallel()
 	refuse := &atomic.Bool{}

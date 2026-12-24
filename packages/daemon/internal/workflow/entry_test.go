@@ -133,8 +133,6 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
 
-// An operator's retry hands the tester back the work its current entry already gave it, without
-// changing the entry number, its work, its timestamp, or whether it was opened by a move back.
 func TestAnOperatorsRetryKeepsTheOpenEntrysWorkAndIdentity(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

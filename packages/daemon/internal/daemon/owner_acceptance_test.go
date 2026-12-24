@@ -430,15 +430,6 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	})
 }
 
-// The confirmation of the task the boot's owner-step start leaves on the architect's claim records
-// whom the owner step reached in its own transaction (ownerToldStore), as an owner-step notice's
-// publish does: the ready that follows the confirming write at once, with nothing between them, of
-// a launch that resumed the same session tells the acceptance no second time, and a ready in a
-// fresh session is told it once. A write of a delivery no turn has confirmed records nothing.
-//
-// Its red is the head before the mark moved into the confirmation (88f2999d), where the write
-// recorded nothing and a goroutine wrote the mark later, so the same session's next ready told the
-// acceptance again. Its control (prs2-plant-owner-told.patch): the store's mark taken out.
 func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)

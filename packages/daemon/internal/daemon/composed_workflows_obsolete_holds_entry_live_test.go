@@ -20,20 +20,6 @@ import (
 
 const keptEntryControlEnv = "LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL"
 
-// TestComposedWorkflowsObsoleteHoldsKeptEntry holds the v87 plan proof's stored-entry check
-// (assertKeptObsoleteHoldsEntry) to a run that a relaunch on another role profile started again, as
-// the candidate starts again the planner-blocks implementer that an earlier release launched with no
-// profile. The store holds the stored run, ended, and the next run of its place, open, under the
-// same claim and entry; the daemon's JSON log names that one relaunch, in the line the workflow
-// writes (splitAtProfile). The check passes, and the run it passes stands at one more start than
-// the stored run, so the pass is the check's path for a start again, not the stored run itself.
-//
-// Each control, which LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL names, plants one fault, and the check
-// must then fail, printing both entries and what lost the stored one:
-//   - kept-entry-no-split-log: the same second start, but the log names no relaunch on another
-//     role profile, so nothing accounts for it.
-//   - kept-entry-changed-text: the log names the relaunch, but the second start carries another
-//     entry text.
 func TestComposedWorkflowsObsoleteHoldsKeptEntry(t *testing.T) {
 	control := os.Getenv(keptEntryControlEnv)
 	switch control {

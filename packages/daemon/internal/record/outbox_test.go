@@ -1497,12 +1497,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
-// A post mentions a party wherever its body writes that party's address, so the runner writes
-// each party address with a backslash before its colon: a bare agent's, a role's and a person's.
-// An address is read as Dispatch reads one: a link's address ends at the link's own `)`, an address
-// written right after that `)` is one Dispatch reads once the link's address is escaped, and a
-// `dispatch://` inside another URL is that URL's. A reference to an agent's document names no
-// party, and stays a link as written, as does every other Dispatch address.
 func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ body, want string }{
@@ -1531,12 +1525,6 @@ func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 	}
 }
 
-// Dispatch's own table of what its reader finds in a body (dispatch-text-references.json in the
-// testdata of packages/envoy/internal/dispatch/text, which that reader and the composer's are both
-// held to) names every reference of each body, one in code among them. Posted escapes exactly the
-// references to a session, a role or a person that a row names, wherever the body writes them, and
-// changes nothing else: an address Dispatch reads no party in, a reference to an agent's document
-// and every other reference stay as written.
 func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
 	t.Parallel()
 	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))

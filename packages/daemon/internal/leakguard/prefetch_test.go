@@ -358,8 +358,6 @@ exit 0
 		write(repo, "work.md", "a clean line of the branch\n")
 		w := commit(repo, "W")
 		bin := t.TempDir()
-		// Reproduce a destination where the advertised ID cannot be fetched into
-		// scratch, but the shared check can still fetch the branch by name.
 		writeProgram(t, bin, "git", `for arg; do
   case "$arg" in remote.held.promisor=true) exit 128 ;; esac
 done

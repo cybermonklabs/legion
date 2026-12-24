@@ -18,7 +18,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   TASKS_CONTROL=<control> bash scripts/e2e/tasks.sh     # never passes: ends at the check the control names
 ```
 
-The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`. The [controls](#controls) are in `scripts/e2e/tasks.sh` and those drivers.
+The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`.
+The [controls](#controls) are in `scripts/e2e/tasks.sh` and those drivers.
 
 ## Prerequisites
 
@@ -71,7 +72,8 @@ The first issue gets the example plan:
 - `c` and `d` are `implementer:cd reviewer:r`.
   `c` needs `b`, and `d` needs `a` and `c`.
 
-- `e` is `implementer tester`, and needs `d`. Its implementer pushes the joined head without changing the tree and opens the pull request before the tester starts.
+- `e` is `implementer tester`, and needs `d`.
+  Its implementer pushes the joined head without changing the tree and opens the pull request before the tester starts.
 
 | check | issue | what it holds |
 | :--- | :--- | :--- |
@@ -198,5 +200,5 @@ By default, the run makes a fresh directory under `TMPDIR`, keeps it and prints 
 It holds the files that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) lists, and Dispatch's `dispatch.log`.
 `joined-first-need-only` always uses a fresh evidence directory, under `TASKS_EVIDENCE_DIR` if set, so a refusal from an earlier run cannot satisfy it.
 On a failure, `proof.log` also holds what the rig saw: tasks, starts, directories, commits, launches, pull requests and the end of the daemon's log.
-[A GitHub-hosted runner](./github-hosted-runner.md) runs the script with no `TASKS_CONTROL`.
-A run with a control is made by hand.
+Run the proof normally with no `TASKS_CONTROL`.
+Set it explicitly to exercise a control.

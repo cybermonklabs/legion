@@ -77,7 +77,12 @@ func testDSN(t *testing.T) string {
 	if clone, ok := testClones.Load(t); ok {
 		return clone.(string)
 	}
-	clone := testpg.Clone(t, "legion_daemon_run")
+	var clone string
+	if fixture := os.Getenv("LEGION_E2E_PARENT_WAITS_TEMPLATE"); fixture != "" {
+		clone = testpg.ClonePrepared(t, "legion_daemon_run", fixture)
+	} else {
+		clone = testpg.Clone(t, "legion_daemon_run")
+	}
 	testClones.Store(t, clone)
 	t.Cleanup(func() { testClones.Delete(t) })
 	return clone
@@ -2436,9 +2441,6 @@ func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
 	}
 }
 
-// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
-// identity of its own at the secrets broker in place of the shared token file; a deployment without
-// it tells the runtime nothing of a broker.
 func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
@@ -2451,10 +2453,6 @@ func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	}
 }
 
-// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
-// `legion config check` refuses a runtime.tmux.pane_env that names one, with the sentence it gives
-// every other name the runtime sets. Without the setting the runtime sets none of them, and the same
-// pane_env passes.
 func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

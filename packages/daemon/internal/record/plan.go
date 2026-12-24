@@ -371,18 +371,6 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	return merging, merging != ""
 }
 
-// CanCarryPlan says whether p, the plan of an earlier generation of an issue, may be copied to the
-// issue's new generation (Store.CarryPlan), whose run merges one task's work. No plan has nothing
-// to copy, and a plan of fewer than two tasks always may be copied. A copy that starts each task
-// again, waiting at no act (keepsProgress false: the first step's copy of an earlier plan), may copy
-// a plan of two or more tasks only where at most one of its tasks no task needs (sinksOf), since no
-// task of the copy stands at its merge. A copy that keeps each task where it stood (keepsProgress:
-// a re-admitted orphan's carry of its run) may copy such a plan where one of its tasks takes the
-// merge as the rows stand (MergingTaskOf). Each task of any other plan of two or more tasks, which
-// intake refuses (plan.Supported) and only rows an earlier release wrote hold, would run to its
-// last step, and the issue would derive done with no merge: the first step chooses no such plan and
-// runs the project's default steps in its place (workflow's selectFirstPlan), and the orphan is
-// re-admitted without its run (admit's readmit).
 func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
 	if p == nil || len(p.Tasks) < 2 {
 		return true

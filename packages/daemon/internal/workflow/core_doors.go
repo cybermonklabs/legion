@@ -136,16 +136,6 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// RecordDefect records text as a defect of issue that the workflow core found (its record_defect):
-// a failed step of role named, at head, a task whose work is already on main, which no return can
-// take back (R7). It is the write a role's report_defect makes (defectReport) past that report's
-// gates, which judge a role's call and not the core's finding: a defect whose text, trimmed with its
-// white space folded, is an open reported defect's of the issue is that defect, and nothing is
-// written; otherwise the defect is recorded at the issue's generation for role at head, the stored
-// wait that close-wait.md renders names it (waitNamesDefects), and the owning architect is told
-// (defect-reported). The next change of the issue carries it (R22), starting as every change does:
-// in verifying, once no run of the issue is open (startChangeIfDue, changeAfterRunEnds); no change
-// starts outside verifying (changeDue), so a defect recorded earlier waits for that change.
 func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {

@@ -269,8 +269,6 @@ func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summar
 		Why: mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok)}})
 }
 
-// RestoreMergedFailure reads the findings committed with the phase row's failed
-// completion, by run entry. A late report did not write a current attestation.
 func RestoreMergedFailure(s *State, row *Row, findings map[int64][]string) {
 	t, ok := taskOf(s.Tasks, row.Task)
 	if !ok || t.At != row.Place || row.Completed == 0 ||

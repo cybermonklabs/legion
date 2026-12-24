@@ -1,7 +1,8 @@
 # daemon-writes.ts
 
 This counter attributes writes in a single-node acceptance run from the daemon's outbox audit and recorded review submissions, and from GitHub's own records of the test repository.
-It cannot see a local process or an HTTP request that leaves neither record. It is not the process recorder used by the separate `v-outbox-keeps` verification.
+It cannot see a local process or an HTTP request that leaves neither record.
+It is not the process recorder used by the separate `v-outbox-keeps` verification.
 [`single-node-acceptance.sh`](single-node-acceptance.md) runs it; an operator can run it over any store and repository it can read.
 
 ```sh
@@ -28,11 +29,15 @@ These kinds can write in historical builds; the reader still recognizes them:
 | `task_pull_requests_close` | closes pull requests of the issue's other tasks, each with a comment first |
 | `task_copy_remove` | removes a task's working copy on the host: a local write with no GitHub record |
 
-`workspace_remove` removes the issue's execution worktree at its close, and a `supervise` start provisions the clone and that worktree; these are outside this count. The report lists each `workspace_remove` that ran as not counted.
+`workspace_remove` removes the issue's execution worktree at its close, and a `supervise` start provisions the clone and that worktree; these are outside this count.
+The report lists each `workspace_remove` that ran as not counted.
 Every other kind is listed as a kind that writes nothing (`knownReadKinds`).
 A row of a kind in no list is named in the verdict, and it stops a `ZERO`.
 
-The daemon's review route keeps its submissions in `submitted_reviews`. A record in the window shows the daemon at work even without an outbox row. A review is counted (`review_submit`) only when GitHub shows the recorded review ID on the same pull request, repository and issue branch. The App's login alone does not attribute the write.
+The daemon's review route keeps its submissions in `submitted_reviews`.
+A record in the window shows the daemon at work even without an outbox row.
+A review is counted (`review_submit`) only when GitHub shows the recorded review ID on the same pull request, repository and issue branch.
+The App's login alone does not attribute the write.
 
 ## The GitHub record
 
@@ -54,9 +59,11 @@ So does an agent's push at a commit no step ended at, such as one inside a step.
 The first line is `daemon writes: <VERDICT> <count>`, and the report lists each daemon write with its kind, branch or pull request and time.
 `input.json`, `github-raw.json` and `verdict.json` in `--out` keep what it read and decided.
 
-- `COUNT n`: n writes were attributed to the daemon. A positive count does not establish that no other write occurred.
+- `COUNT n`: n writes were attributed to the daemon.
+  A positive count does not establish that no other write occurred.
 
-- `ZERO 0`: the records show the daemon at work, no observed write remains unconfirmed or unclassified, GitHub was read whole, and any observed GitHub writes were attributable to agent pushes. The verdict is limited to these records.
+- `ZERO 0`: the records show the daemon at work, no observed write remains unconfirmed or unclassified, GitHub was read whole, and any observed GitHub writes were attributable to agent pushes.
+  The verdict is limited to these records.
 
 - `UNKNOWN 0`, with each reason:
   neither the audit nor the review records show the daemon at work on the issues;
@@ -68,8 +75,14 @@ The first line is `daemon writes: <VERDICT> <count>`, and the report lists each 
 
 ## Controls
 
-`single-node-acceptance.sh --scenario counter-control` first checks that an issue the daemon never saw reads `UNKNOWN`. Parking an idle issue in Dispatch shows activity in the daemon's audit but makes no repository write; that window must read `ZERO 0`.
+`single-node-acceptance.sh --scenario counter-control` first checks that an issue the daemon never saw reads `UNKNOWN`.
+Parking an idle issue in Dispatch shows activity in the daemon's audit but makes no repository write; that window must read `ZERO 0`.
 
-On a source with `submit_review`, the implementer opens a scratch pull request. Its reviewer posts one comment review directly and another through the daemon, both as the same GitHub App. GitHub must show both; the daemon's recorded review must be the sole write in `COUNT 1`, and the direct review must be listed separately as unattributed. A source without `submit_review` uses the original, real branch creation at admission as its positive control. The driver never inserts an outbox row or deletes a branch to force that write.
+On a source with `submit_review`, the implementer opens a scratch pull request.
+Its reviewer posts one comment review directly and another through the daemon, both as the same GitHub App.
+GitHub must show both; the daemon's recorded review must be the sole write in `COUNT 1`, and the direct review must be listed separately as unattributed.
+A source without `submit_review` uses the original, real branch creation at admission as its positive control.
+The driver never inserts an outbox row or deletes a branch to force that write.
 
-The same positive window read against a different repository must be `UNKNOWN` because the recorded write is absent from that repository's GitHub records. Use `SINGLE_NODE_BLIND_REPOSITORY` to choose a small repository the proof human can read whole (default `cybermonklabs/legion-verdict-scratch`).
+The same positive window read against a different repository must be `UNKNOWN` because the recorded write is absent from that repository's GitHub records.
+Use `SINGLE_NODE_BLIND_REPOSITORY` to choose a small repository the proof human can read whole (default `cybermonklabs/legion-verdict-scratch`).

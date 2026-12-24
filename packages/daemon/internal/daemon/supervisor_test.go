@@ -191,7 +191,6 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *relaunchingStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
 }
