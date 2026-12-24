@@ -366,10 +366,11 @@ type BlockIndexing struct {
 	// its kinds held by its blocks, the typed-node pass's own ties (PlanDecisionNodes,
 	// PlanOpenedAskTies). Every other row of the document is left as it stands.
 	scope *pairScope
-	// placedIDs and placedParents are the blocks the pass places, in document order, and the
-	// block each sits in, nil for one the document holds: what the parents' projection writes.
-	placedIDs     []string
-	placedParents []*string
+	// These parallel slices project the blocks placed by this indexing pass:
+	// their authored position and their parent, nil for a top-level block.
+	placedIDs       []string
+	placedParents   []*string
+	placedPositions []int32
 	// moved is what Moved answers: first the targets of the links the version inserts, deletes,
 	// retypes or rehomes, linkMoves of them, then those of the links in a block whose text it
 	// changed.
@@ -1360,11 +1361,17 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
+	batch.Queue(statement, args...)
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return nil
 }
+
+const windowsStatementTimeout = 150 * time.Second
 
 // queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
 // decides the windows before it writes anything and sends its writes as one batch: the delete of

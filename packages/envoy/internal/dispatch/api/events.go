@@ -440,6 +440,14 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.attachPostMarks(ctx, events); err != nil {
 		return nil, err
 	}
+	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
+		for i := range events {
+			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return events, nil
 }
 

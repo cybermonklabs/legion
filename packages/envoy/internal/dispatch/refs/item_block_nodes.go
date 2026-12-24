@@ -250,8 +250,7 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 	var removed *int
 	if err := q.QueryRow(ctx, `
 		select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
-		       (select t.text from `+tables.texts+` t where t.`+tables.item+` = $1::uuid and t.block_id = $2 and t.revision <= $3::bigint
-		        order by t.revision desc limit 1),
+		       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
 		       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
 	`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
 		return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
@@ -260,6 +259,64 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 		read.RemovedRevision = *removed
 	}
 	return read, nil
+}
+
+// ItemBlockTextsAt reads the recorded text of each already-authorized node at its requested
+// revision. An absent or removed block has no entry in the answer.
+func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revisions map[string]int) (map[string]string, error) {
+	if len(revisions) == 0 {
+		return nil, nil
+	}
+	tables, err := kind.tables()
+	if err != nil {
+		return nil, err
+	}
+	if !tables.revisions() {
+		return nil, fmt.Errorf("read %s block texts: its revisions are not recorded", kind)
+	}
+	nodes := make([]string, 0, len(revisions))
+	items := make([]string, 0, len(revisions))
+	blocks := make([]string, 0, len(revisions))
+	versions := make([]int64, 0, len(revisions))
+	for nodeID, revision := range revisions {
+		itemKind, itemID, blockID, ok := ParseItemBlockNode(nodeID)
+		if !ok || itemKind != kind {
+			return nil, fmt.Errorf("read %s block text for invalid node %q", kind, nodeID)
+		}
+		nodes = append(nodes, nodeID)
+		items = append(items, itemID)
+		blocks = append(blocks, blockID)
+		versions = append(versions, int64(revision))
+	}
+	rows, err := q.Query(ctx, `
+		select requested.node_id, `+itemBlockTextAtSQL(tables, "requested.item_id::uuid", "requested.block_id", "requested.revision")+`
+		from unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)
+	`, nodes, items, blocks, versions)
+	if err != nil {
+		return nil, fmt.Errorf("read %s block texts at revisions: %w", kind, err)
+	}
+	defer rows.Close()
+	answer := make(map[string]string, len(revisions))
+	for rows.Next() {
+		var node string
+		var body *string
+		if err := rows.Scan(&node, &body); err != nil {
+			return nil, fmt.Errorf("scan %s block text at revision: %w", kind, err)
+		}
+		if body != nil {
+			answer[node] = *body
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %s block texts at revisions: %w", kind, err)
+	}
+	return answer, nil
+}
+
+func itemBlockTextAtSQL(tables itemTables, item, block, revision string) string {
+	return `(select t.text from ` + tables.texts + ` t
+		where t.` + tables.item + ` = ` + item + ` and t.block_id = ` + block + ` and t.revision <= ` + revision + `
+		order by t.revision desc limit 1)`
 }
 
 func itemRemovedAtSQL(tables itemTables, item, block string) string {

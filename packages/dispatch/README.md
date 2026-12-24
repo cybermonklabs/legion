@@ -363,15 +363,16 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
 
-CI checks the same four programs as four Bazel targets that run at once, one for each program
+CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
-`:typecheck_e2e`, each `bun x --bun tsc -p <program> --noEmit` on the pinned Bun). A program that
-references others reads their declarations, which `bun run typecheck:declarations` writes under
-`.tsbuild/` without checking them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which
-references the app and the scripts). To check one program by hand, run
-`bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
-program you changed).
+`:typecheck_e2e`). A program that references others reads their declarations, which
+`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
+(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
+the scripts). To check the scripts locally, run `bun run typecheck:declarations`
+and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
+For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
 
 Shared list marks import no issue-page vocabulary.
 Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.

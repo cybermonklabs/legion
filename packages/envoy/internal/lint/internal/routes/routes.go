@@ -89,6 +89,7 @@ var Unmodelled = map[string]map[string]string{
 		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":       "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
+		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
@@ -126,6 +127,7 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",

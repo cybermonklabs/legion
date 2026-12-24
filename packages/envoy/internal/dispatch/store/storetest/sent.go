@@ -63,15 +63,16 @@ type RefusedStatement struct {
 }
 
 type SentStatement struct {
-	SQL            string
-	Failed         bool
-	Code           string
-	Rows           int
-	MaxColumnBytes int
-	ResultBytes    int
-	oids           []uint32
-	formats        []int16
-	values         [][]byte
+	SQL             string
+	Failed          bool
+	Code            string
+	Rows            int
+	MaxColumnBytes  int
+	ResultBytes     int
+	oids            []uint32
+	formats         []int16
+	values          [][]byte
+	ConnectionFirst bool
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -306,6 +307,7 @@ type sendingConn struct {
 	resultBytes    int
 	nextPreparedID uint64
 	listedPrepared []uint64
+	ran            bool
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
@@ -649,6 +651,8 @@ func (c *sendingConn) dataRow(body []byte) {
 }
 
 func (c *sendingConn) record(statement SentStatement) {
+	statement.ConnectionFirst = !c.ran
+	c.ran = true
 	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
 	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
 	c.recorder.record(statement)

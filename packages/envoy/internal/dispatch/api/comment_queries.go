@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -118,6 +119,7 @@ type commentListBasis struct {
 	lastSeq   int64
 	createdAt time.Time
 	ownerHeld bool
+	sight     string
 }
 
 func (b commentListBasis) keeps() bool {
@@ -160,6 +162,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
+	if viewerHidesRows(ctx) {
+		basis.sight = listAnswerSight(ctx)
+	}
 	return basis, nil
 }
 
@@ -169,6 +174,9 @@ func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter st
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
 		basis.storage, basis.lastSeq)
 	writeReader(hash, who)
+	if basis.sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
+	}
 	if page != nil {
 		before := ""
 		if page.before != nil {
@@ -562,11 +570,25 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
 		return nil, nil, err
 	}
+	projectStatusComments(ctx, comments)
 	scopes, err := hydrateCommentSides(ctx, q, scopeFor, comments)
 	if err != nil {
 		return nil, nil, err
 	}
 	return comments, scopes, nil
+}
+
+func projectStatusComments(ctx context.Context, comments []model.Comment) {
+	if !viewerHidesRows(ctx) {
+		return
+	}
+	sees := projectSeen(ctx)
+	for i := range comments {
+		comment := &comments[i]
+		if contracts.IsDispatchStatusCommentActor(comment.Author.Kind, comment.Author.ID) {
+			comment.Body, _ = contracts.RedactDispatchStatusComment(comment.Body, sees)
+		}
+	}
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(
