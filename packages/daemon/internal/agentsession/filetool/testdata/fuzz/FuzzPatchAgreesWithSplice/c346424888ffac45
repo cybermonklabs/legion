@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("s\xff\x7fd\xffn\x00")
+uint16(128)
