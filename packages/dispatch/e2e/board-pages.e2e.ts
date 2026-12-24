@@ -1,3 +1,5 @@
+/** @stack real the server pages and counts each column's issues; the rows read its list
+ *  requests and their limits */
 import { writeFile } from "node:fs/promises";
 
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
