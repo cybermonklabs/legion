@@ -3,16 +3,205 @@
 package store_test
 
 import (
+	"context"
+	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// The next owner of a partition whose rebuild has not passed its boundary keeps the boundary and
+// the owed markers the checkpoint stores, on the same replica or on another. Partition 1's owner
+// copies s1 and checkpoints it; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and stops;
+// the stream is restored from the snapshot. Owner A activates, reads its boundary while it rebuilds
+// and commits it with its open rebuild, and stops before the boundary; then source n is stored.
+// The partition's next owner, A again after a restart or B after a takeover, rebuilds to the stored
+// boundary: the mailbox holds the stream_replaced marker and the copy of s2 once each, then
+// rebuild_complete once, and n's copy only after it.
+func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		holder string
+		member int
+	}{{"a restart", holderA, 0}, {"a takeover", holderB, 1}} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRestoreRig(t)
+			o := confirmingOwnerIn(t, r.world)
+			ctx := testnats.Context(t)
+			o.decideThrough(t, o.c.Register(restoreTopic))
+			mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+			s1 := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, s1)
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatalf("commit through s1: %v", err)
+			}
+			snap := r.snapshot(t, native.MailboxStream)
+			s2 := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, s2)
+			o.owner.Close()
+			r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+
+			first, stop := activateStepwise(t, r, holderA, 0)
+			testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
+				done, err := first.RebuildStep(ctx)
+				if err != nil && !errors.Is(err, store.ErrUndecided) {
+					t.Fatalf("a step of A's rebuild: %v", err)
+				}
+				if done {
+					t.Fatal("A passed its boundary before it committed the boundary")
+				}
+				if err := first.CommitStep(ctx); err != nil {
+					t.Fatalf("A's commit during its rebuild: %v", err)
+				}
+				checkpoint, ok := r.checkpoint(t, 1)
+				return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
+			})
+			n := r.publish(t, restoreTopic, bus.Stream)
+			stop()
+
+			conn, proxy := r.rig.ConnectFanout(t, row.member)
+			next, err := scan.ActivateRouted(ctx, conn, routedConfig(row.holder, r.rig.KeepPinned(t, proxy.URL())), 1)
+			if err != nil {
+				t.Fatalf("activate partition 1 as %s after A stopped before its boundary: %v", row.holder, err)
+			}
+			t.Cleanup(next.Close)
+			if next.Seen() >= n {
+				t.Fatalf("the next owner's rebuild took the sources through %d, past n, at %d, stored after the boundary's read", next.Seen(), n)
+			}
+			offerFrom(t, r, next, n)
+			notifications := r.streamID(t, bus.Stream)
+			r.requireLog(t, mailbox,
+				native.MarkerRegistration, copyAt(notifications, s1),
+				"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2),
+				native.MarkerRebuildComplete, copyAt(notifications, n))
+		})
+	}
+}
+
+// The restore boundary waits until every value envoy_context_records held at the rebuild's start
+// has landed in ENVOY_NOTIFICATIONS, and the wait holds no copy and no gap marker. Partition 1's
+// owner holds contexts c1 and c2 of one session, registered, copies s1 and checkpoints it, and
+// stops. The bucket's source is stalled, and c2 registers again: its commit waits in the bucket.
+// ENVOY_MAILBOXES is snapshotted, s2 is stored, and the stream is restored from the snapshot. Owner
+// A activates and rebuilds: while the source is stalled it stores the stream_replaced marker and
+// copies s2, and passes no boundary. Once the source lands the commit again, A reads its boundary
+// and decides c2's new registration before rebuild_complete.
+func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *testing.T) {
+	r := startRestoreRig(t)
+	o := confirmingOwnerIn(t, r.world)
+	ctx := testnats.Context(t)
+	o.decideThrough(t, o.c.Register(restoreTopic))
+	c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
+	o.decideThrough(t, c2.Register(restoreTopic))
+	s1 := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, s1)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit through s1: %v", err)
+	}
+	o.owner.Close()
+	before := r.lastSeq(t, store.ContextRecordsStream)
+	o.heads.DetachEpoch()
+	registered := make(chan uint64, 1)
+	go func() { registered <- c2.Register(restoreTopic) }()
+	testwait.Until(t, "c2's new registration to wait in the bucket", func() (uint64, bool) {
+		last := r.lastSeq(t, store.ContextRecordsStream)
+		return last, last > before
+	})
+	snap := r.snapshot(t, native.MailboxStream)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+
+	p, _ := activateStepwise(t, r, holderA, 0)
+	testwait.Until(t, "A's rebuild to reach the stream's tail and wait for its boundary", func() (error, bool) {
+		done, err := p.RebuildStep(ctx)
+		if done {
+			t.Fatal("A passed its boundary while c2's new registration had not landed")
+		}
+		if err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of A's rebuild: %v", err)
+		}
+		return err, err != nil
+	})
+	notifications := r.streamID(t, bus.Stream)
+	c1Mailbox, c2Mailbox := mailboxOf(t, o.c.SID, o.c.Ctx), mailboxOf(t, c2.SID, c2.Ctx)
+	r.requireLog(t, c1Mailbox,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2))
+	o.heads.AttachNextEpoch()
+	<-registered
+	testwait.Until(t, "A's rebuild to pass its boundary", func() (bool, bool) {
+		done, err := p.RebuildStep(ctx)
+		if err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of A's rebuild: %v", err)
+		}
+		return done, done
+	})
+	offerFrom(t, r, p, p.Seen()+1)
+	r.requireLog(t, c1Mailbox,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRebuildComplete)
+	r.requireLog(t, c2Mailbox,
+		native.MarkerRegistration, "gap "+native.GapKindStreamReplaced,
+		native.MarkerRegistration, native.MarkerRebuildComplete)
+}
+
+func activateStepwise(t *testing.T, r *restoreRig, holder string, member int) (*scan.Partition, func()) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	conn, proxy := r.rig.ConnectFanout(t, member)
+	a, err := scan.ContendRouted(ctx, conn, routedConfig(holder, r.rig.KeepPinned(t, proxy.URL())), 1)
+	if err != nil {
+		t.Fatalf("contend for partition 1 as %s: %v", holder, err)
+	}
+	stop := sync.OnceFunc(a.Close)
+	t.Cleanup(stop)
+	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
+		if err := step(ctx); err != nil {
+			t.Fatalf("an acquisition step of partition 1 as %s: %v", holder, err)
+		}
+	}
+	p, err := a.Activate(ctx)
+	if err != nil {
+		t.Fatalf("activate partition 1 as %s: %v", holder, err)
+	}
+	if err := p.Start(ctx); err != nil {
+		t.Fatalf("start partition 1's owner as %s: %v", holder, err)
+	}
+	return p, stop
+}
+
+func offerFrom(t *testing.T, r *restoreRig, p *scan.Partition, from uint64) {
+	t.Helper()
+	for _, msg := range r.messagesOn(t, bus.Stream, ">") {
+		if msg.Sequence < from || msg.Sequence <= p.Seen() {
+			continue
+		}
+		if err := p.Offer(r.storedSource(t, msg.Sequence)); err != nil {
+			t.Fatalf("hand the owner the source at %d: %v", msg.Sequence, err)
+		}
+		if err := p.Turn(testnats.Context(t)); err != nil {
+			t.Fatalf("decide the source at %d: %v", msg.Sequence, err)
+		}
+	}
+}
+
+func (r *restoreRig) lastSeq(t *testing.T, stream string) uint64 {
+	t.Helper()
+	status, err := r.ops.Leader(stream).StreamStatus(testnats.Context(t), stream, "")
+	if err != nil {
+		t.Fatalf("read %s at its leader: %v", stream, err)
+	}
+	return status.LastSequence
+}
 
 // An owner that lags behind ENVOY_NOTIFICATIONS' tail when a restore comes copies every source up
 // to the tail before rebuild_complete. Context c1 follows a topic; owner A copies s1 and
