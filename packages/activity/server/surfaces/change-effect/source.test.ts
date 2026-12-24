@@ -619,6 +619,33 @@ test("a base's state is known only where evidence closes it", () => {
     window
   );
   expect(runAt(untimed, 60)).toBe("unknown");
+  // A reset and a restore without push times, received later, could stand for pushes at any
+  // earlier moment, so the branch is unknown from the read start up to their receipt.
+  const timed = [
+    { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
+    { branch: "main", before: holding, after: "1".repeat(40), at: changeMs + 30 * minute },
+  ];
+  const later = [
+    {
+      branch: "main",
+      before: "1".repeat(40),
+      after: unrelatedRevision,
+      at: changeMs + 50 * minute,
+      untimed: true,
+    },
+    {
+      branch: "main",
+      before: unrelatedRevision,
+      after: "1".repeat(40),
+      at: changeMs + 51 * minute,
+      untimed: true,
+    },
+  ];
+  expect(
+    [timed, [...timed, ...later]].map((rows) =>
+      runAt(branchStates(change, rows, mirror, window), 20)
+    )
+  ).toEqual(["contains", "unknown"]);
   // The last state is closed only by the mirror's tip for the branch, fetched by the cutoff; it
   // is known up to the fetch.
   const lastPush = [

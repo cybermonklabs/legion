@@ -417,8 +417,6 @@ const fixtureTables: Record<string, string> = {
         pushed(6, "stable", holder, earlier, "2026-01-02 03:00:00", {
           received: "2026-01-02 03:20:00",
         }),
-        // A delivery without a push time cannot be ordered among pushes, so it says nothing.
-        pushed(7, "stable", earlier, holder, "2026-01-02 04:00:00", { timed: false }),
       ].join(",\n    ")
     },
     ${
@@ -837,8 +835,7 @@ sqlTest(
     );
     // #43's runs at 01:30 and 02:03 come before stable held the change for five minutes, the one
     // at 02:10 after, and those at 03:08 and 04:30 after stable was pushed back without it at
-    // 03:00 (delivered at 03:20; a workflow run of the holding revision at 03:30 is not a push,
-    // and a delivery without a push time at 04:00 is not a known state);
+    // 03:00 (delivered at 03:20; a workflow run of the holding revision at 03:30 is not a push);
     // #42's two runs have a delivery without a base.
     expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 6 });
     expect(evidence.comparison.total).toBe(1);
@@ -898,6 +895,12 @@ sqlTest("a base's state counts only where evidence received by the cutoff closes
   // One row per delivery: the stored-twice push is one row, the two pushes back with the same
   // revisions are two.
   expect(pushes.filter((row) => row.branch === "twin")).toHaveLength(4);
+  // The two without a push time are marked, and placed at their receipt.
+  expect(
+    pushes
+      .filter((row) => row.branch === "twin" && row.untimed)
+      .map((row) => new Date(Number(row.at)).toISOString())
+  ).toEqual(["2026-01-02T00:20:00.000Z", "2026-01-02T00:40:00.000Z"]);
   // The push back the store received after the cutoff is not read; the one received after the
   // comparison but by the cutoff is.
   expect(pushes.filter((row) => row.branch === "after-cutoff")).toHaveLength(1);

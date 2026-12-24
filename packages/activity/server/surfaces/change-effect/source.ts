@@ -535,10 +535,11 @@ function union(ranges: readonly Range[]) {
  * on the branch the change merged into. An interval is known only when evidence closes it: the
  * next delivery for the branch moves it from that revision, or, for the last one, the mirror's
  * tip for the branch, from a fetch that began after the interval started and ended by the cutoff,
- * is that revision, which closes it when the fetch began. A delivery without a push time
- * leaves its interval and the one before it unknown. Deliveries before `since`, where the read
- * starts, are left out, so a state that started before then is unknown. Deliveries at the same
- * moment keep their given order. */
+ * is that revision, which closes it when the fetch began. A delivery without a push time could
+ * stand for a push at any moment before the store received it, so the branch is unknown from the
+ * read start up to its receipt, and its own interval is unknown. Deliveries before `since`, where
+ * the read starts, are left out, so a state that started before then is unknown. Deliveries at
+ * the same moment keep their given order. */
 export function branchStates(
   change: ChangePoint,
   pushes: readonly BranchPush[],
@@ -590,6 +591,7 @@ export function branchStates(
         : { from: state.at, to: following?.at ?? open };
       if (closed && placeHead(state.revision, change, view) === "contains") held.push(range);
       else unheld.push(range);
+      if (state.push?.untimed) unheld.push({ from: since, to: state.at });
       following = state;
       if (state.push) {
         closer = state.push;
