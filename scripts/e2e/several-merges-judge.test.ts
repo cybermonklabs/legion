@@ -89,6 +89,14 @@ test("rejects a dependent that started before its need merged", () => {
   expect(() => judge(e)).toThrow();
 });
 
+test("rejects a dependent that starts after the second merge", () => {
+  const e = capture();
+  const follow = e.steps.find((s) => s.task === "follow");
+  assert.ok(follow);
+  follow.started_at = "2026-12-22T16:10:42Z";
+  expect(() => judge(e)).toThrow();
+});
+
 test("cannot infer a task's retro from the other task's passed retro", () => {
   const e = capture();
   expect(() =>

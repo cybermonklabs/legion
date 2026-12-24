@@ -147,7 +147,8 @@ export function judge(e: Evidence): string[] {
     `right was not running throughout the second of left's merge at ${left.mergedAt}`
   );
   observed(overlapping.id && overlapping.session, "the overlapping right step names no agent");
-  const follow = passed("follow", "step", "follow-check");
+  let firstFollow = passed("follow", "step", "follow-check");
+  let firstFollowAt = clock(firstFollow.started_at, "follow's start");
   for (const s of e.steps.filter((s) => s.task === "follow")) {
     observed(s.pull_request !== undefined, "follow's record gives no pull request field");
     check(s.kind !== "merge" && s.pull_request === null, "follow opened or merged a pull request");
@@ -160,9 +161,17 @@ export function judge(e: Evidence): string[] {
       start >= leftAt + second,
       "follow started within the second of left's merge; their order is unknown"
     );
+    if (s.kind === "step" && s.role === "follow-check" && start < firstFollowAt) {
+      firstFollow = s;
+      firstFollowAt = start;
+    }
   }
+  check(
+    firstFollowAt < rightAt,
+    `follow did not start before right's recorded merge (${firstFollow.started_at} vs ${right.mergedAt})`
+  );
   lines.push(
-    `right's ${overlapping.role} ran ${overlapping.started_at}–${overlapping.ended_at}; follow started ${follow.started_at} and opened no pull request`
+    `right's ${overlapping.role} ran ${overlapping.started_at}–${overlapping.ended_at}; follow started ${firstFollow.started_at}, between the merges, and opened no pull request`
   );
 
   check(e.status === "done", `the issue is ${e.status}, not done`);

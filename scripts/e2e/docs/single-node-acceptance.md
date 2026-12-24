@@ -46,7 +46,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
 
 - `two-merges`: `left` and `right` have no plan dependency on one another.
   Each independently changes one file, gets reviewed and merges its own pull request into the repository's default branch.
-  The fixture keeps the right implementation step open until left merges, so the judge can check the overlap without relying on the relative speed of two agents.
+  The fixture keeps the right implementation step open until left merges and Dispatch records the start of `follow`, so the judge can check the overlap and ordering without relying on the relative speed of two agents.
   `follow` needs only `left`; after left merges, it reads left's delivered file without writing a commit or opening a pull request.
   `--expect refused` passes when the real architect's `register_plan` refuses the two merging tasks and no plan is selected.
   [`lib/plan-answer.ts`](lib/plan-answer.md) reads the result of the architect's own tool call.

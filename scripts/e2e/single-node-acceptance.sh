@@ -721,9 +721,12 @@ Legion and let its workflow and Dispatch close the issue.
 For this rehearsal's timing only, the left reviewer reviews normally but reports completion
 once GitHub shows the open pull request titled "test: right <issue key>". The right implementer
 does the normal independent work and opens that ready pull request, then stays in the
-implementation step until GitHub's default branch serves the left file. Only then does the
-implementer report completion. Bound each wait to 15 minutes and report if the read does not
-answer. This changes neither the plan dependencies nor the contents of either change.
+implementation step until GitHub's default branch serves the left file and Dispatch records
+the start of follow's follow-check step. Read that start with dispatch api --path
+/api/v1/issues/<issue key>/steps: the follow task must have a record of kind step and role
+follow-check with a nonempty started_at. Only then does the right implementer report
+completion. Bound the wait to 15 minutes and report if either observation is missing.
+This changes neither the plan dependencies nor the contents of either change.
 EOF
 }
 
@@ -809,7 +812,8 @@ start_fixture_dispatch() {
   port=$(report_port "$evidence/logs/dispatch_github.log" "$pattern") ||
     fail "the read-only GitHub adapter reported no port"
   DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$pem" \
-    DISPATCH_DEV_SIGNIN=0 DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
+    DISPATCH_DEV_SIGNIN='' DISPATCH_DEV_SIGNIN_SHARED_KEY='' \
+    DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
     start_scratch_dispatch "$kit/envoy-dispatch"
 }
 
