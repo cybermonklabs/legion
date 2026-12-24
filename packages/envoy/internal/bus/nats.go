@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -105,6 +106,8 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	unreadableSubjects          *metrics.Counter
+	subjectGuardRequests        jetStreamRequests
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -759,6 +762,8 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
+	unreadableSubjects      *metrics.Counter
+	subjectGuardRequests    jetStreamRequests
 
 	recovering int32
 	stopCh     chan struct{}
@@ -979,7 +984,10 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
+		unreadableSubjects:          opts.unreadableSubjects,
+		subjectGuardRequests:        opts.subjectGuardRequests,
 	}
+	c.subjectGuard().RegisterUnreadableSeries(Stream, handoverRecordWriter)
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}

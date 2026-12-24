@@ -117,7 +117,13 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // (readRoleRecordFromLeader): the claim's own revision, the marker of the release that ended the
 // last claim, or no entry at all. So the record it writes over is the one it read, a claim
 // released again since its read among those it refuses, and an abandoned write landing late lands
-// over nothing that came after its read. A hard claim that names no IfClaimRevision is not refused
+// over nothing that came after its read. A write over no entry is sent only after the guard of a
+// write that expects its subject empty and keeps its read (bus.CreateIfAbsentKeepingRead) reads
+// the role's subject from that leader: a value or a release's marker it finds there landed after
+// the claim's read and refuses the claim as the write's own conflict does (an error matching
+// nats.ErrKeyExists), and any other error it answers, a subject the leader lists but cannot read
+// among them (bus.ErrUnreadableSubject, counted under WithUnreadableSubjects), sends no write and
+// is no conflict. A hard claim that names no IfClaimRevision is not refused
 // for a conflict: it reads the record again and writes again, until ctx ends, and the last write
 // still wins, so two honest concurrent claimants both land, the later write holding the role; one
 // that meets a conflict at every try until ctx ends writes nothing and is ErrRoleClaimContended. A
@@ -241,6 +247,9 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		epoch = r.roleViewEpoch()
 		var answered bool
 		revision, answered, err = bus.BoundedOn(tries, roles, func() (uint64, error) {
+			if writeRev == 0 {
+				return r.createRoleClaim(tries, roles, req.Role, data)
+			}
 			return roles.UpdateWithin(tries, req.Role, data, writeRev)
 		})
 		if !answered {
@@ -351,6 +360,39 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 	}
 	return item, claim, nil
+}
+
+const roleClaimWriter = "role_claim"
+
+func roleClaimStream(roles bus.KeyValue) string {
+	return "KV_" + roles.Bucket()
+}
+
+type roleGuardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+type leaderRequests struct{ conn *nats.Conn }
+
+func (l leaderRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return bus.RequestConfirmedOnConn(ctx, l.conn, subject, data)
+}
+
+func (r *Registry) subjectGuard(roles bus.KeyValue) bus.JetStreamAPI {
+	if r.subjectGuardRequests != nil {
+		return bus.JetStreamAPI{Requests: r.subjectGuardRequests, Unreadable: r.unreadableSubjects}
+	}
+	return bus.JetStreamAPI{Requests: leaderRequests{conn: roles.Conn()}, Unreadable: r.unreadableSubjects}
+}
+
+func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, data []byte) (uint64, error) {
+	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard(roles), roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, func(ctx context.Context) (uint64, error) {
+		return roles.UpdateWithin(ctx, role, data, 0)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return revision, err
 }
 
 const claimCleanupWindow = time.Second

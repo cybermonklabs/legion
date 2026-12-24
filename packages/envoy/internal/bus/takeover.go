@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const TakeoverSubjectPrefix = NotificationTopicPrefix + "envoy.takeover."
@@ -125,13 +127,42 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 	return held.Role == record.Role && held.Previous == record.Previous && held.ClaimedAt == record.ClaimedAt
 }
 
+const handoverRecordWriter = "handover_record"
+
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (RegisterUnreadableSubjects), which the client's guarded writes count on: the handover record's
+// (WriteHandoverRecord), under the writer handover_record. The client exports that series at 0
+// from its start. A client without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.unreadableSubjects = counter })
+}
+
+type jetStreamRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (c *Client) subjectGuard() JetStreamAPI {
+	if c.subjectGuardRequests != nil {
+		return JetStreamAPI{Requests: c.subjectGuardRequests, Unreadable: c.unreadableSubjects}
+	}
+	return JetStreamAPI{Requests: c.APIRequester(), Unreadable: c.unreadableSubjects}
+}
+
+// WriteHandoverRecord stores record on subject while the subject is empty, through the guard of a
+// write that expects its subject empty (CreateIfAbsent). A subject that already holds a record
+// answers nil, since the handover it records stands. Every other answer of the guard is an error
+// and stores nothing, a subject the stream's leader lists but cannot read among them, so the
+// caller answers unavailable. A write whose acknowledgement was lost answers nil once the stream's
+// leader holds a record on subject.
 func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
-	if err == nil || IsCASConflict(err) {
+	_, err = CreateIfAbsent(ctx, c.subjectGuard(), Stream, subject, handoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+	})
+	if err == nil || errors.Is(err, ErrSubjectExists) {
 		return nil
 	}
 	if errors.Is(err, ErrUnacknowledged) {
