@@ -13,10 +13,10 @@ body: |-
   write answers come from the same rows. So a route or a claim that changes after a write no
   longer changes who receives that write's event. An event that a server before this release
   wrote has no mark: the outbox chooses its recipients as before, and records them as rows. At
-  the write, a route that does not parse, or an addressee longer than 2,048 bytes, gets no row and
-  holds back none of the event's other copies, and the write logs a warning naming such a route;
-  on that older path only the 2,048-byte bound applies. The bound holds every session id of the
-  native path, which is at most 1,905 bytes.
+  the write, a route that does not parse, or a session longer than 1,905 bytes (the longest
+  session id Envoy holds), gets no row and holds back none of the event's other copies, and the
+  write logs a warning naming such a route; on that older path only the same session bound
+  applies. A role of any length gets its row.
 
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and
@@ -34,7 +34,7 @@ body: |-
   A catch-up pass, at boot and every 5 seconds in each process, writes the rows of what a server
   before this release published, from a cursor kept in `event_recipients_catch_up`; the first boot
   of this release runs it over every published event before it serves, with
-  `DISPATCH_MIGRATE_STEP` on or off. The pass gives no row to a session longer than 2,048 bytes.
+  `DISPATCH_MIGRATE_STEP` on or off. The pass gives no row to a session longer than 1,905 bytes.
   A deletion pass of the maintenance sweep deletes the rows that no answers read can list, a day
   and an hour after their event.
 

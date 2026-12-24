@@ -16,17 +16,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// MaxRecipientAddressBytes bounds the addressee of a row of event_recipients, which the table's
-// primary key (event_id, addressee_kind, addressee) and event_recipients_session (addressee,
-// event_at) key. A btree entry holds at most 2,704 bytes on an 8 KiB page; at the bound, an
-// addressee that does not compress makes a primary-key entry of 2,080 bytes, the widest of the
-// two. The API bounds neither a route nor a session id, so each writer of a row (the write at its
-// commit, through recipients.Statement, the outbox's lookup path and CatchUpRecipients) leaves an
-// addressee past the bound out rather than fail the statement it is part of. The bound holds every
-// session id of the native path (native.NativeSessionIDMaxBytes, 1,905 bytes).
-const MaxRecipientAddressBytes = 2048
+// MaxSessionAddresseeBytes bounds the addressee of a session's row of event_recipients at Envoy's
+// own bound on a session id, so a longer id names no session Envoy holds. event_recipients_session
+// keys a session's addressee, and a btree entry holds at most 2,704 bytes on an 8 KiB page; the
+// API bounds no session id, so each writer of a row (the write at its commit, through
+// recipients.Statement, the outbox's lookup path and CatchUpRecipients) leaves a longer session out
+// rather than fail the statement it is part of. A role's row has no bound: event_recipients_key
+// keys its addressee by md5.
+const MaxSessionAddresseeBytes = native.NativeSessionIDMaxBytes
 
 // CatchUp is what one pass of CatchUpRecipients came to: the published events its batches read,
 // the rows it wrote, the bound it computed (zero where none) and whether a transaction start it
@@ -65,7 +65,7 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // store may not import), each read by contracts.SessionOfSubject. A row is not written at the
 // commit, is of a person's words, takes its event's created_at and its subject's place among the
 // event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
-// session past MaxRecipientAddressBytes, a null element and an event whose created_at is not
+// session past MaxSessionAddresseeBytes, a null element and an event whose created_at is not
 // finite give no row; such an event is logged once, by the batch that reads it, and passed.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
@@ -310,7 +310,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 			continue
 		}
 		session, ok := contracts.SessionOfSubject(subject.String)
-		if !ok || len(session) > MaxRecipientAddressBytes || slices.Contains(r.addressees[first:], session) {
+		if !ok || len(session) > MaxSessionAddresseeBytes || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
 		r.eventIDs = append(r.eventIDs, eventID)
@@ -334,7 +334,7 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		select r.event_id, 'session', r.addressee, 'published', r.place, true, false, r.event_at
 		  from unnest($1::bigint[], $2::text[], $3::bigint[], $4::timestamptz[]) as r(event_id, addressee, place, event_at)
 		 order by r.event_id, r.addressee
-		on conflict (event_id, addressee_kind, addressee) do nothing
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing
 	`, r.eventIDs, r.addressees, r.places, r.eventAts)
 	if err != nil {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)

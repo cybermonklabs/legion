@@ -31,6 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",

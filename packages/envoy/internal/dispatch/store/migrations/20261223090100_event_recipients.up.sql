@@ -12,10 +12,15 @@
 -- No writer makes the states the two named checks refuse: a row of the reason 'published', which
 -- the catch-up pass writes from published_destinations, which names no route, is never written at
 -- the event's commit, and a role is an addressee only of an issue's route or of an answer's party.
+-- event_recipients_key is the table's key, (event_id, addressee_kind, md5(addressee)), and every
+-- writer's on conflict names it: a role's name has no length bound and a btree entry holds at most
+-- 2,704 bytes, so the key holds the addressee's md5, as graph_tuples_value_once holds md5(to_id).
+-- A primary key cannot hold an expression, so the table has none. A session's addressee is at most
+-- Envoy's bound on a session id (store.MaxSessionAddresseeBytes), which every writer holds it to.
 -- event_recipients_session serves the answers view's read of a session's rows of a person's words
 -- by time, and holds no row that read cannot list; event_recipients_unlisted serves the deletion
--- pass, which reads the rows that read cannot list. Both are built plainly here, on a new and empty
--- table.
+-- pass, which reads the rows that read cannot list. All three indexes are built plainly here, on a
+-- new and empty table.
 --
 -- event_recipients_written is the mark: one row for each event this build appends, written by the
 -- event's own insert statement, and none for an event an older build appended, whose recipients
@@ -41,10 +46,11 @@ create table event_recipients (
     person_words boolean not null,
     at_commit boolean not null,
     event_at timestamptz not null,
-    primary key (event_id, addressee_kind, addressee),
     constraint event_recipients_published_check check (reason <> 'published' or not at_commit),
     constraint event_recipients_role_check check (addressee_kind = 'session' or reason in ('route', 'answer-party'))
 );
+
+create unique index event_recipients_key on event_recipients (event_id, addressee_kind, md5(addressee));
 
 create index event_recipients_session on event_recipients (addressee, event_at)
     where addressee_kind = 'session' and person_words;

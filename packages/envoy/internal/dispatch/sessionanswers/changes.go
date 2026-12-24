@@ -342,13 +342,13 @@ var touchedQuery = `
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
 // event is one of query's S1 for the session: a row of event_recipients addresses the session $1
 // as a session, of a person's words, from the window's start $2 (recipientsArm), read by
-// event_recipients' primary key. The test sits in the select list, and touchedSources
-// materializes these rows before it reads it, so none of it reaches the scan, whose where clause
-// then implies the predicate of no partial index of events that it could AND in and read whole: a
-// where clause that held the person's actor implies those of events_person_words_destinations
-// and events_person_words_with_declines, which hold the session's whole window, and one that held
-// the asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which
-// holds every ask turn of every issue.
+// event_recipients_key, whose md5(addressee) the test names. The test sits in the select list, and
+// touchedSources materializes these rows before it reads it, so none of it reaches the scan, whose
+// where clause then implies the predicate of no partial index of events that it could AND in and
+// read whole: a where clause that held the person's actor implies those of
+// events_person_words_destinations and events_person_words_with_declines, which hold the session's
+// whole window, and one that held the asks' types to ask.answered and ask.resolved implies that of
+// events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
 		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
 		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5")
@@ -358,7 +358,8 @@ func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       exists (select from event_recipients r
-		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `' and r.addressee = $1
+		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
+		                 and md5(r.addressee) = md5($1) and r.addressee = $1
 		                 and r.person_words and r.event_at >= $2) as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`

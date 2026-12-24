@@ -13,16 +13,18 @@ import (
 // event_recipients, each at its place in the arms' order and written at the commit. ok is false
 // where the event admits no arm, which writes no row.
 //
-// Each arm's rows are held to rules.MaxAddressBytes: event_recipients keys the addressee, and
-// neither a route nor a session id that a row of the database names carries a length bound of its
-// own, so a longer addressee would fail the write that names it. Such an addressee gets no row.
+// Each arm's session rows are held to rules.MaxSessionAddresseeBytes, Envoy's bound on a session
+// id: event_recipients_session keys a session's addressee, and no session id that a row of the
+// database names carries a length bound of its own, so a longer one would fail the write that
+// names it. Such a session gets no row. A role gets its row at any length, since
+// event_recipients_key keys the addressee by its md5.
 //
-// The rows are inserted in the order of their key, as every writer of event_recipients inserts
-// them, so two writers of one event's keys cannot deadlock.
+// The rows are inserted in (event_id, addressee_kind, addressee) order, as every writer of
+// event_recipients inserts them, so two writers of one event's keys cannot deadlock.
 //
 // The statement answers one row, the event's id, its issue and its route, where the event admits
 // the route arm and its route is set but names nobody, and no row otherwise. Such a route does not
-// parse, or names an addressee past the bound, which the route's check at its write lets through;
+// parse, or names a session past the bound, which the route's check at its write lets through;
 // the row lets the caller name it. Every event's statement has this one shape, since its insert is
 // a data-modifying CTE, which runs whether or not the outer select reads it.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool) {
@@ -30,7 +32,7 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	if len(arms) == 0 {
 		return "", false
 	}
-	bound := strconv.Itoa(rules.MaxAddressBytes)
+	bound := strconv.Itoa(rules.MaxSessionAddresseeBytes)
 	var statement strings.Builder
 	statement.WriteString(`
 	with e as (
@@ -49,7 +51,7 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 			statement.WriteString("\n\tunion all")
 		}
 		statement.WriteString("\n\tselect " + strconv.Itoa(arm.Order) + ", chosen.rank, chosen.reason, chosen.kind, chosen.addressee from (" +
-			arm.Select + "\n\t) as chosen where octet_length(chosen.addressee) <= " + bound)
+			arm.Select + "\n\t) as chosen where chosen.kind <> 'session' or octet_length(chosen.addressee) <= " + bound)
 	}
 	routed := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Order == routeOrder })
 	statement.WriteString(`

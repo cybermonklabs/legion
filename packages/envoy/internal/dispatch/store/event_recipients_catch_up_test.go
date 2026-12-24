@@ -515,11 +515,11 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		}
 	})
 
-	t.Run("a session past the address bound gets no row, and one at the bound gets its row", func(t *testing.T) {
+	t.Run("a session past the session bound gets no row, and one at the bound gets its row", func(t *testing.T) {
 		t.Parallel()
 		database := catchUpDatabase(t)
-		atBound := incompressibleSession(t, store.MaxRecipientAddressBytes)
-		pastBound := incompressibleSession(t, store.MaxRecipientAddressBytes+1)
+		atBound := incompressibleSession(t, store.MaxSessionAddresseeBytes)
+		pastBound := incompressibleSession(t, store.MaxSessionAddresseeBytes+1)
 		event := aPersonsComment(t, database)
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.LegacyAgentSubject(pastBound), contracts.LegacyAgentSubject(atBound))

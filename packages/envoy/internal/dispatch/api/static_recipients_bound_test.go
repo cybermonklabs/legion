@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Neither route validation nor a follow bounds an addressee's length. A session's update notifies
-// nobody, so only the person's comment exercises the route arm for an oversized stored address.
-func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastIt(t *testing.T) {
+// Neither route validation, a role's name nor a follow bounds an addressee's length. A session's
+// update notifies nobody, so only a comment exercises the route arm for an oversized stored address.
+func TestEveryRecipientButASessionPastTheBoundGetsItsRowAndItsCopy(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	published := &recordingOutboxPublisher{}
 	handler, database, _ := newTestServer(t, testServerOptions{outboxPublisher: published, relay: true})
@@ -41,13 +41,17 @@ func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastI
 			ID string `json:"id"`
 		}](t, commented).ID
 	}
-	commentOn := func(route string) int64 {
+	routeTo := func(route string) {
 		t.Helper()
 		if patched := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 			"route": route, "actor": sessionActor(),
 		}); patched.Code != http.StatusOK {
 			t.Fatalf("a session routes the issue: status=%d body=%s", patched.Code, patched.Body.String())
 		}
+	}
+	commentOn := func(route string) int64 {
+		t.Helper()
+		routeTo(route)
 		return boundEventOf(t, database, "comment.created", comment(map[string]any{"body": "Who reads this?"}))
 	}
 
@@ -56,7 +60,7 @@ func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastI
 	if reasons := recordedReasons(t, database, event); slices.Contains(reasons, model.RecipientReasonRoute) {
 		t.Errorf("the comment's event records rows of the reasons %v, want no row of its route", reasons)
 	}
-	requireNoAddresseePastTheBound(t, database)
+	requireNoSessionPastTheBound(t, database)
 	warnings := logs.Lines("level=WARN")
 	for _, attribute := range []string{"event_id=" + strconv.FormatInt(event, 10), "issue=" + issue.Key, "route=" + route} {
 		if !strings.Contains(warnings, attribute) {
@@ -64,10 +68,17 @@ func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastI
 		}
 	}
 
-	if reasons := recordedReasons(t, database, commentOn("session:"+randText(store.MaxRecipientAddressBytes))); !slices.Contains(reasons, model.RecipientReasonRoute) {
-		t.Errorf("routed to a session of %d bytes, the comment's event records rows of the reasons %v, want its route's",
-			store.MaxRecipientAddressBytes, reasons)
+	for _, session := range []struct {
+		bytes    int
+		recorded bool
+	}{{native.NativeSessionIDMaxBytes, true}, {native.NativeSessionIDMaxBytes + 1, false}} {
+		reasons := recordedReasons(t, database, commentOn("session:"+randText(session.bytes)))
+		if slices.Contains(reasons, model.RecipientReasonRoute) != session.recorded {
+			t.Errorf("routed to a session of %d bytes, the comment's event records rows of the reasons %v, want its route's %t",
+				session.bytes, reasons, session.recorded)
+		}
 	}
+	requireNoSessionPastTheBound(t, database)
 
 	follower := randText(native.NativeSessionIDMaxBytes)
 	ask := createChangeableAsk(t, handler, issue.Key)
@@ -77,7 +88,7 @@ func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastI
 		t.Fatalf("a session of %d bytes follows the ask: status=%d body=%.300s", len(follower), followed.Code, followed.Body.String())
 	}
 	reply := comment(map[string]any{"body": "Which pool size do you need?", "ask_id": ask.ID})
-	if reason := recordedReasonOf(t, database, boundEventOf(t, database, "comment.created", reply), follower); reason != model.RecipientReasonFollower {
+	if reason := recordedReasonOf(t, database, boundEventOf(t, database, "comment.created", reply), model.RecipientKindSession, follower); reason != model.RecipientReasonFollower {
 		t.Errorf("the reply's event records the follower of %d bytes with the reason %q, want %q", len(follower), reason, model.RecipientReasonFollower)
 	}
 	awaitOutboxSettled(t, database, issue.Key, reply)
@@ -91,6 +102,28 @@ func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastI
 	if listed := decodeBody[displaymodel.SessionAnswersResponse](t, answers); listed.Total != 1 || len(listed.Items) != 1 ||
 		listed.Items[0].ID != reply || listed.Items[0].Relation != model.SessionAnswerRelationRepliedOnYourAsk {
 		t.Errorf("the follower's answers hold %d item(s) %+v, want the reply %s on the ask it follows", listed.Total, listed.Items, reply)
+	}
+
+	// Only a person's event notifies the route, and a person's comment records each subject it
+	// reached in published_destinations, which events_person_words_destinations keys, so a person's
+	// edit of the issue's title, of which no index keys the subjects, reaches a role this long.
+	role := randText(3000)
+	routeTo("role:" + role)
+	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+		"title": "A route to a long role",
+	}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("a person retitles the issue routed to a role of %d bytes: status=%d body=%.300s, with the errors %.2000q",
+			len(role), retitled.Code, strings.TrimSpace(retitled.Body.String()), logs.Lines("level=ERROR"))
+	}
+	retitledEvent := latestMarkedEventOf(t, database, issue.Key)
+	if reason := recordedReasonOf(t, database, retitledEvent, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
+		t.Errorf("the title's event records the role of %d bytes with the reason %q, want %q", len(role), reason, model.RecipientReasonRoute)
+	}
+	awaitOutboxSettled(t, database, issue.Key, reply)
+	if !slices.ContainsFunc(published.handedOn(contracts.RoleTopicPrefix+role), func(item contracts.Envelope) bool {
+		return item.SourceEventID == strconv.FormatInt(retitledEvent, 10)
+	}) {
+		t.Errorf("the title's event was forwarded to no holder of the role of %d bytes", len(role))
 	}
 }
 
@@ -128,6 +161,22 @@ func boundEventOf(t *testing.T, database *store.Store, eventType, id string) int
 	return event
 }
 
+func latestMarkedEventOf(t *testing.T, database *store.Store, issueKey string) int64 {
+	t.Helper()
+	var event int64
+	var marked bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select e.id, exists (select 1 from event_recipients_written w where w.event_id = e.id)
+		from events e where e.issue_key = $1 order by e.id desc limit 1
+	`, issueKey).Scan(&event, &marked); err != nil {
+		t.Fatalf("read the latest event of %s: %v", issueKey, err)
+	}
+	if !marked {
+		t.Fatalf("the latest event %d of %s holds no mark, want the write's", event, issueKey)
+	}
+	return event
+}
+
 func recordedReasons(t *testing.T, database *store.Store, event int64) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -150,29 +199,30 @@ func recordedReasons(t *testing.T, database *store.Store, event int64) []string 
 	return reasons
 }
 
-func recordedReasonOf(t *testing.T, database *store.Store, event int64, session string) string {
+func recordedReasonOf(t *testing.T, database *store.Store, event int64, kind, addressee string) string {
 	t.Helper()
 	var reason string
 	err := database.Pool.QueryRow(context.Background(), `
 		select reason from event_recipients where event_id = $1 and addressee_kind = $2 and addressee = $3
-	`, event, model.RecipientKindSession, session).Scan(&reason)
+	`, event, kind, addressee).Scan(&reason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ""
 	}
 	if err != nil {
-		t.Fatalf("read the row of event %d for the session of %d bytes: %v", event, len(session), err)
+		t.Fatalf("read the row of event %d for the %s of %d bytes: %v", event, kind, len(addressee), err)
 	}
 	return reason
 }
 
-func requireNoAddresseePastTheBound(t *testing.T, database *store.Store) {
+func requireNoSessionPastTheBound(t *testing.T, database *store.Store) {
 	t.Helper()
 	var long int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from event_recipients where octet_length(addressee) > $1`, store.MaxRecipientAddressBytes).Scan(&long); err != nil {
-		t.Fatalf("count the addressees past the bound: %v", err)
+		`select count(*) from event_recipients where addressee_kind = $1 and octet_length(addressee) > $2`,
+		model.RecipientKindSession, native.NativeSessionIDMaxBytes).Scan(&long); err != nil {
+		t.Fatalf("count the sessions past the bound: %v", err)
 	}
 	if long != 0 {
-		t.Errorf("event_recipients holds %d row(s) whose addressee is past the %d-byte bound, want none", long, store.MaxRecipientAddressBytes)
+		t.Errorf("event_recipients holds %d session row(s) past the %d-byte bound, want none", long, native.NativeSessionIDMaxBytes)
 	}
 }

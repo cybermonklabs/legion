@@ -759,10 +759,11 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
-		// event_recipients keys a row by its addressee, and Postgres refuses an index row past
-		// about 2,704 bytes: one such row would fail the batch's one record statement and hold
-		// back every event of the owner. The write leaves the same addressees out of its rows.
-		if len(row.Addressee) > store.MaxRecipientAddressBytes {
+		// event_recipients_session keys a session's row by its addressee, and Postgres refuses an
+		// index row past about 2,704 bytes: one such row would fail the batch's one record
+		// statement and hold back every event of the owner. The write leaves the same sessions out
+		// of its rows; a role's row has no bound, since event_recipients_key keys it by md5.
+		if row.Kind == model.RecipientKindSession && len(row.Addressee) > store.MaxSessionAddresseeBytes {
 			continue
 		}
 		rows = append(rows, row)
@@ -1258,7 +1259,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			join recorded c on c.event_id = r.id
 			join events e on e.id = r.id
 			order by r.id, r.kind, r.addressee
-			on conflict (event_id, addressee_kind, addressee) do nothing
+			on conflict (event_id, addressee_kind, md5(addressee)) do nothing
 		)`+arms+`
 		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold
 	`, args...).Scan(&holds, &recordedWarnings)

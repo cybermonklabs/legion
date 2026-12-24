@@ -12,12 +12,12 @@ import (
 
 // Package recipients imports no package of the server.
 var staticRecipientRules = recipients.Rules{
-	MentionSession:      model.MentionSessionSQL,
-	MentionAbandoned:    model.MentionAbandonedSQL,
-	RoleRoutePattern:    model.RoleRoutePattern,
-	SessionRoutePattern: model.SessionRoutePattern,
-	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
-	MaxAddressBytes:     store.MaxRecipientAddressBytes,
+	MentionSession:           model.MentionSessionSQL,
+	MentionAbandoned:         model.MentionAbandonedSQL,
+	RoleRoutePattern:         model.RoleRoutePattern,
+	SessionRoutePattern:      model.SessionRoutePattern,
+	PersonWordsTypes:         model.PersonWordsEventTypesSQL,
+	MaxSessionAddresseeBytes: store.MaxSessionAddresseeBytes,
 }
 
 // The statement finds the event as store.LatestEventID, so it is queued right after
@@ -49,7 +49,7 @@ func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Even
 			if err := rows.Scan(&id, &issue, &route); err != nil {
 				return err
 			}
-			b.log().Warn("dispatch: the route of an event's issue does not parse or names an addressee past the address bound, so the route reaches nobody",
+			b.log().Warn("dispatch: the route of an event's issue does not parse or names a session past the session bound, so the route reaches nobody",
 				"event_id", id, "issue", issue, "route", route)
 		}
 		return nil
