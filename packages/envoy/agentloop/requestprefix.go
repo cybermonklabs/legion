@@ -24,6 +24,7 @@ type RequestPrefix struct {
 	messages []provider.Message
 	groups   []wireGroup
 	reused   int
+	encoded  int // Anthropic role runs encodeHistory wrote instead of the SDK
 }
 
 type prefixKey struct {
@@ -222,6 +223,9 @@ func (p *RequestPrefix) prepare(field string, shape promptShape, messages []prov
 					// SDK features such as file betas, mid-conversation system messages and
 					// provider-owned tool calls may influence the request outside their
 					// message. Leave those to the SDK.
+					if shape == shapeTurns {
+						w.encodeHistory()
+					}
 					return w, w.reusedMessages()
 				}
 				n += count
@@ -235,6 +239,9 @@ func (p *RequestPrefix) prepare(field string, shape promptShape, messages []prov
 	}
 	if len(w.groups) == 0 {
 		return nil, 0
+	}
+	if shape == shapeTurns {
+		w.encodeHistory()
 	}
 	return w, w.reusedMessages()
 }
