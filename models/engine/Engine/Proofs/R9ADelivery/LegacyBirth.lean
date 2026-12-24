@@ -1,5 +1,6 @@
 import Engine.Proofs.R9ADelivery.InstalledCutover
 import Engine.Proofs.R9ADelivery.LegacyOwnership
+import Engine.Proofs.R9ARecovery.FirstFence
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -15,7 +16,7 @@ theorem sourceBornInsideDrainHasLegacyEntry (r : Runner Original) (boot : Boots 
     (laterBirth : fence < birth) (beforeInstall : birth < install)
     (fenced : IssueFenceAt r key.issue old fence previous target)
     (before : CutoverRunAt (r.state fence) key old res)
-    (writer : r.owner birth = .dispatch) (sameKey : debt.key = key)
+    (sameKey : debt.key = key)
     (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
     (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt)
     (window : ∀ k, fence < k → k ≤ install →
@@ -23,9 +24,9 @@ theorem sourceBornInsideDrainHasLegacyEntry (r : Runner Original) (boot : Boots 
     (finish : CutoverConclusion r install key.issue (old + 1) previous target aborted)
     (toLegacy : (if aborted then previous else target) = .a1)
     (installed : CutoverRunAt (r.state (install + 1)) key (if aborted then old + 2 else old + 1) res)
-    (current : (timed (r.state (install + 1))).current key)
-    (opened : DutyOpen (r.state (install + 1)) key duty) :
-    LegacyDeciderOwns r (install + 1) key ∧ LegacyDutySource r (install + 1) key duty := by
+    (current : (timed (r.state (install + 1))).current key) :
+    LegacyDeciderOwns r (install + 1) key ∧
+      LateSourceInstalledInLegacy r birth (install + 1) key duty debt := by
   have cfg := (r.configurationIsImmutable install).trans configured
   have phase (k : Nat) (lo : fence < k) (hi : k ≤ install) := (window k lo hi).2
   have epoch (k : Nat) (lo : fence < k) (hi : k ≤ install) :
@@ -41,8 +42,8 @@ theorem sourceBornInsideDrainHasLegacyEntry (r : Runner Original) (boot : Boots 
     (show birth + 1 ≤ install by omega) (fun k lo hi => phase k (by omega) (by omega))
   have owner := cutoverInstallsLegacyImmediately r cfg finish toLegacy installed
   obtain ⟨_, noLegacy, _, _, noSuccessor⟩ := blank install (by omega) (Nat.le_refl _)
-  refine ⟨owner, legacyLateSourceOfExactHistory r boot cfg laterBirth beforeInstall (Nat.lt_succ_self _) fenced
-    before writer sameKey missing born ?_ saved finish toLegacy installed noSuccessor noLegacy ?_ opened owner⟩
+  refine ⟨owner, legacyLateOpeningOfExactHistory r cfg laterBirth beforeInstall (Nat.lt_succ_self _) fenced
+    before ?_ saved finish toLegacy installed noSuccessor noLegacy ?_ owner⟩
   · intro k lo hi
     obtain ⟨snapshot, _, proposal, disposition, _⟩ := blank k lo hi
     exact ⟨(window k lo hi).1, phase k lo hi, epoch k lo hi, snapshot, proposal, disposition⟩
@@ -67,11 +68,9 @@ theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots 
     (atEntry : ((r.state (birth + 1)).native.drain.ledger (timed (r.state (birth + 1))) key.issue).phase = .active .a1)
     (tenure : ∀ k, handoff < k → k ≤ birth + 1 →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key)
-    (writer : r.owner birth = .dispatch) (sameKey : debt.key = key)
     (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
-    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt)
-    (opened : DutyOpen (r.state (birth + 1)) key duty) :
-    LegacyDeciderOwns r (birth + 1) key ∧ LegacyDutySource r (birth + 1) key duty := by
+    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt) :
+    LegacyDeciderOwns r (birth + 1) key ∧ LegacyDeciderOwns r (birth + 1) key (some birth) := by
   let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
   have sourceNotControl := dutyBirthIsNotControlEdge r missing born
   have certify {m epoch : Nat} {owner target : OpaqueModeDrain.Mode} {abort : Bool}
@@ -122,10 +121,8 @@ theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots 
   have certificate := assigned
   obtain ⟨row, res, found, keyMatch, nonNative, held, belongs, active, stamp,
     m, earlier, epoch, old, target, abort, installed, _, _, _⟩ := certificate
-  have clock := dutyClockReadsSource (r.state (birth + 1)) duty
-  rw [born] at clock
-  exact ⟨⟨row, res, found, keyMatch, nonNative, held, belongs, active, stamp, m, earlier, epoch, old, target, abort, installed⟩,
-    birth, Nat.lt_succ_self _, debt, writer, sameKey, missing, born, opened, clock.symm, Or.inl assigned⟩
+  exact ⟨⟨row, res, found, keyMatch, nonNative, held, belongs, active, stamp,
+    m, earlier, epoch, old, target, abort, installed⟩, assigned⟩
 
 #print axioms sourceWrittenInActiveLegacyHasEntry
 

@@ -24,12 +24,12 @@ theorem legacyBirthHasEntryBeforeActiveCut (r : Runner Original) (boot : Boots r
     (tenure : ∀ k, install < k → k ≤ limit →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
-    (writer : r.owner birth = .dispatch) (sameKey : debt.key = key)
+    (sameKey : debt.key = key)
     (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
-    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt)
-    (openAfterBirth : ∀ k, birth < k → k ≤ limit → DutyOpen (r.state k) key duty) :
+    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt) :
     ∃ entry, install < entry ∧ entry ≤ limit ∧ birth < entry ∧
-      LegacyDeciderOwns r entry key ∧ LegacyDutySource r entry key duty := by
+      LegacyDeciderOwns r entry key ∧ (LegacyDeciderOwns r entry key (some birth) ∨
+        LateSourceInstalledInLegacy r birth entry key duty debt) := by
   let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
   have notControl := dutyBirthIsNotControlEdge r missing born
   have runAt (k epoch : Nat) (lower : install < k) (upper : k ≤ limit) (row : Issue)
@@ -41,9 +41,9 @@ theorem legacyBirthHasEntryBeforeActiveCut (r : Runner Original) (boot : Boots r
     exact ⟨⟨row, found, exactKey.symm, stamp⟩, held, installed.2.2⟩
   by_cases beforeInstall : birth < install
   · have ⟨owner, source⟩ := sourceBornInsideDrainHasLegacyEntry r boot configured afterFence beforeInstall nativeFence
-      nativeRun writer sameKey missing born nativeDrain handoff rfl installed
-      (tenure (install + 1) (by omega) (by omega)).2.1 (openAfterBirth (install + 1) (by omega) (by omega))
-    exact ⟨install + 1, by omega, by omega, by omega, owner, source⟩
+      nativeRun sameKey missing born nativeDrain handoff rfl installed
+      (tenure (install + 1) (by omega) (by omega)).2.1
+    exact ⟨install + 1, by omega, by omega, by omega, owner, Or.inr source⟩
   have afterInstall : install < birth := by
     by_cases same : birth = install
     · subst birth
@@ -56,8 +56,8 @@ theorem legacyBirthHasEntryBeforeActiveCut (r : Runner Original) (boot : Boots r
     | a1 =>
       obtain ⟨owner, source⟩ := sourceWrittenInActiveLegacyHasEntry r boot configured afterInstall handoff installed phase
         (fun k lo hi => ⟨(tenure k lo (by omega)).1, (tenure k lo (by omega)).2.1⟩)
-        writer sameKey missing born (openAfterBirth (birth + 1) (by omega) (by omega))
-      exact ⟨birth + 1, by omega, by omega, by omega, owner, source⟩
+        missing born
+      exact ⟨birth + 1, by omega, by omega, by omega, owner, Or.inl source⟩
   | draining owner target =>
     have observedPhase : IssueDrainPhase (r.state (birth + 1)) key.issue owner target := phase
     obtain ⟨reverseFence, reverseOld, prior, actualFence, history⟩ :=
@@ -108,10 +108,10 @@ theorem legacyBirthHasEntryBeforeActiveCut (r : Runner Original) (boot : Boots r
       exact ⟨runAt k (epoch + 1) (by omega) (by omega) row found (aligned.trans stamp), draining⟩
     obtain ⟨owner, source⟩ := sourceBornInsideDrainHasLegacyEntry r boot configured reverseBeforeBirth (by omega)
       reverse (runAt actualStart epoch abortAfterInstall (by omega) beforeRow foundBefore beforeStamp)
-      writer sameKey missing born reverseWindow aborted rfl
+      sameKey missing born reverseWindow aborted rfl
       (runAt (reverseEnd + 1) (epoch + 2) (by omega) (by omega) afterRow foundAfter afterStamp)
-      (tenure (reverseEnd + 1) (by omega) (by omega)).2.1 (openAfterBirth (reverseEnd + 1) (by omega) (by omega))
-    exact ⟨reverseEnd + 1, by omega, by omega, by omega, owner, source⟩
+      (tenure (reverseEnd + 1) (by omega) (by omega)).2.1
+    exact ⟨reverseEnd + 1, by omega, by omega, by omega, owner, Or.inr source⟩
 
 #print axioms legacyBirthHasEntryBeforeActiveCut
 

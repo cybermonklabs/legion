@@ -6,39 +6,60 @@ namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet
 
+/-- The clock from the original source remains the clock of the last
+opening; reopening eligibility is not a new timer write. -/
+theorem lastDutyOpeningOfForwardRun (r : Runner Original) (boot : Boots r)
+    {opened through : Nat} {key : EscalationKey} {duty : DutyId} {debt : NativeDutyDrain.Debt}
+    (beforeEnd : opened < through) (closed : ¬ DutyOpen (r.state opened) key duty)
+    (source : NativeDutyDrain.source (timed (r.state (opened + 1))) duty.native = some debt)
+    (sameKey : debt.key = key)
+    (staysOpen : ∀ k, opened < k → k ≤ through → DutyOpen (r.state k) key duty) :
+    LastDutyOpening r opened through key duty debt := by
+  refine ⟨beforeEnd, closed, source, sameKey, ?_⟩
+  intro k lower upper
+  obtain ⟨now, saved, _, since, deadline⟩ :=
+    dutySourceKeepsKeyAndClock r boot (opened + 1) k duty debt source (by omega)
+  have clock := dutyClockReadsSource (r.state k) duty
+  rw [saved, Option.map_some, since, deadline] at clock
+  exact ⟨staysOpen k lower upper, clock.symm⟩
+
+#print axioms lastDutyOpeningOfForwardRun
+
+theorem missingBeforeOpeningIsClosed {s : RuleRunner.State} {key : EscalationKey} {duty : DutyId}
+    (missing : NativeDutyDrain.source (timed s) duty.native = none) : ¬ DutyOpen s key duty := by
+  intro opened
+  obtain ⟨_, _, _, stored⟩ := dutyOpenHasSource opened
+  rw [missing] at stored
+  cases stored
+
+#print axioms missingBeforeOpeningIsClosed
+
 /-- Over one legacy tenure, the original source clock and reservation
 certify the exact duty, not just the issue's owner. -/
 theorem legacyOwnsDeliveryOfExactEntry (r : Runner Original) (b : Boundary) (boot : Boots r)
-    {entry n owned : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    {entry n owned opened : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    {openingDebt : NativeDutyDrain.Debt}
     (entryBefore : entry ≤ owned) (observedBefore : n ≤ owned)
     (entryOwner : LegacyDeciderOwns r entry key)
-    (authored : LegacyDutySource r entry key duty ∨ LegacyCarriedDuty r b entry key duty)
+    (openedBefore : opened < min entry n) (opening : LastDutyOpening r opened owned key duty openingDebt)
+    (assigned : LegacyDeciderOwns r entry key (some opened) ∨
+      LateSourceInstalledInLegacy r opened entry key duty openingDebt ∨ LegacyCarriedDuty r b entry key duty)
     (ownerCut : LegacyDeliveryOwnerCut r n owned key res) (reservationKey : res.key = key)
-    (firstOpen : DutyOpen (r.state (min entry n)) key duty)
-    (lastOpen : DutyOpen (r.state owned) key duty)
     (tenure : ∀ k, min entry n ≤ k → k ≤ owned →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) :
     LegacyOwnsDeliveryDuty r b n key duty := by
-  have beforeObservation : min entry n ≤ n := Nat.min_le_right ..
-  obtain ⟨atEntry, entryKey, _, entrySource⟩ := dutyOpenHasSource firstOpen
-  obtain ⟨observed, observedSource, observedKey, observedSince, observedDeadline⟩ :=
-    dutySourceKeepsKeyAndClock r boot (min entry n) n duty atEntry entrySource beforeObservation
-  have keyAtObservation := observedKey.trans entryKey
-  have lastCurrent := (tenure owned (Nat.le_trans beforeObservation observedBefore) (Nat.le_refl _)).2.1
+  have opensThrough := opening.2.2.2.2
+  have observedOpen := (opensThrough n (by omega) observedBefore).1
+  have lastOpen := (opensThrough owned (by omega) (Nat.le_refl _)).1
+  obtain ⟨observed, keyAtObservation, _, observedSource⟩ := dutyOpenHasSource observedOpen
+  have lastCurrent := (tenure owned (by omega) (Nat.le_refl _)).2.1
   obtain ⟨last, eligible, lastKey, lastSince, lastDeadline, lastNudge⟩ :=
     openDutyCanCarryOriginalSource r boot observedSource keyAtObservation observedBefore lastCurrent lastOpen
-  refine ⟨entry, owned, res, observed, entryBefore, observedBefore, entryOwner, authored, ownerCut,
-    observedSource, keyAtObservation, reservationKey, ?_, last,
+  exact ⟨entry, owned, res, observed, opened, openingDebt, entryBefore, observedBefore, openedBefore, entryOwner,
+    opening, assigned, ownerCut, observedSource, keyAtObservation, reservationKey, tenure, last,
     (NativeDutyDrain.eligibleSource eligible).1, lastKey.symm.trans keyAtObservation,
     lastSince.symm, lastDeadline.symm, lastNudge⟩
-  intro k lo hi
-  obtain ⟨held, current, notNative⟩ := tenure k lo hi
-  obtain ⟨retained, retainedSource, _, since, deadline⟩ :=
-    dutySourceKeepsKeyAndClock r boot (min entry n) k duty atEntry entrySource lo
-  have clock := dutyClockReadsSource (r.state k) duty
-  rw [retainedSource, Option.map_some, since, deadline, ← observedSince, ← observedDeadline] at clock
-  exact ⟨held, current, notNative, clock.symm⟩
 
 /-- A covered drain conclusion supplies the post-install owner cut. -/
 theorem legacyOwnerCutOfConclusion (r : Runner Original)
@@ -59,27 +80,6 @@ theorem legacyOwnerCutOfConclusion (r : Runner Original)
     Or.inr ⟨fence, settled, old, owner, target, abort, inside, beforeInstall, rfl,
       fenced, before, window, cutover, installsLegacy, installed⟩⟩
 
-/-- No historical search beyond the source's own certificate is needed
-when the observation is already in that installed legacy generation. -/
-theorem legacyObservedSourceHasOwner (r : Runner Original) (b : Boundary) (boot : Boots r)
-    {n : Nat} {key : EscalationKey} {duty : DutyId}
-    (legacy : LegacyDeciderOwns r n key) (source : LegacyDutySource r n key duty)
-    (current : (timed (r.state n)).current key) (opened : DutyOpen (r.state n) key duty) :
-    LegacyOwnsDeliveryDuty r b n key duty := by
-  have installed := legacy
-  obtain ⟨_, res, _, _, _, held, reservationKey, phase, _⟩ := installed
-  refine legacyOwnsDeliveryOfExactEntry r b boot (n := n) (entry := n) (owned := n) (res := res)
-    (Nat.le_refl n) (Nat.le_refl n) legacy (Or.inl source) ⟨legacy, Or.inl rfl⟩
-    reservationKey (by simpa using opened) opened ?_
-  intro k lower upper
-  have same : k = n := by
-    have lower' : n ≤ k := by simpa using lower
-    exact Nat.le_antisymm upper lower'
-  subst k
-  exact ⟨held, current, fun native => by cases phase.symm.trans native⟩
-
-#print axioms legacyObservedSourceHasOwner
-
 /-- A new source in the reverse drain is assigned to A1 by its actual
 abort. The birth and original clock are certified at the installing cut. -/
 theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : Boots r)
@@ -89,7 +89,7 @@ theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : 
     (afterFence : fence < birth) (beforeQuery : birth < n) (beforeAbort : n ≤ settled)
     (fenced : IssueFenceAt r key.issue old fence .a1 .a2)
     (before : CutoverRunAt (r.state fence) key old res)
-    (writer : r.owner birth = .dispatch) (sameKey : debt.key = key)
+    (sameKey : debt.key = key)
     (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
     (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt)
     (inside : ∀ k, fence < k → k ≤ settled →
@@ -99,7 +99,7 @@ theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : 
     (abort : CutoverConclusion r settled key.issue (old + 1) .a1 .a2 true)
     (installed : CutoverRunAt (r.state (settled + 1)) key (old + 2) res)
     (currentAfter : (timed (r.state (settled + 1))).current key)
-    (stillOpen : ∀ k ≥ n, DutyOpen (r.state k) key duty) :
+    (stillOpen : ∀ k, birth < k → k ≤ settled + 1 → DutyOpen (r.state k) key duty) :
     LegacyOwnsDeliveryDuty r b n key duty := by
   have cfg := (r.configurationIsImmutable settled).trans configured
   have phase (k : Nat) (lo : fence < k) (hi : k ≤ settled) := (inside k lo hi).2.1
@@ -111,9 +111,10 @@ theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : 
   have ownerCut := legacyOwnerCutOfConclusion r cfg (by omega : fence < n) beforeAbort fenced before
     (fun k lo hi => ⟨(inside k lo hi).1, phase k lo hi, (inside k lo hi).2.2.1⟩) abort rfl installed
   have legacy := ownerCut.1
-  have openAfter := stillOpen (settled + 1) (by omega)
-  have installedSource := legacyLateSourceOfExactHistory r boot cfg afterFence (by omega)
-    (Nat.lt_succ_self settled) fenced before writer sameKey missing born
+  have opening := lastDutyOpeningOfForwardRun r boot (show birth < settled + 1 by omega)
+    (missingBeforeOpeningIsClosed missing) born sameKey stillOpen
+  have installedSource := legacyLateOpeningOfExactHistory r cfg afterFence (by omega)
+    (Nat.lt_succ_self settled) fenced before
     (by
       intro k lo hi
       obtain ⟨snapshot, _, proposal, disposition, _⟩ := blank k lo hi
@@ -124,31 +125,32 @@ theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : 
       have same : k = settled + 1 := by omega
       subst k
       exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩)
-    openAfter legacy
+    legacy
   refine legacyOwnsDeliveryOfExactEntry r b boot (entry := settled + 1) (owned := settled + 1)
-    (Nat.le_refl _) (by omega) legacy (Or.inl installedSource) ownerCut installed.2.2
-    ?_ openAfter ?_
-  · simpa [Nat.min_eq_right (show n ≤ settled + 1 by omega)] using stillOpen n (Nat.le_refl _)
-  · intro k lo hi
-    have pastObservation : n ≤ k := by simpa [Nat.min_eq_right (show n ≤ settled + 1 by omega)] using lo
-    by_cases beforeConclusion : k ≤ settled
-    · obtain ⟨run, draining, _, current⟩ := inside k (by omega) beforeConclusion
-      exact ⟨run.2.1, current, fun native => by cases draining.symm.trans native⟩
-    · have same : k = settled + 1 := by omega
-      subst k
-      exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩
+    (Nat.le_refl _) (by omega) legacy (by omega) opening (Or.inr (Or.inl installedSource)) ownerCut installed.2.2 ?_
+  intro k lo hi
+  have pastObservation : n ≤ k := by simpa [Nat.min_eq_right (show n ≤ settled + 1 by omega)] using lo
+  by_cases beforeConclusion : k ≤ settled
+  · obtain ⟨run, draining, _, current⟩ := inside k (by omega) beforeConclusion
+    exact ⟨run.2.1, current, fun native => by cases draining.symm.trans native⟩
+  · have same : k = settled + 1 := by omega
+    subst k
+    exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩
 
 #print axioms reverseAbortOwnsLateSource
 
 /-- Aborting the reverse drain retains an earlier legacy assignment on
 the same reservation, even if the source was never in a typed snapshot. -/
 theorem reverseAbortRetainsEarlierOwner (r : Runner Original) (b : Boundary) (boot : Boots r)
-    {n entry fence settled old : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    {n entry fence settled old opened : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    {openingDebt : NativeDutyDrain.Debt}
     {limits : Limits} (configured : (r.state settled).native.limits = some limits)
     (earlier : entry ≤ n) (inDrain : fence < n) (beforeAbort : n ≤ settled)
     (entryOwner : LegacyDeciderOwns r entry key)
-    (source : LegacyDutySource r entry key duty ∨ LegacyCarriedDuty r b entry key duty)
-    (entryOpen : DutyOpen (r.state entry) key duty)
+    (openedBefore : opened < entry)
+    (opening : LastDutyOpening r opened (settled + 1) key duty openingDebt)
+    (assigned : LegacyDeciderOwns r entry key (some opened) ∨
+      LateSourceInstalledInLegacy r opened entry key duty openingDebt ∨ LegacyCarriedDuty r b entry key duty)
     (beforeObservation : ∀ k, entry ≤ k → k ≤ n →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
@@ -160,24 +162,22 @@ theorem reverseAbortRetainsEarlierOwner (r : Runner Original) (b : Boundary) (bo
       (timed (r.state k)).current key)
     (abort : CutoverConclusion r settled key.issue (old + 1) .a1 .a2 true)
     (installed : CutoverRunAt (r.state (settled + 1)) key (old + 2) res)
-    (currentAfter : (timed (r.state (settled + 1))).current key)
-    (openAfter : DutyOpen (r.state (settled + 1)) key duty) :
+    (currentAfter : (timed (r.state (settled + 1))).current key) :
     LegacyOwnsDeliveryDuty r b n key duty := by
   have ownerCut := legacyOwnerCutOfConclusion r configured inDrain beforeAbort fenced before
     (fun k lo hi => ⟨(inside k lo hi).1, (inside k lo hi).2.1, (inside k lo hi).2.2.1⟩) abort rfl installed
   refine legacyOwnsDeliveryOfExactEntry r b boot (entry := entry) (owned := settled + 1)
-    (by omega) (by omega) entryOwner source ownerCut installed.2.2 ?_ openAfter ?_
-  · simpa [Nat.min_eq_left earlier] using entryOpen
-  · intro k lo hi
-    have afterEntry : entry ≤ k := by simpa [Nat.min_eq_left earlier] using lo
-    by_cases beforeQuery : k ≤ n
-    · exact beforeObservation k afterEntry beforeQuery
-    · by_cases beforeConclusion : k ≤ settled
-      · obtain ⟨run, draining, _, current⟩ := inside k (by omega) beforeConclusion
-        exact ⟨run.2.1, current, fun native => by cases draining.symm.trans native⟩
-      · have same : k = settled + 1 := by omega
-        subst k
-        exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩
+    (by omega) (by omega) entryOwner (by omega) opening assigned ownerCut installed.2.2 ?_
+  intro k lo hi
+  have afterEntry : entry ≤ k := by simpa [Nat.min_eq_left earlier] using lo
+  by_cases beforeQuery : k ≤ n
+  · exact beforeObservation k afterEntry beforeQuery
+  · by_cases beforeConclusion : k ≤ settled
+    · obtain ⟨run, draining, _, current⟩ := inside k (by omega) beforeConclusion
+      exact ⟨run.2.1, current, fun native => by cases draining.symm.trans native⟩
+    · have same : k = settled + 1 := by omega
+      subst k
+      exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩
 
 #print axioms reverseAbortRetainsEarlierOwner
 

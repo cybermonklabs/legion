@@ -51,31 +51,6 @@ theorem liveDeliveryWhileNative (r : Runner Original) (input : InputTrace)
   · have legacy := (window n earlier (Nat.le_refl _)).1.2.1
     cases active.symm.trans legacy
 
-/-- The actual first conclusion classifies a late birth in a reverse
-abort. It is an ownership exclusion, not a native disposition record. -/
-theorem reverseAbortOfLateBirthExcludesLive (r : Runner Original) (input : InputTrace)
-    (boot : Boots r) (causal : CausalInputs r input)
-    {n fence birth settled old : Nat} {key : EscalationKey} {duty : DutyId}
-    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
-    (afterFence : fence < birth) (beforeQuery : birth < n) (beforeAbort : n ≤ settled)
-    (fenced : IssueFenceAt r key.issue old fence .a1 .a2) (before : CutoverRunAt (r.state fence) key old res)
-    (writer : r.owner birth = .dispatch) (sameKey : debt.key = key)
-    (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
-    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt)
-    (inside : ∀ k, fence < k → k ≤ settled →
-      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a1 .a2 ∧
-      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
-      (timed (r.state k)).current key)
-    (abort : CutoverConclusion r settled key.issue (old + 1) .a1 .a2 true)
-    (installed : CutoverRunAt (r.state (settled + 1)) key (old + 2) res)
-    (currentAfter : (timed (r.state (settled + 1))).current key)
-    (stillOpen : ∀ k ≥ n, DutyOpen (r.state k) key duty ∧ ¬ IssueReplaced r k key) :
-    LegacyOwnsDeliveryDuty r (project r input) n key duty := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
-  exact reverseAbortOwnsLateSource r (project r input) boot configured afterFence beforeQuery beforeAbort
-    fenced before writer sameKey missing born inside abort installed currentAfter (fun k lo => (stillOpen k lo).1)
-
-
 private theorem durableDutyOpenFromSource (r : Runner Original) (boot : Boots r)
     {k n : Nat} {key : EscalationKey} {duty : DutyId} {debt : NativeDutyDrain.Debt}
     (notParent : ∀ parent, duty ≠ .parent parent) (earlier : k ≤ n)
@@ -122,17 +97,20 @@ theorem activeLegacySettlesDurableDuty (r : Runner Original) (input : InputTrace
       exact durableDutyOpenFromSource r boot notParent upper sourceAt opened
     obtain ⟨entry, installedBefore, byQuery, afterBirth, entryOwner, authored⟩ :=
       legacyBirthHasEntryBeforeActiveCut r boot configured afterFence beforeQuery earlier fenced before draining
-        handoff installed active tenure writer sameKey missing born openedSinceBirth
+        handoff installed active tenure sameKey missing born
+    have opening := lastDutyOpeningOfForwardRun r boot beforeQuery (missingBeforeOpeningIsClosed missing)
+      born sameKey openedSinceBirth
+    have assignment : LegacyDeciderOwns r entry key (some birth) ∨
+        LateSourceInstalledInLegacy r birth entry key duty debt ∨ LegacyCarriedDuty r b entry key duty :=
+      authored.elim Or.inl (fun late => Or.inr (Or.inl late))
     refine Or.inr (Or.inr (legacyOwnsDeliveryOfExactEntry r b boot byQuery (Nat.le_refl _) entryOwner
-      (Or.inl authored) ⟨legacy, Or.inl rfl⟩ before.2.2 ?_ opened ?_))
-    · simpa [Nat.min_eq_left byQuery] using openedSinceBirth entry afterBirth byQuery
-    · intro k lower upper
-      have afterEntry : entry ≤ k := by simpa [Nat.min_eq_left byQuery] using lower
-      exact tenure k (by omega : install < k) upper
+      (by omega) opening assignment ⟨legacy, Or.inl rfl⟩ before.2.2 ?_))
+    intro k lower upper
+    have afterEntry : entry ≤ k := by simpa [Nat.min_eq_left byQuery] using lower
+    exact tenure k (by omega : install < k) upper
 
 #print axioms activeLegacySettlesDurableDuty
 #print axioms liveDeliveryWhileNative
-#print axioms reverseAbortOfLateBirthExcludesLive
 
 /-- A reverse abort cannot lose a durable duty. Its real first writer is
 either in this drain, in an earlier legacy window, or before the last
@@ -194,18 +172,24 @@ theorem reverseAbortSettlesDurableDuty (r : Runner Original) (input : InputTrace
       delivered | carried
     · exact Or.inl delivered
     · exact Or.inr (Or.inl carried)
-  · by_cases beforeReverse : birth < fence
-    · have past (k : Nat) (lower : birth < k) (upper : k ≤ n) : DutyOpen (r.state k) key duty := by
-        obtain ⟨_, atK, _⟩ := dutySourceKeepsKeyAndClock r boot (birth + 1) k duty debt born (by omega)
-        exact durableDutyOpenFromSource r boot notParent upper atK opened
-      obtain ⟨entry, afterInstall, beforeFence, afterBirth, entryOwner, authored⟩ :=
+  · have past (k : Nat) (lower : birth < k) (_ : k ≤ settled + 1) : DutyOpen (r.state k) key duty := by
+      by_cases earlier : k ≤ n
+      · obtain ⟨_, atK, _⟩ := dutySourceKeepsKeyAndClock r boot (birth + 1) k duty debt born (by omega)
+        exact durableDutyOpenFromSource r boot notParent earlier atK opened
+      · exact stillOpen k (by omega)
+    by_cases beforeReverse : birth < fence
+    · obtain ⟨entry, afterInstall, beforeFence, afterBirth, entryOwner, authored⟩ :=
         legacyBirthHasEntryBeforeActiveCut r boot configured afterNativeFence beforeReverse installedBeforeFence
           nativeFenced nativeRun nativeDrain handoff newLegacyRun fenced.1 (fun k lo hi => tenure k lo (by omega))
-          writer sameKey missing born (fun k lo hi => past k lo (by omega))
+          sameKey missing born
+      have opening := lastDutyOpeningOfForwardRun r boot (show birth < settled + 1 by omega)
+        (missingBeforeOpeningIsClosed missing) born sameKey past
+      have assignment : LegacyDeciderOwns r entry key (some birth) ∨
+          LateSourceInstalledInLegacy r birth entry key duty debt ∨ LegacyCarriedDuty r b entry key duty :=
+        authored.elim Or.inl (fun late => Or.inr (Or.inl late))
       have excluded := reverseAbortRetainsEarlierOwner r b boot ((r.configurationIsImmutable settled).trans configured)
-        (by omega : entry ≤ n) inDrain beforeAbort entryOwner (Or.inl authored) (past entry afterBirth (by omega))
+        (by omega : entry ≤ n) inDrain beforeAbort entryOwner afterBirth opening assignment
         (fun k lo hi => tenure k (by omega) hi) fenced before inside abort installed currentAfter
-        (stillOpen (settled + 1) (by omega))
       exact Or.inr (Or.inr excluded)
     · have afterReverse : fence < birth := by
         by_cases equal : birth = fence
@@ -213,7 +197,7 @@ theorem reverseAbortSettlesDurableDuty (r : Runner Original) (input : InputTrace
           exact ((dutyBirthIsNotControlEdge r missing born).1 _ _ _ _ fenced).elim
         · omega
       exact Or.inr (Or.inr (reverseAbortOwnsLateSource r b boot configured afterReverse beforeQuery beforeAbort
-        fenced before writer sameKey missing born inside abort installed currentAfter stillOpen))
+        fenced before sameKey missing born inside abort installed currentAfter past))
 
 #print axioms reverseAbortSettlesDurableDuty
 
