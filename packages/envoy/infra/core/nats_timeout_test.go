@@ -48,6 +48,8 @@ func TestCalloutTimeoutIsReloadableWithoutPodRoll(t *testing.T) {
 			before := golden(t, row.baseline)
 			text, err := row.a.Render(header)
 			require.NoError(t, err)
+			require.NotContains(t, text, "write_deadline")
+			require.NotContains(t, text, "write_timeout")
 			require.Equal(t, 2.0, parsedHubOptions(t, text).AuthTimeout)
 			require.Equal(t, 10*time.Second, parsedHubOptions(t, text).WriteDeadline)
 			require.Contains(t, text, "  timeout: 2\n")
@@ -64,14 +66,12 @@ func TestCalloutTimeoutIsReloadableWithoutPodRoll(t *testing.T) {
 			require.NoError(t, err)
 			sum := sha256.Sum256([]byte(baselineLines))
 			require.Equal(t, hex.EncodeToString(sum[:]), annotations[core.AuthCalloutAnnotation])
-			require.NotContains(t, text, "write_deadline")
-			require.NotContains(t, text, "write_timeout")
 		})
 	}
 	without, err := hubShaped().Render(hubHeader)
 	require.NoError(t, err)
-	require.Equal(t, golden(t, "authorization-no-callout-before-timeout.golden"), without)
 	require.NotContains(t, without, "timeout")
+	require.Equal(t, golden(t, "authorization-no-callout-before-timeout.golden"), without)
 }
 
 func TestStepAnnotationDoesNotChangeANoneRender(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixture"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -31,15 +30,18 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.HoldID = "own"
+			first := w.deps.clock.Now()
 			name := "nats-census-read"
 			if tc.scheduled {
 				name = "nats-census-123"
 			}
 			present := true
 			deleted := false
+			var deletedAt, createdAt time.Time
+			var options metav1.DeleteOptions
 			job := batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("other-uid"), Annotations: map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": tc.jobHold}}}
 			if tc.ended {
-				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(w.deps.clock.Now())}}
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(first)}}
 			}
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if present && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
@@ -50,21 +52,28 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 					return true
 				}
 				if strings.HasSuffix(r.URL.Path, "/jobs/"+name) && r.Method == http.MethodDelete && present {
-					var options metav1.DeleteOptions
-					require.NoError(t, censusfixture.DecodeObject(r, &options))
-					require.EqualValues(t, "other-uid", *options.Preconditions.UID)
-					require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
+					w.decode(r, &options)
 					present = false
 					deleted = true
+					deletedAt = w.deps.clock.Now()
 					response(out, 200, metav1.Status{Status: "Success"})
 					return true
+				}
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") && createdAt.IsZero() {
+					createdAt = w.deps.clock.Now()
 				}
 				return false
 			}
 			result := w.run(t)
 			require.Equal(t, tc.wantDelete, deleted)
-			if !tc.wantDelete {
-				require.NotContains(t, w.requests, "DELETE /apis/batch/v1/namespaces/census/jobs/"+name)
+			if tc.wantDelete {
+				require.NotNil(t, options.Preconditions)
+				require.EqualValues(t, "other-uid", *options.Preconditions.UID)
+				require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
+				require.Equal(t, first, deletedAt, "a hold caller deletes the Job before any wait")
+				require.LessOrEqual(t, createdAt.Sub(deletedAt), time.Second, "a hold caller creates within one poll of the delete")
+			} else {
+				require.NotContains(t, w.sent(), "DELETE /apis/batch/v1/namespaces/census/jobs/"+name)
 			}
 			if !tc.ended && !tc.wantDelete {
 				noReading(t, result, "running_census")
@@ -78,27 +87,29 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 func TestStartUIDConflictNeverForceDeletesReplacement(t *testing.T) {
 	w := newStartWorld(t)
 	w.req.HoldID = "own"
-	deletes := 0
+	var deletes []metav1.DeleteOptions
 	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
 			response(out, 200, batchv1.JobList{Items: []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-read", UID: "old", Annotations: map[string]string{}}, Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(w.deps.clock.Now().Add(-time.Hour))}}}}}})
 			return true
 		}
 		if r.Method == http.MethodDelete {
-			deletes++
 			var options metav1.DeleteOptions
-			require.NoError(t, censusfixture.DecodeObject(r, &options))
-			require.NotNil(t, options.Preconditions)
-			require.EqualValues(t, "old", *options.Preconditions.UID)
+			w.decode(r, &options)
+			deletes = append(deletes, options)
 			kubeStatus(out, 409, "Conflict")
 			return true
 		}
 		return false
 	}
 	result := w.run(t)
-	require.Nil(t, result.Reading)
-	require.NotNil(t, result.NoReading)
-	require.Greater(t, deletes, 0)
+	noReading(t, result, "running_census")
+	require.Contains(t, result.NoReading.Message, "nats-census-read")
+	require.NotEmpty(t, deletes)
+	for _, options := range deletes {
+		require.NotNil(t, options.Preconditions, "a delete without the UID precondition can delete a replacement")
+		require.EqualValues(t, "old", *options.Preconditions.UID)
+	}
 	require.Zero(t, w.fixture.Effects().Jobs)
 }
 
@@ -151,6 +162,7 @@ func TestStartSimultaneousClaimsLeaveOneJob(t *testing.T) {
 		go func() { defer group.Done(); results[i], errs[i] = start(t.Context(), w.req, w.deps) }()
 	}
 	group.Wait()
+	w.requireNoFaults(t)
 	for i := range results {
 		require.NoError(t, errs[i])
 		require.NoError(t, results[i].Validate())
@@ -188,10 +200,10 @@ func TestStartReplacementUIDIsNeitherReadNorDeleted(t *testing.T) {
 		return false
 	}
 	result := w.run(t)
-	require.Nil(t, result.Reading)
-	require.NotNil(t, result.NoReading)
+	noReading(t, result, "running_census")
+	require.Contains(t, result.NoReading.Message, "replaced")
 	require.Zero(t, w.fixture.Effects().Deletes)
-	for _, request := range w.requests {
+	for _, request := range w.sent() {
 		require.NotContains(t, request, "/log")
 	}
 }

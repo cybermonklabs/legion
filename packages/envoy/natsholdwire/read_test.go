@@ -40,22 +40,32 @@ func TestReadKeepsStoredAndEffectiveFieldsFlat(t *testing.T) {
 	}
 }
 
-func TestNoRowDistinguishesMissingAndFalseHoldRead(t *testing.T) {
-	for _, tc := range []struct {
-		raw            string
-		present, value bool
+func TestNoRowNeverReadsAMissingHoldReadAsFalse(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, answer string
+		holdRead     any
 	}{
-		{`{"error":"no_row","message":"absent"}`, false, false},
-		{`{"error":"no_row","message":"absent","hold_read":null}`, false, false},
-		{`{"error":"no_row","message":"absent","hold_read":false}`, true, false},
-		{`{"error":"no_row","message":"absent","hold_read":true}`, true, true},
+		{"false", `{"error":"no_row","message":"absent","hold_read":false}`, false},
+		{"true", `{"error":"no_row","message":"absent","hold_read":true}`, true},
+		{"missing", `{"error":"no_row","message":"absent"}`, nil},
 	} {
-		var answer natsholdwire.NoRow
-		if err := json.Unmarshal([]byte(tc.raw), &answer); err != nil {
-			t.Fatal(err)
-		}
-		if (answer.HoldRead != nil) != tc.present || answer.HoldRead != nil && *answer.HoldRead != tc.value {
-			t.Fatalf("%s decoded hold_read=%v", tc.raw, answer.HoldRead)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			var answer natsholdwire.NoRow
+			if err := json.Unmarshal([]byte(row.answer), &answer); err != nil {
+				t.Fatal(err)
+			}
+			again, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(again, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields["error"] != "no_row" || fields["message"] != "absent" || fields["hold_read"] != row.holdRead {
+				t.Fatalf("NoRow read %s and wrote %s, want error no_row, message absent and hold_read %v", row.answer, again, row.holdRead)
+			}
+		})
 	}
 }

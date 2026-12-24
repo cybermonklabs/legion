@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -103,9 +106,20 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				var requests atomic.Int32
+				var faultsMutex sync.Mutex
+				var faults []string
+				fault := func(w http.ResponseWriter, message string) {
+					faultsMutex.Lock()
+					faults = append(faults, message)
+					faultsMutex.Unlock()
+					http.Error(w, message, http.StatusInternalServerError)
+				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					requests.Add(1)
-					require.Equal(t, http.MethodGet, r.Method)
+					if r.Method != http.MethodGet {
+						fault(w, "the read sent "+r.Method+" "+r.URL.Path)
+						return
+					}
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/api/v1/namespaces/hub/configmaps/envoy-layout-step":
@@ -123,25 +137,26 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 						}
 						_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": map[string]string{"name": "hub"}, "spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{"envoy-infra.sjawhar.dev/layout-step": row.annotation}}}}})
 					default:
-						t.Errorf("unexpected path %s", r.URL.Path)
-						w.WriteHeader(http.StatusBadRequest)
+						fault(w, "the read asked for "+r.URL.Path)
 					}
 				}))
 				defer server.Close()
 				args := map[string]string{"kubeconfig": invokeKubeconfig(server.URL), "namespace": "hub", "statefulSetName": "hub", "lastAppliedStep": row.last, "holdId": row.hold}
-				for range 2 {
-					before := requests.Load()
-					response, err := invokeLayout(t, "envoy-infra:index:readLayoutStep", args)
-					if row.refusal != "" {
-						require.ErrorContains(t, err, row.refusal)
-						require.NotContains(t, err.Error(), args["kubeconfig"])
-						continue
-					}
-					require.NoError(t, err)
-					require.Empty(t, response.Failures)
-					require.Equal(t, row.want, response.Return.Get("step").AsString())
-					require.Equal(t, int32(2), requests.Load()-before)
+				response, err := invokeLayout(t, "envoy-infra:index:readLayoutStep", args)
+				faultsMutex.Lock()
+				seen := slices.Clone(faults)
+				faultsMutex.Unlock()
+				require.Empty(t, seen)
+				if row.refusal != "" {
+					require.ErrorContains(t, err, row.refusal)
+					require.NotContains(t, err.Error(), args["kubeconfig"])
+					require.NotContains(t, err.Error(), "private-fixture-token")
+					return
 				}
+				require.NoError(t, err)
+				require.Empty(t, response.Failures)
+				require.Equal(t, row.want, response.Return.Get("step").AsString())
+				require.Equal(t, int32(2), requests.Load())
 			})
 		}
 	})
@@ -187,69 +202,55 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 		require.NotContains(t, err.Error(), "private-fixture-token")
 	})
 	t.Run("digest computes the declared graph not credentials or stack rows", func(t *testing.T) {
-		for _, fixture := range []struct{ text, want string }{
-			{`accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
-			{`accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
+		firstHold := renderedDigestFixture(t, natslayout.StepFirstHold, []string{"one", "host.example"})
+		containment := renderedDigestFixture(t, natslayout.StepContainment, []string{"one", "host.example"})
+		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: [B], response_type: stream, response_threshold: "2m"}, {stream: "events.>", accounts: [B]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: east}, {destination: "backup.$1", weight: 40, cluster: west}]}}, B {imports: [{service: {account: A, subject: "api.>"}, to: "local.>"}, {stream: {account: A, subject: "events.>"}, prefix: local}]}}`
+		for _, fixture := range []struct{ name, text, want string }{
+			{"one account", `accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
+			{"two accounts", `accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
+			{"first-hold render", firstHold, "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
+			{"first-hold render of other edge machines", renderedDigestFixture(t, natslayout.StepFirstHold, []string{"different", "another.example", "third"}), "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
+			{"first-hold render without JetStream", strings.Replace(firstHold, "jetstream: enabled", "jetstream: disabled", 1), "f243f2e62c1818d96a8f2b738626484f49f077e88da89e0b24e83c5376593491"},
+			{"containment render", containment, "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
+			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
+			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: disabled", 1), "8d1aee068a2b40011d91244c1b95fddf75f93f181d0bb2d30d84ec2b3d0e9c52"},
+			{"graph", graph, "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
+			{"graph with credentials", strings.Replace(graph, "jetstream: enabled", "jetstream: enabled, users: [{user: different, password: private-fixture-token, permissions: {publish: [other]}}]", 1), "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
+			{"JetStream membership", strings.Replace(graph, "jetstream: enabled", "jetstream: disabled", 1), "368cd1f05798401e3da0a3daeb5da44c28189c98f9bec3ecae9cddb35df795f9"},
+			{"service import source", strings.Replace(graph, `account: A, subject: "api.>"`, `account: B, subject: "api.>"`, 1), "15aab29b9310d3d8d49d8962ab34fd0aa0053f471aea61984eb7c98f63e680d3"},
+			{"service local mapping", strings.Replace(graph, `to: "local.>"`, `to: "other.>"`, 1), "6a103ee8c9450ac3e24492a700b12b392375f80706e4a24c8863b4b978b4f3a7"},
+			{"stream local prefix", strings.Replace(graph, "prefix: local", "prefix: other", 1), "ab95bae653f98d8a8ddd06dcdd37a6ce66a00ced50786202fcf5fcba79de21ae"},
+			{"approved destinations", strings.Replace(graph, "accounts: [B]", "accounts: [A]", 1), "74c9b02d3865d2317d72a377cea6071de20060ba45b92655e806115288088152"},
+			{"response type", strings.Replace(graph, "response_type: stream", "response_type: singleton", 1), "6fb73eda2a3d25214f495388c492754f6300c80dc157069b50cf48cb70cfef72"},
+			{"response threshold", strings.Replace(graph, `response_threshold: "2m"`, `response_threshold: "3m"`, 1), "00b7967611a6d9d40bac40c77071acb8786781df6595fb6623e98af9db40166c"},
+			{"mapping destination", strings.Replace(graph, "output.$1", "other.$1", 1), "466ce76f387dcb3e6df9f6a8cb03bc8b85bc4a146e276e47700df8080f830381"},
+			{"mapping weight", strings.Replace(graph, "weight: 60", "weight: 59", 1), "7a79ce62669ea5c5783e9283c9de4633184721b214ef57b1c8119d99c83df2f8"},
+			{"mapping cluster", strings.Replace(graph, "cluster: east", "cluster: central", 1), "73a4060ed329c9694d540a0277a8ea7f2dd080164e005183b79e36898daa452c"},
 		} {
-			response, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": fixture.text})
-			require.NoError(t, err)
-			require.Empty(t, response.Failures)
-			require.Equal(t, fixture.want, response.Return.Get("digest").AsString())
-		}
-		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-			first := renderedDigestFixture(t, step, []string{"one", "host.example"})
-			second := renderedDigestFixture(t, step, []string{"different", "another.example", "third"})
-			var previous string
-			for _, text := range []string{first, second} {
-				response, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": text})
+			t.Run(fixture.name, func(t *testing.T) {
+				response, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": fixture.text})
 				require.NoError(t, err)
 				require.Empty(t, response.Failures)
-				got := response.Return.Get("digest").AsString()
-				want, err := natslayout.DeclaredGraphDigestOf([]byte(text))
-				require.NoError(t, err)
-				require.Equal(t, want, got)
-				if previous != "" {
-					require.Equal(t, previous, got)
-				}
-				previous = got
-			}
-			changed := strings.Replace(first, "jetstream: enabled", "jetstream: disabled", 1)
-			response, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": changed})
-			require.NoError(t, err)
-			require.NotEqual(t, previous, response.Return.Get("digest").AsString())
+				require.Equal(t, fixture.want, response.Return.Get("digest").AsString())
+			})
 		}
-		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: [B], response_type: stream, response_threshold: "2m"}, {stream: "events.>", accounts: [B]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: east}, {destination: "backup.$1", weight: 40, cluster: west}]}}, B {imports: [{service: {account: A, subject: "api.>"}, to: "local.>"}, {stream: {account: A, subject: "events.>"}, prefix: local}]}}`
-		original, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": graph})
-		require.NoError(t, err)
-		for _, mutation := range []struct{ old, replacement string }{
-			{"jetstream: enabled", "jetstream: disabled"},
-			{"account: A, subject: \"api.>\"", "account: B, subject: \"api.>\""},
-			{"to: \"local.>\"", "to: \"other.>\""},
-			{"prefix: local", "prefix: other"},
-			{"accounts: [B]", "accounts: [A]"},
-			{"response_type: stream", "response_type: singleton"},
-			{"response_threshold: \"2m\"", "response_threshold: \"3m\""},
-			{"output.$1", "other.$1"},
-			{"weight: 60", "weight: 59"},
-			{"cluster: east", "cluster: central"},
+	})
+	t.Run("digest refuses a text that is not literal configuration", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		require.NoError(t, os.WriteFile("private-fixture-token.conf", []byte("accounts { FROM_FILE {} }"), 0600))
+		t.Setenv("PRIVATE_FIXTURE_TOKEN", "{ FROM_ENV {} }")
+		for _, row := range []struct{ text, reason string }{
+			{`accounts: "private-fixture-token"`, "invalid declared graph"},
+			{"include private-fixture-token.conf", "without includes or variables"},
+			{"accounts: $PRIVATE_FIXTURE_TOKEN", "without includes or variables"},
 		} {
-			text := strings.Replace(graph, mutation.old, mutation.replacement, 1)
-			response, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": text})
-			require.NoError(t, err)
-			require.NotEqual(t, original.Return.Get("digest").AsString(), response.Return.Get("digest").AsString())
-			want, err := natslayout.DeclaredGraphDigestOf([]byte(text))
-			require.NoError(t, err)
-			require.Equal(t, want, response.Return.Get("digest").AsString())
-		}
-		credentialOnly := strings.Replace(graph, "jetstream: enabled", "jetstream: enabled, users: [{user: different, password: private-fixture-token, permissions: {publish: [other]}}]", 1)
-		unchanged, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": credentialOnly})
-		require.NoError(t, err)
-		require.Equal(t, original.Return.Get("digest").AsString(), unchanged.Return.Get("digest").AsString())
-		for _, text := range []string{`accounts: "private-fixture-token"`, `include /private-fixture-token`, `accounts: $PRIVATE_FIXTURE_TOKEN`} {
-			_, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": text})
-			require.ErrorContains(t, err, "authConf")
-			require.NotContains(t, err.Error(), "private-fixture-token")
-			require.NotContains(t, err.Error(), "PRIVATE_FIXTURE_TOKEN")
+			t.Run(row.text, func(t *testing.T) {
+				_, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": row.text})
+				require.ErrorContains(t, err, "authConf")
+				require.ErrorContains(t, err, row.reason)
+				require.NotContains(t, err.Error(), "private-fixture-token")
+				require.NotContains(t, err.Error(), "PRIVATE_FIXTURE_TOKEN")
+			})
 		}
 	})
 }

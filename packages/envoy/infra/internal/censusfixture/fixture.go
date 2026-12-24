@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -21,15 +22,29 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
+)
+
+const (
+	jobsPath            = "/apis/batch/v1/namespaces/census/jobs"
+	podsPath            = "/api/v1/namespaces/census/pods"
+	operatorAccessToken = "not-a-secret-operator"
+	nameAlphabet        = "bcdfghjklmnpqrstvwxz2456789"
 )
 
 // DecodeObject reads a request body as an API server does: client-go sends built-in types as
@@ -44,10 +59,37 @@ func DecodeObject(r *http.Request, into runtime.Object) error {
 	return err
 }
 
+// Effects counts what the fixture did: the Jobs it created, the IAM tokens it minted, the hold
+// reads its route admitted and the Jobs it deleted.
 type Effects struct{ Jobs, Mints, HoldReads, Deletes int }
 type Request struct {
 	Method, Path string
 	Status       int
+}
+
+// TokenRequest is one Kubernetes TokenRequest the fixture answered: the ServiceAccount it names,
+// the audiences it asked for and the expirationSeconds it asked for, 0 where it named none.
+type TokenRequest struct {
+	Namespace, Name   string
+	Audiences         []string
+	ExpirationSeconds int64
+}
+
+type censusPod struct {
+	object   corev1.Pod
+	log      string
+	scripted bool
+}
+
+type issuedToken struct {
+	caller    string
+	audiences []string
+	expires   time.Time
+}
+
+type holdAnswer struct {
+	code int
+	body json.RawMessage
 }
 
 type Fixture struct {
@@ -57,27 +99,40 @@ type Fixture struct {
 	server, iam, proxy                                                                           *httptest.Server
 	client                                                                                       *http.Client
 	caFile                                                                                       string
+	now                                                                                          func() time.Time
 	connections                                                                                  json.RawMessage
 	log                                                                                          string
 	layout                                                                                       map[string]string
-	layoutDuringJob                                                                              map[string]string
-	job                                                                                          json.RawMessage
-	uid                                                                                          int
+	layoutDuringJob                                                                              []map[string]string
+	layoutAfter                                                                                  int
+	layoutVersion                                                                                int
+	jobs                                                                                         map[string]*batchv1.Job
+	pods                                                                                         map[string]*censusPod
+	uid, generated                                                                               int
 	readStatus                                                                                   map[string]int
 	trace                                                                                        []Request
 	holdStatus                                                                                   int
 	holdBody                                                                                     json.RawMessage
+	holdDuringJob                                                                                *holdAnswer
+	holdAfter                                                                                    int
 	jobFailure                                                                                   string
+	jobRunning                                                                                   bool
 	idToken                                                                                      string
-	layoutVersion                                                                                int
-	mutateAfter                                                                                  int
+	tokens                                                                                       map[string]issuedToken
+	minted                                                                                       int
+	operator                                                                                     string
+	tokenRequests                                                                                []TokenRequest
 }
 
 func New(dir string) (*Fixture, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	f := &Fixture{ReaderServiceAccount: "census-reader@example.iam.gserviceaccount.com", BrokerAudience: "https://broker.example", connections: json.RawMessage(`[]`), layout: map[string]string{"step": "none"}}
+	f := &Fixture{
+		ReaderServiceAccount: "census-reader@example.iam.gserviceaccount.com", BrokerAudience: "https://broker.example",
+		now: time.Now, connections: json.RawMessage(`[]`), layout: map[string]string{"step": "none"},
+		jobs: map[string]*batchv1.Job{}, pods: map[string]*censusPod{}, tokens: map[string]issuedToken{},
+	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	f.BrokerURL = f.server.URL
 	fail := func(err error) (*Fixture, error) { f.Close(); return nil, err }
@@ -149,6 +204,20 @@ func (f *Fixture) Trace() []Request {
 	defer f.mu.Unlock()
 	return append([]Request(nil), f.trace...)
 }
+
+// TokenRequests returns each TokenRequest the fixture answered, in the order it answered them.
+func (f *Fixture) TokenRequests() []TokenRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.tokenRequests)
+}
+
+// SetClock makes every time the fixture stamps come from now: each minted token and its expiry,
+// the hold route's database clock, each Job's creation and condition times and the scripted log.
+func (f *Fixture) SetClock(now func() time.Time) { f.mu.Lock(); defer f.mu.Unlock(); f.now = now }
+
+// SetKubernetesReadStatus makes each read of resource (configmap, statefulset or cronjob) answer
+// code with the API server's reason for it: NotFound, Forbidden, InternalError and so on.
 func (f *Fixture) SetKubernetesReadStatus(resource string, code int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -163,10 +232,41 @@ func (f *Fixture) SetHoldResponse(code int, body json.RawMessage) {
 	f.holdStatus = code
 	f.holdBody = bytes.Clone(body)
 }
+
+// SetHoldDuringJob makes the hold route answer code and body from the next Job's create on, as a
+// broker whose row moved while that Job ran.
+func (f *Fixture) SetHoldDuringJob(code int, body json.RawMessage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdDuringJob = &holdAnswer{code: code, body: bytes.Clone(body)}
+	f.holdAfter = f.effects.Jobs + 1
+}
+
+// SetHoldOperator makes the hold route's only caller entry the operator's ServiceAccount
+// namespace/name: it admits a TokenRequest token the fixture minted for that ServiceAccount with
+// the broker audience, and refuses every Google ID token.
+func (f *Fixture) SetHoldOperator(namespace, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.operator = kubernetesCaller(namespace, name)
+}
 func (f *Fixture) SetJobFailure(reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.jobFailure = reason
+}
+
+// SetJobRunning keeps each Job the fixture creates running: no read of it shows a Complete or
+// Failed condition.
+func (f *Fixture) SetJobRunning() { f.mu.Lock(); defer f.mu.Unlock(); f.jobRunning = true }
+
+// AddPod adds a pod to the census namespace, such as a pod of an ended run that the API still
+// lists, whose log is log.
+func (f *Fixture) AddPod(pod corev1.Pod, log string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pod.Namespace = "census"
+	f.pods[pod.Name] = &censusPod{object: *pod.DeepCopy(), log: log}
 }
 func (f *Fixture) SetIDToken(token string)                          { f.mu.Lock(); defer f.mu.Unlock(); f.idToken = token }
 func (f *Fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) { f.serve(w, r) }
@@ -189,19 +289,20 @@ func (f *Fixture) SetConnectionsJSON(rows json.RawMessage) error {
 	f.connections = bytes.Clone(rows)
 	return nil
 }
+
+// SetLog sets the log of each pod the fixture creates for a Job.
 func (f *Fixture) SetLog(log string) { f.mu.Lock(); defer f.mu.Unlock(); f.log = log }
-func (f *Fixture) SetLayoutDuringJob(data map[string]string) {
+
+// SetLayoutDuringJob writes envoy-layout-step once for each of writes, in order, once the next Job
+// is created: each write moves the ConfigMap's resourceVersion, and the ConfigMap keeps the last.
+func (f *Fixture) SetLayoutDuringJob(writes ...map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.layoutDuringJob = clone(data)
-	f.mutateAfter = f.effects.Jobs + 1
-}
-func clone(data map[string]string) map[string]string {
-	copy := make(map[string]string, len(data))
-	for key, value := range data {
-		copy[key] = value
+	f.layoutDuringJob = make([]map[string]string, len(writes))
+	for i, data := range writes {
+		f.layoutDuringJob[i] = maps.Clone(data)
 	}
-	return copy
+	f.layoutAfter = f.effects.Jobs + 1
 }
 
 func (f *Fixture) connect(w http.ResponseWriter, r *http.Request) {
@@ -247,6 +348,7 @@ func (f *Fixture) serveIAM(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := f.now()
 	switch r.URL.Path {
 	case path + ":generateIdToken":
 		if input.Audience != f.BrokerAudience || !input.IncludeEmail {
@@ -256,8 +358,10 @@ func (f *Fixture) serveIAM(w http.ResponseWriter, r *http.Request) {
 		f.effects.Mints++
 		token := f.idToken
 		if token == "" {
-			token = jwt(time.Now().Add(time.Hour))
+			f.minted++
+			token = jwt(map[string]any{"aud": f.BrokerAudience, "email": f.ReaderServiceAccount, "email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "jti": strconv.Itoa(f.minted)})
 		}
+		f.tokens[token] = issuedToken{caller: googleCaller(f.ReaderServiceAccount), audiences: []string{f.BrokerAudience}, expires: now.Add(time.Hour)}
 		answer(w, map[string]string{"token": token})
 	case path + ":generateAccessToken":
 		if len(input.Scope) != 1 || input.Scope[0] != "https://www.googleapis.com/auth/cloud-platform" || input.Lifetime != "3600s" {
@@ -265,13 +369,18 @@ func (f *Fixture) serveIAM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.effects.Mints++
-		answer(w, map[string]string{"accessToken": "not-a-secret-operator", "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)})
+		answer(w, map[string]string{"accessToken": operatorAccessToken, "expireTime": now.Add(time.Hour).UTC().Format(time.RFC3339Nano)})
 	default:
 		http.Error(w, "fixture IAM refuses path", http.StatusForbidden)
 	}
 }
-func jwt(exp time.Time) string {
-	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp.Unix()))) + ".fixture"
+func jwt(claims map[string]any) string {
+	payload, _ := json.Marshal(claims)
+	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(payload) + ".fixture"
+}
+func googleCaller(account string) string { return "google:" + account }
+func kubernetesCaller(namespace, name string) string {
+	return "kubernetes:" + namespace + "/" + name
 }
 
 func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -290,9 +399,15 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 	w = tracked
 	defer func() { f.trace = append(f.trace, Request{Method: r.Method, Path: r.URL.Path, Status: tracked.status}) }()
 	if r.Method == http.MethodGet && resource != "" && f.readStatus[resource] != 0 {
-		status(w, f.readStatus[resource], "FixtureReadRefusal")
+		code := f.readStatus[resource]
+		status(w, code, reasonFor(code), fmt.Sprintf("the fixture answers each %s read with HTTP %d", resource, code))
 		return
 	}
+	jobName, jobPath := strings.CutPrefix(r.URL.Path, jobsPath+"/")
+	jobPath = jobPath && !strings.Contains(jobName, "/")
+	podName, podPath := strings.CutPrefix(r.URL.Path, podsPath+"/")
+	podName, logPath := strings.CutSuffix(podName, "/log")
+	namespace, account, tokenPath := serviceAccountToken(r.URL.Path)
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/sts/token":
 		if err := r.ParseForm(); err != nil || r.Form.Get("subject_token") != "fixture-workload-subject" {
@@ -301,24 +416,12 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(w, map[string]any{"access_token": "not-a-secret-sts", "token_type": "Bearer", "expires_in": 3600})
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/nats-hold":
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer eyJ") {
-			http.Error(w, "missing minted identity", http.StatusUnauthorized)
-			return
-		}
-		f.effects.HoldReads++
-		if f.holdStatus != 0 {
-			w.WriteHeader(f.holdStatus)
-			answer(w, f.holdBody)
-			return
-		}
-		now := time.Now().UTC()
-		old := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
-		answer(w, map[string]any{"gen": 1, "phase": "released", "hold_id": "", "reason": "fixture", "updated_at": old, "updated_by": "fixture", "signed_at": old, "sig": "fixture-verified-by-route", "now": now.Format(time.RFC3339Nano), "effective_phase": "released", "effective_reason": "", "effective_at": old})
+		f.readHold(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/hub/configmaps/envoy-layout-step":
-		if f.effects.Jobs >= f.mutateAfter && f.layoutDuringJob != nil {
-			f.layout = f.layoutDuringJob
+		if len(f.layoutDuringJob) > 0 && f.effects.Jobs >= f.layoutAfter {
+			f.layout = f.layoutDuringJob[len(f.layoutDuringJob)-1]
+			f.layoutVersion += len(f.layoutDuringJob)
 			f.layoutDuringJob = nil
-			f.layoutVersion++
 		}
 		version := fmt.Sprint(f.layoutVersion + 1)
 		answer(w, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "envoy-layout-step", "namespace": "hub", "resourceVersion": version}, "data": f.layout})
@@ -326,87 +429,330 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 		answer(w, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":1,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/batch/v1/namespaces/census/cronjobs/nats-census":
 		answer(w, json.RawMessage(`{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"nats-census","namespace":"census"},"spec":{"schedule":"*/5 * * * *","jobTemplate":{"spec":{"template":{"metadata":{"labels":{"preserved":"yes"}},"spec":{"serviceAccountName":"census-reader","restartPolicy":"Never","containers":[{"name":"census","image":"fixture-census","args":["literal-script"]}]}}}}}}`))
-	case r.URL.Path == "/apis/batch/v1/namespaces/census/jobs" && r.Method == http.MethodGet:
-		items := []json.RawMessage{}
-		if f.job != nil {
-			items = append(items, f.job)
-		}
-		answer(w, map[string]any{"apiVersion": "batch/v1", "kind": "JobList", "items": items})
-	case r.URL.Path == "/apis/batch/v1/namespaces/census/jobs" && r.Method == http.MethodPost:
-		if f.job != nil {
-			status(w, http.StatusConflict, "AlreadyExists")
-			return
-		}
-		var job batchv1.Job
-		if DecodeObject(r, &job) != nil || job.Name != "nats-census-read" {
-			status(w, 400, "BadRequest")
-			return
-		}
-		f.uid++
-		job.UID = types.UID(fmt.Sprintf("job-%d", f.uid))
-		job.APIVersion, job.Kind = "batch/v1", "Job"
-		f.job, _ = json.Marshal(job)
-		f.effects.Jobs++
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(f.job)
-	case r.URL.Path == "/apis/batch/v1/namespaces/census/jobs/nats-census-read" && r.Method == http.MethodGet:
-		if f.job == nil {
-			status(w, 404, "NotFound")
-			return
-		}
-		var job map[string]any
-		_ = json.Unmarshal(f.job, &job)
-		if f.jobFailure != "" {
-			job["status"] = map[string]any{"conditions": []map[string]string{{"type": "Failed", "status": "True", "reason": f.jobFailure, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339Nano)}}}
-			f.job, _ = json.Marshal(job)
-			answer(w, f.job)
-			return
-		}
-		job["status"] = map[string]any{"conditions": []map[string]string{{"type": "Complete", "status": "True", "lastTransitionTime": time.Now().UTC().Format(time.RFC3339Nano)}}}
-		f.job, _ = json.Marshal(job)
-		answer(w, f.job)
-	case r.URL.Path == "/apis/batch/v1/namespaces/census/jobs/nats-census-read" && r.Method == http.MethodDelete:
-		if f.job == nil {
-			status(w, 404, "NotFound")
-			return
-		}
-		var options metav1.DeleteOptions
-		var job batchv1.Job
-		_ = json.Unmarshal(f.job, &job)
-		if DecodeObject(r, &options) != nil || options.Preconditions == nil || options.Preconditions.UID == nil ||
-			*options.Preconditions.UID != job.UID || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
-			status(w, 409, "Conflict")
-			return
-		}
-		f.job = nil
-		f.effects.Deletes++
-		answer(w, map[string]string{"kind": "Status", "status": "Success"})
-	case r.URL.Path == "/api/v1/namespaces/census/pods" && r.Method == http.MethodGet:
-		uid := fmt.Sprintf("job-%d", f.uid)
-		answer(w, map[string]any{"apiVersion": "v1", "kind": "PodList", "items": []any{map[string]any{"metadata": map[string]any{"name": "census-pod", "namespace": "census", "uid": "pod-" + uid, "labels": map[string]string{"controller-uid": uid, "batch.kubernetes.io/controller-uid": uid}, "ownerReferences": []any{map[string]any{"apiVersion": "batch/v1", "kind": "Job", "name": "nats-census-read", "uid": uid, "controller": true}}}, "spec": map[string]any{"containers": []any{map[string]string{"name": "census", "image": "fixture-census"}}}, "status": map[string]string{"phase": "Succeeded"}}}})
-	case r.URL.Path == "/api/v1/namespaces/census/pods/census-pod/log" && r.Method == http.MethodGet:
-		w.Header().Set("Content-Type", "text/plain")
-		if f.log != "" {
-			_, _ = io.WriteString(w, f.log)
-		} else {
-			_, _ = io.WriteString(w, f.machineLog())
-		}
+	case r.Method == http.MethodPost && tokenPath:
+		f.requestToken(w, r, namespace, account)
+	case r.Method == http.MethodGet && r.URL.Path == jobsPath:
+		f.listJobs(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == jobsPath:
+		f.createJob(w, r)
+	case r.Method == http.MethodGet && jobPath:
+		f.readJob(w, jobName)
+	case r.Method == http.MethodDelete && jobPath:
+		f.deleteJob(w, r, jobName)
+	case r.Method == http.MethodGet && r.URL.Path == podsPath:
+		f.listPods(w, r)
+	case r.Method == http.MethodGet && podPath && logPath && !strings.Contains(podName, "/"):
+		f.podLog(w, r, podName)
 	default:
-		status(w, http.StatusNotFound, "NotFound")
+		status(w, http.StatusNotFound, metav1.StatusReasonNotFound, "the fixture serves no "+r.URL.Path)
 	}
 }
-func answer(w http.ResponseWriter, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+
+func (f *Fixture) readHold(w http.ResponseWriter, r *http.Request) {
+	value, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token, known := f.tokens[value]
+	entry := f.operator
+	if entry == "" {
+		entry = googleCaller(f.ReaderServiceAccount)
+	}
+	if !bearer || !known || token.caller != entry || !slices.Contains(token.audiences, f.BrokerAudience) || !f.now().Before(token.expires) {
+		http.Error(w, "the hold route admits no such caller", http.StatusUnauthorized)
+		return
+	}
+	f.effects.HoldReads++
+	switch {
+	case f.holdDuringJob != nil && f.effects.Jobs >= f.holdAfter:
+		raw(w, f.holdDuringJob.code, f.holdDuringJob.body)
+	case f.holdStatus != 0:
+		raw(w, f.holdStatus, f.holdBody)
+	default:
+		now := f.now().UTC()
+		old := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+		answer(w, map[string]any{"gen": 1, "phase": "released", "hold_id": "", "reason": "fixture", "updated_at": old, "updated_by": "fixture", "signed_at": old, "sig": "fixture-verified-by-route", "now": now.Format(time.RFC3339Nano), "effective_phase": "released", "effective_reason": "", "effective_at": old})
+	}
 }
-func status(w http.ResponseWriter, code int, reason string) {
+
+func serviceAccountToken(path string) (namespace, name string, ok bool) {
+	parts := strings.Split(path, "/")
+	if len(parts) != 8 || parts[0] != "" || parts[1] != "api" || parts[2] != "v1" || parts[3] != "namespaces" || parts[5] != "serviceaccounts" || parts[7] != "token" {
+		return "", "", false
+	}
+	return parts[4], parts[6], true
+}
+
+func (f *Fixture) requestToken(w http.ResponseWriter, r *http.Request, namespace, name string) {
+	if r.Header.Get("Authorization") != "Bearer "+operatorAccessToken {
+		status(w, http.StatusUnauthorized, metav1.StatusReasonUnauthorized, "Unauthorized")
+		return
+	}
+	var request authenticationv1.TokenRequest
+	if err := DecodeObject(r, &request); err != nil {
+		status(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, "the TokenRequest body does not decode: "+err.Error())
+		return
+	}
+	asked, seconds := int64(0), int64(3600)
+	if request.Spec.ExpirationSeconds != nil {
+		asked, seconds = *request.Spec.ExpirationSeconds, *request.Spec.ExpirationSeconds
+	}
+	if seconds < 600 {
+		status(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid, "spec.expirationSeconds: may not specify a duration less than 10 minutes")
+		return
+	}
+	now := f.now()
+	expires := now.Add(time.Duration(seconds) * time.Second)
+	f.minted++
+	token := jwt(map[string]any{"aud": request.Spec.Audiences, "sub": "system:serviceaccount:" + namespace + ":" + name, "iat": now.Unix(), "exp": expires.Unix(), "jti": strconv.Itoa(f.minted)})
+	f.tokens[token] = issuedToken{caller: kubernetesCaller(namespace, name), audiences: slices.Clone(request.Spec.Audiences), expires: expires}
+	f.tokenRequests = append(f.tokenRequests, TokenRequest{Namespace: namespace, Name: name, Audiences: slices.Clone(request.Spec.Audiences), ExpirationSeconds: asked})
+	request.TypeMeta = metav1.TypeMeta{APIVersion: "authentication.k8s.io/v1", Kind: "TokenRequest"}
+	request.Namespace, request.Name = namespace, name
+	request.Spec.ExpirationSeconds = &seconds
+	request.Status = authenticationv1.TokenRequestStatus{Token: token, ExpirationTimestamp: metav1.NewTime(expires)}
+	reply(w, http.StatusCreated, request)
+}
+
+func selector(w http.ResponseWriter, r *http.Request) (labels.Selector, bool) {
+	parsed, err := labels.Parse(r.URL.Query().Get("labelSelector"))
+	if err != nil {
+		status(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, "unable to parse the label selector: "+err.Error())
+		return nil, false
+	}
+	return parsed, true
+}
+
+func (f *Fixture) listJobs(w http.ResponseWriter, r *http.Request) {
+	matches, ok := selector(w, r)
+	if !ok {
+		return
+	}
+	list := batchv1.JobList{TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "JobList"}, Items: []batchv1.Job{}}
+	for _, name := range slices.Sorted(maps.Keys(f.jobs)) {
+		if matches.Matches(labels.Set(f.jobs[name].Labels)) {
+			list.Items = append(list.Items, *f.jobs[name])
+		}
+	}
+	answer(w, list)
+}
+
+func (f *Fixture) createJob(w http.ResponseWriter, r *http.Request) {
+	var job batchv1.Job
+	if err := DecodeObject(r, &job); err != nil {
+		status(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, "the Job body does not decode: "+err.Error())
+		return
+	}
+	name := job.Name
+	if name == "" && job.GenerateName != "" {
+		f.generated++
+		name = job.GenerateName + nameSuffix(f.generated)
+	}
+	if name == "" {
+		status(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid, "Job.batch is invalid: metadata.name: Required value: name or generateName is required")
+		return
+	}
+	if problems := append(validation.IsDNS1123Subdomain(name), content.IsLabelValue(name)...); len(problems) > 0 {
+		status(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid, fmt.Sprintf("Job.batch %q is invalid: metadata.name: %s", name, strings.Join(problems, "; ")))
+		return
+	}
+	if f.jobs[name] != nil {
+		status(w, http.StatusConflict, metav1.StatusReasonAlreadyExists, fmt.Sprintf("jobs.batch %q already exists", name))
+		return
+	}
+	f.uid++
+	uid := types.UID(fmt.Sprintf("job-%d", f.uid))
+	created := metav1.NewTime(f.now().Truncate(time.Second))
+	job.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
+	job.Name, job.Namespace, job.UID, job.CreationTimestamp, job.ResourceVersion = name, "census", uid, created, strconv.Itoa(f.uid)
+	if job.Spec.Template.Labels == nil {
+		job.Spec.Template.Labels = map[string]string{}
+	}
+	maps.Copy(job.Spec.Template.Labels, map[string]string{"controller-uid": string(uid), "batch.kubernetes.io/controller-uid": string(uid), "job-name": name, "batch.kubernetes.io/job-name": name})
+	job.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"batch.kubernetes.io/controller-uid": string(uid)}}
+	job.Status = batchv1.JobStatus{Active: 1, StartTime: &created}
+	f.jobs[name] = &job
+	f.generated++
+	pod := name + "-" + nameSuffix(f.generated)
+	controller := true
+	f.pods[pod] = &censusPod{scripted: true, object: corev1.Pod{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: pod, Namespace: "census", UID: types.UID("pod-" + string(uid)), CreationTimestamp: created, Labels: maps.Clone(job.Spec.Template.Labels),
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: name, UID: uid, Controller: &controller, BlockOwnerDeletion: &controller}},
+		},
+		Spec:   *job.Spec.Template.Spec.DeepCopy(),
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}}
+	f.effects.Jobs++
+	reply(w, http.StatusCreated, job)
+}
+
+func nameSuffix(n int) string {
+	suffix := []byte("bbbbb")
+	for i := len(suffix) - 1; i >= 0 && n > 0; i-- {
+		suffix[i] = nameAlphabet[n%len(nameAlphabet)]
+		n /= len(nameAlphabet)
+	}
+	return string(suffix)
+}
+
+func (f *Fixture) readJob(w http.ResponseWriter, name string) {
+	job := f.jobs[name]
+	if job == nil {
+		status(w, http.StatusNotFound, metav1.StatusReasonNotFound, fmt.Sprintf("jobs.batch %q not found", name))
+		return
+	}
+	if !f.jobRunning && len(job.Status.Conditions) == 0 {
+		f.end(job)
+	}
+	answer(w, job)
+}
+
+func (f *Fixture) end(job *batchv1.Job) {
+	now := metav1.NewTime(f.now())
+	phase := corev1.PodSucceeded
+	if f.jobFailure != "" {
+		phase = corev1.PodFailed
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: f.jobFailure, LastProbeTime: now, LastTransitionTime: now},
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: f.jobFailure, LastProbeTime: now, LastTransitionTime: now},
+		}
+		job.Status.Active, job.Status.Failed = 0, 1
+	} else {
+		job.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, Reason: "CompletionsReached", LastProbeTime: now, LastTransitionTime: now},
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, Reason: "CompletionsReached", LastProbeTime: now, LastTransitionTime: now},
+		}
+		job.Status.Active, job.Status.Succeeded, job.Status.CompletionTime = 0, 1, &now
+	}
+	for _, pod := range f.pods {
+		if ownedBy(pod.object, job.UID) {
+			pod.object.Status.Phase = phase
+		}
+	}
+}
+
+func ownedBy(pod corev1.Pod, uid types.UID) bool {
+	for _, owner := range pod.OwnerReferences {
+		if owner.UID == uid {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Fixture) deleteJob(w http.ResponseWriter, r *http.Request, name string) {
+	job := f.jobs[name]
+	if job == nil {
+		status(w, http.StatusNotFound, metav1.StatusReasonNotFound, fmt.Sprintf("jobs.batch %q not found", name))
+		return
+	}
+	var options metav1.DeleteOptions
+	body, err := io.ReadAll(r.Body)
+	if err == nil && len(body) > 0 {
+		_, _, err = scheme.Codecs.UniversalDeserializer().Decode(body, nil, &options)
+	}
+	if err != nil {
+		status(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, "the DeleteOptions body does not decode: "+err.Error())
+		return
+	}
+	if options.Preconditions != nil && options.Preconditions.UID != nil && *options.Preconditions.UID != job.UID {
+		status(w, http.StatusConflict, metav1.StatusReasonConflict, fmt.Sprintf("Operation cannot be fulfilled on jobs.batch %q: Precondition failed: UID in precondition: %s, UID in object meta: %s", name, *options.Preconditions.UID, job.UID))
+		return
+	}
+	delete(f.jobs, name)
+	propagation := metav1.DeletePropagationOrphan
+	if options.PropagationPolicy != nil {
+		propagation = *options.PropagationPolicy
+	}
+	for podName, pod := range f.pods {
+		if !ownedBy(pod.object, job.UID) {
+			continue
+		}
+		if propagation == metav1.DeletePropagationForeground || propagation == metav1.DeletePropagationBackground {
+			delete(f.pods, podName)
+		} else {
+			pod.object.OwnerReferences = slices.DeleteFunc(pod.object.OwnerReferences, func(owner metav1.OwnerReference) bool { return owner.UID == job.UID })
+		}
+	}
+	f.effects.Deletes++
+	answer(w, metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess, Details: &metav1.StatusDetails{Name: name, Group: "batch", Kind: "jobs", UID: job.UID}})
+}
+
+func (f *Fixture) listPods(w http.ResponseWriter, r *http.Request) {
+	matches, ok := selector(w, r)
+	if !ok {
+		return
+	}
+	list := corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{}}
+	for _, name := range slices.Sorted(maps.Keys(f.pods)) {
+		if matches.Matches(labels.Set(f.pods[name].object.Labels)) {
+			list.Items = append(list.Items, f.pods[name].object)
+		}
+	}
+	answer(w, list)
+}
+
+func (f *Fixture) podLog(w http.ResponseWriter, r *http.Request, name string) {
+	pod := f.pods[name]
+	if pod == nil {
+		status(w, http.StatusNotFound, metav1.StatusReasonNotFound, fmt.Sprintf("pods %q not found", name))
+		return
+	}
+	container := r.URL.Query().Get("container")
+	if container == "" && len(pod.object.Spec.Containers) != 1 {
+		status(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, fmt.Sprintf("a container name must be specified for pod %s", name))
+		return
+	}
+	if container != "" && !slices.ContainsFunc(pod.object.Spec.Containers, func(c corev1.Container) bool { return c.Name == container }) {
+		status(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, fmt.Sprintf("container %s is not valid for pod %s", container, name))
+		return
+	}
+	log := pod.log
+	if pod.scripted {
+		log = f.log
+		if log == "" {
+			log = f.machineLog()
+		}
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = io.WriteString(w, log)
+}
+
+func answer(w http.ResponseWriter, value any) { reply(w, http.StatusOK, value) }
+func reply(w http.ResponseWriter, code int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Status", "status": "Failure", "reason": reason, "code": code})
+	_ = json.NewEncoder(w).Encode(value)
+}
+func raw(w http.ResponseWriter, code int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_, _ = w.Write(body)
+}
+func status(w http.ResponseWriter, code int, reason metav1.StatusReason, message string) {
+	reply(w, code, metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusFailure, Message: message, Reason: reason, Code: int32(code)})
+}
+func reasonFor(code int) metav1.StatusReason {
+	switch code {
+	case http.StatusBadRequest:
+		return metav1.StatusReasonBadRequest
+	case http.StatusUnauthorized:
+		return metav1.StatusReasonUnauthorized
+	case http.StatusForbidden:
+		return metav1.StatusReasonForbidden
+	case http.StatusNotFound:
+		return metav1.StatusReasonNotFound
+	case http.StatusConflict:
+		return metav1.StatusReasonConflict
+	case http.StatusTooManyRequests:
+		return metav1.StatusReasonTooManyRequests
+	case http.StatusServiceUnavailable:
+		return metav1.StatusReasonServiceUnavailable
+	default:
+		return metav1.StatusReasonInternalError
+	}
 }
 func (f *Fixture) machineLog() string {
-	now := time.Now().UTC()
+	now := f.now().UTC()
 	end := now.Format(time.RFC3339Nano)
 	start := now.Add(-2 * time.Second).Format(time.RFC3339Nano)
 	old := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)

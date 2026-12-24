@@ -5,7 +5,9 @@ body: |-
   The broker supports Google hold-row readers on GET alone and returns a transaction clock
   beside unchanged signed fields. Census checks require an exact patched-build member mark.
   Hub renders keep the closed-connection ring at 10000 and make the callout's two-second timeout
-  explicit without changing the clustered hub's callout pod-roll digest.
+  explicit without changing the clustered hub's callout pod-roll digest. On an `aws:NatsService`
+  with `callout`, the `timeout: 2` line changes the start script, which is its task's command, so
+  ECS deploys a new task once at that stack's next apply.
 time: 2026-12-23T20:24:00Z
 custom:
   Issue: early-provider

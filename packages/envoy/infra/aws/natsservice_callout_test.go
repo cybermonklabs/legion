@@ -123,7 +123,7 @@ func TestNatsServiceRendersTheCallout(t *testing.T) {
 	script, err := authorization.StartScript(args.ConfigHeader, args.ServerArgs, *args.ConfigPath)
 	require.NoError(t, err)
 	require.Contains(t, script, "  ]\n  auth_callout {\n")
-	require.NotContains(t, script, "timeout")
+	require.Contains(t, script, "    xkey: \""+calloutXKey+"\"\n  }\n  timeout: 2\n}\n", "the callout's authorization block holds the two-second authorization timeout")
 	require.Equal(t, []any{script}, natsCommand(t, args))
 }
 

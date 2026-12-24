@@ -96,15 +96,76 @@ func TestCensusGateRefusesEveryExternalNoReading(t *testing.T) {
 			require.ErrorContains(t, err, code)
 		})
 	}
-	for _, output := range []string{"", "not JSON", `{}`, `{"schemaVersion":1,"reading":null,"reason":null}`} {
-		_, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(output)})
-		require.Error(t, err)
+	for name, output := range map[string]string{"empty": "", "not JSON": "not JSON", "empty object": `{}`, "neither reading nor reason": `{"schemaVersion":1,"reading":null,"reason":null}`} {
+		t.Run(name, func(t *testing.T) {
+			_, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(output)})
+			require.ErrorContains(t, err, "census_output")
+		})
 	}
+}
+
+func TestCensusGateOfAReleaseBuildRefusesAnUnlistedBuild(t *testing.T) {
 	unlisted := censusLiteralReading(nil)
 	serverReading := unlisted["servers"].([]any)[0].(map[string]any)
 	serverReading["varzBefore"].(map[string]any)["version"] = "9.99.0"
 	serverReading["varzAfter"].(map[string]any)["version"] = "9.99.0"
 	output := censusLiteralEnvelope(t, unlisted, nil, "9007199254740993", "2", censusCommit)
-	_, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(output)})
-	require.ErrorContains(t, err, "server_build", "a synthetic unlisted build must never pass")
+	_, err := censusServer(t).Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(output)})
+	require.ErrorContains(t, err, "server_build", "the compiled listing marks no build, so a synthetic unlisted build must never pass")
+	require.ErrorContains(t, err, "9.99.0")
+}
+
+func TestCensusGateKeepsAPlaintextKubeconfigSecretAndOutOfItsErrors(t *testing.T) {
+	var requests atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		http.Error(writer, "the fixture refuses every census read", http.StatusForbidden)
+	}))
+	defer api.Close()
+	const canary = "plaintext-kubeconfig-canary"
+	for _, row := range []struct {
+		name, kubeconfig string
+		reachesAPI       bool
+	}{
+		{"usable", "apiVersion: v1\nkind: Config\nclusters:\n- name: fixture\n  cluster:\n    server: " + api.URL + "\ncontexts:\n- name: fixture\n  context:\n    cluster: fixture\n    user: fixture\ncurrent-context: fixture\nusers:\n- name: fixture\n  user:\n    token: " + canary + "\n", true},
+		{"naming a context it lacks", "apiVersion: v1\nkind: Config\nclusters:\n- name: fixture\n  cluster:\n    server: " + api.URL + "\ncurrent-context: " + canary + "\nusers:\n- name: fixture\n  user:\n    token: " + canary + "\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := requests.Load()
+			live := property.New(property.NewMap(map[string]property.Value{
+				"kubeconfig": property.New(row.kubeconfig), "hubNamespace": property.New("example-hub"),
+				"censusNamespace": property.New("example-census"), "statefulSetName": property.New("envoy-nats"),
+				"brokerUrl": property.New(api.URL), "credentialsFile": property.New("/does-not-exist/credentials.json"),
+				"readerServiceAccount": property.New("reader@example.iam.gserviceaccount.com"), "brokerAudience": property.New("example-broker"),
+			}))
+			inputs := property.NewMap(map[string]property.Value{"source": property.New("live"), "dropUsers": censusStrings("members"), "live": live})
+			server := censusServer(t)
+			checked, err := server.Check(p.CheckRequest{Urn: censusGateURN, Inputs: inputs})
+			require.NoError(t, err)
+			require.Empty(t, checked.Failures)
+			requireSecretKubeconfig(t, checked.Inputs, row.kubeconfig)
+			created, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: checked.Inputs, DryRun: true})
+			require.NoError(t, err)
+			requireSecretKubeconfig(t, created.Properties, row.kubeconfig)
+			updated, err := server.Update(p.UpdateRequest{ID: "drop-members", Urn: censusGateURN, State: created.Properties, Inputs: checked.Inputs, OldInputs: checked.Inputs, DryRun: true})
+			require.NoError(t, err)
+			requireSecretKubeconfig(t, updated.Properties, row.kubeconfig)
+			_, err = server.Create(p.CreateRequest{Urn: censusGateURN, Properties: checked.Inputs})
+			require.ErrorContains(t, err, "read_failed")
+			require.NotContains(t, err.Error(), canary)
+			_, err = server.Update(p.UpdateRequest{ID: "drop-members", Urn: censusGateURN, State: created.Properties, Inputs: checked.Inputs, OldInputs: checked.Inputs})
+			require.ErrorContains(t, err, "read_failed")
+			require.NotContains(t, err.Error(), canary)
+			require.Equal(t, row.reachesAPI, requests.Load() > before, "whether the update read the API its kubeconfig names")
+		})
+	}
+}
+
+func requireSecretKubeconfig(t *testing.T, state property.Map, kubeconfig string) {
+	t.Helper()
+	live := state.Get("live")
+	require.True(t, live.IsMap(), "state has no live object")
+	stored := live.AsMap().Get("kubeconfig")
+	require.Equal(t, kubeconfig, stored.AsString())
+	require.True(t, live.Secret() || stored.Secret(), "a plaintext kubeconfig is not secret in the gate's state")
 }

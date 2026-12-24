@@ -46,7 +46,6 @@ func TestHoldReaderReadsOnlyAVerifiedSnapshot(t *testing.T) {
 	issuer, key := rig.withGoogleReader()
 	token := issuer.Mint(t, key, holdReaderClaims(issuer))
 	written := rig.bootstrap()
-	before := rig.holdTables()
 	if len(written.fields) != 8 {
 		t.Fatalf("operator write changed its signed-row contract: %s", written.body)
 	}
@@ -95,25 +94,40 @@ func TestHoldReaderReadsOnlyAVerifiedSnapshot(t *testing.T) {
 		{http.MethodHead, "/v1/nats-hold"},
 		{http.MethodGet, "/v1/nats-hold/records?hold_id=hold-r&kind=done"},
 		{http.MethodGet, "/v1/nats-hold/cutover"},
-		{http.MethodPut, "/v1/nats-hold"},
-		{http.MethodPost, "/v1/nats-hold/restore"},
-		{http.MethodPut, "/v1/nats-hold/records"},
-		{http.MethodDelete, "/v1/nats-hold/records?hold_id=hold-r&kind=cohort&key=cohort&gen=1"},
-		{http.MethodPut, "/v1/nats-hold/cutover"},
 		{http.MethodGet, "/v1/pending?approver=ada@example.com"},
 	} {
-		got := rig.do(route.method, route.path, token, map[string]any{})
+		got := rig.do(route.method, route.path, token, nil)
 		if got.status != http.StatusForbidden {
 			t.Errorf("reader %s %s = %d %s, want 403", route.method, route.path, got.status, got.body)
 		}
 	}
+	t.Run("each write with the body the operator's write takes", func(t *testing.T) {
+		writes := newHoldRig(t)
+		issuer, key := writes.withGoogleReader()
+		token := issuer.Mint(t, key, holdReaderClaims(issuer))
+		refusedThenAccepted := func(method, path string, body any, accepted int) {
+			t.Helper()
+			before := writes.holdTables()
+			refused := writes.do(method, path, token, body)
+			if refused.status != http.StatusForbidden || refused.str("error") != "not_operator" {
+				t.Errorf("reader %s %s = %d %s, want 403 not_operator", method, path, refused.status, refused.body)
+			}
+			if after := writes.holdTables(); after != before {
+				t.Fatalf("reader %s %s changed hold tables:\nbefore %s\nafter %s", method, path, before, after)
+			}
+			writes.do(method, path, writes.operator(), body).require(t, "the operator's "+method+" "+path+" with the reader's body", accepted, "")
+		}
+		refusedThenAccepted(http.MethodPost, "/v1/nats-hold/restore", writes.restoreBody(1, "released", ""), http.StatusOK)
+		refusedThenAccepted(http.MethodPut, "/v1/nats-hold", writes.moveBody(1, "prepare", "hold-w"), http.StatusOK)
+		refusedThenAccepted(http.MethodPut, "/v1/nats-hold/records", writes.recordBody("hold-w", "cohort", "cohort", 0, `{"threshold":3}`), http.StatusOK)
+		refusedThenAccepted(http.MethodDelete, writes.signedDelete("hold-w", "cohort", "cohort", 1), nil, http.StatusNoContent)
+		writes.move(2, "held", "hold-w")
+		refusedThenAccepted(http.MethodPut, "/v1/nats-hold/cutover", writes.cutoverBody("session", "done", "hold-w", 3), http.StatusOK)
+	})
 	secret := newTestServer(t)
 	secretRefusal := bearerCall(t, secret.URL, http.MethodPost, "/v1/requests", token)
 	if secretRefusal.status != http.StatusUnauthorized {
 		t.Fatalf("reader token acquired secret-request authority: %d %s", secretRefusal.status, secretRefusal.body)
-	}
-	if after := rig.holdTables(); after != before {
-		t.Fatalf("reader calls changed hold tables:\nbefore %s\nafter %s", before, after)
 	}
 	if _, err := rig.pool.Exec(context.Background(), `update nats_hold set sig = ''`); err != nil {
 		t.Fatal(err)

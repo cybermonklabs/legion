@@ -73,9 +73,7 @@ func TestStartMeasuresGuardThroughJobEndedBeforeLogRead(t *testing.T) {
 		}
 		return false
 	}
-	reading := fixtureReading(t)
-	reading.Servers[0].Connections = []Connection{{CID: "99", State: "closed", AuthorizedUser: "session/real", Class: "auth-service", Kind: "session", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:57:00Z", Reason: "Client Closed"}}
-	w.fixture.SetLog(framed(machineBody(t, reading)))
+	w.fixture.SetLog(framed(startBody(t, "start-closed-session.txt")))
 	result := w.run(t)
 	require.NotNil(t, result.Reading)
 	require.Equal(t, "180000000000", result.Reading.GuardLookbackNanos)

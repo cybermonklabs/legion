@@ -3,9 +3,11 @@
 package main
 
 import (
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -79,11 +82,29 @@ func TestTheBrokerStartsWithOnlyAGoogleHoldReader(t *testing.T) {
 	)
 	callout := startBroker(t, brokerOptions{Env: withCallout})
 	callout.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
-	for _, audience := range []string{machineAudience, "envoy-nats-google"} {
-		conn, err := nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, googleCallerToken(t, google, googleKey, audience)), nats.NoReconnect())
+	refusals, connects := map[string]float64{}, 0
+	for _, row := range []struct{ audience, reason string }{
+		{machineAudience, "service_token_not_verified"},
+		{"envoy-nats-google", "service_not_listed"},
+	} {
+		conn, err := nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, googleCallerToken(t, google, googleKey, row.audience)), nats.NoReconnect())
 		if err == nil {
 			conn.Close()
-			t.Fatalf("hold reader connected to NATS using audience %s without a NATS service entry", audience)
+			t.Fatalf("hold reader connected to NATS using audience %s without a NATS service entry", row.audience)
+		}
+		connects++
+		refusals[`kind="service",outcome="refused",reason="`+row.reason+`"`]++
+		counted := testwait.Until(t, "broker_nats_callout_decisions_total to count the reader's connect with audience "+row.audience, func() (map[string]float64, bool) {
+			refused, total := map[string]float64{}, 0.0
+			for labels, n := range scrapeMetric(t, callout.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+				if strings.Contains(labels, `outcome="refused"`) && n > 0 {
+					refused[labels], total = n, total+n
+				}
+			}
+			return refused, total >= float64(connects)
+		})
+		if !maps.Equal(counted, refusals) {
+			t.Fatalf("broker_nats_callout_decisions_total refusals after the reader's connect with audience %s = %v, want %v", row.audience, counted, refusals)
 		}
 	}
 }

@@ -10,12 +10,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
@@ -77,6 +77,14 @@ func TestLayoutStepReadsItsOwnPriorStackOutput(t *testing.T) {
 		fmt.Fprint(writer, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
 	}))
 	defer api.Close()
+	takeReads := func() []string {
+		mutex.Lock()
+		defer mutex.Unlock()
+		taken := reads
+		reads = nil
+		return taken
+	}
+	read := []string{"GET /api/v1/namespaces/hub/configmaps/envoy-layout-step", "GET /apis/apps/v1/namespaces/hub/statefulsets/hub"}
 	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: fixture\n  cluster:\n    server: " + api.URL + "\ncontexts:\n- name: fixture\n  context:\n    cluster: fixture\n    user: fixture\ncurrent-context: fixture\nusers:\n- name: fixture\n  user: {}\n"
 	stack := censusAutomationStack(t, "ENVOY_CENSUS_UNTAGGED_PLUGIN", nil, func(ctx *pulumi.Context) error {
 		ctx.Export("step", pulumi.String("containment"))
@@ -88,6 +96,7 @@ func TestLayoutStepReadsItsOwnPriorStackOutput(t *testing.T) {
 	referenceName, ok := first.Outputs["referenceName"].Value.(string)
 	require.True(t, ok)
 	require.NotEmpty(t, referenceName)
+	require.Empty(t, takeReads())
 	stack.Workspace().SetProgram(func(ctx *pulumi.Context) error {
 		prior, err := pulumi.NewStackReference(ctx, referenceName, nil)
 		if err != nil {
@@ -106,8 +115,24 @@ func TestLayoutStepReadsItsOwnPriorStackOutput(t *testing.T) {
 		ctx.Export("referenceName", pulumi.String(referenceName))
 		return nil
 	})
+	previewEvents := make(chan events.EngineEvent)
+	previewedStep := make(chan any, 1)
+	go func() {
+		var step any
+		for event := range previewEvents {
+			if outputs := event.ResOutputsEvent; outputs != nil && outputs.Metadata.Type == "pulumi:pulumi:Stack" && outputs.Metadata.New != nil {
+				step = outputs.Metadata.New.Outputs["step"]
+			}
+		}
+		previewedStep <- step
+	}()
+	_, err = stack.Preview(t.Context(), optpreview.EventStreams(previewEvents), optpreview.Parallel(1))
+	require.NoError(t, err)
+	require.Equal(t, read, takeReads(), "the preview reads the ConfigMap and the StatefulSet live")
+	require.Equal(t, "containment", <-previewedStep)
 	second, err := stack.Up(t.Context(), optup.Parallel(1))
 	require.NoError(t, err)
+	require.Equal(t, read, takeReads(), "the update reads the ConfigMap and the StatefulSet live")
 	require.Equal(t, "containment", second.Outputs["step"].Value)
 	require.Equal(t, referenceName, second.Outputs["referenceName"].Value)
 	deployment, err := stack.Export(t.Context())
@@ -130,11 +155,6 @@ func TestLayoutStepReadsItsOwnPriorStackOutput(t *testing.T) {
 	}
 	require.Len(t, referenced, 1, "the second update reads its own stack through one stack reference")
 	require.Equal(t, "containment", referenced[0]["step"])
-	mutex.Lock()
-	gotReads := slices.Clone(reads)
-	mutex.Unlock()
-	require.Contains(t, gotReads, "GET /api/v1/namespaces/hub/configmaps/envoy-layout-step")
-	require.Contains(t, gotReads, "GET /apis/apps/v1/namespaces/hub/statefulsets/hub")
 	t.Logf("DIY backend self-reference name: %s", referenceName)
 }
 

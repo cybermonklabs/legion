@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,21 +17,44 @@ import (
 )
 
 func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
+	var mutex sync.Mutex
+	var faults []string
+	fault := func(w http.ResponseWriter, message string) {
+		mutex.Lock()
+		faults = append(faults, message)
+		mutex.Unlock()
+		http.Error(w, message, http.StatusUnauthorized)
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, http.MethodGet, r.Method)
-		require.Equal(t, "/api/v1/namespaces/hub/configmaps/envoy-layout-step", r.URL.Path)
-		require.Equal(t, "Bearer kc-value", r.Header.Get("Authorization"))
+		if credentials := r.Header.Get("Authorization"); credentials != "Bearer kc-value" {
+			fault(w, "the explicit server was sent credentials "+credentials)
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/hub/configmaps/envoy-layout-step" {
+			fault(w, "the explicit server was sent "+r.Method+" "+r.URL.Path)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"envoy-layout-step"},"data":{"step":"first-hold"}}`))
 	}))
 	defer server.Close()
-	content := fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: explicit\ncontexts:\n- name: explicit\n  context: {cluster: explicit, user: explicit}\nclusters:\n- name: explicit\n  cluster: {server: %s, insecure-skip-tls-verify: true}\nusers:\n- name: explicit\n  user: {token: kc-value}\n", server.URL)
+	ambientServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fault(w, "the ambient server was sent "+r.Method+" "+r.URL.Path+" with "+r.Header.Get("Authorization"))
+	}))
+	defer ambientServer.Close()
+	kubeconfig := func(name, server, token string) string {
+		return fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: %[1]s\ncontexts:\n- name: %[1]s\n  context: {cluster: %[1]s, user: %[1]s}\nclusters:\n- name: %[1]s\n  cluster: {server: %[2]s, insecure-skip-tls-verify: true}\nusers:\n- name: %[1]s\n  user: {token: %[3]s}\n", name, server, token)
+	}
 	ambient := filepath.Join(t.TempDir(), "config")
-	require.NoError(t, os.WriteFile(ambient, []byte(content), 0600))
+	require.NoError(t, os.WriteFile(ambient, []byte(kubeconfig("ambient", ambientServer.URL, "ambient-value")), 0600))
 	t.Setenv("KUBECONFIG", ambient)
-	client, err := kubeclient.Open(content)
+	client, err := kubeclient.Open(kubeconfig("explicit", server.URL, "kc-value"))
 	require.NoError(t, err)
 	cm, err := client.CoreV1().ConfigMaps("hub").Get(t.Context(), "envoy-layout-step", metav1.GetOptions{})
+	mutex.Lock()
+	seen := slices.Clone(faults)
+	mutex.Unlock()
+	require.Empty(t, seen)
 	require.NoError(t, err)
 	require.Equal(t, "first-hold", cm.Data["step"])
 	for _, invalid := range []string{"", "private-fixture-token: [", "apiVersion: v1\nkind: Config\n"} {

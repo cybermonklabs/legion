@@ -203,6 +203,11 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		t.Fatalf("the pod's grant values = %v, want %s=%s", values, secretName, secretValue)
 	}
 
+	t.Log("--- with no hold row, the operator's read answers no_row with hold_read true")
+	if status, body := newPlainBroker(broker.Addr).callAs(t, http.MethodGet, "/v1/nats-hold", natsToken(operatorAccount), "", ""); status != http.StatusNotFound || body["error"] != "no_row" || body["hold_read"] != true {
+		t.Fatalf("the operator's GET /v1/nats-hold with no row = %d %v, want 404 no_row with hold_read true", status, body)
+	}
+
 	t.Log("--- the operator restores the first row, released at gen 1")
 	signedAt := time.Now().UTC().Truncate(time.Microsecond)
 	sig, err := signedrecord.Sign(operatorKey, signedrecord.HoldRow(1, "released", "", signedAt))

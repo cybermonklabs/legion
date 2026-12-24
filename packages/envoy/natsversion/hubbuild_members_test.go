@@ -72,9 +72,22 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 	if !rule.Carries(build, member) {
 		t.Fatal("mutating a copied rule changed the source rule")
 	}
+}
+
+//nolint:paralleltest // sets hubRule, which CurrentHubRule and HubRefusal read in the parallel tests
+func TestCurrentHubRuleReturnsACopyOfItsMarks(t *testing.T) {
+	build := HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}
+	const member = "fix-closed-client-teardown"
+	compiled := hubRule
+	t.Cleanup(func() { hubRule = compiled })
+	hubRule = HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}
 	got := CurrentHubRule()
-	got.Marks = append(got.Marks, HubBuildMark{Build: build, Members: []string{member}})
-	if CurrentHubRule().Carries(build, member) {
-		t.Fatal("mutating CurrentHubRule's returned rule changed the compiled rule")
+	if len(got.Marks) != 1 || len(got.Marks[0].Members) != 1 {
+		t.Fatalf("CurrentHubRule() = %+v, want the hub rule's one mark", got)
+	}
+	got.Marks[0].Members[0] = "changed"
+	got.Marks[0].Build.GitCommit = "changed"
+	if !CurrentHubRule().Carries(build, member) {
+		t.Fatal("mutating CurrentHubRule's returned rule changed the hub rule")
 	}
 }

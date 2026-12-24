@@ -27,6 +27,7 @@ func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
 		want                   string
 	}{
 		{"current reading", "9007199254740993", "2", censusCommit, censusLiteralReading(nil), ""},
+		{"unlisted version with a listed commit", "9007199254740993", "2", censusCommit, censusReadingAtBuild("9.99.0", "abc1234"), "server_build"},
 		{"different run", "9007199254740992", "2", censusCommit, censusLiteralReading(nil), "runId"},
 		{"earlier attempt", "9007199254740993", "1", censusCommit, censusLiteralReading(nil), "attempt"},
 		{"different commit", "9007199254740993", "2", strings.Repeat("b", 40), censusLiteralReading(nil), "commit"},
@@ -38,6 +39,7 @@ func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
 		{"session closed during job", "9007199254740993", "2", censusCommit, censusLiteralReading([]map[string]any{censusLiteralConnection("session-user", "members", "", "closed", "2026-12-01T11:59:00Z")}), "members"},
 		{"static closed at inclusive cutoff", "9007199254740993", "2", censusCommit, censusLiteralReading([]map[string]any{censusLiteralConnection("static-user", "dispatch", "", "closed", "2026-12-01T11:56:00Z")}), "dispatch"},
 		{"older than full lookback", "9007199254740993", "2", censusCommit, censusLiteralReading([]map[string]any{censusLiteralConnection("session-user", "members", "", "closed", "2026-12-01T11:55:59.999999999Z")}), ""},
+		{"callout closed before the guarded window", "9007199254740993", "2", censusCommit, censusLiteralReading([]map[string]any{censusLiteralConnection("auth-service", "", "daemon", "closed", "2026-12-01T11:55:59.999999999Z")}), ""},
 		{"lookback subtracts collection time", "9007199254740993", "2", censusCommit, censusLiteralReading([]map[string]any{censusLiteralConnection("auth-service", "", "daemon", "closed", "2026-12-01T11:57:00Z")}), "daemon"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -78,6 +80,16 @@ func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
 			require.ErrorContains(t, err, field)
 		})
 	}
+}
+
+func censusReadingAtBuild(version, commit string) map[string]any {
+	reading := censusLiteralReading(nil)
+	server := reading["servers"].([]any)[0].(map[string]any)
+	for _, key := range []string{"varzBefore", "varzAfter"} {
+		server[key].(map[string]any)["version"] = version
+		server[key].(map[string]any)["gitCommit"] = commit
+	}
+	return reading
 }
 
 func censusFixtureEnv(extra ...[]string) []string {
@@ -142,7 +154,7 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 		updated, err := server.Update(p.UpdateRequest{ID: "drop-members", Urn: censusGateURN, State: state, Inputs: checked.Inputs, OldInputs: checked.Inputs})
 		if want := os.Getenv("ENVOY_TEST_CENSUS_GATE_WANT"); want != "" {
 			require.ErrorContains(t, err, want)
-			if want != "layout_changed" {
+			if want == "daemon" || want == "dispatch" || want == "members" {
 				require.Contains(t, err.Error(), "9007199254740993")
 				require.Contains(t, err.Error(), "hub-2")
 			}
@@ -153,13 +165,10 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 		require.NoError(t, server.Delete(p.DeleteRequest{ID: "drop-members", Urn: censusGateURN, Properties: updated.Properties, OldInputs: checked.Inputs}))
 		return
 	}
-	fixture, err := censusfixture.New(t.TempDir())
-	require.NoError(t, err)
-	defer fixture.Close()
-	config, err := json.Marshal(censusFixtureLive(fixture))
-	require.NoError(t, err)
-	run := func(operation, want string) {
+	run := func(t *testing.T, fixture *censusfixture.Fixture, operation, want string) {
 		t.Helper()
+		config, err := json.Marshal(censusFixtureLive(fixture))
+		require.NoError(t, err)
 		binary, err := os.Executable()
 		require.NoError(t, err)
 		command := exec.CommandContext(t.Context(), binary, "-test.run=^TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs$", "-test.count=1")
@@ -169,8 +178,13 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 		output, err := command.CombinedOutput()
 		require.NoError(t, err, "%s", output)
 	}
-	run("create", "")
-	require.Equal(t, censusfixture.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
+	fixture, err := censusfixture.New(t.TempDir())
+	require.NoError(t, err)
+	defer fixture.Close()
+	t.Run("create", func(t *testing.T) {
+		run(t, fixture, "create", "")
+		require.Equal(t, censusfixture.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
+	})
 	for _, row := range []struct {
 		name       string
 		connection map[string]any
@@ -184,10 +198,10 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, fixture.SetConnectionsJSON(connections))
 			before := fixture.Effects()
-			run("update", row.name)
+			run(t, fixture, "update", row.name)
 			require.Equal(t, before.Jobs+1, fixture.Effects().Jobs)
 			require.NoError(t, fixture.SetConnectionsJSON(json.RawMessage(`[]`)))
-			run("update", "")
+			run(t, fixture, "update", "")
 			after := fixture.Effects()
 			require.Equal(t, before.Jobs+2, after.Jobs)
 			require.Equal(t, before.Mints+4, after.Mints)
@@ -195,6 +209,28 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 			require.Equal(t, before.Deletes+2, after.Deletes)
 		})
 	}
-	fixture.SetLayoutDuringJob(map[string]string{"step": "none"})
-	run("update", "layout_changed")
+	for _, row := range []struct {
+		name, want string
+		during     func(*censusfixture.Fixture)
+	}{
+		{"layout hold set during the job", "layout_hold", func(fixture *censusfixture.Fixture) {
+			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"})
+		}},
+		{"layout hold set and cleared during the job", "layout_changed", func(fixture *censusfixture.Fixture) {
+			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"}, map[string]string{"step": "none"})
+		}},
+		{"broker hold prepared and released during the job", "hold_changed", func(fixture *censusfixture.Fixture) {
+			fixture.SetHoldDuringJob(200, json.RawMessage(`{"gen":3,"phase":"released","hold_id":"backup","reason":"backup finished","updated_at":"2026-12-01T11:55:00Z","updated_by":"backup","signed_at":"2026-12-01T11:55:00Z","sig":"fixture-verified-by-route","now":"2026-12-01T12:00:00Z","effective_phase":"released","effective_reason":"","effective_at":"2026-12-01T11:55:00Z"}`))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held, err := censusfixture.New(t.TempDir())
+			require.NoError(t, err)
+			defer held.Close()
+			row.during(held)
+			run(t, held, "update", row.want)
+			require.Equal(t, 1, held.Effects().Jobs)
+			require.Equal(t, 1, held.Effects().Deletes)
+		})
+	}
 }

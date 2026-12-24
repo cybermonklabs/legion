@@ -40,6 +40,7 @@ func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
 					require.Nil(t, reason)
 				} else {
 					require.NotNil(t, reason)
+					require.Equal(t, tc.want, reason.Code)
 					require.Contains(t, reason.Message, "123")
 					require.Contains(t, reason.Message, connection.AuthorizedUser)
 					require.Contains(t, reason.Message, "hub-2")
@@ -72,4 +73,36 @@ func TestCensusCompletenessPrecedesOldRowFiltering(t *testing.T) {
 	reason = evaluate(reading, nil, nil, fixtureRule())
 	require.NotNil(t, reason)
 	require.Equal(t, "closed_window", reason.Code)
+}
+
+func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
+	for _, row := range []struct {
+		name                  string
+		beforeNow, afterNow   string
+		start, configLoadTime string
+		want                  string
+	}{
+		{"clock ten minutes behind, started 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T11:49:30Z", "2026-12-23T10:00:00Z", "server_recent_change"},
+		{"clock ten minutes behind, reloaded 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T10:00:00Z", "2026-12-23T11:49:30Z", "server_recent_change"},
+		{"clock ten minutes behind, started and reloaded 30 s before its now", "2026-12-23T11:49:58Z", "2026-12-23T11:50:00Z", "2026-12-23T11:49:30Z", "2026-12-23T11:49:30Z", "server_recent_change"},
+		{"clock ten minutes ahead, started and reloaded ten and a half minutes before its now", "2026-12-23T12:09:58Z", "2026-12-23T12:10:00Z", "2026-12-23T11:59:30Z", "2026-12-23T11:59:30Z", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reading := fixtureReading(t)
+			server := &reading.Servers[0]
+			server.VarzBefore.Now, server.VarzAfter.Now = row.beforeNow, row.afterNow
+			for _, varz := range []*Varz{server.VarzBefore, server.VarzAfter} {
+				varz.Start, varz.ConfigLoadTime = row.start, row.configLoadTime
+			}
+			server.ClosedWindow.Since = row.start
+			server.Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: "daemon/real", Class: "auth-service", Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"}}
+			reason := evaluate(reading, nil, nil, fixtureRule())
+			if row.want == "" {
+				require.Nil(t, reason)
+				return
+			}
+			require.NotNil(t, reason)
+			require.Equal(t, row.want, reason.Code)
+		})
+	}
 }

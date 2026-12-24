@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +21,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -42,6 +47,7 @@ type startWorld struct {
 	hook     func(http.ResponseWriter, *http.Request) bool
 	mu       sync.Mutex
 	requests []string
+	faults   []string
 }
 
 func newStartWorld(t *testing.T) *startWorld {
@@ -66,14 +72,40 @@ func newStartWorld(t *testing.T) *startWorld {
 	credential, err := GoogleReader(fixture.CredentialsFile, fixture.ReaderServiceAccount, fixture.BrokerAudience)
 	require.NoError(t, err)
 	fake := clocktest.New(time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC))
+	fixture.SetClock(fake.Now)
 	w.deps = dependencies{kube: client, http: fixture.Client(), clock: advancingClock{Clock: fake, fake: fake}, rule: fixtureRule()}
 	w.req = Request{Kubeconfig: strings.Replace(fixture.Kubeconfig, fixture.BrokerURL, server.URL, 1), HubNamespace: "hub", CensusNamespace: "census", StatefulSetName: "hub", BrokerURL: server.URL, Credential: credential}
 	fixture.SetLog(framed(fixtureBody(t)))
 	return w
 }
+func (w *startWorld) fault(format string, args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.faults = append(w.faults, fmt.Sprintf(format, args...))
+}
+func (w *startWorld) decode(r *http.Request, into runtime.Object) bool {
+	if err := censusfixture.DecodeObject(r, into); err != nil {
+		w.fault("%s %s: %v", r.Method, r.URL.Path, err)
+		return false
+	}
+	return true
+}
+func (w *startWorld) sent() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.requests)
+}
+func (w *startWorld) requireNoFaults(t *testing.T) {
+	t.Helper()
+	w.mu.Lock()
+	faults := slices.Clone(w.faults)
+	w.mu.Unlock()
+	require.Empty(t, faults)
+}
 func (w *startWorld) run(t *testing.T) Result {
 	t.Helper()
 	result, err := start(t.Context(), w.req, w.deps)
+	w.requireNoFaults(t)
 	require.NoError(t, err)
 	require.NoError(t, result.Validate())
 	return result
@@ -100,6 +132,32 @@ func released(gen int64, age time.Duration) map[string]any {
 	at := now.Add(-age).Format(time.RFC3339Nano)
 	return map[string]any{"gen": gen, "phase": "released", "hold_id": "", "reason": "fixture", "updated_at": at, "updated_by": "fixture", "signed_at": at, "sig": "fixture", "now": now.Format(time.RFC3339Nano), "effective_phase": "released", "effective_reason": "", "effective_at": at}
 }
+func startBody(t *testing.T, name string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	return string(body)
+}
+func replaced(t *testing.T, text string, pairs ...string) string {
+	t.Helper()
+	for i := 0; i+1 < len(pairs); i += 2 {
+		require.Contains(t, text, pairs[i])
+		text = strings.ReplaceAll(text, pairs[i], pairs[i+1])
+	}
+	return text
+}
+func censusRunPod(name, labelUID, jobName, ownerUID string) corev1.Pod {
+	controller := true
+	return corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "census", UID: types.UID("pod-" + name),
+			Labels:          map[string]string{"controller-uid": labelUID, "batch.kubernetes.io/controller-uid": labelUID, "job-name": jobName, "batch.kubernetes.io/job-name": jobName},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: jobName, UID: types.UID(ownerUID), Controller: &controller, BlockOwnerDeletion: &controller}},
+		},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "census", Image: "fixture-census"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+}
 
 func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	t.Run("clones template and cleans owned UID", func(t *testing.T) {
@@ -109,10 +167,10 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 		var deleted metav1.DeleteOptions
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") {
-				require.NoError(t, censusfixture.DecodeObject(r, &created))
+				w.decode(r, &created)
 			}
 			if r.Method == http.MethodDelete {
-				require.NoError(t, censusfixture.DecodeObject(r, &deleted))
+				w.decode(r, &deleted)
 			}
 			return false
 		}
@@ -137,16 +195,14 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 				first := w.deps.clock.Now()
 				stale := true
 				var deletedAt time.Time
+				var options metav1.DeleteOptions
 				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 					if stale && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
 						response(out, 200, batchv1.JobList{Items: []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-read", UID: "stale"}, Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: condition, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(first.Add(-age))}}}}}})
 						return true
 					}
 					if stale && r.Method == http.MethodDelete {
-						var options metav1.DeleteOptions
-						require.NoError(t, censusfixture.DecodeObject(r, &options))
-						require.EqualValues(t, "stale", *options.Preconditions.UID)
-						require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
+						w.decode(r, &options)
 						deletedAt = w.deps.clock.Now()
 						stale = false
 						response(out, 200, metav1.Status{Status: "Success"})
@@ -155,7 +211,15 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 					return false
 				}
 				require.NotNil(t, w.run(t).Reading)
-				require.GreaterOrEqual(t, deletedAt.Sub(first), max(0, 2*time.Minute-age))
+				require.NotNil(t, options.Preconditions)
+				require.EqualValues(t, "stale", *options.Preconditions.UID)
+				require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
+				if age >= 2*time.Minute {
+					require.Equal(t, first, deletedAt, "a Job ended more than two minutes ago is deleted at the first list")
+				} else {
+					require.GreaterOrEqual(t, deletedAt.Sub(first), 2*time.Minute-age, "deleted before two minutes after its condition")
+					require.LessOrEqual(t, deletedAt.Sub(first), 2*time.Minute-age+time.Second, "not deleted within one poll of two minutes after its condition")
+				}
 			})
 		}
 	}
@@ -206,8 +270,9 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 			}
 			if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/jobs/nats-census-read") {
 				var options metav1.DeleteOptions
-				require.NoError(t, censusfixture.DecodeObject(r, &options))
-				released = append(released, string(*options.Preconditions.UID))
+				if w.decode(r, &options) && options.Preconditions != nil && options.Preconditions.UID != nil {
+					released = append(released, string(*options.Preconditions.UID))
+				}
 			}
 			return false
 		}
@@ -236,38 +301,69 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 		require.Nil(t, result.Reading)
 		require.Error(t, err)
 	})
-	for _, broken := range []string{"controller label", "owner reference", "both foreign", "old named pod"} {
-		t.Run(broken, func(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		pod  corev1.Pod
+	}{
+		{"controller label", censusRunPod("nats-census-read-old", "old", "nats-census-read", "job-1")},
+		{"owner reference", censusRunPod("nats-census-read-old", "job-1", "nats-census-read", "old")},
+		{"both foreign", censusRunPod("nats-census-29000000-old", "scheduled", "nats-census-29000000", "scheduled")},
+		{"old named pod", censusRunPod("nats-census-read-old", "old", "nats-census-read", "old")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/census/pods" {
-					label, owner := "job-1", "job-1"
-					if broken != "owner reference" {
-						label = "old"
-					}
-					if broken != "controller label" {
-						owner = "old"
-					}
-					response(out, 200, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "nats-census-read-old", "labels": map[string]string{"controller-uid": label}, "ownerReferences": []any{map[string]any{"kind": "Job", "uid": owner, "controller": true}}}}}})
+					response(out, 200, corev1.PodList{Items: []corev1.Pod{row.pod}})
 					return true
 				}
 				return false
 			}
 			noReading(t, w.run(t), "census_output")
-			for _, request := range w.requests {
-				require.NotContains(t, request, "nats-census-read-old/log")
-			}
+			require.NotContains(t, w.sent(), "GET /api/v1/namespaces/census/pods/"+row.pod.Name+"/log")
 		})
 	}
 }
 
+func TestStartReadsTheNewRunsPodBesideAnEndedRunsPod(t *testing.T) {
+	for _, name := range []string{"nats-census-read-22222", "nats-census-read-zzzzz"} {
+		t.Run(name, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.fixture.AddPod(censusRunPod(name, "ended-run", "nats-census-read", "ended-run"), framed(replaced(t, fixtureBody(t), `"id":"SERVER2"`, `"id":"OLDSERVER"`)))
+			result := w.run(t)
+			require.NotNil(t, result.Reading)
+			require.Len(t, result.Reading.Servers, 1)
+			require.Equal(t, "SERVER2", result.Reading.Servers[0].ID)
+			require.NotContains(t, w.sent(), "GET /api/v1/namespaces/census/pods/"+name+"/log")
+			left, err := w.deps.kube.CoreV1().Pods("census").List(t.Context(), metav1.ListOptions{LabelSelector: "job-name=nats-census-read"})
+			require.NoError(t, err)
+			require.Len(t, left.Items, 1)
+			require.Equal(t, name, left.Items[0].Name)
+		})
+	}
+}
+
+func TestStartOwnJobThatNeverEndsFailsAtTheBound(t *testing.T) {
+	w := newStartWorld(t)
+	w.fixture.SetJobRunning()
+	first := w.deps.clock.Now()
+	result := w.run(t)
+	noReading(t, result, "running_census")
+	require.Contains(t, result.NoReading.Message, "nats-census-read")
+	require.Equal(t, 15*time.Minute, w.deps.clock.Now().Sub(first))
+	require.Equal(t, 1, w.fixture.Effects().Jobs)
+	for _, request := range w.sent() {
+		require.NotContains(t, request, "/log")
+	}
+}
+
 func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
-	for _, code := range []int{404, 403, 500} {
+	for code, reason := range map[int]string{404: "NotFound", 403: "Forbidden", 500: "InternalError"} {
 		t.Run(fmt.Sprintf("layout HTTP %d", code), func(t *testing.T) {
 			w := newStartWorld(t)
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					kubeStatus(out, code, "Unreadable")
+					kubeStatus(out, code, reason)
 					return true
 				}
 				return false
@@ -424,43 +520,46 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 }
 func wtime() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) }
 
+const (
+	varzBeforeText = `"varzBefore":{"version":"2.15.4","gitCommit":"abc1234","now":"2026-12-23T11:59:58Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"}`
+	varzAfterText  = `"varzAfter":{"version":"2.15.4","gitCommit":"abc1234","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"}`
+)
+
+func twoDeclaredServers(out http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
+		response(out, 200, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":2,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`))
+		return true
+	}
+	return false
+}
+
 func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*Reading)
-		want   string
+		name, file string
+		edits      []string
+		want       string
 	}{
-		{"missing server", func(r *Reading) { r.Servers = []ServerReading{} }, "server_missing"},
-		{"missing before", func(r *Reading) { r.Servers[0].VarzBefore = nil }, "server_missing"},
-		{"missing after", func(r *Reading) { r.Servers[0].VarzAfter = nil }, "server_missing"},
-		{"changed server", func(r *Reading) { r.Servers[0].VarzAfter.Start = "2026-12-23T09:00:00Z" }, "server_recent_change"},
-		{"recent start", func(r *Reading) {
-			r.Servers[0].VarzBefore.Start = "2026-12-23T11:59:30Z"
-			r.Servers[0].VarzAfter.Start = "2026-12-23T11:59:30Z"
-		}, "server_recent_change"},
-		{"recent reload", func(r *Reading) { r.Servers[0].VarzAfter.ConfigLoadTime = "2026-12-23T11:59:30Z" }, "server_recent_change"},
-		{"closed overflow", func(r *Reading) {
-			r.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:30Z"}
-		}, "closed_window"},
-		{"stock build", func(r *Reading) { r.Servers[0].VarzBefore.GitCommit = ""; r.Servers[0].VarzAfter.GitCommit = "" }, "server_build"},
-		{"higher upstream", func(r *Reading) {
-			r.Servers[0].VarzBefore.Version = "2.99.0"
-			r.Servers[0].VarzAfter.Version = "2.99.0"
-		}, "server_build"},
-		{"wrong commit", func(r *Reading) {
-			r.Servers[0].VarzBefore.GitCommit = "bad1234"
-			r.Servers[0].VarzAfter.GitCommit = "bad1234"
-		}, "server_build"},
+		{"missing server", "start-no-server.txt", nil, "server_missing"},
+		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, "server_missing"},
+		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, "server_missing"},
+		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, "server_recent_change"},
+		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, "server_recent_change"},
+		{"recent reload", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, "server_recent_change"},
+		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, "closed_window"},
+		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, "server_build"},
+		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, "server_build"},
+		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, "server_build"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			reading := fixtureReading(t)
-			tc.change(&reading)
-			body := machineBody(t, reading)
-			w.fixture.SetLog(framed(body))
+			body := fixtureBody(t)
+			if tc.file != "" {
+				body = startBody(t, tc.file)
+			}
+			w.fixture.SetLog(framed(replaced(t, body, tc.edits...)))
 			result := w.run(t)
 			noReading(t, result, tc.want)
-			if len(reading.Servers) > 0 {
+			if tc.file == "" {
 				require.True(t, result.Health["hub-2"].OK)
 			}
 		})
@@ -470,17 +569,11 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.HoldID = "own"
 			lists := 0
-			reading := fixtureReading(t)
-			reading.Servers[0].VarzBefore = nil
-			reading.Servers[0].VarzAfter = nil
-			reading.Servers[0].ID = ""
-			reading.Servers[0].Connections = []Connection{}
+			body := startBody(t, "start-silent-server.txt")
 			if variant == "answering stock" {
-				reading = fixtureReading(t)
-				reading.Servers[0].VarzBefore.GitCommit = ""
-				reading.Servers[0].VarzAfter.GitCommit = ""
+				body = replaced(t, fixtureBody(t), `"gitCommit":"abc1234"`, `"gitCommit":""`)
 			}
-			w.fixture.SetLog(framed(machineBody(t, reading)))
+			w.fixture.SetLog(framed(body))
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
 					hold := "own"
@@ -519,14 +612,15 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 				return false
 			}
 			result := w.run(t)
-			if variant == "plain" {
+			switch variant {
+			case "plain":
 				require.NotNil(t, result.Reading)
 				require.Empty(t, result.Reading.Servers)
-			} else if variant == "answering stock" {
+			case "answering stock":
 				noReading(t, result, "server_build")
-			} else {
-				require.Nil(t, result.Reading)
-				require.NotNil(t, result.NoReading)
+			default:
+				noReading(t, result, "server_missing")
+				require.Contains(t, result.NoReading.Message, "hub-2")
 			}
 			if variant == "foreign hold" {
 				require.Zero(t, lists)
@@ -538,32 +632,52 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	t.Run("no hold never lists hub pods", func(t *testing.T) {
 		w := newStartWorld(t)
 		require.NotNil(t, w.run(t).Reading)
-		for _, request := range w.requests {
+		for _, request := range w.sent() {
 			require.NotContains(t, request, "/namespaces/hub/pods")
 		}
 	})
 	t.Run("two declared servers", func(t *testing.T) {
-		for _, present := range []int{2, 1} {
-			t.Run(fmt.Sprint(present, " present"), func(t *testing.T) {
+		for _, row := range []struct {
+			name, file, hold, want, names string
+		}{
+			{"both answer", "start-two-servers.txt", "", "", ""},
+			{"second absent", "", "", "server_missing", ""},
+			{"second silent without a hold", "start-second-server-silent.txt", "", "server_missing", "hub-3"},
+			{"first gated and second stock", "start-gated-first-stock-second.txt", "own", "server_build", "hub-3"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
 				w := newStartWorld(t)
+				w.req.HoldID = row.hold
+				lists := 0
 				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-					if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
-						response(out, 200, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":2,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`))
+					if row.hold != "" && strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
+						response(out, 200, layout("1", map[string]string{"hold": row.hold, "gated": "hub-2"}))
 						return true
 					}
-					return false
+					if r.URL.Path == "/api/v1/namespaces/hub/pods" {
+						lists++
+						running := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hub-3", Namespace: "hub", UID: "running-pod"}, Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "start-gate"}}, Containers: []corev1.Container{{Name: "nats"}}}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: "start-gate", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "nats", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
+						response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod(), running}})
+						return true
+					}
+					return twoDeclaredServers(out, r)
 				}
-				reading := fixtureReading(t)
-				second := reading.Servers[0]
-				second.Name, second.ID = "hub-3", "SERVER3"
-				reading.Servers = append(reading.Servers, second)[:present]
-				w.fixture.SetLog(framed(machineBody(t, reading)))
+				body := fixtureBody(t)
+				if row.file != "" {
+					body = startBody(t, row.file)
+				}
+				w.fixture.SetLog(framed(body))
 				result := w.run(t)
-				if present == 2 {
+				if row.want == "" {
 					require.NotNil(t, result.Reading)
 					require.Len(t, result.Reading.Servers, 2)
-				} else {
-					noReading(t, result, "server_missing")
+					require.Equal(t, []string{"SERVER2", "SERVER3"}, []string{result.Reading.Servers[0].ID, result.Reading.Servers[1].ID})
+					return
+				}
+				noReading(t, result, row.want)
+				require.Contains(t, result.NoReading.Message, row.names)
+				if row.hold != "" {
+					require.Equal(t, 2, lists)
 				}
 			})
 		}
@@ -571,12 +685,7 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	t.Run("gated pod passed its gate by the second list", func(t *testing.T) {
 		w := newStartWorld(t)
 		w.req.HoldID = "own"
-		reading := fixtureReading(t)
-		reading.Servers[0].VarzBefore = nil
-		reading.Servers[0].VarzAfter = nil
-		reading.Servers[0].ID = ""
-		reading.Servers[0].Connections = []Connection{}
-		w.fixture.SetLog(framed(machineBody(t, reading)))
+		w.fixture.SetLog(framed(startBody(t, "start-silent-server.txt")))
 		lists := 0
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 			if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
@@ -600,27 +709,11 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	})
 	t.Run("reloaded before collection", func(t *testing.T) {
 		w := newStartWorld(t)
-		reading := fixtureReading(t)
-		reading.Servers[0].VarzBefore.ConfigLoadTime = "2026-12-23T11:59:30Z"
-		reading.Servers[0].VarzAfter.ConfigLoadTime = "2026-12-23T11:59:30Z"
-		w.fixture.SetLog(framed(machineBody(t, reading)))
+		w.fixture.SetLog(framed(replaced(t, fixtureBody(t), `"configLoadTime":"2026-12-23T10:00:00Z"`, `"configLoadTime":"2026-12-23T11:59:30Z"`)))
 		result := w.run(t)
 		noReading(t, result, "server_recent_change")
 		require.True(t, result.Health["hub-2"].OK)
 	})
-}
-func machineBody(t *testing.T, r Reading) string {
-	t.Helper()
-	record := struct {
-		SchemaVersion int             `json:"schemaVersion"`
-		StartedAt     string          `json:"startedAt"`
-		FinishedAt    string          `json:"finishedAt"`
-		Servers       []ServerReading `json:"servers"`
-		Unknown       []string        `json:"unknown"`
-	}{1, r.StartedAt, r.FinishedAt, r.Servers, []string{}}
-	raw, err := json.Marshal(record)
-	require.NoError(t, err)
-	return "census-json-v1 " + string(raw) + "\n"
 }
 func gatedPod() corev1.Pod {
 	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hub-2", Namespace: "hub", UID: "gate-pod"}, Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "start-gate"}}, Containers: []corev1.Container{{Name: "nats"}}}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: "start-gate", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "nats", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}}}

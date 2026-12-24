@@ -43,11 +43,14 @@ func TestCensusEnvelopeDecodeHonorsExactExpandedLimit(t *testing.T) {
 }
 
 func TestCensusBuildRequiresTheExactTeardownMember(t *testing.T) {
-	for _, variant := range []string{"minimum", "patched without mark", "different member", "wrong commit", "missing commit", "higher release"} {
+	for _, variant := range []string{"listed and marked", "unlisted version at the listed commit", "minimum", "patched without mark", "different member", "wrong commit", "missing commit", "higher release"} {
 		t.Run(variant, func(t *testing.T) {
 			reading := fixtureReading(t)
 			rule := fixtureRule()
 			switch variant {
+			case "unlisted version at the listed commit":
+				reading.Servers[0].VarzAfter.Version = "9.99.0"
+				reading.Servers[0].VarzBefore.Version = "9.99.0"
 			case "minimum":
 				rule.Marks = nil
 				rule.Minimum = "2.15.0"
@@ -67,6 +70,10 @@ func TestCensusBuildRequiresTheExactTeardownMember(t *testing.T) {
 				reading.Servers[0].VarzBefore.Version = "2.99.0"
 			}
 			reason := evaluate(reading, nil, nil, rule)
+			if variant == "listed and marked" {
+				require.Nil(t, reason)
+				return
+			}
 			require.NotNil(t, reason)
 			require.Equal(t, "server_build", reason.Code)
 		})

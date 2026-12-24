@@ -2,7 +2,6 @@ package census
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/censusfixture"
 	"github.com/stretchr/testify/require"
-	authenticationv1 "k8s.io/api/authentication/v1"
 )
 
 func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
@@ -24,22 +22,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 				credential, err := OperatorReader(w.fixture.CredentialsFile, w.fixture.ReaderServiceAccount, "operators", "envoy-operator", w.fixture.BrokerAudience)
 				require.NoError(t, err)
 				w.req.Credential = credential
-			}
-			requests := 0
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if r.URL.Path == "/api/v1/namespaces/operators/serviceaccounts/envoy-operator/token" {
-					require.Equal(t, "POST", r.Method)
-					require.Equal(t, "Bearer not-a-secret-operator", r.Header.Get("Authorization"))
-					var body authenticationv1.TokenRequest
-					require.NoError(t, censusfixture.DecodeObject(r, &body))
-					require.Equal(t, []string{w.fixture.BrokerAudience}, body.Spec.Audiences)
-					require.EqualValues(t, 3600, *body.Spec.ExpirationSeconds)
-					requests++
-					expiration := time.Now().Add(time.Hour)
-					response(out, 201, map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest", "status": map[string]any{"token": testToken(expiration), "expirationTimestamp": expiration.UTC().Format(time.RFC3339Nano)}})
-					return true
-				}
-				return false
+				w.fixture.SetHoldOperator("operators", "envoy-operator")
 			}
 			before, err := os.ReadFile(w.fixture.CredentialsFile)
 			require.NoError(t, err)
@@ -49,19 +32,32 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 			}
 			require.Equal(t, 4, w.fixture.Effects().Mints)
 			require.Equal(t, 4, w.fixture.Effects().HoldReads)
+			requests := w.fixture.TokenRequests()
 			if operator {
-				require.Equal(t, 4, requests)
+				require.Len(t, requests, 4)
+				for _, request := range requests {
+					require.Equal(t, censusfixture.TokenRequest{Namespace: "operators", Name: "envoy-operator", Audiences: []string{w.fixture.BrokerAudience}, ExpirationSeconds: 3600}, request)
+				}
 			} else {
-				require.Zero(t, requests)
+				require.Empty(t, requests)
 			}
 			after, err := os.ReadFile(w.fixture.CredentialsFile)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
 			w.deps.clock.(advancingClock).fake.Advance(40 * time.Minute)
-			require.NotNil(t, w.run(t).Reading)
+			require.NotNil(t, w.run(t).Reading, "a census 40 minutes after the first needs a token minted at its own read")
 			require.Equal(t, 6, w.fixture.Effects().Mints)
+			require.Equal(t, 6, w.fixture.Effects().HoldReads)
 		})
 	}
+	t.Run("operator entry refuses a Google ID token", func(t *testing.T) {
+		w := newStartWorld(t)
+		w.fixture.SetHoldOperator("operators", "envoy-operator")
+		noReading(t, w.run(t), "hold_unreadable")
+		require.Equal(t, 1, w.fixture.Effects().Mints)
+		require.Zero(t, w.fixture.Effects().HoldReads)
+		require.Empty(t, w.fixture.TokenRequests())
+	})
 	t.Run("explicit credentials required", func(t *testing.T) {
 		w := newStartWorld(t)
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", w.fixture.CredentialsFile)
@@ -99,8 +95,10 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 	for _, remaining := range []time.Duration{29 * time.Minute, 30 * time.Minute} {
 		t.Run("initial token "+remaining.String(), func(t *testing.T) {
 			w := newStartWorld(t)
-			w.deps.mint = func(_ context.Context, _ Credential, _ string, _ *http.Client) (mintedToken, error) {
-				return mintedToken{value: testToken(w.deps.clock.Now().Add(remaining)), expires: w.deps.clock.Now().Add(remaining)}, nil
+			w.deps.mint = func(ctx context.Context, credential Credential, kubeconfig string, client *http.Client) (mintedToken, error) {
+				token, err := mint(ctx, credential, kubeconfig, client)
+				token.expires = w.deps.clock.Now().Add(remaining)
+				return token, err
 			}
 			result := w.run(t)
 			if remaining < 30*time.Minute {
@@ -111,9 +109,6 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 			}
 		})
 	}
-}
-func testToken(expires time.Time) string {
-	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"aud":["fixture"],"exp":%d}`, expires.Unix()))) + ".fixture"
 }
 func TestCensusCredentialConstructorsRequireExplicitInputs(t *testing.T) {
 	for _, row := range []struct{ file, account, audience string }{{"", "reader@example.iam.gserviceaccount.com", "audience"}, {"file", "", "audience"}, {"file", "reader@example.iam.gserviceaccount.com", ""}} {

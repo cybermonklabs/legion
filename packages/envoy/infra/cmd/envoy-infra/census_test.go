@@ -82,7 +82,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	require.NoError(t, err)
 	defer fixture.Close()
 	args := censusReadArgs(fixture)
-	run := func(args []string, extra ...[]string) (map[string]json.RawMessage, string) {
+	run := func(t *testing.T, args []string, extra ...[]string) (map[string]json.RawMessage, string) {
 		t.Helper()
 		command := exec.CommandContext(t.Context(), binary, args...)
 		command.Env = censusProcessEnv(append([][]string{fixture.Env()}, extra...)...)
@@ -100,7 +100,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, fixture.SetConnectionsJSON(connections))
-		envelope, _ := run(args)
+		envelope, _ := run(t, args)
 		require.Equal(t, "null", string(envelope["reason"]))
 		require.Equal(t, `"9007199254740993"`, string(envelope["runId"]))
 		require.Equal(t, `"2"`, string(envelope["attempt"]))
@@ -125,7 +125,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 			index := slices.Index(args, flag)
 			missing := slices.Delete(slices.Clone(args), index, index+2)
 			before := fixture.Effects()
-			envelope, _ := run(missing, []string{"KUBECONFIG=" + fixture.KubeconfigFile, "GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount})
+			envelope, _ := run(t, missing, []string{"KUBECONFIG=" + fixture.KubeconfigFile, "GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount})
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -136,15 +136,18 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	for _, extra := range [][]string{{"--help"}, {"--hold-id", "foreign"}, {"--job-name", "other"}, {"--timeout", "1s"}, {"--token", "token-canary"}, {"extra-word"}} {
 		t.Run(strings.Join(extra, " "), func(t *testing.T) {
 			before := fixture.Effects()
-			envelope, diagnostic := run(append(slices.Clone(args), extra...))
+			envelope, diagnostic := run(t, append(slices.Clone(args), extra...))
 			require.Equal(t, "null", string(envelope["reading"]))
+			var reason struct{ Code string }
+			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
+			require.Equal(t, "invalid_input", reason.Code)
 			require.Equal(t, before, fixture.Effects())
 			require.NotContains(t, diagnostic, "token-canary")
 		})
 	}
 	t.Run("malformed census log remains no reading", func(t *testing.T) {
 		fixture.SetLog("census-gzip-base64 begin\nnot-base64\ncensus-gzip-base64 end lines=1\nverdict session-user UNKNOWN\nverdict static-users UNKNOWN\n")
-		envelope, _ := run(args)
+		envelope, _ := run(t, args)
 		require.Equal(t, "null", string(envelope["reading"]))
 		var reason struct{ Code string }
 		require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -184,17 +187,21 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 			require.NotEmpty(t, reason.Message)
 		})
 	}
-	t.Run("broken pipe still exits zero with diagnostic", func(t *testing.T) {
+	t.Run("broken pipe after a full read still exits zero with diagnostic", func(t *testing.T) {
+		piped, err := censusfixture.New(t.TempDir())
+		require.NoError(t, err)
+		defer piped.Close()
 		reader, writer, err := os.Pipe()
 		require.NoError(t, err)
 		require.NoError(t, reader.Close())
 		defer writer.Close()
-		command := exec.CommandContext(t.Context(), binary, "census", "read")
-		command.Env = censusProcessEnv(fixture.Env())
+		command := exec.CommandContext(t.Context(), binary, censusReadArgs(piped)...)
+		command.Env = censusProcessEnv(piped.Env())
 		var stderr bytes.Buffer
 		command.Stdout, command.Stderr = writer, &stderr
 		require.NoError(t, command.Run(), "%s", stderr.String())
-		require.Contains(t, stderr.String(), "stdout")
-		require.Contains(t, strings.ToLower(stderr.String()), "pipe")
+		require.Contains(t, stderr.String(), "could not write stdout")
+		require.Contains(t, strings.ToLower(stderr.String()), "broken pipe")
+		require.Equal(t, censusfixture.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, piped.Effects())
 	})
 }

@@ -123,6 +123,7 @@ go_tagged_test(
         "//packages/envoy/infra/internal/censusfixture",
         "//packages/envoy/infra/internal/pulumitest",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto",
+        "@com_github_pulumi_pulumi_sdk_v3//go/auto/events",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto/optdestroy",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",

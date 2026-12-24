@@ -125,9 +125,23 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 			require.NotEqual(t, baseline, graphDigest(t, changed))
 		})
 	}
-	for _, fixture := range []string{"authorization-first-hold.golden", "authorization-containment.golden"} {
-		t.Run(fixture, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("..", "infra", "core", "testdata", fixture))
+	type inboxRow struct{ exporter, subject string }
+	for _, fixture := range []struct {
+		name      string
+		unrelated []inboxRow
+	}{
+		{"authorization-first-hold.golden", []inboxRow{
+			{"SERVING", "_INBOX_envoy_edge_example-edge.>"},
+			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.other.>"},
+		}},
+		{"authorization-containment.golden", []inboxRow{
+			{"SERVING", "_INBOX_envoy_edge_example-edge.>"},
+			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.other.>"},
+			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.>"},
+		}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "infra", "core", "testdata", fixture.name))
 			require.NoError(t, err)
 			text := string(data)
 			digest := graphDigest(t, text)
@@ -141,14 +155,17 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 				}
 			}
 			require.Equal(t, digest, graphDigest(t, strings.Join(without, "\n")))
-			unmarked := parsedGraph(t, text)
-			accounts := unmarked["accounts"].(map[string]any)
-			other := accounts["SERVING"].(map[string]any)
-			subject := "_INBOX_envoy_edge_example-edge.>"
-			other["exports"] = append(other["exports"].([]any), map[string]any{"stream": subject, "accounts": []any{"CLIENTS"}})
-			clients := accounts["CLIENTS"].(map[string]any)
-			clients["imports"] = append(clients["imports"].([]any), map[string]any{"stream": map[string]any{"account": "SERVING", "subject": subject}})
-			require.NotEqual(t, digest, graphDigest(t, graphJSON(t, unmarked)))
+			for _, row := range fixture.unrelated {
+				t.Run("unrelated inbox row "+row.exporter+" "+row.subject, func(t *testing.T) {
+					parsed := parsedGraph(t, text)
+					accounts := parsed["accounts"].(map[string]any)
+					exporter := accounts[row.exporter].(map[string]any)
+					exporter["exports"] = append(exporter["exports"].([]any), map[string]any{"stream": row.subject, "accounts": []any{"CLIENTS"}})
+					clients := accounts["CLIENTS"].(map[string]any)
+					clients["imports"] = append(clients["imports"].([]any), map[string]any{"stream": map[string]any{"account": row.exporter, "subject": row.subject}})
+					require.NotEqual(t, digest, graphDigest(t, graphJSON(t, parsed)))
+				})
+			}
 			unpaired := strings.Replace(text, `{"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge`, `{"accounts": ["OTHER"], "stream": "_INBOX_envoy_edge_example-edge`, 1)
 			require.NotEqual(t, text, unpaired)
 			require.NotEqual(t, digest, graphDigest(t, unpaired))
@@ -212,14 +229,23 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 		}
 	})
 	t.Run("no includes or environment lookup", func(t *testing.T) {
-		include := filepath.Join(t.TempDir(), "graph.conf")
-		require.NoError(t, os.WriteFile(include, []byte("accounts { FROM_FILE {} }"), 0600))
+		t.Chdir(t.TempDir())
+		require.NoError(t, os.WriteFile("graph.conf", []byte("accounts { FROM_FILE {} }"), 0600))
 		t.Setenv("ENVOY_DIGEST_GRAPH_TEST", "{ FROM_ENV {} }")
-		for _, text := range []string{"include " + include, "InClUdE '" + include + "'", "accounts { include \"" + include + "\" }", "accounts: $ENVOY_DIGEST_GRAPH_TEST", "accounts { A { imports: $ENVOY_DIGEST_GRAPH_TEST } }"} {
-			_, err := natslayout.DeclaredGraphDigestOf([]byte(text))
-			require.Error(t, err)
-			require.NotContains(t, err.Error(), include)
-			require.NotContains(t, err.Error(), "ENVOY_DIGEST_GRAPH_TEST")
+		for _, row := range []struct{ text, followed string }{
+			{"include graph.conf", "FROM_FILE"},
+			{"InClUdE 'graph.conf'", "FROM_FILE"},
+			{`accounts { include "graph.conf" }`, "FROM_FILE"},
+			{"accounts: $ENVOY_DIGEST_GRAPH_TEST", "FROM_ENV"},
+			{"accounts { A { imports: $ENVOY_DIGEST_GRAPH_TEST } }", "FROM_ENV"},
+		} {
+			t.Run(row.text, func(t *testing.T) {
+				require.Contains(t, graphJSON(t, parsedGraph(t, row.text)), row.followed)
+				_, err := natslayout.DeclaredGraphDigestOf([]byte(row.text))
+				require.ErrorContains(t, err, "without includes or variables")
+				require.NotContains(t, err.Error(), "graph.conf")
+				require.NotContains(t, err.Error(), "ENVOY_DIGEST_GRAPH_TEST")
+			})
 		}
 	})
 }

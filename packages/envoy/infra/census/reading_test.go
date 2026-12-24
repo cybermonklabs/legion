@@ -38,22 +38,35 @@ func framed(body string) string {
 
 func fixtureReading(t *testing.T) Reading {
 	t.Helper()
-	reading, _, err := parseLog(framed(fixtureBody(t)))
-	require.NoError(t, err)
-	reading.GuardLookbackNanos = "2000000000"
-	return reading
+	return Reading{
+		StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000",
+		Servers: []ServerReading{{
+			Name: "hub-2", ID: "SERVER2",
+			VarzBefore:   &Varz{Version: "2.15.4", GitCommit: "abc1234", Now: "2026-12-23T11:59:58Z", Start: "2026-12-23T10:00:00Z", ConfigLoadTime: "2026-12-23T10:00:00Z", ConfigDigest: "sha256:fixture"},
+			VarzAfter:    &Varz{Version: "2.15.4", GitCommit: "abc1234", Now: "2026-12-23T12:00:00Z", Start: "2026-12-23T10:00:00Z", ConfigLoadTime: "2026-12-23T10:00:00Z", ConfigDigest: "sha256:fixture"},
+			Healthz:      Health{OK: true, Message: "ok"},
+			ClosedWindow: ClosedWindow{Complete: true, Since: "2026-12-23T10:00:00Z"},
+			Connections: []Connection{
+				{CID: "9007199254740993", State: "open", AuthorizedUser: "daemon/system:serviceaccount:workers:daemon", Class: "auth-service", Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"},
+				{CID: "2", State: "open", AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: "session-user", User: "members", Lang: "javascript", Type: "websocket", Start: "2026-12-23T11:00:00Z"},
+				{CID: "3", State: "closed", AuthorizedUser: "session/recent", Class: "auth-service", Kind: "session", Lang: "python3", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:59:30Z", Reason: "Client Closed"},
+				{CID: "4", State: "closed", AuthorizedUser: "dispatch", Class: "static-user", User: "dispatch", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: "2026-12-23T11:55:00Z", Reason: "Client Closed"},
+				{CID: "5", State: "closed", AuthorizedUser: "session/refused", Class: "no-user", Type: "client", Start: "2026-12-23T11:59:00Z", Stop: "2026-12-23T11:59:50Z", Reason: "Authentication Failure"},
+			},
+		}},
+	}
 }
 
 func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testing.T) {
 	body := fixtureBody(t)
-	reading := fixtureReading(t)
+	parsed, health, err := parseLog(framed(body))
+	require.NoError(t, err)
+	want := fixtureReading(t)
+	want.GuardLookbackNanos = ""
+	require.Equal(t, want, parsed)
+	require.Equal(t, map[string]Health{"hub-2": {OK: true, Message: "ok"}}, health)
 	legacy, err := os.ReadFile("testdata/legacy-capture.txt")
 	require.NoError(t, err)
-	require.Equal(t, "9007199254740993", reading.Servers[0].Connections[0].CID)
-	require.Equal(t, "daemon", reading.Servers[0].Connections[0].Kind)
-	require.Equal(t, "members", reading.Servers[0].Connections[1].User)
-	require.Equal(t, "websocket", reading.Servers[0].Connections[1].Type)
-	require.Equal(t, "no-user", reading.Servers[0].Connections[4].Class)
 	for name, log := range map[string]string{
 		"legacy has no machine record": string(legacy),
 		"missing begin":                strings.TrimPrefix(framed(body), "census-gzip-base64 begin\n"),
@@ -64,6 +77,7 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 		"trailing JSON":                framed(strings.Replace(body, "\"unknown\":[]}", "\"unknown\":[]} {}", 1)),
 		"missing required field":       framed(strings.Replace(body, "\"lang\":\"go\",", "", 1)),
 		"duplicate required field":     framed(strings.Replace(body, "\"schemaVersion\":1", "\"schemaVersion\":1,\"schemaVersion\":1", 1)),
+		"another record version":       framed(strings.Replace(body, "\"schemaVersion\":1", "\"schemaVersion\":2", 1)),
 		"unknown evidence":             framed(strings.Replace(body, "\"unknown\":[]", "\"unknown\":[\"hub: uncounted server\"]", 1)),
 		"unknown verdict":              strings.Replace(framed(body), "verdict static-users FAIL\n", "verdict static-users UNKNOWN\n", 1),
 	} {
@@ -74,19 +88,22 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 	}
 	t.Run("identity cannot be chosen by client", func(t *testing.T) {
 		for _, row := range []struct {
+			name                          string
 			class, authorized, kind, user string
 			want                          string
 		}{
-			{"auth-service", "daemon/real", "session", "", "census_output"},
-			{"static-user", "service", "", "not an nkey of the hub's configuration", "census_output"},
-			{"static-user", "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "", "not in the hub's configuration", "census_output"},
-			{"session-user", "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "daemon", "members", "census_output"},
+			{"callout kind other than the authorized kind", "auth-service", "daemon/real", "session", "", "census_output"},
+			{"static user with the not-an-nkey sentinel label", "static-user", "service", "", "not an nkey of the hub's configuration", "census_output"},
+			{"static user with the not-in-configuration sentinel label", "static-user", "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "", "not in the hub's configuration", "census_output"},
+			{"session user carrying a callout kind", "session-user", "UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "daemon", "members", "census_output"},
 		} {
-			got := fixtureReading(t)
-			got.Servers[0].Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: row.authorized, Class: row.class, Kind: row.kind, User: row.user, Start: "2026-12-23T11:00:00Z", Type: "client"}}
-			reason := evaluate(got, nil, nil, fixtureRule())
-			require.NotNil(t, reason)
-			require.Equal(t, row.want, reason.Code)
+			t.Run(row.name, func(t *testing.T) {
+				got := fixtureReading(t)
+				got.Servers[0].Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: row.authorized, Class: row.class, Kind: row.kind, User: row.user, Start: "2026-12-23T11:00:00Z", Type: "client"}}
+				reason := evaluate(got, nil, nil, fixtureRule())
+				require.NotNil(t, reason)
+				require.Equal(t, row.want, reason.Code)
+			})
 		}
 	})
 	t.Run("empty drops retain all opens and recent closed", func(t *testing.T) {
@@ -121,9 +138,13 @@ func TestCensusEvaluatorUsesTheFullMonotonicWindow(t *testing.T) {
 		})
 	}
 	for _, bad := range []string{"", "-1", "900000000001", "1.5", "18446744073709551616"} {
-		got := fixtureReading(t)
-		got.GuardLookbackNanos = bad
-		require.NotNil(t, evaluate(got, nil, nil, fixtureRule()), bad)
+		t.Run("lookback "+bad, func(t *testing.T) {
+			got := fixtureReading(t)
+			got.GuardLookbackNanos = bad
+			reason := evaluate(got, nil, nil, fixtureRule())
+			require.NotNil(t, reason)
+			require.Equal(t, "census_output", reason.Code)
+		})
 	}
 }
 
