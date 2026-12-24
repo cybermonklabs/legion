@@ -12,7 +12,7 @@ import type {
 } from "../../surface-modules";
 import { mainRoutes } from "./index";
 import { answer, failureCode, type RunMessage, runJob } from "./job";
-import type { runQuery } from "./query";
+import { runQuery } from "./query";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
 const base = "http://localhost/api/ask";
@@ -206,6 +206,60 @@ test("acknowledges a negated widening at once and cancel kills only the owner's 
   const stopped = await handle(request(`/cancel?id=${job.id}`, alice, {}));
   expect(askJobSchema.parse(await stopped.json()).status).toBe("cancelled");
   expect(children[0]?.killed).toBe(true);
+});
+
+// Fails if an answer that the question's process sends after a cancel (its read finished before
+// the kill took effect) replaces the cancelled state, so a person would see an answer they stopped.
+test("a cancelled question discards an answer that arrives after the cancel", async () => {
+  const model = await readModel();
+  const store: StoreReader = async function* () {};
+  const childDeps: SurfaceDependencies = { model, sources: createSources({}, store), store };
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const spawnSurface: MainRouteDependencies["spawnSurface"] = (_name, receive) => {
+    let handler: (message: unknown) => void = () => undefined;
+    // Unlike a killed process, this one still delivers what it sends after the kill.
+    void runJob(
+      childDeps,
+      {
+        send: (message) => {
+          queueMicrotask(() => receive(message));
+          if ((message as { type: string }).type === "complete") answered.resolve();
+        },
+        receive: (next) => {
+          handler = next;
+        },
+      },
+      async (run) => {
+        run.onReading();
+        reading.resolve();
+        await release.promise;
+        return runQuery(run);
+      }
+    );
+    return {
+      pid: 1,
+      exited: Promise.withResolvers<number>().promise,
+      residentBytes: () => 100_000_000,
+      send: (message) => queueMicrotask(() => handler(message)),
+      kill: () => undefined,
+    };
+  };
+  const handle = createHandler(mainRoutes({ spawnSurface }));
+  const job = askJobSchema.parse(
+    await (
+      await handle(request(`?${selection}`, alice, { question: "How many issues are in scope?" }))
+    ).json()
+  );
+  await reading.promise;
+  await handle(request(`/cancel?id=${job.id}`, alice, {}));
+  release.resolve();
+  // The main process received the late answer before this continuation runs.
+  await answered.promise;
+  const view = await status(handle, job.id);
+  expect(view.status).toBe("cancelled");
+  expect(view).not.toHaveProperty("answer");
 });
 
 // Fails if nothing stops a question whose process grows without bound, for example model SQL that
