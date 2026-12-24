@@ -62,7 +62,6 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	})
 }
 
-// storeRouterWith is storeRouter with the identity signIn builds over the database's people.
 func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()

@@ -272,8 +272,6 @@ var rawCIReads = []rawCIRead{
 	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&page=1&per_page=100", firstSuiteRunsPage},
 }
 
-// firstSuiteRunsPage is the first page ListSuiteCheckRuns hands its visit: its body and status, or
-// its read's error.
 func firstSuiteRunsPage(ctx context.Context, c *Client) (body []byte, status int, err error) {
 	listed := c.ListSuiteCheckRuns(ctx, "installation-token", "acme", "web", 9001, 30, func(pageBody []byte, pageStatus int, pageErr error) (bool, error) {
 		body, status, err = pageBody, pageStatus, pageErr

@@ -17,25 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// signInStub is an Identity whose Login answers what the function answers.
 type signInStub func(*http.Request) (string, error)
 
 func (s signInStub) Login(r *http.Request) (string, error) { return s(r) }
 
-// failedSignInLogin is the person a failed sign-in's error names. No request of these tests
-// carries it, so a log line that holds it copied the error's text.
 const failedSignInLogin = "leak@d.example"
 
-// signedInLogin is the person a sign-in that succeeds names. The request's own access-log line
-// names its caller, as every signed-in request's line does; no other line may.
 const signedInLogin = "inside@example.com"
 
-// gitHubProxyRead is the proxy read these tests send.
 const gitHubProxyRead = "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1"
 
-// captureDebugLog sends the default logger's lines, debug ones included, to a buffer until the
-// test ends, through a text handler, the one cmd/dispatch installs, so the one debug line of a
-// request its client closed (accesslog.ClosedByClient) can be counted.
 func captureDebugLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
@@ -43,8 +34,6 @@ func captureDebugLog(t *testing.T) *logBuffer {
 	return logged
 }
 
-// proxyReadLines serves request on handler and answers its response, every line it wrote and its
-// one access-log line, failing the test unless it wrote exactly one.
 func proxyReadLines(t *testing.T, logged *logBuffer, handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, string, string) {
 	t.Helper()
 	mark := logged.Len()
@@ -58,7 +47,6 @@ func proxyReadLines(t *testing.T, logged *logBuffer, handler http.Handler, reque
 	return response, written, lines[0]
 }
 
-// linesHolding are the lines of written that hold text.
 func linesHolding(written, text string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(written, "\n") {
@@ -69,7 +57,6 @@ func linesHolding(written, text string) []string {
 	return lines
 }
 
-// heldOnlyBy fails t where a line of written other than line holds login.
 func heldOnlyBy(t *testing.T, written, line, login string) {
 	t.Helper()
 	for _, held := range linesHolding(written, login) {
@@ -206,7 +193,6 @@ func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 			if len(warnings) != 1 {
 				t.Fatalf("it wrote %d WARN lines, want one naming the cause:\n%s", len(warnings), written)
 			}
-			// Each field is followed by a space, so one at the end of the line is read as one too.
 			warning := warnings[0] + " "
 			for _, want := range []string{
 				`msg="dispatch: caller lookup failed"`,

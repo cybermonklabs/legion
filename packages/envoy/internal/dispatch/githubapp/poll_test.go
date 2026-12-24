@@ -88,8 +88,9 @@ func commitStatusPage(n, describe int) string {
 }
 
 func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
+		_, _ = fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
 	})
 	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
 	if err != nil {

@@ -228,10 +228,6 @@ func listedSuiteRun(id int) string {
 	return fmt.Sprintf(`{"id":%d,  "name" : "job-%d", "status":"completed"}`, id, id)
 }
 
-// suiteRunsPages answers the listing of a suite's runs over pages pages: page p, the one its query
-// asks for, holds count(p) runs numbered on from the pages before it, and its Link names page p+1
-// below the last page; or it answers pageStatus(p) where that is not 0. Every page says total_count
-// is total, which the listing does not read.
 func suiteRunsPages(t *testing.T, total, pages int, count, pageStatus func(page int) int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page, err := strconv.Atoi(r.URL.Query().Get("page"))
