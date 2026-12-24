@@ -328,9 +328,10 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 		)}
 }
 
-func keptChange(before changeMoveOutcome, seq int64) changeMoveOutcome {
+func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutcome {
 	kept := before
 	kept.shown, kept.seq = "todo", seq
+	kept.queued = []string{statusRow(key, record.ReassertStatusWrite(before.status, "todo", seq))}
 	return kept
 }
 
@@ -410,7 +411,7 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 				mark := tc.setup(r)
 				want, standing, phases := tc.want, r.standing(tc.key), r.phases(tc.key)
 				if tc.kept {
-					want = keptChange(r.outcome(tc.key, mark), 4)
+					want = keptChange(tc.key, r.outcome(tc.key, mark), 4)
 				}
 
 				tc.move(r)
@@ -609,7 +610,7 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 			mark := r.lastRow()
 			want, standing, phases := tc.want, r.standing(ncwChild), r.phases(ncwChild)
 			if tc.kept {
-				want = keptChange(r.outcome(ncwChild, mark), 4)
+				want = keptChange(ncwChild, r.outcome(ncwChild, mark), 4)
 			}
 
 			r.reconcile(tc.listed)

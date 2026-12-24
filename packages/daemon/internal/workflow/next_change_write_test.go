@@ -436,8 +436,10 @@ func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, told) {
 		t.Fatalf("the child-status notices of %s = %+v, want the start's alone, %+v: nothing re-entered", waitChild, notices, told)
 	}
-	if writes := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(writes, queued) {
-		t.Fatalf("the status writes of %s = %+v, want the original writes only: %+v", waitChild, writes, queued)
+	want := append(queued, record.ReassertStatusWrite("in_progress", "todo", event.Seq))
+	if writes := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(writes, want) {
+		t.Fatalf("the status writes of %s = %+v, want those before the event and the guard's one write of in_progress back over the todo, %+v",
+			waitChild, writes, want)
 	}
 	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")
 	if len(warned) != 1 || warned[0]["issue"] != waitChild || warned[0]["write"] != lost || warned[0]["seq"] != float64(event.Seq) {

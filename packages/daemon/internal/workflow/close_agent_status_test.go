@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"context"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -151,15 +148,8 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			if resumed.Generation != waitGeneration || resumed.NextChange != 0 || resumed.DispatchStatus != "todo" || resumed.LastDispatchSeq != 3 {
 				t.Fatalf("the resumed child = %+v, want its original verifying generation and Dispatch at todo, sequence 3", resumed)
 			}
-			if got := rig.statusWrites(waitChild, "testing"); got != 0 {
-				t.Fatalf("testing writes after resuming verification = %d, want none", got)
-			}
-			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
-			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				return rig.engine.correctStatuses(ctx, tx, []record.Issue{resumed}, map[string]struct{}{waitRoot: {}}, "tick")
-			})
-			if after, want := statusWrites(t, rig.pool, waitChild), record.OrdinaryStatusWrite("testing", "todo", ""); len(after) != 1 || after[0] != want {
-				t.Fatalf("status repair queued %s's writes %+v, want its verifying phase's status over Dispatch's todo, [%+v]", waitChild, after, want)
+			if got := rig.reassertions(waitChild, "testing"); got != 1 {
+				t.Fatalf("%s holds %d re-assertions of testing after the todo that resumed its verification, want one", waitChild, got)
 			}
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)

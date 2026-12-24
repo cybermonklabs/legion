@@ -173,6 +173,28 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 	return matched
 }
 
+func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		writeChild, string(record.OutboxKindDispatchStatus), string(record.ReassertStatusRow))
+	if err != nil {
+		t.Fatalf("read the re-assert rows of %s: %v", writeChild, err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the re-assert rows of %s: %v", writeChild, err)
+	}
+	writes := make([]record.StatusWrite, 0, len(payloads))
+	for _, payload := range payloads {
+		var write record.StatusWrite
+		if err := json.Unmarshal(payload, &write); err != nil {
+			t.Fatalf("decode a re-assert row of %s from %s: %v", writeChild, payload, err)
+		}
+		writes = append(writes, write)
+	}
+	return writes
+}
+
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
@@ -222,31 +244,31 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name        string
-		identity    writeIdentity
-		status      string
-		seq         int64
-		log         []json.RawMessage
-		readErr     error
-		reads       int
-		matched     int64
-		child       func(*testing.T, *record.Issue)
-		leftOut     *unreadableLog
-		fails       string
-		noWriteBack bool
-		parked      bool
+		name       string
+		identity   writeIdentity
+		status     string
+		seq        int64
+		log        []json.RawMessage
+		readErr    error
+		reads      int
+		matched    int64
+		child      func(*testing.T, *record.Issue)
+		leftOut    *unreadableLog
+		fails      string
+		reasserted int64
+		parked     bool
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a person's later todo is the newest status change", identity: openIdentity, status: "todo", seq: 4,
 			log:   []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")},
-			reads: 1, matched: 0, child: guarded(4), noWriteBack: true},
+			reads: 1, matched: 0, child: guarded(4), reasserted: 4},
 		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "person", "backlog", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "the status source is read without an identity", identity: noIdentity, status: "todo", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), noWriteBack: true},
+			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
 		{name: "the status source is read with a matched identity", identity: matchedIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a parked child's log is not read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
@@ -300,9 +322,11 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 				t.Fatalf("%s has no record after the listing", writeChild)
 			}
 			tc.child(t, child)
-			if tc.noWriteBack {
-				if got := outboxRowsOfKind(t, w.pool, writeChild, record.OutboxKindDispatchStatus); got != 0 {
-					t.Fatalf("status rows of %s after the listing = %d, want none over the observed todo", writeChild, got)
+			if tc.reasserted != 0 {
+				want := record.ReassertStatusWrite("in_progress", "todo", tc.reasserted)
+				if got := writeReasserts(t, w.pool); len(got) != 1 || got[0] != want {
+					t.Fatalf("the re-assert rows of %s after the listing = %+v, want the guard's one write of in_progress back over the todo, %+v",
+						writeChild, got, want)
 				}
 			}
 			lines := loggedMessages(t, logs.String(), leftOutLine)
@@ -766,10 +790,12 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 
 		if got := readIssue(t, w.pool, writeChild); got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" ||
 			got.DispatchStatus != "todo" || got.LastDispatchSeq != 4 || got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 {
-			t.Fatalf("%s after the retry = %+v, want change 2 still in planning with in_progress, Dispatch's todo at 4, not readmitted", writeChild, got)
+			t.Fatalf("%s after the retry = %+v, want the person's todo at 4 applied down main's path, where the guard keeps its change 2 in planning "+
+				"with in_progress, Dispatch's todo at 4, not readmitted", writeChild, got)
 		}
-		if got := outboxRowsOfKind(t, w.pool, writeChild, record.OutboxKindDispatchStatus); got != 0 {
-			t.Fatalf("status rows of %s after the retry = %d, want none over the observed todo", writeChild, got)
+		if got, want := writeReasserts(t, w.pool), record.ReassertStatusWrite("in_progress", "todo", 4); len(got) != 1 || got[0] != want {
+			t.Fatalf("the re-assert rows of %s after the retry = %+v, want the guard's one write of in_progress back over the todo at 4, %+v",
+				writeChild, got, want)
 		}
 		if got := writeMatchedAt(t, w.pool, write); got != 0 {
 			t.Fatalf("the identity %s is matched at %d after the retry, want it open: the todo is the person's", write, got)

@@ -529,8 +529,8 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 				and payload->>'kind' = $2 and payload->>'status' = 'needs_review'`, mnwChild, string(record.ReassertStatusRow)).Scan(&reasserts); err != nil {
 				t.Fatal(err)
 			}
-			if reasserts != 0 {
-				t.Fatalf("the original todo on the accepting change queued %d reassertions of needs_review, want none", reasserts)
+			if reasserts != 1 {
+				t.Fatalf("the original todo on the accepting change queued %d re-assertions of needs_review, want one", reasserts)
 			}
 		}
 		if !accepting {

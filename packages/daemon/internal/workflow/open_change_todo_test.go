@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -60,7 +59,9 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			t.Parallel()
 			rig, request, gates := runningChange(t, tc.at, tc.status, nil)
 			before := rig.issue(waitChild)
-			writes := statusWrites(t, rig.pool, waitChild)
+			if got := rig.reassertions(waitChild, tc.status); got != 0 {
+				t.Fatalf("%s holds %d re-assertions of %s before the todo, want none", waitChild, got, tc.status)
+			}
 			todo := todoBy(tc.asker, before.LastDispatchSeq+1)
 			if tc.asker == "controller" {
 				todo.ActorSession, todo.StatusChanged = "session-controller", true
@@ -81,14 +82,8 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			if after := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(after, gates) {
 				t.Fatalf("the gates of %s after the %s's todo = %+v, want them as they stood, %+v", waitChild, tc.asker, after, gates)
 			}
-			if after := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(after, writes) {
-				t.Fatalf("%s's status writes after the %s's todo = %+v, want the original writes only: %+v", waitChild, tc.asker, after, writes)
-			}
-			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
-			rig.fact(intake.ControllerTick{})
-			if after, want := statusWrites(t, rig.pool, waitChild), []record.StatusWrite{record.OrdinaryStatusWrite(tc.status, "todo", "")}; !reflect.DeepEqual(after, want) {
-				t.Fatalf("%s's status writes after a controller tick = %+v, want the status repair's write of its phase's status over Dispatch's todo, %+v",
-					waitChild, after, want)
+			if got := rig.reassertions(waitChild, tc.status); got != 1 {
+				t.Fatalf("%s holds %d re-assertions of %s after the %s's todo, want one", waitChild, got, tc.status, tc.asker)
 			}
 		})
 	}

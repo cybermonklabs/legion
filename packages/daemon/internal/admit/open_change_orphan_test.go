@@ -138,9 +138,9 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 			}
 			if !tc.lingering {
 				if got.Tree != root || got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Implementing ||
-					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || reasserts != 0 {
-					t.Fatalf("the child under its live tree = %#v with %d re-assertions; want it in tree %s at generation 2 on its first next change 2, "+
-						"implementing, Dispatch at todo at sequence 3, and no re-assertion", got, reasserts, root)
+					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || reasserts != 1 {
+					t.Fatalf("the child under its live tree = %#v with %d re-assertions, want it in tree %s at generation 2 on its first next change 2, "+
+						"implementing at in_progress, Dispatch at todo at sequence 3, and one re-assertion", got, reasserts, root)
 				}
 				return
 			}

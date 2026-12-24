@@ -75,7 +75,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	if runsNextChange(child) {
-		return e.keepStatus(ctx, tx, child, fact)
+		return e.keepNextChange(ctx, tx, child, fact)
 	}
 	next := child.Generation + 1
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
