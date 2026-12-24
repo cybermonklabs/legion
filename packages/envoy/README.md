@@ -255,6 +255,8 @@ The job reads pull request facts from `events.github_pull_messages`.
 For older commits with no stored message, those before the oldest stored message, it reads GitHub's pull request list twice, one whole read after the other, and asks GitHub about none of those commits one by one: a pull request reopened during a read can move another past a page boundary so that read skips it, and the other read names it unless a second reopen moves it again; a commit neither read names merged no pull request.
 For a missing message at or after the oldest stored one, it asks GitHub about the commit.
 It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
+An answer that a commit merged no pull request stands only while no stored merged message names the commit as its merge commit: a message stored later replaces it, so a pull request that both reads of the list missed is measured once the store holds its message.
+The run that measures it also measures again each earlier measured pull request on the first-parent chain whose 30-day mark is at or after the commit's committer time, so the lines the commit removed from them are attributed to its pull request; once the commit's own row is written, no later run repeats this.
 The job also fetches a body marked truncated when it needs it.
 When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
 The deployment installs the job's views and result tables before the first run.
@@ -307,6 +309,9 @@ An item replaces that row's state only when the listener sent it (`received_at`)
 Each run takes each pull request's newest item, whenever the store came to hold it, so a close sent before a run's start that the store held only after the run read the items is read by the next run.
 An item sent before the stamp of the backfill run that read a pull request from GitHub never replaces the state GitHub gave; the item's time is the listener's clock and the stamp the job's, so a skew between the two clocks moves that boundary by as much.
 A distinct item sent in the same millisecond as the state's source is taken as already read, and changes nothing until a newer item comes.
+It also reads each pull request with a newest `events.git_pr_runs` row and a stored `review` item that `events.git_return_fixes` counts and the store holds no fact of: an approving or changes-requested review of a commit by a `legion-reviewer` login, with no `events.git_return_fixes` or `events.git_approvals` row of its review ID.
+That run keeps the row's state and `state_at`, so a review delivered after a closed pull request's last run gets its return fix, and ends the same login's fix before it at its commit, whenever the store came to hold the review.
+A changes-requested review whose commit the remote lacks gets no `events.git_return_fixes` row, so its pull request is read again at every run.
 Stored items come from `events.github_pull_items`.
 
 Each run writes these tables:

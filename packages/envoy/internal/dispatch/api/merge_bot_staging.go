@@ -44,6 +44,7 @@ type mergeBotStagingPushV2 struct {
 	Run        int64                 `json:"run"`
 	RunURL     string                `json:"run_url"`
 	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
+	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
 }
 
 type mergeBotRetryPairV2 struct {
@@ -165,6 +166,10 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
+			p.BaseRuns = push.BaseRuns
+			if p.BaseRuns == nil {
+				p.BaseRuns = []mergebot.BaseRun{}
+			}
 			if push.Run != 0 {
 				p.RunURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, push.Run)
 			}

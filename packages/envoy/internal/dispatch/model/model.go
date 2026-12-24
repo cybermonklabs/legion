@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -1570,8 +1571,7 @@ const (
 // middle two why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
 // apart because each is a different thing for a reader to do: there is no pull request and no
 // branch to compare with, the App cannot read the repository, a read Dispatch makes did not
-// answer, or Dispatch holds no merge of the work of an `after_merge` check's issue anywhere, in
-// its own repository or through a pull request it links, so no commit can hold one yet.
+// answer, or no merge of the issue's work into a repository's default branch is known.
 const (
 	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
 	ReasonRepositoryUnreadable  = "repository_unreadable"
@@ -1619,11 +1619,9 @@ const (
 // of a pull request of a fork's parent names the parent in Repo, and its head's commit is the
 // fork's (HeadRepo).
 //
-// MergeCommit is set on a `branch` basis where Dispatch holds the merge of the issue's work on
-// that branch: the merge commit of the issue's newest merged pull request in that basis's
-// repository on the branch it merged into, and on the default branch, where it merged into
-// another, the merge commit of the pull request that landed that branch there. A result stands
-// at the branch only at a commit whose history holds it. A branch basis names none where no merge
+// MergeCommit names the merge that brought the issue's work to the default branch, whether
+// directly or by landing another branch. A result stands only at a branch commit that contains
+// the required merge. A branch basis names none where no merge
 // is asked of its commits (the default branch of a `default_branch` check of an issue with no
 // merged pull request anywhere), where no commit of it can count (a branch of the issue's own
 // repository where its only merges are linked), and where Dispatch cannot learn or order the
@@ -2071,17 +2069,17 @@ type ArtifactHumanEditedEventPayload struct {
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
-	ID            string                `json:"id"`
-	BlockID       string                `json:"block_id,omitempty"`
-	Type          string                `json:"type"`
-	From          int                   `json:"from"`
-	To            int                   `json:"to"`
-	Token         string                `json:"token"`
-	References    BlockReferences       `json:"references"`
-	Attributes    []BlockAttributeValue `json:"attributes,omitempty"`
-	Table         *BlockTable           `json:"table,omitempty"`
-	Embedding     string                `json:"embedding,omitempty"`
-	DescendantIDs []string              `json:"-"`
+	ID            string                          `json:"id"`
+	BlockID       string                          `json:"block_id,omitempty"`
+	Type          string                          `json:"type"`
+	From          int                             `json:"from"`
+	To            int                             `json:"to"`
+	Token         string                          `json:"token"`
+	References    BlockReferences                 `json:"references"`
+	Attributes    []blockwire.BlockAttributeValue `json:"attributes,omitempty"`
+	Table         *BlockTable                     `json:"table,omitempty"`
+	Embedding     string                          `json:"embedding,omitempty"`
+	DescendantIDs []string                        `json:"-"`
 }
 
 // TextAsk is one entry of the asks member the text routes answer (GET
@@ -2108,80 +2106,6 @@ type TextAsk struct {
 	Answer             *string   `json:"answer,omitempty"`
 	CopiedFrom         string    `json:"copied_from,omitempty"`
 	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
-}
-
-// BlockAttributeValue is one attribute a typed block carries: the name its type declares it
-// under, the value the block holds, as its opening line writes it with no escape and no quotes
-// (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
-// (pmdoc.BlockAttributeSchema.Kind). A reader follows a block[] attribute's value as the block
-// references it holds, reads a minutes attribute's value as the whole number of minutes its JSON
-// number holds (MarshalJSON), and reads every other kind as text, rather than taking a value for a
-// pointer because it reads like one: a check's run may quote a dispatch:// URL.
-type BlockAttributeValue struct {
-	Name    string `json:"name"`
-	Value   string `json:"value"`
-	Kind    string `json:"kind"`
-	Minutes string `json:"-"`
-}
-
-type blockAttributeWire struct {
-	Name  string          `json:"name"`
-	Value json.RawMessage `json:"value"`
-	Kind  string          `json:"kind"`
-}
-
-// MarshalJSON writes the count a minutes attribute's producer read (Minutes) as the JSON number of
-// its value, so each route that lists a block's attributes gives the estimate as a number, and
-// every other value as the JSON string Value holds, as the fields say.
-func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
-	if v.Minutes == "" {
-		type fields BlockAttributeValue
-		return json.Marshal(fields(v))
-	}
-	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
-}
-
-// UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text
-// of that number, so a Go reader of a route that lists a block's attributes holds a minutes value
-// as the decimal text of the number the route served. An absent value or a null is held as "".
-func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
-	var wire blockAttributeWire
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	var text string
-	if len(wire.Value) > 0 {
-		if err := json.Unmarshal(wire.Value, &text); err != nil {
-			var number json.Number
-			if json.Unmarshal(wire.Value, &number) != nil {
-				return fmt.Errorf("attribute %q holds %s, which is neither a JSON string nor a JSON number", wire.Name, wire.Value)
-			}
-			text = number.String()
-		}
-	}
-	*v = BlockAttributeValue{Name: wire.Name, Value: text, Kind: wire.Kind}
-	return nil
-}
-
-// JSONSchemaBytes is the schema the OpenAPI emitter writes for this type, which jsonschema-go asks
-// a type that describes itself for (its RawExposer): MarshalJSON, not the fields, decides the JSON
-// type of the value. The bytes are built per call, since the emitter writes on the schema it takes.
-func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
-	return json.Marshal(map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string"},
-			"value": map[string]any{
-				"type": []any{"string", "integer"},
-				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
-					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
-					"as a JSON number",
-			},
-			"kind": map[string]any{"type": "string"},
-		},
-		"required":             []any{"name", "value", "kind"},
-		"additionalProperties": false,
-	})
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
@@ -4101,16 +4025,9 @@ type StepPlanDocument struct {
 	Version    int    `json:"version"`
 }
 
-// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
-// or review step of the Legion daemon gave on the work of one task (PUT
-// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). The key names the issue and the plan's generation, the attested
-// and attesting task slugs, and the place of the attesting step in its task. The optional
-// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
-// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
-// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
-// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
-// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+// AttestationRecord keeps the task block identities and source pull request, even when another
+// source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
+// an unnamed record. Report is null when the run named no handoff.
 type AttestationRecord struct {
 	Issue           string    `json:"issue"`
 	Generation      int64     `json:"generation"`
@@ -4119,6 +4036,8 @@ type AttestationRecord struct {
 	TaskBlockID     string    `json:"task_block_id,omitempty"`
 	AttesterBlockID string    `json:"attester_block_id,omitempty"`
 	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
 	Step            string    `json:"step"`
 	Entry           int64     `json:"entry"`
 	Attempt         int64     `json:"attempt"`
@@ -4130,11 +4049,9 @@ type AttestationRecord struct {
 	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
-// verdicts by generation, attested task, attesting task and place. If the latest plan of a
-// generation gives any task a block ID, a verdict needs both block IDs and both must match.
-// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
-// An issue with no matching evidence answers [].
+// IssueAttestations orders visible verdicts by generation, attested task, attesting task,
+// place, repository and pull request number, unnamed first. The latest plan of each generation
+// selects which task block identities are visible.
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -4479,16 +4396,6 @@ type GraphExcerpt struct {
 	BlockID string `json:"block_id,omitempty"`
 	Text    string `json:"text"`
 }
-
-// GraphEdgeKinds is every structural edge kind graph_edges emits: the kinds its arms over the
-// projections write, and the six the node and tuple store states with no projection row behind
-// them (graphstore.TupleChangedByRun and the four beside it, and graphstore.TupleAuthoredBy of an
-// interaction, a lens, a finding, a risk and a constraint), which the view answers from the tuples
-// alone. A typed block's `block[]` attribute makes edges of a kind named by the attribute
-// (pmdoc.LinkKinds), which is never one of these: a schema name equal to one would merge silently
-// with it in every reader.
-var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
-	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by"}
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
