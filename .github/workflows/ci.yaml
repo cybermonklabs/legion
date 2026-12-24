@@ -10,9 +10,21 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer head cancels the run of its older head, which nobody reads; a re-run
+# (attempt 2 or later) of an older run waits instead, so it cannot cancel the newest head's run.
+# Pushes to main share one group that cancels nothing in progress: one runs, the newest waits, and
+# GitHub drops a waiting run that a newer push replaces (main-cache measures from the newest main
+# commit a run tested, so the dropped range is still tested).
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'ci-main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 jobs:
   ci:
-    if: github.event_name == 'pull_request'
+    # A draft starts no job; marking it ready (ready_for_review) does. GitHub evaluates a name only
+    # when the job runs, so a skipped job posts this expression's text, not a passing `ci`.
+    name: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)' }}
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
@@ -29,6 +41,8 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
+          # Read on a push to main alone: the newest run of this workflow there that tested its range.
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
@@ -54,6 +68,22 @@ jobs:
             if [[ "$first_parent" != "$base" ]]; then
               printf '::error::The push base %s is not a first-parent ancestor of %s.\n' "$base" "$head" >&2
               exit 1
+            fi
+            # A waiting run that a newer push replaced tested nothing (the concurrency group above),
+            # so measure from the newest main commit a run of this workflow tested (it passed or
+            # failed; a cancelled run tested nothing), when that commit is a first-parent ancestor of
+            # the push's base. An unread answer keeps the push base.
+            tested=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?branch=main&event=push&status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""') || tested=
+            if [[ -z "$tested" ]]; then
+              echo '::warning::No tested run of this workflow on main could be read; the range starts at the push base.'
+            elif [[ "$tested" =~ ^[a-f0-9]{40}$ && "$tested" != "$base" ]] && git merge-base --is-ancestor "$tested" "$base"; then
+              widened=$(git rev-list --first-parent --parents --reverse "$tested..$base")
+              read -r _ widened_parent _ <<< "$widened"
+              if [[ "$widened_parent" == "$tested" ]]; then
+                printf 'The range starts at %s, the newest main commit this workflow tested, not the push base %s.\n' "$tested" "$base"
+                base=$tested
+              fi
             fi
             kind=merged-range
             registry_mode=merged-range
@@ -309,5 +339,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     cache-mode: write
+    # actions: read lists this workflow's passed runs on main (Find the comparison base).
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 45
     steps: *affected-checks
