@@ -7,16 +7,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const daemonAskVersion = 8
 
-const daemonAskIDSQL = `(substr(a.id::text, 15, 1) = '8' and substr(a.id::text, 20, 1) in ('8', '9', 'a', 'b'))`
-
-const askOwnerAcceptsOpenAsk = `(i.key is null or i.closed_at is null or ` + daemonAskIDSQL + `)`
-
-const issueAskTotals = `count(*) as total, count(*) filter (where ` + daemonAskIDSQL + `) as daemon_total`
+const issueAskTotals = `count(*) as total, count(*) filter (where ` + inboxsql.DaemonAskID + `) as daemon_total`
 
 func isDaemonAskID(id string) bool {
 	parsed, err := uuid.Parse(id)

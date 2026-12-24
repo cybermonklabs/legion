@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,7 +31,7 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 		where a.state = 'open'
 			and a.author->>'kind' = 'session'
 			and a.author->>'id' = any($1::text[])
-			and (i.key is null or i.closed_at is null)
+			and `+inboxsql.InboxIssueOpen+`
 		group by a.author->>'id'
 	`, sessionIDs)
 	if err != nil {

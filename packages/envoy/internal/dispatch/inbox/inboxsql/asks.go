@@ -201,28 +201,13 @@ func AskRowOpenOf(ask string) string {
 // again, as the Inbox read does.
 var AskReadFrom = AskRowFrom + AskedOfPersonJoins + LastReplyJoin
 
-// InboxIssueOpen is the issue test of the Inbox's filter: the ask aliased a has no issue i, or an
-// open one. A close withdraws its issue's open asks, so an open ask on a closed issue is one an
-// older release left during a roll, and the Inbox does not list it.
-const InboxIssueOpen = `(i.key is null or i.closed_at is null)`
+const DaemonAskID = `(substr(a.id::text, 15, 1) = '8' and substr(a.id::text, 20, 1) in ('8', '9', 'a', 'b'))`
 
-// InboxOpenAsk is the part of the Inbox's filter (InboxListedAsks) that reads only the ask aliased
-// a and its issue i: an open ask, as its row and its node both say (AskOpenOf), on an open issue
-// where it has one (InboxIssueOpen). The recipients of a write (api/write_recipients.go) read it,
-// and the Inbox number's count of the reader's waiting asks (package inbox) reads its two parts in
-// two steps, so a condition added to either changes the list, the number and the recipients alike.
+const InboxIssueOpen = `(i.key is null or i.closed_at is null or ` + DaemonAskID + `)`
+
 var InboxOpenAsk = AskOpenOf("a") + `
 		  and ` + InboxIssueOpen
 
-// InboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
-// its own document ar (the joins of AskReadFrom): an open ask on an open issue (InboxOpenAsk), of
-// the project project names, or of any where project is empty, which the viewer bound at viewer
-// sees (InboxAskVisible). listInbox reads it twice, as its own filter and as the filter of
-// `subjects`, the issues its priority walk climbs from, so the walk climbs from the issue of every
-// ask the read can list: a change of which asks the Inbox lists moves the walk with it, and no
-// listed ask reads a resolved priority of null for want of a climb. The count reads take it as the
-// filter of their one statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the
-// asks this read lists, and GET /api/v2/me/inbox's ask half takes it with no project.
 func InboxListedAsks(project, viewer string) string {
 	return InboxOpenAsk + `
 		  and (` + project + ` = '' or ` + AskOwnerProject + ` = ` + project + `)

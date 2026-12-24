@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -124,7 +125,7 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 }
 
 const closedIssueHoldingOpenAsk = `i.closed_at is not null
-	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open' and not ` + daemonAskIDSQL + `)`
+	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open' and not ` + inboxsql.DaemonAskID + `)`
 
 const openIssueHoldingWithdrawnAsk = `i.closed_at is null
 	and exists (select 1 from asks a where a.issue_key = i.key and ` + restorableAsk + `)`
@@ -225,7 +226,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	}
 	if err := tx.QueryRow(ctx, `
 		select
-			count(*) filter (where a.state = 'open' and not `+daemonAskIDSQL+`),
+			count(*) filter (where a.state = 'open' and not `+inboxsql.DaemonAskID+`),
 			count(*) filter (where `+restorableAsk+`),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
