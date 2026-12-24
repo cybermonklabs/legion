@@ -58,6 +58,10 @@ func logRefusal() {
 // read-only, and a statement of Query, QueryRow or Exec, and a batch, run in a read-only
 // transaction of their own (pool_cut.go says what that costs). A statement that Bind refuses is
 // not sent, and the call returns the refusal. The pool refuses a connection that it hands out
+// (Acquire, AcquireFunc, Listener, Dedicated) and a copy (RefusedAtCutError). The separate pools
+// that Rooms, RoomAppends, Compaction and Horizon hand out check no cut: a statement sent through
+// one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
+// statement as the caller wrote it.
 type Pool struct {
 	pool *pgxpool.Pool
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
@@ -1125,6 +1129,9 @@ func (p *Pool) pgxFor(ctx context.Context) *pgxpool.Pool {
 }
 
 // compactionPoolSize bounds the pool a document's compaction reads and writes through. A
+// compaction holds one connection at a time - its read transaction, then, after a fold that holds
+// none, its write under the document's lock - so one would serve one compaction; two let a second
+// compaction (a room closing while another compacts) read while the first writes.
 const compactionPoolSize = 2
 
 // Compaction is where a document's compaction takes its connections: the repeatable-read
@@ -1446,6 +1453,7 @@ func (p *Pool) ArmLeaseExit(deadline time.Time) {
 // waits for any in-flight health retirement registered before its pool permit was freed. A
 // caller-supplied BeforeClose hook on a retiring health connection has no context and therefore
 // carries no wall-time bound of its own. Use keeps counting the closing pools' connections. No
+// other separate pool opens or is handed out once Close has begun.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
