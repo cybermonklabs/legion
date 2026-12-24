@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -204,6 +204,8 @@
+@@ -201,6 +201,8 @@ type Executor struct {
  	mu               sync.Mutex
  	sessions         map[uuid.UUID]*session
  	watching         map[callKey]bool            // true when this executor removed the watched record
@@ -9,7 +9,7 @@
  	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
  	lostErr          error
  }
-@@ -599,6 +601,14 @@
+@@ -618,6 +620,14 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
  		}
  		e.cfg.Logf("executor: release %s: %v", r.Call, err)
  	}
@@ -24,7 +24,7 @@
  	e.follow(r.Session, r.Call, sup.exited)
  	return nil
  }
-@@ -810,6 +820,12 @@
+@@ -829,6 +839,12 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
  	s := e.session(k.Session)
  	defer s.unlock()
  	if err := e.checkIdentity(); err != nil {
