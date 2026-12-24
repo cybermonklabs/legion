@@ -14,8 +14,9 @@ import (
 // and may omit counters already sent in message_start. OpenAI reports usage on the terminal
 // Responses event or a Chat usage chunk.
 type attemptMeter struct {
-	mu    sync.Mutex
-	usage provider.Usage
+	mu          sync.Mutex
+	usage       provider.Usage
+	outputFinal bool
 }
 
 func (m *attemptMeter) observe(data []byte) {
@@ -76,17 +77,23 @@ func (m *attemptMeter) observe(data []byte) {
 			*dst = n
 		}
 	}
+	reportOutput := func(n *int, final bool) {
+		if n != nil && *n >= 0 {
+			u.OutputTokens.Total = n
+			m.outputFinal = final
+		}
+	}
 	switch frame.Type {
 	case "message_start", "message_delta":
 		keep(&u.InputTokens.NoCache, c.Input)
 		keep(&u.InputTokens.CacheRead, c.CacheRead)
 		keep(&u.InputTokens.CacheWrite, c.CacheWrite)
-		keep(&u.OutputTokens.Total, c.Output)
+		reportOutput(c.Output, frame.Type == "message_delta")
 	case "response.completed", "response.incomplete", "response.failed":
 		keep(&u.InputTokens.Total, c.Input)
 		keep(&u.InputTokens.CacheRead, c.InputDetail.Cached)
 		keep(&u.InputTokens.CacheWrite, c.InputDetail.Written)
-		keep(&u.OutputTokens.Total, c.Output)
+		reportOutput(c.Output, true)
 		keep(&u.OutputTokens.Reasoning, c.OutputDetail.Reasoning)
 	default:
 		if c.Prompt == nil && c.Completion == nil {
@@ -95,7 +102,7 @@ func (m *attemptMeter) observe(data []byte) {
 		keep(&u.InputTokens.Total, c.Prompt)
 		keep(&u.InputTokens.CacheRead, c.PromptDetail.Cached)
 		keep(&u.InputTokens.CacheWrite, c.PromptDetail.Written)
-		keep(&u.OutputTokens.Total, c.Completion)
+		reportOutput(c.Completion, true)
 		keep(&u.OutputTokens.Reasoning, c.CompletionDetail.Reasoning)
 	}
 	u.Raw = raw
@@ -145,13 +152,13 @@ func (b *meterBody) Read(p []byte) (int, error) {
 
 func estimatedTokens(n int) int { return n/4 + (n%4+3)/4 }
 
-// attemptUsage uses provider counts where available. Estimate only a missing input or output
-// total, and only after a successful HTTP response or a POST that was written but never received
-// a status. A refused request or a connection that failed before writing incurs no estimate.
+// attemptUsage uses provider counts where available. A message_start output count is
+// provisional: use the larger of it and the estimate until the provider reports its final
+// output count. Estimate input only after acceptance or a POST written without a status.
 func (t *modelTransport) attemptUsage(price Price, generated int, complete Usage) Usage {
 	if !complete.Metered {
 		t.meter.mu.Lock()
-		raw := t.meter.usage
+		raw, outputFinal := t.meter.usage, t.meter.outputFinal
 		t.meter.mu.Unlock()
 		complete = priced(raw, price)
 		if n := int(t.replyBytes.Load()); n > 0 {
@@ -159,8 +166,9 @@ func (t *modelTransport) attemptUsage(price Price, generated int, complete Usage
 				complete.Input = max(0, estimatedTokens(n)-complete.CacheRead-complete.CacheWrite)
 				complete.Estimated = true
 			}
-			if raw.OutputTokens.Total == nil {
-				complete.Output = max(complete.Reasoning, estimatedTokens(generated))
+			estimate := max(complete.Reasoning, estimatedTokens(generated))
+			if raw.OutputTokens.Total == nil || !outputFinal && estimate > complete.Output {
+				complete.Output = estimate
 				complete.Estimated = true
 			}
 		}

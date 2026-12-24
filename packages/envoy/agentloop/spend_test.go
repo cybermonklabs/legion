@@ -54,18 +54,35 @@ func TestCallStreamIdleCountsKeepAlives(t *testing.T) {
 	}
 }
 
-func TestAnthropicDoNotRetryOverridesStatus(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		base := &memoryReply{reply: reply{status: http.StatusServiceUnavailable, headers: map[string]string{
-			"Retry-After": "3", "x-should-retry": "false",
-		}, body: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"do not retry"}}`)}}
-		m := memoryRequest(AnthropicMessages, base)
-		start := time.Now()
-		result, err := Call(t.Context(), CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 5, Time: time.Minute, base: base})
-		if err != nil || base.calls != 1 || time.Since(start) != 0 || result.RetryAfter != 3*time.Second {
-			t.Fatalf("calls %d, elapsed %s, result %+v, error %v", base.calls, time.Since(start), result, err)
-		}
-	})
+func TestRetryHeaderOverridesStatus(t *testing.T) {
+	for _, kind := range []Kind{AnthropicMessages, OpenAIResponses, OpenAIChat} {
+		t.Run(string(kind), func(t *testing.T) {
+			for _, row := range []struct {
+				header        string
+				status, calls int
+				bound         time.Duration
+			}{
+				{"false", http.StatusServiceUnavailable, 1, time.Minute},
+				{"true", http.StatusConflict, 2, time.Minute},
+				{"true", http.StatusConflict, 1, 2 * time.Second},
+			} {
+				synctest.Test(t, func(t *testing.T) {
+					base := &memoryReply{reply: reply{status: row.status, headers: map[string]string{
+						"Retry-After": "3", "x-should-retry": row.header,
+					}, body: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"fixture"}}`)}}
+					m := memoryRequest(kind, base)
+					start := time.Now()
+					result, err := Call(t.Context(), CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 5, Time: row.bound, base: base})
+					wantElapsed := time.Duration(row.calls-1) * 3 * time.Second
+					if err != nil || base.calls != row.calls || time.Since(start) != wantElapsed ||
+						result.Status != row.status || result.RetryAfter != 3*time.Second {
+						t.Fatalf("status %d header %s: calls %d (want %d), elapsed %s, result %+v, error %v",
+							row.status, row.header, base.calls, row.calls, time.Since(start), result, err)
+					}
+				})
+			}
+		})
+	}
 }
 
 const billedStart = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"usage\":{\"input_tokens\":41,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3,\"output_tokens\":2}}}\n\n"

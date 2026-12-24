@@ -268,7 +268,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body = t.watchIdle(wireCtx, cancel, resp.Body)
 		if resp.StatusCode/100 != 2 {
 			t.peekFilter(resp)
-			if httpoutage.Is(resp.StatusCode) {
+			if retryStatus(resp) {
 				if wait, named := serverwait.Read(resp.Header, t.clock.Now()); named {
 					t.named.Store(int64(wait))
 				}
@@ -725,13 +725,18 @@ func retryable(resp *http.Response, err error, c Clock) (time.Duration, bool) {
 	if err != nil {
 		return defaultRetryWait, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 	}
-	if !httpoutage.Is(resp.StatusCode) {
+	if !retryStatus(resp) {
 		return 0, false
 	}
 	if wait, named := serverwait.Read(resp.Header, c.Now()); named {
 		return wait, true
 	}
 	return defaultRetryWait, true
+}
+
+func retryStatus(resp *http.Response) bool {
+	return httpoutage.Is(resp.StatusCode) ||
+		resp.StatusCode >= http.StatusBadRequest && resp.Header.Get("X-Should-Retry") == "true"
 }
 
 func waitable(ctx context.Context, wait time.Duration, c Clock, end time.Time) bool {

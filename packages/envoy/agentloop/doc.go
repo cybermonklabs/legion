@@ -76,8 +76,8 @@
 // both the end on that clock and any deadline of the caller's own context leave more than the
 // wait. It retries at once, too, on a 401 to the first attempt, with the endpoint's token read
 // again, so a token file rewritten since the first attempt read it is read. A call makes two
-// attempts at most: the retry's own answer, a second 401 or an outage, is the call's. No other
-// status is retried, and x-should-retry: false suppresses even an otherwise eligible retry.
+// attempts at most. On HTTP errors, x-should-retry overrides status-based retry eligibility in
+// both directions; it does not extend the time bound or allow a second retry.
 // A broken body is never retried on the same route. A response body with five minutes between
 // bytes ends with FaultTime; keep-alive bytes count, and the whole-call deadline still applies.
 // FaultProviderError carries the last HTTP failure in Result.Status, so a caller can tell
@@ -99,8 +99,9 @@
 // a reply. Both are read off the SDK's stream of raw provider chunks, which the run asks for on
 // those two protocols and no other. The transport observes complete usage frames during a
 // Call, before the SDK can discard them on failure or cancellation. CallResult.AttemptUsage
-// retains reported counts and marks estimates of missing counts separately. Estimates use four
-// bytes per token after acceptance or after a request was written with no HTTP status.
+// retains reported counts and marks estimates separately. Estimates use four bytes per token
+// after acceptance or after a request was written with no HTTP status. For a broken Anthropic
+// stream, the initial output count is a floor until the provider reports final usage.
 // The transport also reads the start of a failed response to report a content filter's verdict.
 //
 // A caller with read-only message blocks can keep a RequestPrefix for sequential calls in one

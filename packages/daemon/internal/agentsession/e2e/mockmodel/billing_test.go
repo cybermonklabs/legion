@@ -22,7 +22,7 @@ import (
 // of which usage fields the harness decodes. Cut its wire bytes before, at and after the
 // usage boundaries, then at reproducible random offsets, through the real SDK and journal builder.
 func TestRecordedSpendMatchesMockBillingAtStreamCuts(t *testing.T) {
-	st := Step{Text: strings.Repeat("A useful partial answer. ", 8)}
+	st := Step{Text: strings.Repeat("A useful partial answer. ", 80)}
 	blocks, _ := content(st, 0)
 	var cut, sent atomic.Int64
 	var calls atomic.Int64
@@ -74,7 +74,23 @@ func TestRecordedSpendMatchesMockBillingAtStreamCuts(t *testing.T) {
 	if start <= 2 || stop <= start {
 		t.Fatal("the mock did not send its separate start and terminal usage frames")
 	}
+	// This ASCII fixture emits two equal text deltas. The writer's billing checkpoints
+	// are complete wire frames, not the harness's interpretation of the usage events.
+	var deltaEnds []int
+	at := 0
+	for _, frame := range bytes.SplitAfter(wire, []byte("\n\n")) {
+		at += len(frame)
+		if bytes.Contains(frame, []byte(`"type":"text_delta"`)) {
+			deltaEnds = append(deltaEnds, at)
+		}
+	}
+	if len(deltaEnds) != 2 {
+		t.Fatalf("the mock sent %d text deltas, want two", len(deltaEnds))
+	}
 	cuts := []int{0, 1, start - 1, start, start + 1, stop - 1, stop, stop + 1, len(wire) - 1}
+	for _, end := range deltaEnds {
+		cuts = append(cuts, end-1, end, end+1)
+	}
 	random := rand.New(rand.NewPCG(44, 9156))
 	for range 24 {
 		cuts = append(cuts, random.IntN(len(wire)))
@@ -85,16 +101,26 @@ func TestRecordedSpendMatchesMockBillingAtStreamCuts(t *testing.T) {
 			before := calls.Load()
 			r, out, err := record()
 			wantIn, wantOut := input, 1
-			estimated := n < start
+			metered := n >= start
+			estimated := !metered
 			switch {
-			case estimated:
+			case !metered:
 				wantIn, wantOut = (inputBytes+3)/4, 0
 			case n >= stop:
 				wantOut = generated
+			default:
+				generatedBytes := 0
+				for _, end := range deltaEnds {
+					if n >= end {
+						generatedBytes += len(st.Text) / 2
+					}
+				}
+				wantOut = max(wantOut, (generatedBytes+3)/4)
+				estimated = wantOut > 1
 			}
 			wantCost := float64(wantIn + 2*wantOut)
 			if err != nil || out.Code != event.CodeCostLimit || calls.Load() != before+1 || r.Fault == nil || len(r.Items) != 0 ||
-				r.Usage.Input != wantIn || r.Usage.Output != wantOut || r.Usage.CostUSD != wantCost || r.Usage.Metered == estimated || r.Usage.Estimated != estimated {
+				r.Usage.Input != wantIn || r.Usage.Output != wantOut || r.Usage.CostUSD != wantCost || r.Usage.Metered != metered || r.Usage.Estimated != estimated {
 				t.Fatalf("reply %+v, outcome %+v, error %v, calls %d; want no reply, one attempt, %d/%d tokens at $%v (estimated: %t)", r, out, err, calls.Load()-before, wantIn, wantOut, wantCost, estimated)
 			}
 		})
