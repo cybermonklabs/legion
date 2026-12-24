@@ -72,6 +72,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `patch` and `tar` declare Ubuntu 24.04's tools from `bazel/deb/patch.lock.json` and `bazel/deb/tar.lock.json`.
   `bun_checkout` also declares `tar` to extract and archive the install.
+  The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
+  If the test itself invokes `tar`, name it in `tools`.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.

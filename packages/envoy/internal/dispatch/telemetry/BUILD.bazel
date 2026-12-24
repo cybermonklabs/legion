@@ -99,6 +99,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_issue_lives_starting_state_test": [
         "TestAStatusFirstSeenOnALaterWriteIsNoMove",
+    ],
+    "telemetry_containers_issue_lives_starting_state_migration_test": [
         "TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates",
     ],
     "telemetry_containers_issue_prs_test": [
@@ -254,6 +256,8 @@ CONTAINER_PARTS = {
 _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
+    "telemetry_containers_issue_lives_starting_state_migration_test": ("small", 60),
+    "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
     "telemetry_containers_issue_prs_test": ("medium", 120),
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
@@ -264,6 +268,7 @@ _PART_BUDGETS = {
 _MEDIUM_BUDGET = ("medium", 300)
 
 _TIMEOUT_FOR_SIZE = {
+    "small": "short",
     "medium": "moderate",
     "large": "long",
 }
@@ -286,6 +291,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
+    "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
