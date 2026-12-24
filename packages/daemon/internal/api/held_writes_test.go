@@ -342,6 +342,8 @@ func TestAQueuedPhaseWorkersRetryRestartsItsPhaseWhileItsWritesAreHeld(t *testin
 			token, _ := h.launchIn(statusRoot, statusChild, claim.RoleImplementer)
 			h.ready(token, "ses_implementer", 1)
 			workingIssue(t, h, phase.Implementing)
+			const entry = 7
+			seedEntryRun(t, h, statusChild, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."})
 			route := "/legion/v1/operator/claims/" + string(token)
 			if recorder := h.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
 				t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -391,8 +393,8 @@ func TestAQueuedPhaseWorkersRetryRestartsItsPhaseWhileItsWritesAreHeld(t *testin
 					after.Phase, after.MovedAt, before.MovedAt)
 			}
 			_, start := queuedStart(t, h, statusChild, claim.RoleImplementer)
-			if !start.ResendEntry {
-				t.Errorf("the retry queued %+v, want a resend of the implementing step", start)
+			if !start.ResendEntry || start.Entry != entry {
+				t.Errorf("the retry queued %+v, want a resend of implementing entry %d", start, entry)
 			}
 		})
 	}
