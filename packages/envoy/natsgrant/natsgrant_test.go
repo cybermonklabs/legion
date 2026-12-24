@@ -766,6 +766,9 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.team.deploy-squad",
 		"envoy.private.direct_send.origin.ses_a.msg.1",
 		"notifications.envoy.relayreply",
+		"notifications.envoy.refused_message_end",
+		"notifications.envoy.refused_message_endx.ses_a",
+		"notifications.envoy.refused_message_end.ses_a.extra",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
@@ -791,6 +794,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.relayreply.other.t1",
 		"notifications.envoy.resume.ses_a",
 		"notifications.envoy.exceptions.notifications.agent.ses_a",
+		"notifications.envoy.refused_message_end.ses_a",
 		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
 		"envoy.private.direct_send.handled.ses_a.msg.1.stream.15.event",
 	} {
@@ -866,6 +870,56 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 				"$JS.API.STREAM.PURGE.KV_envoy_last_seen",
 			} {
 				require.False(t, admits(grant.Publish, subject), "%s(%q) publishes %s", name, id, subject)
+			}
+		}
+	}
+}
+
+func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testing.T) {
+	const (
+		info   = "$JS.API.STREAM.INFO.KV_envoy_refusals"
+		create = "$JS.API.STREAM.CREATE.KV_envoy_refusals"
+		update = "$JS.API.STREAM.UPDATE.KV_envoy_refusals"
+		direct = "$JS.API.DIRECT.GET.KV_envoy_refusals."
+		keys   = "$KV.envoy_refusals."
+	)
+	for _, machine := range []struct{ id, own, other string }{
+		{"m", "listener-m", "listener-host/252Eexample/252Einternal"},
+		{"host.example.internal", "listener-host/252Eexample/252Einternal", "listener-m"},
+	} {
+		own := keys + "refusal." + machine.own + ".digest.ses_a"
+		other := keys + "refusal." + machine.other + ".digest.ses_a"
+		for _, row := range []struct {
+			name       string
+			grant      natsgrant.Permissions
+			records    bool
+			configures bool
+		}{
+			{"Listener", natsgrant.Listener(machine.id), true, true},
+			{"ListenerHost", natsgrant.ListenerHost(machine.id), true, true},
+			{"WebhookListener", natsgrant.WebhookListener(machine.id), true, true},
+			{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine.id), true, true},
+			{"Dispatch", natsgrant.Dispatch(machine.id), true, true},
+			{"Host", natsgrant.Host(machine.id), true, false},
+			{"Edge", edge(t, machine.id, "PRIV"), false, false},
+		} {
+			for _, subject := range []string{info, own, direct + own} {
+				require.Equal(t, row.records, admits(row.grant.Publish, subject), "%s(%q) publishing %s", row.name, machine.id, subject)
+			}
+			for _, subject := range []string{create, update} {
+				require.Equal(t, row.configures, admits(row.grant.Publish, subject), "%s(%q) publishing %s", row.name, machine.id, subject)
+			}
+			for _, key := range []string{other, strings.TrimSuffix(own, ".ses_a"), own + ".extra"} {
+				for _, subject := range []string{key, direct + key} {
+					require.False(t, admits(row.grant.Publish, subject), "%s(%q) publishes %s", row.name, machine.id, subject)
+				}
+			}
+			for _, subject := range []string{
+				"$JS.API.STREAM.MSG.GET.KV_envoy_refusals",
+				"$JS.API.CONSUMER.CREATE.KV_envoy_refusals.watch",
+				"$JS.API.STREAM.PURGE.KV_envoy_refusals",
+			} {
+				require.False(t, admits(row.grant.Publish, subject), "%s(%q) publishes %s", row.name, machine.id, subject)
 			}
 		}
 	}

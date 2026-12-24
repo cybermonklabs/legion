@@ -640,13 +640,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// more, the HNSW freeze one more, the four sequential boot repairs one more, and the three CI
-// holds six more. The parent status repair before a process serves uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (HNSWFreezeConnections), so a serving process opens at most 134 connections
-// (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize).
-// Count serving, surge and terminating pods and other clients together. Read SHOW
-// max_connections on the target instance before changing a deployment's replica or roll limits.
+// one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
+// intake holds and renewals six more, and the push sender's hold and renewal two more.
+// The parent status repair before a process serves uses issue owner locks instead of a lease.
+// The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
+// A serving process opens at most 136 connections (ConnectionsPerProcess, including
+// healthRetirementAllowance). Count serving, surge and terminating pods and other clients
+// together, and read SHOW max_connections before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -660,7 +660,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 42
+const LeasePoolSize = 44
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
