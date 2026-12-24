@@ -675,7 +675,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
-	boardIndex := board && q == "" && !filters.OpenAsks && !order.rank()
+	boardIndex := board && !filters.OpenAsks && !order.rank()
 	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
@@ -693,7 +693,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		listed: claimRoster,
 	}
 	if read.texts.board {
-		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin}
+		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
 	}
 	if !filters.Pinned && routeStatus != "" {
 		var roster routeRoster

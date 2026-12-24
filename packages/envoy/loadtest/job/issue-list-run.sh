@@ -1578,7 +1578,7 @@ explain_statement_timeout=60s
 
 
 explain_forms() {
-  local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions titles
+  local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions titles folds="none"
   mkdir -p -- "$dir"
   logged explain-reset "$lt/stack.sh" reset "$out/explain-dispatch.log" || fail "stack.sh reset before the forms' EXPLAIN failed (explain-reset.log)"
 
@@ -1587,7 +1587,17 @@ explain_forms() {
   extensions=$(stack_psql dispatch -c "select extname || ' ' || extversion from pg_extension order by extname") || fail "the stack's database lists no extensions"
   titles=$(stack_psql dispatch -c "select count(*) filter (where octet_length(title) <> char_length(title)) || ' of ' || count(*) from issues") ||
     fail "the stack's database counts no titles of issues"
-  printf 'version: %s\nextensions:\n  %s\ntitles outside ASCII: %s\n' "$version" "${extensions//$'\n'/$'\n  '}" "$titles" >"$out/database.txt"
+  if [ "$(stack_psql dispatch -c "select to_regclass('public.issue_folds') is not null")" = t ]; then
+    folds=$(stack_psql dispatch -c "select count(*) || ' rows, ' || pg_relation_size('issue_folds') || ' bytes of heap, ' ||
+      pg_total_relation_size('issue_folds') || ' bytes with its index and TOAST, against ' || pg_relation_size('issues') || ' bytes of heap of issues' from issue_folds") ||
+      fail "the stack's database sizes no issue_folds"
+    folds+=", the migration's fill again in a rolled-back transaction: $(stack_psql dispatch -c "begin; truncate issue_folds;
+      explain (analyze, format json) insert into issue_folds (key, project_key, key_folded, title_folded)
+        select key, project_key, issue_fold(key), issue_fold(title) from issues;
+      rollback" | jq -r '.[0] | "\(.["Execution Time"]) ms for \(.Plan.Plans[0]["Actual Rows"]) rows"')" ||
+      fail "the stack's database runs no fill of issue_folds"
+  fi
+  printf 'version: %s\nextensions:\n  %s\ntitles outside ASCII: %s\nissue_folds: %s\n' "$version" "${extensions//$'\n'/$'\n  '}" "$titles" "$folds" >"$out/database.txt"
   upload "$out/database.txt"
 
   explain_pass "$dir" "$pages" "${@:3}"
