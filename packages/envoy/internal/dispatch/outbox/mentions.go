@@ -1421,7 +1421,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			continue
 		}
-		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !native.ValidSubjectToken(sessionID) {
+		if strings.HasPrefix(held.destination, contracts.AgentTopicPrefix) && !sendableSessionSubject(held.destination) {
 			deps.held.forget(held)
 			records = append(records, fallbackRecord{held: held, settled: true, invalidSubject: true})
 			continue
@@ -1489,6 +1489,11 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		records = append(records, fallbackRecord{held: item.held, settled: true, published: true})
 	}
 	return full, false, probeFailed && !(connectionReplaced(changed) && deps.Publisher.Connected())
+}
+
+func sendableSessionSubject(subject string) bool {
+	session, ok := subjectnames.AgentSession(subject)
+	return ok && subjectnames.OldForm(subject) == subject && native.ValidSubjectToken(session)
 }
 
 type fallbackDecision int
