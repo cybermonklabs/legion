@@ -501,39 +501,23 @@ const noAnswer = 750 * time.Millisecond
 // caller needs an answer, so silence never reads as an empty list of answers.
 func answered(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*natsgo.Msg {
 	t.Helper()
-	inbox := conn.NewInbox() // not NewRespInbox, for jsExchange's reason
-	sub, err := conn.SubscribeSync(inbox)
-	require.NoError(t, err)
-	defer func() { _ = sub.Unsubscribe() }()
-	require.NoError(t, conn.PublishRequest(subject, inbox, body))
-	require.NoError(t, conn.Flush())
-	var got []*natsgo.Msg
-	end := time.Now().Add(noAnswer)
-	for {
-		msg, err := sub.NextMsg(time.Until(end))
-		switch {
-		case errors.Is(err, natsgo.ErrTimeout):
-			require.NotEmpty(t, got, "no answer to %s within %s", subject, noAnswer)
-			return got
-		case errors.Is(err, natsgo.ErrNoResponders):
-			continue
-		}
-		require.NoError(t, err)
-		got = append(got, msg)
-	}
+	return answeredEach(t, conn, body, subject)[subject]
 }
 
-// answeredEach is answered for each of subjects, sent together so the requests share one wait.
-func answeredEach(t *testing.T, conn *natsgo.Conn, subjects []string) map[string][]*natsgo.Msg {
+func answeredEach(t *testing.T, conn *natsgo.Conn, body []byte, subjects ...string) map[string][]*natsgo.Msg {
 	t.Helper()
 	subs := make(map[string]*natsgo.Subscription, len(subjects))
+	defer func() {
+		for _, sub := range subs {
+			_ = sub.Unsubscribe()
+		}
+	}()
 	for _, subject := range subjects {
-		inbox := conn.NewInbox()
+		inbox := conn.NewInbox() // not NewRespInbox, for jsExchange's reason
 		sub, err := conn.SubscribeSync(inbox)
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = sub.Unsubscribe() })
-		require.NoError(t, conn.PublishRequest(subject, inbox, nil))
 		subs[subject] = sub
+		require.NoError(t, conn.PublishRequest(subject, inbox, body))
 	}
 	require.NoError(t, conn.Flush())
 	end := time.Now().Add(noAnswer)
