@@ -1,0 +1,14 @@
+["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay"]	120
+["TestACloseReadKeepsItsReadStartGeneration"]	120
+["TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable"]	120
+["TestAForcePushBackFromTheHeldCommitNamesTheCommitItLeftTheBranchAt"]	120
+["TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon"]	120
+["TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry"]	120
+["TestAPauseStopAfterTheCommitFindsTheReleaseCommitted"]	120
+["TestASlotWaitOutdatesAStandingDecline"]	120
+["TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce"]	120
+["TestBlockerMergeUsesForeignGenerationObservationBeforeFirstStepLive"]	120
+["TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories"]	120
+["TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead"]	120
+["TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations"]	120
+["TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication"]	120
