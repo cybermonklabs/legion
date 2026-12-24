@@ -213,7 +213,11 @@ bun_output(
     name = "profile_pack",
     testonly = True,
     srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
-    command = ["bash", "scripts/e2e/lib/pack-plugin.sh", "pi-envoy"],
+    command = [
+        "bash",
+        "scripts/e2e/lib/pack-plugin.sh",
+        "pi-envoy",
+    ],
     tools = ["//bazel/tools:jq"],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
