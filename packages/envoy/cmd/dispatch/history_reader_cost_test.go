@@ -35,7 +35,8 @@ const (
 // arm also holds a project the person may not read, whose issue's 20 comments by mallory name the
 // issue read, so that each reading applies the access rule to its links: the seed writes the
 // project and its links through the arm's API and makes the project private on the arm's database,
-// as no route does, and fails unless the person's read of that issue answers 404.
+// as no route does, and fails unless the person's read of that issue answers 404 on this build's
+// arm; the base arm logs its answer, which the base build's own access rule decides.
 //
 // It starts the two arms (startCostArms): this build and the build of the commit BASELINE_SHA
 // names, each on an empty database of its own, seeds the shape through each arm's own API, waits
@@ -167,8 +168,10 @@ func seedHistoryReaderPrivateProject(t *testing.T, arm *costArm, issue string) {
 		readCostOther, historyReaderPrivate); err != nil {
 		t.Fatalf("%s: make %s private: %v", arm.name, historyReaderPrivate, err)
 	}
-	if answer := arm.server.send(t, http.MethodGet, "/api/v1/issues/"+private.Key, "", asUser(costLogin)); answer.status != http.StatusNotFound {
+	answer := arm.server.send(t, http.MethodGet, "/api/v1/issues/"+private.Key, "", asUser(costLogin))
+	if arm.head && answer.status != http.StatusNotFound {
 		t.Fatalf("%s: the person reads %s of the private project %s: status %d, want 404: %s", arm.name, private.Key, historyReaderPrivate, answer.status, answer.body)
 	}
+	t.Logf("%s: the person's read of %s answers %d", arm.name, private.Key, answer.status)
 	t.Logf("%s: %d comment(s) of %s, of the project %s the person may not read, name %s", arm.name, historyReaderPrivates, private.Key, historyReaderPrivate, issue)
 }
