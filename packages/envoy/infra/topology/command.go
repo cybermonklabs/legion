@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -21,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--fixture-capacity <stream>=<bytes>]...
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
@@ -38,11 +41,38 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Neither reads, reports or changes a stream the table does not declare.
-  list prints the declared table as one JSON object without connecting: fileStore (the bytes
-    each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+  Neither reads, reports or changes a stream the table does not declare. Each store apply makes or
+    updates carries the table's version and the digest of its inputs in its metadata. The one
+    input is the session bucket's age, which both read from ENVOY_SESSION_MAX_AGE, a positive Go
+    duration, or the table's own 2h0m0s where it is unset or blank.
+  A store whose byte limit waits for inputs its owners owe is unresolved: apply makes none of it
+    and prints a line that names it and what it waits for, check prints a missing one, and a
+    setting only the held streams update makes, as owed, and neither exits 1 for it alone. apply
+    prints a line for each such owed setting too, and for a keyed lane a stream lacks.
+  A bucket a listener copies is never made: apply updates one the hub holds, names a missing one
+    with its repair, applies every other store and exits 1.
+  apply reads its pod input from the environment, and a malformed value exits 2:
+    ENVOY_TOPOLOGY_HOLD unset or reserved holds the reserved rows, ENVOY_NOTIFICATIONS' and
+      ENVOY_MAILBOXES': apply prints a held line for each, sends no create or update of its
+      stream or consumers, makes each declared consumer its existing stream lacks, and refuses
+      every other difference; under the hold a refusal, an update the hub has no file-store room
+      for included, exits 0. off holds nothing, and a refusal exits 1.
+    ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
+      plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
+    ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
+      and ENVOY_TOPOLOGY_CUT_STATE (set, unset or absent) name the grant the run expects. apply's
+      first request is a create of ENVOY_CI_EVENTS the server cannot parse: its JetStream error
+      shows the pre-cut grant and its refusal the post-cut grant. A run that expects no grant, or
+      whose probe shows another or neither within 5 seconds, exits 1 without acting.
+    ENVOY_TOPOLOGY_REPORT, <namespace>/<name>, names the ConfigMap apply records its run in,
+      through the pod's Kubernetes API access, and ENVOY_TOPOLOGY_AUTH_GENERATIONS,
+      <namespace>/<deployment>=<generation>, comma-separated, the generations its job-hold
+      key records. Unset, apply writes no record.
+  list prints the declared table, at its own inputs, as one JSON object without connecting: the
+    table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
+    the stores that have one, with a tenth more for Raft; an unbounded or unresolved store adds
+    nothing), and each store's name, kind, owner, byte and message limits, age, copies and
+    durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
@@ -55,7 +85,12 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
-  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+  --fixture-capacity gives an unresolved stream a byte limit for a fixture hub, never for
+    production; apply alone takes it, once for each such stream, and refuses it for a stream the
+    table does not declare or whose byte limit it states.
+  Exit codes: 0 applied, or no difference but owed ones, or under the hold refusals alone; 1 a
+    difference, a refusal outside the hold, a missing copied bucket, a failed request or record
+    write, or a run that exits without acting; 2 usage or a malformed pod input.
 `
 
 const admissionInterval = 10 * time.Second
@@ -63,10 +98,16 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return commandWithClock(ctx, args, stdout, stderr, clock.Real())
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap})
 }
 
-func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
+type surroundings struct {
+	clock     waitClock
+	configMap func(configMapName) configMaps
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, around surroundings) int {
+	c := around.clock
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -95,6 +136,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
+	capacities := fixtureCapacities{}
+	if word == "apply" {
+		flags.Var(capacities, "fixture-capacity", "an unresolved stream's byte limit on a fixture hub, <stream>=<bytes>")
+	}
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -132,6 +177,14 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *placementWait < 0 {
 		return usage("--placement-wait must be 0 or greater")
 	}
+	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
+	if err != nil {
+		return usage(err.Error())
+	}
+	stores, err := withFixtureCapacities(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities)
+	if err != nil {
+		return usage(err.Error())
+	}
 	if word == "check" {
 		set := false
 		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
@@ -139,10 +192,28 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
+	var pod podInput
+	if word == "apply" {
+		if pod, err = readPodInput(os.LookupEnv); err != nil {
+			return usage(err.Error())
+		}
+		if pod.expect == 0 {
+			stderrf(stderr, "%s: exits without acting: %s\n", program, pod.refusal)
+			return 1
+		}
+	}
 
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	probed := make(chan error, 1)
 	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if probeRefusal(err) {
+			select {
+			case probed <- err:
+			default:
+			}
+			return
+		}
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			cancel(err)
 		}
@@ -158,23 +229,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-			return reconcile.Apply(ctx, conn, topology.Declared())
-		})
-		var printErr error
-		for _, change := range changes {
-			if _, printErr = fmt.Fprintln(stdout, change.String()); printErr != nil {
-				break
-			}
-		}
-		printOutputError(stderr, program, "the changes it made", printErr)
-		if err != nil {
-			printErrors(stderr, program, requestError(work, err))
-			return 1
-		}
-		return 0
+		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
+			stores: stores, pod: pod, configMap: around.configMap}
+		return applying.run(work, conn, probed)
 	}
-	differences, err := reconcile.Check(work, conn, topology.Declared())
+	differences, err := reconcile.Check(work, conn, stores)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -186,10 +245,43 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		printErrors(stderr, program, requestError(work, err))
 		return 1
 	}
-	if len(differences) > 0 {
+	if slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		return 1
 	}
 	return 0
+}
+
+type fixtureCapacities map[string]int64
+
+func (f fixtureCapacities) String() string { return fmt.Sprint(map[string]int64(f)) }
+
+func (f fixtureCapacities) Set(value string) error {
+	stream, raw, ok := strings.Cut(value, "=")
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if !ok || stream == "" || err != nil || limit <= 0 {
+		return fmt.Errorf("--fixture-capacity %q is no <stream>=<bytes> with a positive byte count", value)
+	}
+	if _, held := f[stream]; held {
+		return fmt.Errorf("--fixture-capacity names %s twice", stream)
+	}
+	f[stream] = limit
+	return nil
+}
+
+func withFixtureCapacities(stores []topology.Store, capacities fixtureCapacities) ([]topology.Store, error) {
+	for stream, limit := range capacities {
+		i := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == stream })
+		switch {
+		case i < 0:
+			return nil, fmt.Errorf("--fixture-capacity names %s, which the table does not declare", stream)
+		case !stores[i].Unresolved() || stores[i].Stream == nil:
+			return nil, fmt.Errorf("--fixture-capacity names %s, whose byte limit the table states", stream)
+		}
+		config := *stores[i].Stream
+		config.MaxBytes = limit
+		stores[i].Stream = &config
+	}
+	return stores, nil
 }
 
 func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {

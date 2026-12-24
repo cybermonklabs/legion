@@ -11,6 +11,7 @@ import (
 )
 
 type listing struct {
+	Version   string        `json:"version"`
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`
 }
@@ -49,8 +50,22 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
+	data, err := listingJSON()
+	if err != nil {
+		stderrf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	if _, err := stdout.Write(data); err != nil {
+		stderrf(stderr, "%s: write: %v\n", program, err)
+		return 1
+	}
+	return 0
+}
+
+func listingJSON() ([]byte, error) {
 	rows := topology.Declared()
 	out := listing{
+		Version:   topology.Version,
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
 	}
@@ -75,12 +90,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
+		return nil, err
 	}
-	if _, err := stdout.Write(append(data, '\n')); err != nil {
-		stderrf(stderr, "%s: write: %v\n", program, err)
-		return 1
-	}
-	return 0
+	return append(data, '\n'), nil
 }

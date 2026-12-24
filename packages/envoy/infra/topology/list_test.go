@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,17 +17,31 @@ import (
 )
 
 type listing struct {
-	FileStore int64 `json:"fileStore"`
-	Stores    []struct {
-		Name      string   `json:"name"`
-		Kind      string   `json:"kind"`
-		Owner     string   `json:"owner"`
-		MaxBytes  int64    `json:"maxBytes"`
-		MaxMsgs   int64    `json:"maxMsgs"`
-		MaxAge    string   `json:"maxAge"`
-		Replicas  int      `json:"replicas"`
-		Consumers []string `json:"consumers"`
-	} `json:"stores"`
+	Version   string        `json:"version"`
+	FileStore int64         `json:"fileStore"`
+	Stores    []listedStore `json:"stores"`
+}
+
+type listedStore struct {
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Owner     string   `json:"owner"`
+	MaxBytes  int64    `json:"maxBytes"`
+	MaxMsgs   int64    `json:"maxMsgs"`
+	MaxAge    string   `json:"maxAge"`
+	Replicas  int      `json:"replicas"`
+	Consumers []string `json:"consumers"`
+}
+
+func (l listing) store(t *testing.T, name string) listedStore {
+	t.Helper()
+	for _, store := range l.Stores {
+		if store.Name == name {
+			return store
+		}
+	}
+	t.Fatalf("the listing holds no store %s", name)
+	return listedStore{}
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
@@ -41,48 +56,48 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
 	var keys map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &keys))
-	require.NotContains(t, keys, "version")
+	require.Equal(t, topology.Version, listed.Version)
 	require.NotContains(t, keys, "inputsDigest")
+	require.NotContains(t, keys, "sessionMaxAge")
 	declared := topology.Declared()
 	require.Equal(t, reconcile.FileStore(declared), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
-		switch listed.Stores[i].Name {
-		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS":
+		if listed.Stores[i].Name == "ENVOY_CI_REVISIONS" {
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
 	}
-	privateProjects := listed.Stores[3]
-	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
+	privateProjects := listed.store(t, "KV_envoy_private_projects")
 	require.Equal(t, "bucket", privateProjects.Kind)
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[4]
-	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
+	ci := listed.store(t, "ENVOY_CI_EVENTS")
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
 	require.Equal(t, 3, ci.Replicas)
 	require.Positive(t, ci.MaxBytes)
 	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
-	copies := listed.Stores[len(listed.Stores)-2]
-	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
+	copies := listed.store(t, "ENVOY_CI_COPIES")
 	require.Equal(t, "stream", copies.Kind)
 	require.Equal(t, "12h0m0s", copies.MaxAge)
 	require.Equal(t, 3, copies.Replicas)
 	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
-	receipts := listed.Stores[len(listed.Stores)-1]
-	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
+	receipts := listed.store(t, "ENVOY_CI_RECEIPTS")
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
 	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
-	require.Equal(t, "bucket", listed.Stores[0].Kind)
+	notifications := listed.store(t, topology.Stream)
+	require.Equal(t, []string{topology.ClickHouseNotificationsDurable}, notifications.Consumers)
+	control := listed.store(t, topology.ControlStream)
+	require.Equal(t, "48h0m0s", control.MaxAge)
+	require.LessOrEqual(t, control.MaxBytes, int64(0), "an unresolved row lists no byte limit")
 }
 
 func TestTopologyListIncludesIntake(t *testing.T) {
@@ -126,22 +141,21 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 	}
 }
 
-func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
+func TestTopologyListPrintsTheCIEventsRowAtHalfItsInputsLimit(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
 	var listed listing
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
-	ci := listed.Stores[4]
-	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
-	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
-	jobsAlone := topology.Declared()
-	for _, row := range jobsAlone {
+	ci := listed.store(t, "ENVOY_CI_EVENTS")
+	require.Equal(t, int64(298_605_084_672), ci.MaxBytes)
+	without := topology.Declared()
+	for _, row := range without {
 		if row.Name() == "ENVOY_CI_EVENTS" {
-			row.Stream.MaxBytes = 106_184_048_640
+			row.Stream.MaxBytes = 0
 		}
 	}
-	require.Equal(t, int64(31_517_573_120), listed.FileStore-reconcile.FileStore(jobsAlone))
+	require.Equal(t, int64(328_465_593_139), listed.FileStore-reconcile.FileStore(without))
 }
 
 func TestTopologyListRequiresJSON(t *testing.T) {
@@ -154,8 +168,8 @@ func TestTopologyListRequiresJSON(t *testing.T) {
 
 func TestTheFileStoreIsTheByteLimitsWithTheirRaftRoom(t *testing.T) {
 	t.Parallel()
-	rows := topology.Declared()[1:2]
-	require.Equal(t, topology.MeasureStream, rows[0].Name())
+	rows := topology.Declared()
+	rows = rows[slices.IndexFunc(rows, func(row topology.Store) bool { return row.Name() == topology.MeasureStream }):][:1]
 	rows[0].Stream.MaxBytes = 1<<20 + 3
 	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows))
 }

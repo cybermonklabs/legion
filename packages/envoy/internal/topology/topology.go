@@ -29,13 +29,14 @@ func (e *APIError) Error() string {
 }
 
 const (
-	errCodeStreamNotFound         = 10059
-	errCodeConsumerNotFound       = 10014
-	errCodeConsumerDoesNotExist   = 10149
-	errCodeStreamNameExists       = 10058
-	errCodeConsumerExists         = 10148
-	ErrCodeTemporarilyUnavailable = 10008
-	ErrCodeNoSuitablePeers        = 10005
+	errCodeStreamNotFound           = 10059
+	errCodeConsumerNotFound         = 10014
+	errCodeConsumerDoesNotExist     = 10149
+	errCodeStreamNameExists         = 10058
+	errCodeConsumerExists           = 10148
+	ErrCodeTemporarilyUnavailable   = 10008
+	ErrCodeNoSuitablePeers          = 10005
+	errCodeStorageResourcesExceeded = 10047
 )
 
 func isAPIError(err error, code uint16) bool {

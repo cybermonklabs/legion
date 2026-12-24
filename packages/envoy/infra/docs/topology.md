@@ -4,29 +4,52 @@
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
-It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
-Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
+The table holds one row for every stream and bucket of the hub, each in its owner's file
+(`topology/rows_<owner>.go`, intake's in `topology/intake.go`) with its owner, its writer and write
+rule, whether the backup takes it and the source of its byte limit.
+Its streams are `ENVOY_NOTIFICATIONS` with ClickHouse's `clickhouse-notifications`, `ENVOY_CONTROL`,
+`ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`,
+`ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`, and `ENVOY_INTAKE_DELIVERIES` with
+`envoy-intake-github` and `envoy-intake-slack`; its object store is `envoy_intake_bodies`; and its
+key-value buckets are `envoy_dpop_proofs`, `legion_agents`, `legion_tasks`, `envoy_interests`,
+`envoy_sessions`, `envoy_known_sessions`, `envoy_roles`, `envoy_ci_state`,
+`envoy_webhook_redelivery`, `envoy_listener`, `envoy_last_seen`, `envoy_private_projects`,
+`envoy_ci_evidence`, `envoy_fanout` and `envoy_fanout_liveness`.
+Apply the intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane uses
-`ENVOY_NOTIFICATIONS`; see [the notification stream purge procedure](nats-hub.md#purging-the-notification-stream).
+delete undeclared streams such as `ENVOY_CI_REVISIONS`. See
+[the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
+
+`ENVOY_CONTROL` captures `notifications.envoy.control.>` for 48 hours with deletes and purges
+denied and no per-message TTL. Its byte limit waits for the capacity bounds of INFRA-8632 and
+INFRA-8633, so the row is unresolved: `apply` makes no such store, prints
+`left stream ENVOY_CONTROL unmade: its byte limit waits for INFRA-8632's capacity bound and
+INFRA-8633's capacity bound, so no apply makes it` and still exits `0`, and `check` prints the
+store missing as owed. On a fixture hub, `apply --fixture-capacity ENVOY_CONTROL=<bytes>` makes
+it at that byte limit with the row's other settings; the flag takes only an unresolved stream and
+is never for production.
+
+Each store `apply` makes or updates carries the table's version in `envoy.topology.version` and
+the digest of its inputs in `envoy.topology.inputs`. The one input is the session bucket's age,
+which `apply` and `check` read from `ENVOY_SESSION_MAX_AGE`, a positive Go duration, or `2h0m0s`
+where it is unset or blank; any other value is a usage error.
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
 and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
 with `ENVOY_CI_LANE=on`.
-It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
-duplicate window, so a reader reads up to 72 hours back.
+It uses limits retention, file storage, three replicas, discard new, and a 72-hour age equal to
+its 72-hour duplicate window, so a reader reads up to 72 hours back and a delivery GitHub sends
+again within 72 hours is stored once.
 Its one declared consumer is ClickHouse's durable `clickhouse-ci`: a pull consumer of explicit
 acknowledgement over `notifications.ci.>`, from the first message, replayed at once, with no
 redelivery limit, at most 10,000 deliveries unacknowledged, a 60-second ack wait and no replica
 count of its own, so it keeps as many copies as the stream, also on a held stream of fewer copies
 than the row's.
-Its byte limit is summed over the two kinds: 72 hours of each kind's busiest-hour deliveries at
-that kind's message size, at 70%, from the readings `workflow_job.rate`, `workflow_job.size`,
-`workflow_run.rate` and `workflow_run.size` in `topology/testdata/ci-events-readings.json`; past it
-the oldest messages are dropped, sooner where the messages run larger than those readings or the
-rates higher.
+Its byte limit is twice its input, so that ten times today's CI lane fills at most half of it:
+the 72-hour population of the lane at ten times, 130,565,347 messages and 149,302,142,710 bytes,
+as the CI census model gives it, which is a model and not a measurement; that is
+284,772 MiB. Past it the stream refuses each new message, and only CI publications are refused.
 Three replicas need a hub of three or more servers.
 Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
@@ -40,12 +63,13 @@ envoy-infra topology check --servers nats://hub.internal.example:4222 \
 envoy-infra topology list --json
 ```
 
-`list --json` prints one JSON object without connecting:
-`fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
-stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
-an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
-`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
-(key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
+`list --json` prints one JSON object without connecting, at the table's own inputs:
+`version`, the table's version; `fileStore`, the bytes each hub member's JetStream file store
+needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
+snapshots (`internal/topology.FileStore`; an unbounded bucket and an unresolved stream add
+nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
+`replicas` and `consumers`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
+use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
@@ -58,13 +82,25 @@ user a copy of `natsgrant.Topology()` as its permissions. Choose exactly one cre
 `check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
 A key the table declares differs from its declared value.
 Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
-The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
+It keeps the metadata keys that start `_nats.`, which the server sets itself, and a store's
+identity `envoy_stream_id`, its recovery records `envoy_recovery.<stream identity>` and the
+listener builds' `dispatch.stream-generation`, which no row declares.
 `check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
 A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
+Some differences are owed, and `check` prints them with `: owed, ` and the reason: a store whose
+byte limit waits for its owners' bounds and is missing, and on `ENVOY_NOTIFICATIONS` each capture
+and the fast batch publishes (`allow_batched`) that only the held streams update sets.
 
-`apply` prints one line per item it creates and per key it changes.
+`apply` prints one line per item it creates, per key it changes and per store it leaves unmade.
 It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
+It never adds a capture or turns on fast batch publishes that only the held streams update sets,
+and keeps each one a stream holds.
+It gives `ENVOY_NOTIFICATIONS`, `KV_envoy_presence` and `KV_envoy_session_positions` a fresh
+`envoy_stream_id` where it makes them, and once, in place, where such a store holds none,
+before it makes the store's consumers; the store keeps its other settings and stored keys.
+Before it makes a consumer of more than one copy, it waits until its stream's assignment has a
+leader, no desired placement and every replica current.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
@@ -96,6 +132,6 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 `check` refuses the flag.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
-Exit `0` means apply succeeded or check found no difference.
+Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit is owed, or check found no difference but owed ones.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags or neither credential flag.

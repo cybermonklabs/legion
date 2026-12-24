@@ -1,0 +1,306 @@
+package topology
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/legiontasks"
+)
+
+const notificationRetention = 72 * time.Hour
+
+const notificationMaxConsumers = 24_000
+
+const notificationMaxBytes = 74_896 << 20
+
+const controlRetention = 48 * time.Hour
+
+const spentProofRetention = 181 * time.Second
+
+const spentProofMaxBytes = 22 << 20
+
+const measureSubjects = "envoy-measure.>"
+
+const measureMaxBytes = 1 << 20
+
+const catchupSource = `dispatch://INFRA-8632/spec@v36, "Limits, sizes and times", as dispatch://INFRA-7052/spec, "Behavioral contract of the shared stream rows", carries it`
+
+const catchupRecordBytes = 512
+
+const (
+	retirementRequests   = "notifications.envoy.retire.*"
+	catchupVisibility    = "notifications.envoy.catchup.visibility"
+	catchupWitness       = "notifications.envoy.catchup.witness"
+	brokerWakeCaptures   = "notifications.envoy.brokerwake.>"
+	noticeCaptures       = "notifications.envoy.notice.>"
+	markOwnerCaptures    = "notifications.envoy.mark.owner.>"
+	ownerWakeCaptures    = "notifications.envoy.ownerwake.>"
+	notificationsBarrier = "notifications.envoy.hold.barrier"
+)
+
+func notificationSubjects() []string {
+	return []string{
+		"notifications.agent.>",
+		"notifications.dispatch.>",
+		"notifications.github.>",
+		"notifications.slack.>",
+		"notifications.legion.>",
+		"notifications.ghostwispr.>",
+		"notifications.whatsapp.>",
+		"notifications.team.>",
+		"notifications.envoy.exceptions.notifications.agent.>",
+		"notifications.envoy.exceptions.notifications.team.>",
+		"notifications.envoy.kept.>",
+		"notifications.envoy.resume.>",
+		"notifications.envoy.takeover.>",
+		"envoy.private.direct_send.>",
+		"notifications.envoy.github_rate.>",
+		"private.*.notifications.legion.*.wake",
+		"notifications.envoy.agentinput.cut",
+		"notifications.envoy.context.>",
+		retirementRequests,
+		"notifications.envoy.fanout.owner.>",
+		"notifications.envoy.authority.>",
+		"notifications.envoy.deadletter.*.*",
+		"notifications.envoy.deadletter.r.*.*",
+		catchupVisibility,
+		catchupWitness,
+		notificationsBarrier,
+		brokerWakeCaptures,
+		noticeCaptures,
+		markOwnerCaptures,
+		ownerWakeCaptures,
+	}
+}
+
+func heldNotificationSubjects() []string {
+	return []string{brokerWakeCaptures, noticeCaptures}
+}
+
+func ownerNotificationCaptures() []string {
+	return []string{markOwnerCaptures, ownerWakeCaptures}
+}
+
+func clickHouseNotificationFilters() []string {
+	return []string{
+		"notifications.dispatch.>",
+		"notifications.legion.*.state",
+		"notifications.legion.*.worker",
+		"notifications.github.>",
+		"notifications.envoy.refused_message_end.>",
+		"notifications.envoy.github_rate.>",
+	}
+}
+
+func catchupOldPairTerms() []Term {
+	hold := &Number{Value: strconv.Itoa(int(notificationRetention / time.Second)), Source: "ENVOY_NOTIFICATIONS' age, 72 hours, which alone removes a message, since the stream allows no per-message TTL"}
+	size := Number{Value: strconv.Itoa(catchupRecordBytes), Source: catchupSource + ": each record at most 512 B stored, headers included"}
+	return []Term{
+		{
+			What: "catch-up's confirmation records " + catchupVisibility,
+			Size: size,
+			Rate: &Rate{Number: Number{Value: "2400/3600", Source: catchupSource + ": at most 20 × 120 = 2,400 an hour at ten times today's load, one for each replica and each copy fan-out writes each 30-second pass"}, Basis: TenTimes},
+			Hold: hold,
+		},
+		{
+			What: "catch-up's witnesses " + catchupWitness,
+			Size: size,
+			Rate: &Rate{Number: Number{Value: "1160/3600", Source: catchupSource + ": at most 1,160 an hour at ten times today's load, 20 × 2 × 12 = 480 from renewals and 20 × 2 × 17 = 680 from starts"}, Basis: TenTimes},
+			Hold: hold,
+		},
+		{
+			What:  "catch-up's witnesses of a restore " + catchupWitness,
+			Size:  size,
+			Count: &Number{Owed: "INFRA-8632: 40 witnesses for each restore of ENVOY_NOTIFICATIONS within its 72-hour age (" + catchupSource + "), n the restores in 72 hours, which catch-up's bound takes"},
+		},
+	}
+}
+
+func spentProofSizing() *Sizing {
+	return &Sizing{
+		Terms: []Term{{
+			What: "spent proofs",
+			Size: Number{
+				Value:       "172",
+				Source:      "Managed Prometheus, project theorem-agent-infra: KV_envoy_dpop_proofs' bytes over its messages on one server at one instant, the largest over 7 days (testdata/spent-proof-size-2026-12-10.json)",
+				Query:       `max_over_time((max by (stream_name) (nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_dpop_proofs"} / (nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_dpop_proofs"} > 0)))[7d:5m])`,
+				EvaluatedAt: time.Date(2026, 12, 10, 10, 30, 55, 269_000_000, time.UTC),
+			},
+			Rate: &Rate{
+				Number: Number{Value: "510", Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): about 510 writes a second at ten times, one for each request once INFRA-6428 removes the shared token"},
+				Basis:  TenTimes,
+			},
+			Hold: &Number{
+				Value:  strconv.FormatInt(int64(spentProofRetention/time.Second), 10),
+				Source: "the bucket's TTL, cmd/listener/brokerauth.go spentProofRetention: 2 × ciphertoken.ProofClockSkew + ciphertoken.ProofLifespan + 1 minute",
+			},
+		}},
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1)",
+	}
+}
+
+func measureSizing() *Sizing {
+	const none = "natsgrant.Measure: no grant publishes on envoy-measure.>, so the stream holds no message"
+	return &Sizing{
+		Terms:  []Term{{What: "messages", Size: Number{Value: "0", Source: none}, Count: &Number{Value: "0", Source: none}}},
+		Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96",
+	}
+}
+
+func legionTasksSizing() *Sizing {
+	const none = "no program reads or writes task values: legiontasks keeps only Bucket, and natsgrant.Listener keeps its reads for earlier listeners. The person retired its design (dispatch://INFRA-2811/ask/b7b7f3fb-40cc-4799-b08d-23cd0a4254da), and INFRA-8609's spec version 10 replaces it (" + keyedRowsDecision + ", item 3)"
+	return &Sizing{
+		Terms: []Term{
+			{
+				What:    "task keys",
+				Size:    Number{Value: "0", Source: none},
+				Count:   &Number{Value: "0", Source: none},
+				History: oneRecordPerKey(),
+			},
+			holdBarrier(legiontasks.Bucket),
+		},
+		Source: keyedSizingSource,
+	}
+}
+
+func notificationSizing() *Sizing {
+	return &Sizing{
+		Terms:  append(fanoutRowTerms(Stream), catchupOldPairTerms()...),
+		Source: "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": catch-up's old pair, notifications.envoy.catchup.visibility and notifications.envoy.catchup.witness, at INFRA-8632's rates until the change that drops it, and fan-out's parts at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd); the row's byte limit is its measured bytes' while a number of this input is owed",
+	}
+}
+
+func controlSizing() *Sizing {
+	return &Sizing{
+		Terms:  fanoutRowTerms(ControlStream),
+		Source: "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", ENVOY_CONTROL: R1's rule, ten times its input at most 50% of the limit; with no complete UTC day of history, its input is the modeled retained bytes, fan-out's bound and catch-up's bound, each of which its owner states in its own pull request (Decision 71), so until both land the row declares no byte limit and production provisioning makes no store",
+	}
+}
+
+func rowsINFRA7052() []Store {
+	return []Store{
+		{
+			Stream: &nats.StreamConfig{
+				Name:              Stream,
+				Subjects:          notificationSubjects(),
+				Retention:         nats.LimitsPolicy,
+				MaxConsumers:      notificationMaxConsumers,
+				MaxBytes:          notificationMaxBytes,
+				MaxMsgsPerSubject: -1,
+				Discard:           nats.DiscardNew,
+				MaxAge:            notificationRetention,
+				Storage:           nats.FileStorage,
+				Replicas:          Replicas,
+				Duplicates:        notificationRetention,
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:        ClickHouseNotificationsDurable,
+					FilterSubjects: clickHouseNotificationFilters(),
+					AckPolicy:      nats.AckExplicitPolicy,
+					DeliverPolicy:  nats.DeliverAllPolicy,
+					ReplayPolicy:   nats.ReplayInstantPolicy,
+					MaxDeliver:     -1,
+					MaxAckPending:  10_000,
+					AckWait:        60 * time.Second,
+				},
+				Owner:  "LINUX-2194",
+				Source: "dispatch://INFRA-7052/spec#b-storage-provisioning (R4): ClickHouse's clickhouse-notifications with the configuration internal/bus.ClickHouseDurableConfig gives it, every filter of internal/bus.ClickHouseFilters, at the stream's copies",
+			}},
+			AllowBatched:       true,
+			HeldSubjects:       heldNotificationSubjects(),
+			CreateOnlySubjects: ownerNotificationCaptures(),
+			Reserved:           true,
+			Owner:              "INFRA-7052",
+			Writer:             "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
+			WriteRule:          "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",
+			BackedUp:           true,
+			Measured:           &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
+			Sizing:             notificationSizing(),
+			Source:             "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.7⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update",
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:              ControlStream,
+				Subjects:          []string{ControlSubjects},
+				Retention:         nats.LimitsPolicy,
+				MaxMsgsPerSubject: -1,
+				Discard:           nats.DiscardNew,
+				MaxAge:            controlRetention,
+				Storage:           nats.FileStorage,
+				Replicas:          Replicas,
+				DenyDelete:        true,
+				DenyPurge:         true,
+			},
+			Owner:     "INFRA-7052",
+			Writer:    "fan-out's partition 0 owner, its pass copies, control fence and validation records, and catch-up's storage identity, its witness and confirmation records, from catch-up's moving change",
+			WriteRule: "each record conditional on its subject's last sequence; a message leaves only by the 48-hour age, since deletes and purges are refused and no message carries a Nats-TTL; a full stream refuses a new one (discard new)",
+			BackedUp:  true,
+			Sizing:    controlSizing(),
+			Source:    "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", ENVOY_CONTROL: notifications.envoy.control.>, deny_delete and deny_purge true, allow_msg_ttl false, no per-subject message limit, discard new, ENVOY_NOTIFICATIONS' replicas and placement and max_age 48 hours; in R7's backup set; its byte limit unresolved until fan-out's and catch-up's bounds land",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   DPoPProofBucket,
+				History:  1,
+				TTL:      spentProofRetention,
+				MaxBytes: spentProofMaxBytes,
+				Storage:  nats.FileStorage,
+				Replicas: Replicas,
+			},
+			Owner:     "INFRA-7052",
+			Writer:    "every listener's broker auth (cmd/listener/brokerauth.go)",
+			WriteRule: "a create of one key per spent proof, its jti and target URI, which expires with the bucket's TTL; the one delete gives a proof back after a 503 an edge listener answered before serving anything",
+			Measured:  &MeasuredStore{Bytes: 15_480, Subjects: 165, EvaluatedAt: measuredAt},
+			Sizing:    spentProofSizing(),
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes (R1): 510 writes a second at ten times × the 181-second TTL × the measured proof size ÷ 0.7, rounded up to a MiB (Sizing); the TTL is cmd/listener/brokerauth.go spentProofRetention",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   LegionAgentBucket,
+				History:  1,
+				MaxBytes: floorMaxBytes,
+				Storage:  nats.FileStorage,
+				Replicas: Replicas,
+			},
+			Owner:     "INFRA-7052",
+			Writer:    "no program of this repository (register P-envoy-51); internal/legionagents reads it",
+			WriteRule: "each Legion session under session.<id>, and the same entry under issue.<ISSUE>.<id> and role.<role_token>.<id>, never deleted",
+			Measured:  &MeasuredStore{Bytes: 0, Subjects: 0, EvaluatedAt: measuredAt},
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes: no measured bytes, so the 64 MiB floor",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   legiontasks.Bucket,
+				History:  1,
+				MaxBytes: floorMaxBytes,
+				Storage:  nats.FileStorage,
+				Replicas: Replicas,
+			},
+			Owner:     "INFRA-7052",
+			Writer:    "none: no program reads or writes task values; the listener's grant keeps reads for earlier listeners",
+			WriteRule: "holds no key but the hold barrier; a later writer brings its own bound",
+			Source:    "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config): one history entry, file storage and no age limit; the byte limit is Sizing's 64 MiB floor, since no code writes the bucket (" + keyedRowsDecision + ", item 3)",
+			Sizing:    legionTasksSizing(),
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       MeasureStream,
+				Subjects:   []string{measureSubjects},
+				Retention:  nats.LimitsPolicy,
+				MaxBytes:   measureMaxBytes,
+				Discard:    nats.DiscardNew,
+				Storage:    nats.FileStorage,
+				Replicas:   Replicas,
+				Duplicates: 2 * time.Minute,
+			},
+			Owner:     "INFRA-7052",
+			Writer:    "none: no grant publishes on envoy-measure.> (natsgrant.Measure)",
+			WriteRule: "stores nothing",
+			Source:    "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
+			Sizing:    measureSizing(),
+		},
+	}
+}

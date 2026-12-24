@@ -845,11 +845,11 @@ func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
-		publish = append(publish,
-			jsAPI+"STREAM.INFO."+stream,
-			jsAPI+"STREAM.CREATE."+stream,
-			jsAPI+"STREAM.UPDATE."+stream,
-		)
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+		if !store.Copied {
+			publish = append(publish, jsAPI+"STREAM.CREATE."+stream)
+		}
+		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
