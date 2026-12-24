@@ -75,19 +75,22 @@ func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
 	}
 }
 
-func TestDispatchEventStore(t *testing.T) {
+func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
+	dispatchAppliesTheEventStoreAtBoot(t, startEventStore(t))
+}
+
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	testRepositoriesNamedAfterBoot(t, startEventStore(t))
+}
+
+func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
+	testPrivateRepositoryReads(t, startEventStore(t))
+}
+
+func startEventStore(t *testing.T) *telemetrytest.Store {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
-	store := telemetrytest.Start(t, options)
-	t.Run("TestDispatchAppliesTheEventStoreAtBoot", func(t *testing.T) {
-		dispatchAppliesTheEventStoreAtBoot(t, store)
-	})
-	t.Run("TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", func(t *testing.T) {
-		testRepositoriesNamedAfterBoot(t, store)
-	})
-	t.Run("TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", func(t *testing.T) {
-		testPrivateRepositoryReads(t, store)
-	})
+	return telemetrytest.Start(t, options)
 }
 
 func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store) {
