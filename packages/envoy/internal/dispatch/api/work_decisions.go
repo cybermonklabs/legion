@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/sjawhar/envoy/commitid"
 	"net/http"
 	"slices"
 	"time"
@@ -189,6 +190,20 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || action.Role == "" || action.Checkout.Repo == "" {
 			return result, "", errorf(apicode.StatusWriteInput, "session_request needs a task, role and checkout")
 		}
+		var heads []engineevent.EnginePullRequestHead
+		var moved bool
+		if action.Role == "reviewer" || action.Role == "tester" {
+			if action.Checkout.Commit == nil || !commitid.Valid(*action.Checkout.Commit) {
+				return result, "", errorf(apicode.StatusWriteInput, "reviewer and tester requests require a checkout commit")
+			}
+			if action.Role == "reviewer" {
+				var err error
+				heads, moved, err = pinReviewHeads(ctx, tx, issue.Key, action.TaskID, action.Checkout)
+				if err != nil {
+					return result, "", err
+				}
+			}
+		}
 		requestID, handle := uuid.NewString(), "rh_"+uuid.NewString()
 		if err := moveWorkTask(ctx, tx, issue.Key, action.TaskID); err != nil {
 			return result, "", err
@@ -203,6 +218,9 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 			where issue_key=$1 and invalidated_at_revision is null and record_revision < $3
 			and exists (select 1 from work_pr_bindings where issue_key=$1 and task_id=$2)`,
 			issue.Key, action.TaskID, decision.RecordRevision); err != nil {
+			return result, "", err
+		}
+		if err := s.attachReviewRound(ctx, tx, issue, actor, requestID, action.TaskID, heads, moved); err != nil {
 			return result, "", err
 		}
 		if _, err := tx.Exec(ctx, `update work_actions set request_id = $2 where action_id = $1`, id, requestID); err != nil {

@@ -1050,7 +1050,10 @@ type SessionFactRecordedEngine struct {
 	Mode        EngineMode      `json:"mode"`
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
-	Payload     struct{}        `json:"payload"`
+	Payload     struct {
+		RequestID *UUID              `json:"request_id"`
+		State     EngineSessionState `json:"state"`
+	} `json:"payload"`
 }
 
 type SessionFactRecordedArchitect struct {
@@ -1446,7 +1449,7 @@ type EngineRequestReportResult struct {
 }
 
 type EngineRequestAcceptanceResult struct {
-	EvidenceID UUID   `json:"evidence_id"`
+	EvidenceID *UUID  `json:"evidence_id"`
 	Standing   string `json:"standing"`
 }
 

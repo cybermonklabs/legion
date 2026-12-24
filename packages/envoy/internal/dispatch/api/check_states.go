@@ -56,6 +56,8 @@ type checkStatesSettler struct {
 	pool              *store.Pool
 	events            *events.Broker
 	docs              docs.API
+	standing          *GateReader
+	messages          *server
 	ciRecords         delivery.CIRecords
 	heads             *delivery.Attributor
 	currentHeadExpiry bool
@@ -103,11 +105,14 @@ func (r *refusedIssues) list() []string {
 	return issues
 }
 
-func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
+func newCheckStatesSettler(s *server, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
+	deps := s.deps
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
+		messages:          s,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		standing: &GateReader{s: s, worker: deps.ConflictWorker},
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool
@@ -116,7 +121,7 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 }
 
 func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	newCheckStatesSettler(s.deps, leases, s.checkStatesSchedule, s.checkStatesHooks).run(ctx, wake)
+	newCheckStatesSettler(s, leases, s.checkStatesSchedule, s.checkStatesHooks).run(ctx, wake)
 }
 
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
@@ -389,6 +394,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err != nil {
 			return false, err
 		}
+		if err := c.prepareEngineCheckStateHooks(ctx, issue, &computed); err != nil {
+			return false, err
+		}
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
@@ -405,6 +413,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		c.refused.release(issue)
 		for _, event := range published {
 			c.events.Publish(event)
+		}
+		for _, finish := range computed.afterCommit {
+			finish(ctx)
 		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", len(published))
@@ -468,16 +479,20 @@ type headStates struct {
 
 type checkStateAt struct {
 	check, state, reason, ciCase string
+	ciRun, ciLink                string
+	isCI                         bool
 	version                      int
 	roles, results               []string
 }
 
 type checkStatesComputed struct {
-	artifact  *string
-	heads     []headStates
-	retry     bool
-	expiries  []checkStateExpiry
-	expiresAt time.Time
+	artifact    *string
+	heads       []headStates
+	retry       bool
+	expiries    []checkStateExpiry
+	expiresAt   time.Time
+	engineHooks []engineCheckStateCommit
+	afterCommit []func(context.Context)
 }
 
 type checkStateExpiry struct {
@@ -611,9 +626,13 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
+		isCI: check.CICheck != "",
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
+		if ci.State == model.CIStateFail && state.Answer != model.PassStandsYes {
+			at.ciRun, at.ciLink = ci.Result, read.url
+		}
 	}
 	return at
 }
@@ -1054,6 +1073,19 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
 			issue, computed.expiresAt); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
+		}
+	}
+	if len(computed.engineHooks) != 0 {
+		engine, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, issue))
+		if err != nil {
+			return nil, err
+		}
+		for _, hook := range computed.engineHooks {
+			extra, err := hook(ctx, tx, engine)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, extra...)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -79,6 +79,10 @@ func startEngineContract(t *testing.T) *engineContractRig {
 }
 
 func (r *engineContractRig) startDispatch(settings ...string) *scratchDispatch {
+	return r.startDispatchWithGitHub("", settings...)
+}
+
+func (r *engineContractRig) startDispatchWithGitHub(github string, settings ...string) *scratchDispatch {
 	r.t.Helper()
 	log, err := os.OpenFile(filepath.Join(r.evidence, "dispatch.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -86,7 +90,7 @@ func (r *engineContractRig) startDispatch(settings ...string) *scratchDispatch {
 	}
 	r.t.Cleanup(func() { _ = log.Close() })
 	r.dispatch = startScratchDispatchOn(r.t, scratchDispatchOptions{
-		root: r.root, natsURL: r.nats.dispatchURL, log: log,
+		root: r.root, natsURL: r.nats.dispatchURL, log: log, github: github,
 		env: append([]string{"ENVOY_URL=" + r.listener.BaseURL()}, settings...),
 	})
 	r.dispatchBaseEnv = slices.DeleteFunc(slices.Clone(r.dispatch.env), func(entry string) bool {
