@@ -135,13 +135,14 @@ const LeasePoolName = "loop leases"
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more and the CI
-// intake's hold two more. The parent status repair before a process serves uses issue owner locks
+// one more, the HNSW freeze one more, the four sequential boot repairs one more, the CI intake's
+// hold and renewal two more, and the push sender's hold and renewal two more
+// (push.ReserveLeases). The parent status repair before a process serves uses issue owner locks
 // instead of a lease. The HNSW freeze also opens one direct work connection
-// (hnswfreeze.Connections), so a serving process opens at most 130 connections
+// (hnswfreeze.Connections), so a serving process opens at most 132 connections
 // (testlimits.ConnectionsPerProcess, including the health probe's retirement allowance, which
 // store.SharedPoolSize gives up). With three reserved slots, a tier with max_connections=500 admits
-// three processes, not four (520 of 497); a tier with 800 admits six (780 of 797), not seven. Count
+// three processes, not four (528 of 497); a tier with 800 admits six (792 of 797), not seven. Count
 // serving, surge and terminating pods and other clients together, and read SHOW max_connections
 // before changing a deployment's replica or roll limits, as store.SharedPoolSize's note says.
 //
@@ -157,7 +158,7 @@ const LeasePoolName = "loop leases"
 // pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 38
+const LeasePoolSize = 40
 
 // LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
 // test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over

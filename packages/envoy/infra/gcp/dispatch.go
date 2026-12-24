@@ -71,7 +71,7 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-const dispatchConnectionsPerPod = 130
+const dispatchConnectionsPerPod = 132
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)

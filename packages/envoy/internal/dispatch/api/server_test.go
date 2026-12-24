@@ -192,6 +192,8 @@ type testServerOptions struct {
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
 	formerOrigins            []string
+	pushPublicKey            string
+	pushEndpointOrigins      []string
 	store                    *store.Store
 	ciStamps                 CIStamps
 	telemetry                *telemetry.Reader
@@ -488,6 +490,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NewIssueSession:          options.newIssueSession,
 		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:                testServerURL,
+		PushPublicKey:            options.pushPublicKey,
+		PushEndpointOrigins:      options.pushEndpointOrigins,
 		ServedOrigins:            options.servedOrigins,
 		FormerOrigins:            options.formerOrigins,
 		Docs:                     documentService,
