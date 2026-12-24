@@ -680,11 +680,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
-		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
-		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
-		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
-	})
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, mergeOf42())
 	awaitAcknowledged(t, natsClient)
 	if saved := owedCount(t, ctx, pool); saved != 1 {
 		t.Fatalf("intake saved %d merges of the deploy repository while the App was not installed, want 1", saved)
@@ -721,7 +717,7 @@ func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testin
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, unlabeledMergeOf42())
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, mergeOf42())
 	awaitAcknowledged(t, natsClient)
 	if got, saved := reads.Load(), owedCount(t, ctx, pool); got != 1 || saved != 1 {
 		t.Fatalf("an unlabeled merge of the deploy repository: %d reads of it and %d saved envelopes; want 1 and 1, saved at its first delivery", got, saved)
@@ -733,7 +729,7 @@ func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testin
 	}
 }
 
-func unlabeledMergeOf42() map[string]string {
+func mergeOf42() map[string]string {
 	return map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
@@ -770,7 +766,7 @@ func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
 	intake.mergedHeadRecords = records
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, unlabeledMergeOf42())
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, mergeOf42())
 	awaitAcknowledged(t, natsClient)
 	handBacks := 0
 	for _, record := range logs() {

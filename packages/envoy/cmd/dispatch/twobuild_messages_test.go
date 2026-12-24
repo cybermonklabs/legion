@@ -247,7 +247,7 @@ func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when s
 		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
 	}
 	if len(partials) > 0 {
-		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, len(partials))
+		t.Fatalf("%s, %d eligible partial pull requests: the fixture writes none, and the reconcile that would fetch them is held off for the run", when, len(partials))
 	}
 }
 
