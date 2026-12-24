@@ -1423,12 +1423,22 @@ private theorem workTailNoFreshWorker {merge arm n} {k : EscalationKey} {req : V
       · simp [put, same] at committed
     · simp [atRoot] at committed
   · cases committed
-  · change (if k.issue = 0 then put (put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩
-      (some ⟨1, 9⟩)) ⟨0, 1⟩ none else fun _ => none) req = some payload at committed
-    by_cases atRoot : k.issue = 0
-    · rw [ite_eq_left atRoot] at committed
-      by_cases same : req = ⟨0, 1⟩ <;> simp [put, same] at committed
-    · simp [atRoot] at committed
+  · change (Audit.omitWorkIntent (queuedRecoveryCut merge).fleet (nativeAnswerFleet merge) probe.decision).
+      fleet.engine.world.dispatch.work k.issue req = some payload at committed
+    have exactIntent := Audit.omitWorkIntentExact (queuedRecoveryCut merge).fleet
+      (nativeAnswerFleet merge) probe.decision
+    by_cases atRoot : k.issue = probe.decision.key.issue
+    · by_cases same : req = probe.decision.request
+      · rw [atRoot, same, exactIntent.2.2.1] at committed
+        cases committed
+      · rw [exactIntent.2.2.2 _ _ (Or.inr same)] at committed
+        change (if k.issue = 0 then put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩ (some ⟨1, 9⟩)
+          else fun _ => none) req = some payload at committed
+        simp [put, show k.issue = 0 from atRoot, show req ≠ (⟨0, 1⟩ : V3.RequestKey) from same] at committed
+    · rw [exactIntent.2.2.2 _ _ (Or.inl atRoot)] at committed
+      change (if k.issue = 0 then put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩ (some ⟨1, 9⟩)
+        else fun _ => none) req = some payload at committed
+      simp [show k.issue ≠ 0 from atRoot] at committed
 
 private def workDaemonTimed : TimedFleet.Event → Prop
   | .start .. => True

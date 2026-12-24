@@ -252,7 +252,7 @@ theorem terminalCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
     · rw [atOwner] at isDispatch
       simp only [Seen, atEvent] at selected
       cases faulty <;> terminal_cases n <;> first | omega |
-        (simp at isDispatch selected; subst e; first | rfl | cases command)
+        (simp at isDispatch selected <;> subst e <;> first | rfl | cases command)
     · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 37 ≤ n by omega)
       unfold Seen at selected
       rw [(terminalTailLabels merge faulty k).2.1, tailTimed] at selected
