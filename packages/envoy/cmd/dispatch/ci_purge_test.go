@@ -196,7 +196,7 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 }
 
 // envoy-dispatch ci-purge starts the process's Log before it connects to NATS (writesLines), so a
-// coded answer it handles has its line: a stream with no dispatch-ci answers its read of
+// coded answer it handles has its line: a copy stream with no dispatch-ci answers its read of
 // dispatch-ci 10014, and the process writes that answer's line before it exits 1.
 func TestCIPurgeWritesTheLineOfACodedAnswer(t *testing.T) {
 	t.Parallel()
@@ -211,6 +211,7 @@ func TestCIPurgeWritesTheLineOfACodedAnswer(t *testing.T) {
 	if _, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
+	addPurgeCopyStream(t, js, false)
 	home := t.TempDir()
 	command := exec.Command(binary, "ci-purge", "--all", "--token-file", unauthenticatedToken(t))
 	command.Dir = home

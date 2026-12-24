@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,10 +31,11 @@ import (
 // and makes it answer a message on each of its three service durables and hand two back until the
 // head-write cap, where it keeps one for reconcile and gives the other up; its outbox works out the
 // six of the fourteen role routes it settles with no hold, back-off or read again, each staged by a
-// subtest; and its held durables' first lookups, its CI durable's first read on the fresh server
-// and its github_rate pass's first read of ClickHouse's durable get 10014. Then it checks the lines
-// (check), runs the docs' query files over them, and shows that each control of the check fails the
-// lines or the queries (finish).
+// subtest; and its held durables' first lookups, its CI notification lane's first read on the
+// fresh server and its github_rate pass's first read of ClickHouse's durable get 10014, and each
+// read of its CI copy and receipt lanes gets 10059, the server holding neither stream. Then it
+// checks the lines (check), runs the docs' query files over them, and shows that each control of
+// the check fails the lines or the queries (finish).
 // The tests after it stage the other eight routes, those the outbox holds back, backs off or reads
 // again before it settles them and the deleted route of the row route's comment, each test on a
 // Dispatch of its own that does not wait for the ClickHouse read, so that each test's waits end
@@ -123,9 +123,10 @@ func TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention(t *testing.
 // the controls of what the test recorded over them (controls).
 func (r *eventLinesRig) finish(t *testing.T) {
 	lines := r.frozenLines(t)
+	want := r.queryAnswersOf(lines)
 	t.Run("lines", func(t *testing.T) { r.checkLines(t, lines) })
-	t.Run("queries", func(t *testing.T) { r.queries(t, lines) })
-	t.Run("controls", func(t *testing.T) { r.controls(t, lines) })
+	t.Run("queries", func(t *testing.T) { queries(t, want) })
+	t.Run("controls", func(t *testing.T) { r.controls(t, lines, want) })
 	if t.Failed() {
 		t.Logf("Dispatch's output:\n%s", r.process.Output.String())
 	}
@@ -421,7 +422,7 @@ func (r *eventLinesRig) released(t *testing.T) {
 	if closed := r.server.DisconnectClient(t, "dispatch"); closed != 1 {
 		t.Fatalf("closed %d connections named dispatch, want Dispatch's one", closed)
 	}
-	r.process.waitForLog(t, time.Minute, `msg="dispatch outbox: event released"`, "event_id="+eventID)
+	r.process.awaitLog(t, `msg="dispatch outbox: event released"`, "event_id="+eventID)
 	r.awaitEvent(t, eventID, "published once its client reconnected, with no attempt counted", "published_at is not null and attempt_count = 0")
 	r.requireRoleSend(t, fact, "its event is published")
 }
@@ -506,10 +507,14 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	callers := map[string]int{}
 	required := 0
+	lanes := map[consumerName][]consumerInfoRequest{}
 	for _, request := range r.run.held {
 		callers[request.caller]++
 		if request.caller == clickHouseReadCaller && request.required {
 			required++
+		}
+		if request.caller == ciReadCaller {
+			lanes[request.name] = append(lanes[request.name], request)
 		}
 	}
 	t.Logf("reads of ClickHouse's durable answered 10014: %d before the capture bound, %d afterward and before the 10014 mark",
@@ -521,8 +526,19 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	if callers[heldCreateCaller] != 3 {
 		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the three durables' one", callers[heldCreateCaller])
 	}
-	if callers[ciReadCaller] != 1 {
-		t.Fatalf("%d of the CI durable's reads got 10014 on a fresh server, want its first, before the CI intake creates it", callers[ciReadCaller])
+	for _, lane := range ciLanes {
+		reads := lanes[lane.name]
+		answers := make([]string, len(reads))
+		for i, read := range reads {
+			answers[i] = fmt.Sprintf("read %d: %d", read.index+1, read.code)
+		}
+		t.Logf("reads of %s the watch saw answered not found by the capture: %s", lane.name, strings.Join(answers, ", "))
+		if len(reads) == 0 || reads[0].index != 0 || slices.ContainsFunc(reads, func(read consumerInfoRequest) bool { return read.code != lane.code }) {
+			t.Fatalf("the CI lane of %s got not-found answers %q on a fresh server, want %d to its first read and no other code", lane.name, answers, lane.code)
+		}
+		if lane.binds && len(reads) != 1 {
+			t.Fatalf("%d of the reads of %s got %d on a fresh server, want its first alone, before the CI lane creates the durable", len(reads), lane.name, lane.code)
+		}
 	}
 	if failures := r.run.checkNotFound(r.keptLines(t)); len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "\n"))
@@ -731,13 +747,14 @@ func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 	return r.checkNotFoundLocked(lines, r.marks)
 }
 
-// The 10014 mark follows the first ClickHouse answer, so the captured lines must
-// hold one 10014 line of CONSUMER.INFO for each request the wire carried a 10014 answer to that the
-// check requires a line for (consumerInfoAnswers.answered), from heldDurable.consumerInfo for a
-// held durable's lookup, from refusalReads.AddConsumer for the read its create makes before it
-// creates the durable, from Client.CIConsumerInfo for the CI durable's read and from
+// The 10014 mark follows the first answer to each asynchronous reader the rig waits for, so the
+// captured lines must hold one not-found line of CONSUMER.INFO for each request the wire carried a
+// not-found answer to that the check requires a line for (consumerInfoAnswers.answered), with that
+// answer's code: from heldDurable.consumerInfo for a held durable's lookup, from
+// refusalReads.AddConsumer for the read its create makes before it creates the durable, from
+// Client.CIConsumerInfoOn for a CI lane's read of its durable and from
 // Client.ClickHouseDurableReads for a read of ClickHouse's durable, each stamped in its request's
-// window (matchHeldLines), and no other 10014 line.
+// window (matchHeldLines), and no other not-found line.
 func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]int) []string {
 	at, ok := marks["10014"]
 	if !ok {
@@ -745,46 +762,61 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 	}
 	callers := []string{heldLookupCaller, heldCreateCaller, ciReadCaller, clickHouseReadCaller}
 	var failures []string
-	byCaller := map[string][]keptLine{}
+	byKind := map[lineKind][]keptLine{}
 	for _, line := range notFoundOf(lines[:min(at, len(lines))]) {
-		caller, _ := line.fields["caller"].(string)
-		if line.fields["family"] != "CONSUMER.INFO" || !slices.Contains(callers, caller) {
+		kind := kindOf(line)
+		if line.fields["family"] != "CONSUMER.INFO" || !slices.Contains(callers, kind.caller) {
 			failures = append(failures, unknownNotFoundLine(line))
 			continue
 		}
-		byCaller[caller] = append(byCaller[caller], line)
+		byKind[kind] = append(byKind[kind], line)
 	}
 	for _, caller := range callers {
-		var requests []consumerInfoRequest
-		for _, request := range r.held {
-			if request.caller == caller {
-				requests = append(requests, request)
+		for _, code := range notFoundCodes {
+			kind := lineKind{caller, code}
+			var requests []consumerInfoRequest
+			for _, request := range r.held {
+				if request.caller == caller && request.code == code {
+					requests = append(requests, request)
+				}
 			}
-		}
-		matched := matchHeldLines(requests, byCaller[caller])
-		used := make([]bool, len(byCaller[caller]))
-		for i, line := range matched {
-			switch {
-			case line >= 0:
-				used[line] = true
-			case requests[i].required:
-				failures = append(failures, noHeldLine(requests[i]))
+			matched := matchHeldLines(requests, byKind[kind])
+			used := make([]bool, len(byKind[kind]))
+			for i, line := range matched {
+				switch {
+				case line >= 0:
+					used[line] = true
+				case requests[i].required:
+					failures = append(failures, noHeldLine(requests[i]))
+				}
 			}
-		}
-		for i, line := range byCaller[caller] {
-			if !used[i] {
-				failures = append(failures, unansweredNotFoundLine(line))
+			for i, line := range byKind[kind] {
+				if !used[i] {
+					failures = append(failures, unansweredNotFoundLine(line))
+				}
 			}
 		}
 	}
 	return failures
 }
 
-// notFoundOf is each line of lines that is a JetStream API error line of code 10014, in order.
+// lineKind is what matches a not-found line to a request: its caller and its code.
+type lineKind struct {
+	caller string
+	code   int
+}
+
+func kindOf(line keptLine) lineKind {
+	caller, _ := line.fields["caller"].(string)
+	return lineKind{caller, int(number(line.fields["code"]))}
+}
+
+// notFoundOf is each line of lines that is a JetStream API error line of a not-found code
+// (notFoundCodes), in order.
 func notFoundOf(lines []keptLine) []keptLine {
 	var notFound []keptLine
 	for _, line := range lines {
-		if line.fields["event"] == "envoy.jetstream_api_error" && line.fields["code"] == float64(10014) {
+		if line.fields["event"] == "envoy.jetstream_api_error" && slices.Contains(notFoundCodes, kindOf(line).code) {
 			notFound = append(notFound, line)
 		}
 	}
@@ -793,19 +825,19 @@ func notFoundOf(lines []keptLine) []keptLine {
 
 // noHeldLine is checkNotFoundLocked's failure for a request that no line answers.
 func noHeldLine(request consumerInfoRequest) string {
-	return fmt.Sprintf("the 10014 answer to %s's CONSUMER.INFO request %d has no line of %s in its window", request.durable, request.index+1, request.caller)
+	return fmt.Sprintf("the %d answer to %s's CONSUMER.INFO request %d has no line of %s in its window", request.code, request.name, request.index+1, request.caller)
 }
 
-// unknownNotFoundLine is checkNotFoundLocked's failure for a 10014 line of a request it does not
-// read.
+// unknownNotFoundLine is checkNotFoundLocked's failure for a not-found line of a request it does
+// not read.
 func unknownNotFoundLine(line keptLine) string {
-	return "a 10014 line of neither a held durable's lookup or its create's read, the CI durable's read nor a read of ClickHouse's durable: " + line.raw
+	return fmt.Sprintf("a %v line of neither a held durable's lookup or its create's read, a CI lane's read of its durable nor a read of ClickHouse's durable: %s", line.fields["code"], line.raw)
 }
 
-// unansweredNotFoundLine is checkNotFoundLocked's failure for a 10014 line that no request of its
-// caller accounts for.
+// unansweredNotFoundLine is checkNotFoundLocked's failure for a not-found line that no request of
+// its caller and code accounts for.
 func unansweredNotFoundLine(line keptLine) string {
-	return fmt.Sprintf("a 10014 line of %v answers no request in its window: %s", line.fields["caller"], line.raw)
+	return fmt.Sprintf("a %v line of %v answers no request in its window: %s", line.fields["code"], line.fields["caller"], line.raw)
 }
 
 // matchHeldLines matches each request to one line of lines, all of the requests' caller, stamped in
@@ -863,8 +895,8 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	line := func(seconds int) keptLine {
 		return keptLine{fields: map[string]any{"time": at(seconds).Format(time.RFC3339Nano)}}
 	}
-	lookup := consumerInfoRequest{durable: "delivery-events", index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
-	read := consumerInfoRequest{durable: "delivery-events", index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
+	lookup := consumerInfoRequest{name: consumerName{bus.Stream, "delivery-events"}, index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
+	read := consumerInfoRequest{name: consumerName{bus.Stream, "delivery-events"}, index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
 	for _, row := range []struct {
 		name  string
 		lines []keptLine
@@ -892,21 +924,11 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 // and rejects extra lines or a caller for which it records no request.
 func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	t.Parallel()
-	line := func(caller string) keptLine {
-		fields := map[string]any{
-			"event": "envoy.jetstream_api_error", "family": "CONSUMER.INFO", "code": float64(10014), "caller": caller,
-			"time": time.Date(2026, 12, 22, 12, 0, 5, 0, time.UTC).Format(time.RFC3339Nano),
-		}
-		raw, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatalf("encode the line: %v", err)
-		}
-		return keptLine{raw: string(raw), fields: fields}
-	}
 	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	answered := consumerInfoRequest{durable: bus.ClickHouseDurable, caller: clickHouseReadCaller, after: start, before: start.Add(10 * time.Second), required: true}
-	late := consumerInfoRequest{durable: bus.ClickHouseDurable, caller: clickHouseReadCaller, after: start, before: start.Add(10 * time.Second)}
-	read, unknown := line(clickHouseReadCaller), line("Client.OtherRead")
+	clickHouse := consumerName{bus.Stream, bus.ClickHouseDurable}
+	answered := consumerInfoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second), required: true}
+	late := consumerInfoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second)}
+	read, unknown := notFoundLine(t, clickHouseReadCaller, consumerNotFound), notFoundLine(t, "Client.OtherRead", consumerNotFound)
 	for _, row := range []struct {
 		name  string
 		held  []consumerInfoRequest
@@ -931,72 +953,62 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	}
 }
 
-// queries runs the docs' query files for R9's acknowledgements and for role sends over lines, fed
-// as the copy writes them (linequery), over a window that holds the run: the acknowledgement query
-// counts each acknowledged message once for each durable and stream sequence, its give-up not among
-// them (ackRows), and the role-send query counts each route once (sendRows).
-func (r *eventLinesRig) queries(t *testing.T, lines []keptLine) {
-	in := r.queryInput(lines)
-	r.run.mu.Lock()
-	wantAcks, wantSends := r.run.ackRows("ack"), r.run.sendRows(func(routeFact) int { return 1 })
-	r.run.mu.Unlock()
-	for _, file := range []struct {
-		name string
-		want []string
-	}{{"durable_acks.sql", wantAcks}, {"role_sends.sql", wantSends}} {
-		if got := linequery.Run(t, file.name, in); !slices.Equal(got, file.want) {
-			t.Errorf("%s answers %q, want %q", file.name, got, file.want)
-		}
+// The CI lanes share a caller, and the rig's server answers the copy and receipt lanes 10059 and
+// the notification lane 10014. The clause matches a line only to a request whose answer has the
+// line's code, and to one request alone.
+func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	request := func(lane ciIntakeLane) consumerInfoRequest {
+		return consumerInfoRequest{name: lane.name, caller: ciReadCaller, code: lane.code, after: start, before: start.Add(10 * time.Second), required: true}
+	}
+	copies, receipts, notifications := request(ciLanes[0]), request(ciLanes[1]), request(ciLanes[2])
+	noStream, noDurable := notFoundLine(t, ciReadCaller, streamNotFound), notFoundLine(t, ciReadCaller, consumerNotFound)
+	for _, row := range []struct {
+		name  string
+		held  []consumerInfoRequest
+		lines []keptLine
+		want  []string
+	}{
+		{"each lane's answer and its line", []consumerInfoRequest{copies, receipts, notifications}, []keptLine{noStream, noStream, noDurable}, nil},
+		{"a 10059 line for the notification lane's 10014 answer", []consumerInfoRequest{notifications}, []keptLine{noStream},
+			[]string{noHeldLine(notifications), unansweredNotFoundLine(noStream)}},
+		{"one 10059 line for the copy and receipt lanes' answers", []consumerInfoRequest{copies, receipts}, []keptLine{noStream},
+			[]string{noHeldLine(receipts)}},
+		{"a 10059 line and no answer", nil, []keptLine{noStream}, []string{unansweredNotFoundLine(noStream)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			run := &eventLinesRun{held: row.held}
+			if got := run.checkNotFoundLocked(row.lines, map[string]int{"10014": len(row.lines)}); !slices.Equal(got, row.want) {
+				t.Fatalf("checkNotFoundLocked = %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 
-// queryInput is lines as the query files read them, over a window that holds the run.
-func (r *eventLinesRig) queryInput(lines []keptLine) linequery.Input {
-	in := linequery.Input{WindowStart: r.started.Add(-time.Minute), WindowEnd: time.Now().Add(time.Minute)}
-	for _, line := range lines {
-		in.Entries = append(in.Entries, linequery.Entry{Line: line.raw})
+// notFoundLine is a CONSUMER.INFO line of caller with code, stamped 5 seconds into the windows of
+// the unit tests' requests.
+func notFoundLine(t *testing.T, caller string, code int) keptLine {
+	t.Helper()
+	fields := map[string]any{
+		"event": "envoy.jetstream_api_error", "family": "CONSUMER.INFO", "code": float64(code), "caller": caller,
+		"time": time.Date(2026, 12, 22, 12, 0, 5, 0, time.UTC).Format(time.RFC3339Nano),
 	}
-	return in
-}
-
-// ackRows is what durable_acks.sql answers where it counts the lines of each outcome of outcomes:
-// for each durable and subject family, how many of the run's answers of those outcomes it has.
-// Callers hold r.mu.
-func (r *eventLinesRun) ackRows(outcomes ...string) []string {
-	counts := map[string]int{}
-	for _, fact := range r.acks {
-		if slices.Contains(outcomes, fact.outcome) {
-			counts[fmt.Sprintf(`{"durable":%q,"subject_family":%q`, fact.durable, fact.family)]++
-		}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode the line: %v", err)
 	}
-	var rows []string
-	for _, prefix := range slices.Sorted(maps.Keys(counts)) {
-		rows = append(rows, fmt.Sprintf(`%s,"acks":%d}`, prefix, counts[prefix]))
-	}
-	return rows
-}
-
-// sendRows is what role_sends.sql answers where it counts sends(route) for each of the run's
-// routes: for each role, the sum over its routes. Callers hold r.mu.
-func (r *eventLinesRun) sendRows(sends func(routeFact) int) []string {
-	counts := map[string]int{}
-	for _, fact := range r.routes {
-		counts[fact.role] += sends(fact)
-	}
-	var rows []string
-	for _, role := range slices.Sorted(maps.Keys(counts)) {
-		rows = append(rows, fmt.Sprintf(`{"path":"outbox","role":%q,"caller_class":"dispatch","caller":"dispatch","sends":%d}`, role, counts[role]))
-	}
-	return rows
+	return keptLine{raw: string(raw), fields: fields}
 }
 
 // controls shows over lines, the prefix of what the run kept that finish froze, that the check
 // fails each copy of the code the check's controls name, as the lines that copy would have written,
 // at the clause that reads what the copy changed, and that each copy of the query files they name
-// answers what the file's rule says it would. Each control runs where the run recorded what it
-// reads: a route's where the run recorded that route, the acknowledgements' where it recorded an
-// answer, and a control of several routes reads those of them the run recorded.
-func (r *eventLinesRig) controls(t *testing.T, lines []keptLine) {
+// answers what the file's rule says it would (queryControls). Each control runs where the run
+// recorded what it reads: a route's where the run recorded that route, the acknowledgements' where
+// it recorded an answer, and a control of several routes reads those of them the run recorded.
+func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswers) {
 	r.run.mu.Lock()
 	routes := maps.Clone(r.run.routes)
 	answered := slices.Clone(r.run.acks)
@@ -1160,47 +1172,5 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine) {
 			}
 		})
 	}
-	in := r.queryInput(lines)
-	r.run.mu.Lock()
-	wantAcks, wantSends := r.run.ackRows("ack"), r.run.sendRows(func(routeFact) int { return 1 })
-	givenUpCounted := r.run.ackRows("ack", "give_up")
-	everyLineCounted := r.run.sendRows(func(fact routeFact) int { return countRoleSends(lines, fact) })
-	r.run.mu.Unlock()
-	// A query control is a copy of one query file with from, which occurs exactly once in it,
-	// replaced by to. The copy must run, and answer copied, what the file's rule says it answers
-	// over these lines, where the file answers want.
-	type queryControl struct {
-		name, file, from, to string
-		want, copied         []string
-	}
-	var queryControls []queryControl
-	if len(answered) > 0 {
-		queryControls = append(queryControls, queryControl{"the give_up lines counted as acknowledgements", "durable_acks.sql",
-			"payload->>'outcome' = 'ack'", "payload->>'outcome' IN ('ack', 'give_up')", wantAcks, givenUpCounted})
-	}
-	// Only a route with more than one line tells a count of lines from a count of routes: the
-	// unresponsive route has a line at each back-off and one at its forward.
-	if ran("unresponsive") {
-		queryControls = append(queryControls, queryControl{"every outbox line counted", "role_sends.sql",
-			"WHEN 'outbox' THEN ['outbox', payload->>'event_id', payload->>'role_route']",
-			"WHEN 'outbox' THEN ['line', payload->>'lifetime_id', payload->>'line']", wantSends, everyLineCounted})
-	}
-	for _, control := range queryControls {
-		t.Run(control.name, func(t *testing.T) {
-			if slices.Equal(control.copied, control.want) {
-				t.Fatalf("the run's lines give %s the same answer with %s as without, %q, so no copy can tell the rule is there", control.file, control.name, control.want)
-			}
-			text := linequery.Query(t, control.file)
-			if n := strings.Count(text, control.from); n != 1 {
-				t.Fatalf("the control's text %q occurs %d times in %s, not once", control.from, n, control.file)
-			}
-			rows, err := linequery.Rows(t, strings.Replace(text, control.from, control.to, 1), in)
-			if err != nil {
-				t.Fatalf("the copy of %s with %s does not run: %v", control.file, control.name, err)
-			}
-			if !slices.Equal(rows, control.copied) {
-				t.Errorf("the copy of %s with %s answers %q, want %q", control.file, control.name, rows, control.copied)
-			}
-		})
-	}
+	r.queryControls(t, lines, want)
 }
