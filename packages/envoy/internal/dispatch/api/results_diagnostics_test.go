@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -334,6 +335,52 @@ func failRead(rig *diagnosticsRig, dependency string) {
 	}
 }
 
+// loopParentChain makes the resolve of rig's issue's repository fail where a results read makes
+// it, in the Verification document's own query (verificationDocumentOfRead): the issue and a second
+// issue of its project, neither naming a repository, are each other's parent, so the walk up the
+// chain reaches the depth cap with no repository (refs.IssueRepoTerms' too_deep).
+func loopParentChain(t *testing.T, rig *diagnosticsRig) {
+	t.Helper()
+	ctx := context.Background()
+	pool := rig.stack.rig.database.Pool
+	var project string
+	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, rig.issue).Scan(&project); err != nil {
+		t.Fatalf("read the project of %s: %v", rig.issue, err)
+	}
+	response := dispatchRequest(t, rig.stack.rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Its parent"}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the parent of %s: status=%d body=%s", rig.issue, response.Code, response.Body.String())
+	}
+	other := decodeBody[model.Issue](t, response).Key
+	for _, link := range [][2]string{{rig.issue, other}, {other, rig.issue}} {
+		if _, err := pool.Exec(ctx, `update issues set repo = null, parent_key = $2 where key = $1`, link[0], link[1]); err != nil {
+			t.Fatalf("make %s the parent of %s: %v", link[1], link[0], err)
+		}
+	}
+	if _, err := refs.IssueRepository(ctx, pool, rig.issue); err == nil {
+		t.Fatalf("setup: the repository of %s resolved through a loop, want the resolve refused", rig.issue)
+	}
+}
+
+// clearRepository leaves rig's issue resolving to no repository: neither the issue nor its project
+// names one.
+func clearRepository(t *testing.T, rig *diagnosticsRig) {
+	t.Helper()
+	ctx := context.Background()
+	pool := rig.stack.rig.database.Pool
+	for _, statement := range []string{
+		`update projects set default_repo = null where key = (select project_key from issues where key = $1)`,
+		`update issues set repo = null where key = $1`,
+	} {
+		if _, err := pool.Exec(ctx, statement, rig.issue); err != nil {
+			t.Fatalf("clear the repository of %s: %v", rig.issue, err)
+		}
+	}
+	if repo, err := refs.IssueRepository(ctx, pool, rig.issue); err != nil || repo != nil {
+		t.Fatalf("setup: %s resolves to %v (%v), want no repository", rig.issue, repo, err)
+	}
+}
+
 // discoveryTooMany is GitHub's secondary rate limit: 429 with a Retry-After.
 var discoveryTooMany = discoveryAnswer{
 	status: http.StatusTooManyRequests,
@@ -620,10 +667,10 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 		{name: "the resolve of the issue's repository fails",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
 				rig := unheaded(t, "CDQ", nil)
-				failRead(rig, dependencyIssueRepository)
+				loopParentChain(t, rig)
 				return rig, "k1"
 			},
-			want: causeWant{dependencyIssueRepository, map[string]any{}, "canceled"}},
+			want: causeWant{dependencyIssueRepository, map[string]any{}, "deeper than"}},
 		{name: "a check that names no basis, whose repository's read answers 500",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
 				rig := newDiagnosticsRig(t, appKey, "CDR", nil)
@@ -702,18 +749,13 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "k1", earlierAt(id, at, "cannot read")
 			},
 			want: causeWant{dependencyDefaultBranch, map[string]any{"repo": parityRepo}, "earlier read"}},
-		{name: "a branch an earlier request's compare read was refused",
-			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
-				rig := newDiagnosticsRig(t, appKey, "CEI", nil)
-				rig.upload(t, ":::check{#a1 when=\"after_merge\"}\nThe branch the work merged into carries the commit.\n:::\n")
-				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "release", mergeCommit)
-				rig.record(t, "a1's pass on main", "a1", "pass", diagnosticsOnMain)
-				answerWith(rig, discoveryRefused, compares("release"))
-				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read whose compare read of release is refused")
-				rig.clock.advance(time.Minute)
-				return rig, "a1", earlierAt(id, at, "cannot read")
+		{name: "the branch compare is refused",
+			plant: func(t *testing.T) (*diagnosticsRig, string) {
+				rig := onMain(t, "CEI", nil)
+				answerWith(rig, discoveryRefused, compares("main"))
+				return rig, "d1"
 			},
-			want: causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "release", "commit": diagnosticsOnMain}, "refused within"}},
+			want: causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "main", "commit": diagnosticsOnMain}, "cannot read the repository"}},
 		{name: "the branch compare answers 502",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
 				rig := onMain(t, "CDY", nil)
@@ -1108,7 +1150,7 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 		rig.record(t, "k1's fail at 42's head", "k1", "fail", headCommit)
 		rig.record(t, "k1's pass at 62's head", "k1", "pass", unheadedCommit)
 		rig.record(t, "k1's fail at 62's head", "k1", "fail", unheadedCommit)
-		failRead(rig, dependencyIssueRepository)
+		loopParentChain(t, rig)
 		read, logID, lines := rig.readLogged(t, discoveryWriter, "the read whose second subject holds a pass and a fail")
 		wantPass(t, read, "k1", model.PassStandsNo, failed+": no (fail)",
 			fmt.Sprintf("pull request 62 at %.7s: unknown (%s)", unheadedCommit, model.PassStandsReasonPassAndFail))

@@ -838,12 +838,10 @@ func TestAProvenBasisAtACommitWinsOverAnUnprovenOne(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		project string
-		resolve func(rig *diagnosticsRig)
+		resolve func(t *testing.T, rig *diagnosticsRig)
 	}{
-		{name: "the issue resolves to its repository", project: "UPW", resolve: func(*diagnosticsRig) {}},
-		{name: "the resolve of the issue's repository fails", project: "UPV", resolve: func(rig *diagnosticsRig) {
-			failRead(rig, dependencyIssueRepository)
-		}},
+		{name: "the issue resolves to its repository", project: "UPW", resolve: func(*testing.T, *diagnosticsRig) {}},
+		{name: "the resolve of the issue's repository fails", project: "UPV", resolve: loopParentChain},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -854,7 +852,7 @@ func TestAProvenBasisAtACommitWinsOverAnUnprovenOne(t *testing.T) {
 				storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "open", unheadedCommit, rig.issue)
 				storeParityHead(t, rig.stack.rig.database, 41, unheadedCommit, rig.issue, time.Date(2026, time.October, 1, 0, 0, 0, 0, time.UTC))
 				rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
-				row.resolve(rig)
+				row.resolve(t, rig)
 				read, _ := rig.read(t, caller, "the read of the two pull requests at one commit")
 				wantComparedWith(t, read, "k1", unproven, proven)
 				rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+proven)
@@ -908,29 +906,41 @@ func TestAProvenHeadKeepsTheCIOfItsCommitBesideAnUnprovenOne(t *testing.T) {
 	}
 }
 
-// TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart: the resolve of the issue's repository
-// fails, so no basis names a repository, and k1 holds a pass at unheadedCommit, which heads two open
-// pull requests 62 credited to the issue, neither through a link: the issue's repository's, with a
-// whole read's marker, and parityLinkedRepo's, credited by a commit trailer no whole read proved,
+// TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart: no basis names a repository, since the
+// issue resolves to no repository or its resolve fails, and k1 holds a pass at unheadedCommit, which
+// heads two open pull requests 62 credited to the issue, neither through a link: parityRepo's, with
+// a whole read's marker, and parityLinkedRepo's, credited by a commit trailer no whole read proved,
 // which the App cannot read again. The two are two heads: the pass stands at the proven one, which
 // is a subject whose pass stands, and only the other's subject reads not known.
 func TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	head := fmt.Sprintf("pull request 62 at %.7s", unheadedCommit)
-	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		rig := newDiagnosticsRig(t, appKey, "UPN", nil)
-		rig.upload(t, parityBeforeMergeCheck)
-		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-		storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-		storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 62, "open", unheadedCommit, rig.issue)
-		failRead(rig, dependencyIssueRepository)
-		read, _ := rig.read(t, caller, "the read of the two pull requests 62")
-		rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+head)
-		if got, want := subjectTexts(checkOf(t, read, "k1").PassStands), []string{head + ": unknown (read_failed)", head + ": yes"}; !slices.Equal(got, want) {
-			t.Errorf("k1 names the subjects %q, want %q", got, want)
-		}
-	})
+	for _, row := range []struct {
+		name    string
+		project string
+		plant   func(t *testing.T, rig *diagnosticsRig)
+	}{
+		{name: "the issue resolves to no repository", project: "UPN", plant: clearRepository},
+		{name: "the resolve of the issue's repository fails", project: "UNR", plant: loopParentChain},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiagnosticsRig(t, appKey, row.project, nil)
+				rig.upload(t, parityBeforeMergeCheck)
+				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+				storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 62, "open", unheadedCommit, rig.issue)
+				row.plant(t, rig)
+				read, _ := rig.read(t, caller, "the read of the two pull requests 62")
+				rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+head)
+				if got, want := subjectTexts(checkOf(t, read, "k1").PassStands), []string{head + ": unknown (read_failed)", head + ": yes"}; !slices.Equal(got, want) {
+					t.Errorf("k1 names the subjects %q, want %q", got, want)
+				}
+			})
+		})
+	}
 }
 
 // TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain: pull request 62, open at unheadedCommit, was read
