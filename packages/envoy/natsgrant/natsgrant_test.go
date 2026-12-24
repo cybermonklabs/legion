@@ -442,24 +442,29 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
+	for _, bucket := range copiedBuckets {
+		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.CREATE.KV_"+bucket)
+	}
 	return publish
 }
 
-// The topology service's grant changes only the stores topology.Declared() holds.
-// Its publish list is topologyPublish's, entry for entry and in order, so a
-// store or consumer of the table without each of its entries, or an entry of no store of the
-// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the CI events stream with ClickHouse's durable. No publish entry collides, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with the info, create or update of the notification stream, of the interest bucket's stream or
-// of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the CI events stream or of any consumer of the notification stream, with a
-// consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
-// or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
-// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
-// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+// The topology service's grant changes only the stores topology.Declared() holds, and reads and
+// creates the buckets a listener copies, which the provisioning job makes with `envoy-infra
+// buckets create`. Its publish list is topologyPublish's, entry for entry and in order, so a
+// store or consumer of the table without each of its entries, an entry of no store of the table,
+// or a copied bucket's info or create missing or added, fails here; the walk reaches a bucket and
+// a consumer, since the table holds the listener state bucket and the CI events stream with
+// ClickHouse's durable. No publish entry collides, by nats-server's own rule for two subjects one
+// literal subject could both match (SubjectsCollide), with the info, create or update of the
+// notification stream or of a stream the table does not hold, with the update of the interest
+// bucket's stream, with a stream's delete or purge, with the create of another consumer of the CI
+// events stream or of any consumer of the notification stream, with a consumer's delete or pull,
+// with a read of a stored message (a direct get, a stream message get), or with any notification
+// subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is its own inbox prefix,
+// TopologyInbox, under the reply root, and it has no deny list. The control is a grant of the
+// whole JetStream API, which collides with each of those JetStream calls.
 // If this test fails because it is brittle, delete it.
-func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
+func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndCreatesTheCopiedBuckets(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
@@ -478,8 +483,6 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.INFO.KV_envoy_interests",
-		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
 		"$JS.API.STREAM.INFO.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
@@ -908,10 +911,11 @@ func listenerStreamOwners() []string {
 // and updates from serving
 // grants in production and in the grant table. The held operator keeps those calls: after the
 // cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
-// Topology() is walked and holds none, since each of its stream calls names a declared stream, and
-// Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that
-// gains such a call, or one that loses its last, fails here, naming it. It asserts no read:
-// whether a read through such a source succeeds is no claim of it. The control is the reader
+// Topology() is walked and holds exactly the creates of the buckets a listener copies, which the
+// provisioning job makes with `envoy-infra buckets create`; each of its other stream calls names a
+// declared stream. Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt).
+// So a grant that gains such a call, or one that loses its last, fails here, naming it. It asserts
+// no read: whether a read through such a source succeeds is no claim of it. The control is the reader
 // itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
 // name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
 // deny covers whole do not.
@@ -923,10 +927,11 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	}
 	require.Contains(t, declared, "ENVOY_CI_EVENTS")
 	const (
-		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
-		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
+		cut         = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
+		kept        = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
+		provisioned = "no cut: the provisioning job makes each copied bucket that is absent, as the topology service"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "Topology()": provisioned}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
@@ -939,7 +944,11 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 			got[name] = found
 		}
 	}
-	require.Empty(t, got["Topology()"], "Topology() creates or updates a stream outside topology.Declared()")
+	var copiedCreates []string
+	for _, bucket := range copiedBuckets {
+		copiedCreates = append(copiedCreates, "$JS.API.STREAM.CREATE.KV_"+bucket)
+	}
+	require.Equal(t, copiedCreates, got["Topology()"], "Topology() creates or updates a stream outside topology.Declared() other than the copied buckets' creates")
 	for name, entries := range got {
 		_, named := want[name]
 		require.True(t, named, "%s creates or updates a stream outside topology.Declared() (%q), and this inventory names no cut that removes it", name, entries)

@@ -61,7 +61,30 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
+type startNATS func(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) (url string)
+
+func startCluster(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) string {
+	t.Helper()
+	start := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+	}
+	return start(t, 3, keys, users...).Servers[0].URL()
+}
+
+func startServer(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) string {
+	t.Helper()
+	config := fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit)) + testnats.CalloutAuthorization(keys, users...)
+	_, url := testnats.StartConfig(t, config, []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	return url
+}
+
 func startHub(t *testing.T, binary string, prepare bool) *commandHub {
+	t.Helper()
+	return startHubOn(t, binary, startCluster, prepare)
+}
+
+func startHubOn(t *testing.T, binary string, start startNATS, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
@@ -73,14 +96,9 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	cluster := startCluster(t, 3, keys,
+	url := start(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
-	url := cluster.Servers[0].URL()
 	conn, err := testnats.ConnectSeed(t, url, adminSeed, nats.Name(t.Name()+"/admin"))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
@@ -286,6 +304,38 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
 	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
+}
+
+//nolint:paralleltest // each hub runs alone in the shared issue pod.
+func TestTopologyMaxReplicasMakesEachStoreOnAHubOfOneServer(t *testing.T) {
+	h := startHubOn(t, calloutBinary(t), startServer, false)
+	ctx := testwait.Context(t)
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 1, command.Command(ctx, h.args("apply"), &stdout, &stderr), "a server of no cluster refuses each declared count above 1")
+	require.Empty(t, stdout.String())
+	require.Contains(t, stderr.String(), "error code 10074")
+	stderr.Reset()
+	require.Equal(t, 0, command.Command(ctx, h.args("apply", "--max-replicas", "1"), &stdout, &stderr), stderr.String())
+	require.Equal(t, madeLines(), lines(stdout.String()))
+	require.Empty(t, stderr.String())
+	for _, store := range topology.Declared() {
+		stream, err := h.admin.StreamInfo(store.Name(), nats.Context(ctx))
+		require.NoError(t, err)
+		require.Equal(t, 1, stream.Config.Replicas, store.Name())
+		for _, consumer := range store.Consumers {
+			held, err := h.admin.ConsumerInfo(store.Name(), consumer.Config.Durable, nats.Context(ctx))
+			require.NoError(t, err)
+			require.Equal(t, min(consumer.Config.Replicas, 1), held.Config.Replicas, consumer.Config.Durable)
+		}
+	}
+	watch := h.watchWrites(t)
+	for _, word := range []string{"apply", "check"} {
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(ctx, h.args(word, "--max-replicas", "1"), &stdout, &stderr), stderr.String())
+		require.Empty(t, stdout.String(), word)
+		require.Empty(t, stderr.String(), word)
+	}
+	require.Empty(t, watch.take(t), "a store made at the cap needs no update at the same cap")
 }
 
 type admissionClock struct {
@@ -535,7 +585,7 @@ func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
 	})
 }
 
-func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
+func TestTopologyRefusesAFlagValueItCannotTake(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		args    []string
@@ -543,6 +593,12 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 	}{
 		{[]string{"check", "--placement-wait", "0"}, "--placement-wait is a flag of apply alone"},
 		{[]string{"apply", "--placement-wait", "-1s"}, "--placement-wait must be 0 or greater"},
+		{[]string{"apply", "--max-replicas", "0"}, "--max-replicas"},
+		{[]string{"check", "--max-replicas", "6"}, "--max-replicas"},
+		{[]string{"apply", "--max-replicas", "-1"}, "--max-replicas"},
+		{[]string{"check", "--max-replicas", "1.5"}, "--max-replicas"},
+		{[]string{"apply", "--max-replicas", "three"}, "--max-replicas"},
+		{[]string{"check", "--max-replicas="}, "--max-replicas"},
 	} {
 		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
 			url, finish := connectionProbe(t)
@@ -550,9 +606,19 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 			args := append([]string{row.args[0], "--servers", url, "--token-file", "unread-token"}, row.args[1:]...)
 			require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr))
 			require.Empty(t, stdout.String())
-			require.Contains(t, stderr.String(), row.problem)
+			require.Contains(t, strings.SplitN(stderr.String(), "\n", 2)[0], row.problem)
 			finish()
 		})
+	}
+	for _, word := range []string{"apply", "check"} {
+		for _, most := range []string{"1", "5"} {
+			t.Run(word+" --max-replicas "+most, func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				args := []string{word, "--servers", "nats://" + testport.Refused(t), "--token-file", "unread-token", "--max-replicas", most}
+				require.Equal(t, 1, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
+				require.Contains(t, strings.SplitN(stderr.String(), "\n", 2)[0], "connect:")
+			})
+		}
 	}
 }
 
@@ -563,7 +629,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
 		require.Empty(t, stdout.String())
-		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait"} {
+		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait", "--max-replicas"} {
 			require.Contains(t, stderr.String(), text)
 		}
 	}

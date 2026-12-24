@@ -957,15 +957,20 @@ either entry, as an entry of an unknown kind.
 
 ### Topology provisioning grant
 
-`natsgrant.Topology()` is the provisioning grant for the [public topology table](topology.md).
+`natsgrant.Topology()` is the provisioning grant for the [public topology table](topology.md) and
+for the buckets a listener copies ([`envoy-infra buckets create`](buckets.md)).
 The authoritative inventory is `envoy-infra topology list --json`. The grant takes its list of
 stores from `topology.Declared()` and publishes
 `$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
-by the stream's exact name; and for each declared consumer,
+by the stream's exact name; for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
-consumer with one filter subject on the subject that ends in that filter. It subscribes its own
+consumer with one filter subject on the subject that ends in that filter; and, for each bucket a
+listener copies (`bus.CopiedBuckets()`: `envoy_interests`, `envoy_roles`, `envoy_sessions`,
+`envoy_known_sessions` and `envoy_ci_state`), `$JS.API.STREAM.INFO.KV_<bucket>` and
+`$JS.API.STREAM.CREATE.KV_<bucket>`, and no update of one, since `buckets create` only reads a
+bucket and makes one that is absent. It subscribes its own
 inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
 so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
 wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
@@ -974,11 +979,12 @@ What its names do not hold back: a stream create or update carries a configurati
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
 consumer create carries one too, so while a declared durable is absent a holder can create it
 as a push consumer that delivers to a subject of its choosing. This applies to the intake
-route durables as well as to `clickhouse-ci`. NATS does not restrict the configuration in the
-request body, so only the provisioning Job's service account holds the kind and its token reaches
-no serving process. On a hub without an auth callout the same reach is a static user's
-long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
-a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
+route durables as well as to `clickhouse-ci`, and while a copied bucket is absent a holder can
+create its stream with a source or a republish of its choosing. NATS does not restrict the
+configuration in the request body, so only the provisioning Job's service account holds the kind
+and its token reaches no serving process. On a hub without an auth callout the same reach is a
+static user's long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every
+grant that holds a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
 its choosing (`released`, above). The table includes CI events from all projects, so the grant cannot
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release

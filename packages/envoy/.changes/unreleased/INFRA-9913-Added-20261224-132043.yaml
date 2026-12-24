@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` and `envoy-infra topology check` take `--max-replicas <n>`, a whole number from 1 to 5: each declared stream, bucket and object store, and each declared consumer, is made, compared and updated at the smaller of its declared replica count and `n`, and a consumer that declares no count follows its stream. With `--max-replicas 1` a hub of one nats-server in no cluster, which refuses a count above 1 (error code 10074), gets every declared store at one copy, and a second `apply` or a `check` with the same value finds nothing to change. Without the flag each store keeps its declared count, and `apply` still never lowers a count the hub holds. A value outside 1 to 5 is a usage error.
+  `envoy-infra buckets create` and `check` take `--token-file <path>`: the run connects as the topology service through the auth service's callout, with the token the file holds and its replies on `_INBOX_envoy._topology`, as `topology apply --token-file` does. It is the run's one credential, refused with exit 2 beside `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`, beside `--inbox-prefix` and with `--break-glass`. Both also take `--admit-wait <duration>`, which keeps trying a credential the server refuses at the start, at most 10 seconds apart, until the duration passes.
+  The topology service's grant, `natsgrant.Topology()`, also reads and creates the stream of each bucket a listener copies (`$JS.API.STREAM.INFO.KV_<bucket>` and `$JS.API.STREAM.CREATE.KV_<bucket>` for each of `bus.CopiedBuckets()`), and updates none, so one provisioning job makes those buckets and the declared stores.
+time: 2026-12-24T13:20:43Z
+custom:
+    Issue: INFRA-9913

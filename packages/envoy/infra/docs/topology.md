@@ -27,7 +27,7 @@ that kind's message size, at 70%, from the readings `workflow_job.rate`, `workfl
 `workflow_run.rate` and `workflow_run.size` in `topology/testdata/ci-events-readings.json`; past it
 the oldest messages are dropped, sooner where the messages run larger than those readings or the
 rates higher.
-Three replicas need a hub of three or more servers.
+Three replicas need a hub of three or more servers; a smaller hub needs `--max-replicas`, below.
 Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
 it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
@@ -94,6 +94,13 @@ Any other connection error ends the command immediately, and cancellation ends a
 `--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.
 With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
 `check` refuses the flag.
+
+`--max-replicas <n>`, a whole number from 1 to 5, has `apply` and `check` make, compare and update each declared stream, bucket and object store, and each declared consumer, at the smaller of its declared replica count and `n`.
+A consumer that declares no replica count follows its stream's.
+Without the flag each keeps its declared count, as production does.
+A hub of one server in no cluster refuses a replica count above 1 (error code 10074), so a setup with such a hub passes `--max-replicas 1`; a second `apply` and a `check` with the same value then find nothing to change.
+`apply` still never lowers a count the hub holds: over a store the hub holds at three copies, `--max-replicas 1` is a refusal.
+A value outside 1 to 5, or one that is not a whole number, is a usage error.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
 Exit `0` means apply succeeded or check found no difference.

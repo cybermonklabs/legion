@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,11 +27,14 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
@@ -1180,4 +1186,189 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 		t.Fatalf("control: the read without the option = %v, want %v", err, bus.ErrPublishDenied)
 	}
 	testwait.Next(t, "the control connection's publish refusal at WARN or ERROR", logs.Stream(), isRefusal)
+}
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+const topologyAccount = "system:serviceaccount:envoy:topology"
+
+var credentialVariables = []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar}
+
+type calloutHub struct {
+	uri, tokenFile string
+	js             natsgo.JetStreamContext
+}
+
+func startCalloutHub(t *testing.T) *calloutHub {
+	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	keysDir, tokensDir := t.TempDir(), t.TempDir()
+	if err := keys.WriteSeeds(keysDir); err != nil {
+		t.Fatalf("write the callout's seeds: %v", err)
+	}
+	adminSeed, adminKey := testnats.User(t)
+	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
+	_, uri := testnats.StartConfig(t, testnats.CalloutConfig(keys, admin), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	conn, err := testnats.ConnectSeed(t, uri, adminSeed)
+	if err != nil {
+		t.Fatalf("connect as the admin: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("the admin's jetstream: %v", err)
+	}
+	tokenFile := filepath.Join(tokensDir, topologyAccount)
+	if err := os.WriteFile(tokenFile, []byte("token-of-the-topology-account\n"), 0o600); err != nil {
+		t.Fatalf("write the topology service's token: %v", err)
+	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
+	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
+		"-keys", keysDir, "-nats", uri, "-services", "topology/-/*="+topologyAccount, "-service-tokens", tokensDir))
+	process.WaitForOutput(t, "calloutd: ready")
+	return &calloutHub{uri: uri, tokenFile: tokenFile, js: js}
+}
+
+func TestACreateWithATokenFileRunsAsTheTopologyService(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	fixtureenv.Unset(t, credentialVariables...)
+	h := startCalloutHub(t)
+	refused := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(refused, []byte("a-token-the-callout-does-not-know\n"), 0o600); err != nil {
+		t.Fatalf("write the refused token: %v", err)
+	}
+	for _, c := range []struct {
+		name, says string
+		args       []string
+	}{
+		{"create", "Authorization Violation", []string{"create", "--replicas", "1"}},
+		{"create --admit-wait 20s", "20s wait ran out", []string{"create", "--replicas", "1", "--admit-wait", "20s"}},
+		{"check", "Authorization Violation", []string{"check", "--host", "box-1"}},
+	} {
+		t.Run("refused token/"+c.name, func(t *testing.T) {
+			fake := clocktest.New(time.Time{})
+			fake.MoveAtEachArm(t)
+			w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
+			code, stdout, stderr := runCommandOn(t, fake, w, nil, append(c.args, "--token-file", refused, "--nats", h.uri)...)
+			if code != 1 || !strings.Contains(stderr, "connect to "+h.uri) || !strings.Contains(stderr, c.says) || len(w.calls) != 0 {
+				t.Fatalf("%v with a token the callout refuses = %d, calls %v, want 1 naming %q before any proof\nstdout: %s\nstderr: %s", c.args, code, w.calls, c.says, stdout, stderr)
+			}
+		})
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := h.js.StreamInfo("KV_" + bucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("a run with a refused token left KV_%s: %v", bucket, err)
+		}
+	}
+
+	args := []string{"create", "--token-file", h.tokenFile, "--replicas", "1", "--nats", h.uri}
+	want := ""
+	for _, bucket := range bus.CopiedBuckets() {
+		want += "created " + bucket + " (1 copies)" + uncertainCreateSuffix
+	}
+	if code, stdout, stderr := runCreate(t, args...); code != 0 || stdout != want {
+		t.Fatalf("create as the topology service = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+	before := map[string]*natsgo.StreamInfo{}
+	for _, bucket := range bus.CopiedBuckets() {
+		info := streamOf(t, h.js, bucket)
+		if info.Config.Replicas != 1 {
+			t.Fatalf("KV_%s has %d copies, want 1", bucket, info.Config.Replicas)
+		}
+		before[bucket] = info
+	}
+	want = ""
+	for _, bucket := range bus.CopiedBuckets() {
+		want += bucket + " present at 1 copies with its own configuration: left as it is\n"
+	}
+	if code, stdout, stderr := runCreate(t, args...); code != 0 || stdout != want {
+		t.Fatalf("create again as the topology service = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+	for bucket, info := range before {
+		assertUnchanged(t, h.js, bucket, info)
+	}
+	w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
+	if code, stdout, stderr := runCommand(t, w, nil, "check", "--token-file", h.tokenFile, "--host", "box-1", "--nats", h.uri); code != 0 || !strings.Contains(stdout, "proven: no writer of the buckets runs") {
+		t.Fatalf("check as the topology service = %d, want 0 and proven\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+}
+
+func connectionProbe(t *testing.T) (string, func()) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the probe: %v", err)
+	}
+	count := make(chan int, 1)
+	go func() {
+		n := 0
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				count <- n
+				return
+			}
+			n++
+			_ = conn.Close()
+		}
+	}()
+	var once sync.Once
+	finish := func() {
+		once.Do(func() {
+			_ = listener.Close()
+			if n := testwait.Receive(t, "the connection probe to stop", count); n != 0 {
+				t.Errorf("a usage error opened %d connections, want none", n)
+			}
+		})
+	}
+	t.Cleanup(finish)
+	return "nats://" + listener.Addr().String(), finish
+}
+
+func TestATokenFileIsTheRunsOneCredential(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	fixtureenv.Unset(t, credentialVariables...)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("a-token\n"), 0o600); err != nil {
+		t.Fatalf("write the token: %v", err)
+	}
+	type row struct {
+		name, env string
+		args      []string
+		says      []string
+	}
+	rows := []row{
+		{"--break-glass", "", []string{"create", "--token-file", token, "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket}, []string{"--break-glass", "--token-file"}},
+		{"--inbox-prefix", "", []string{"create", "--token-file", token, "--inbox-prefix", InboxPrefix}, []string{"--inbox-prefix", "--token-file", natsgrant.TopologyInbox}},
+		{"--admit-wait -1s", "", []string{"create", "--admit-wait", "-1s"}, []string{"--admit-wait"}},
+	}
+	for _, variable := range credentialVariables {
+		for _, action := range []string{"create", "check"} {
+			args := []string{action, "--token-file", token}
+			if action == "check" {
+				args = append(args, "--host", "box-1")
+			}
+			rows = append(rows, row{action + " beside " + variable, variable, args, []string{"--token-file", variable}})
+		}
+	}
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			if c.env != "" {
+				t.Setenv(c.env, "set")
+			}
+			uri, finish := connectionProbe(t)
+			w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
+			code, stdout, stderr := runCommand(t, w, nil, append(c.args, "--nats", uri)...)
+			finish()
+			refusal, _, _ := strings.Cut(strings.TrimPrefix(stderr, bestEffortWarning), "\n")
+			if code != 2 || stdout != "" || len(w.calls) != 0 {
+				t.Fatalf("%v = %d, calls %v, want the usage error 2 before any proof\nstdout: %s\nstderr: %s", c.args, code, w.calls, stdout, stderr)
+			}
+			for _, named := range c.says {
+				if !strings.Contains(refusal, named) {
+					t.Errorf("%v: the refusal %q does not name %s", c.args, refusal, named)
+				}
+			}
+		})
+	}
 }

@@ -50,6 +50,29 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
+With `--token-file <path>` the run connects instead as the topology service, through the auth
+service's callout, with the token the file holds, as `envoy-infra topology apply --token-file`
+does ([`envoy-infra topology`](topology.md)): the callout answers it with `natsgrant.Topology()`,
+which reads and creates each copied bucket's stream and updates none, and the run takes its replies
+under `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), that grant's one subscribe. It is the
+run's one credential: it is refused with exit 2, before any connection, beside any of
+`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` and
+`NATS_SERVICE_GOOGLE_AUDIENCE` in the environment, beside `--inbox-prefix`, and with
+`--break-glass`. A token file that cannot be read fails the run with exit 1 before it connects.
+`check` takes it too, but that grant reads no `ENVOY_NOTIFICATIONS`, so `--first-deployment`
+blocks under it. A provisioning job runs:
+
+```sh
+envoy-infra buckets create --nats nats://<hub>:4222 --token-file <the job's token file> \
+  --replicas 1 --admit-wait <duration>
+```
+
+`--admit-wait <duration>`, 0 by default, bounds how long a run waits while the server refuses its
+credential at the start, as it does while the auth service has not reached the hub yet: each
+refusal is tried again, first after a second and at most 10 seconds apart, until the duration
+passes, and the run then exits 1 with the last refusal. With 0 the connect makes its own ten tries,
+a second apart. It applies to every credential, and a negative value is a usage error.
+
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
