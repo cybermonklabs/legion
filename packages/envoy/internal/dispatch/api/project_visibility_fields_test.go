@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -151,22 +152,8 @@ func aWriteOfPublicEndsTheClosing(t *testing.T) {
 }
 
 func restoreBeforeAWriteOfPublic(t *testing.T) {
-	f := newVisibilityFieldsFixture(t)
-	f.project(t, "PRIV")
-	f.project(t, "QQ")
-	f.makePrivate(t, "PRIV")
-
-	answers := f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 1", answers, model.ProjectPrivate)
-	highest := highestOf(0, answers...)
-	snapshot := snapshotProjectRows(t, f.database)
-
-	f.writePublic(t, "step 2: the owner's write of public on PRIV", "PRIV")
-	answers = f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 2", answers, model.ProjectPublic)
-	highest = highestOf(highest, answers...)
-
-	restoreProjectRows(t, f.database, snapshot)
+	f := newPathFixture(t, "QQ")
+	highest, snapshot := f.servedPublicThenRestored(t, "PRIV")
 	target := "/api/v2/projects/PRIV/access/persons/" + accessFull
 	if written, ok := visibilityAnswerOf(t, "step 4: PUT "+target+" as the owner", f.send(t, http.MethodPut, target, nil, accessOwner)); ok {
 		wantVisibility(t, "step 4", []visibilityFieldsAnswer{written}, model.ProjectPrivate)
@@ -362,11 +349,8 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 }
 
 func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
-	f := newVisibilityFieldsFixture(t)
-	f.project(t, "AA")
-	f.project(t, "PRIV")
-	f.makePrivate(t, "PRIV")
-	before := f.servedPublicThenRestored(t, "PRIV")
+	f := newPathFixture(t, "AA")
+	before, _ := f.servedPublicThenRestored(t, "PRIV")
 
 	setVisibilityRevision(t, f.database, "AA", math.MaxInt64)
 	b := f.startServerB(t, true)
@@ -384,10 +368,7 @@ func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
 }
 
 func aRaisedWriteAnswerReadsItsProjectAgain(t *testing.T) {
-	f := newVisibilityFieldsFixture(t)
-	f.project(t, "PUB")
-	f.project(t, "PRIV")
-	f.makePrivate(t, "PRIV")
+	f := newPathFixture(t, "PUB")
 	closed := f.writeBehindAStateWrite(t, "step 1", "PUB",
 		newDispatchRequest(t, http.MethodPut, "/api/v2/projects/PUB/access/persons/"+accessFull, nil, accessOwner),
 		`update project_visibility_states set closing = true where project_key = $1`)
@@ -401,23 +382,16 @@ func aRaisedWriteAnswerReadsItsProjectAgain(t *testing.T) {
 func (f visibilityFieldsFixture) writeBehindAStateWrite(t *testing.T, step, key string, write *http.Request, change string) []visibilityFieldsAnswer {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := f.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("%s: begin the test's transaction: %v", step, err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select 1 from project_visibility_states where project_key = $1 for update`, key); err != nil {
-		t.Fatalf("%s: lock %s's state row: %v", step, key, err)
-	}
-	floor := storetest.ClockMicros(t, f.database) + 60_000_000
-	f.served.revisions.Served(key, floor)
+	hold := lockstep.HoldRow(t, f.database, &lockstep.Hold{Name: key + "'s state row"},
+		`select 1 from project_visibility_states where project_key = $1 for update`, key)
+	floor := f.floorAboveTheClock(t, key)
 	what := write.Method + " " + write.URL.Path + " as the owner"
 	answered := startResultRequest(f.handler, write)
-	storetest.WaitForLockWaiters(t, holder, 1)
-	if _, err := holder.Exec(ctx, change, key); err != nil {
+	storetest.WaitForLockWaiters(t, hold.Tx, 1)
+	if _, err := hold.Tx.Exec(ctx, change, key); err != nil {
 		t.Fatalf("%s: the test's write while %s waits on %s's state row (%s): %v", step, what, key, change, err)
 	}
-	if err := holder.Commit(ctx); err != nil {
+	if err := hold.Tx.Commit(ctx); err != nil {
 		t.Fatalf("%s: commit the test's write: %v", step, err)
 	}
 	answer, ok := visibilityAnswerOf(t, what+", raised past A's floor behind the test's "+change, awaitResponse(t, answered))
@@ -512,7 +486,7 @@ func (f visibilityFieldsFixture) writePublic(t *testing.T, step, key string) {
 		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
 }
 
-func (f visibilityFieldsFixture) servedPublicThenRestored(t *testing.T, key string) int64 {
+func (f visibilityFieldsFixture) servedPublicThenRestored(t *testing.T, key string) (int64, projectRowsSnapshot) {
 	t.Helper()
 	answers := f.answersOf(t, f.handler, key)
 	wantVisibility(t, "step 1: A's answers before the write", answers, model.ProjectPrivate)
@@ -523,7 +497,7 @@ func (f visibilityFieldsFixture) servedPublicThenRestored(t *testing.T, key stri
 	wantVisibility(t, "step 1: A's answers after the write", answers, model.ProjectPublic)
 	highest = highestOf(highest, answers...)
 	restoreProjectRows(t, f.database, snapshot)
-	return highest
+	return highest, snapshot
 }
 
 func (f visibilityFieldsFixture) restoredAnswers(t *testing.T, step string, handler http.Handler, key, visibility string, highest int64) []visibilityFieldsAnswer {

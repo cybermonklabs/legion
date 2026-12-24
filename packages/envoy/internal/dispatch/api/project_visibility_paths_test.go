@@ -18,35 +18,30 @@ import (
 
 type visibilityAnswerPath struct {
 	name    string
+	routes  []string
 	request func(t *testing.T, f visibilityFieldsFixture, key string) *http.Request
 }
 
 var visibilityAnswerPaths = []visibilityAnswerPath{
-	{"membership", func(_ *testing.T, f visibilityFieldsFixture, key string) *http.Request {
-		return f.accountRequest("/api/v2/projects/" + key + "/membership?person=" + accessFull)
-	}},
-	{"access", func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
-		return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessOwner)
-	}},
-	{"access_restricted", func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
-		return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessRestricted)
-	}},
-	{"write", func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+	{"membership", []string{"GET /api/v1/projects/{key}/membership", "GET /api/v2/projects/{key}/membership"},
+		func(_ *testing.T, f visibilityFieldsFixture, key string) *http.Request {
+			return f.accountRequest("/api/v2/projects/" + key + "/membership?person=" + accessFull)
+		}},
+	{"access", []string{"GET /api/v1/projects/{key}/access", "GET /api/v2/projects/{key}/access"},
+		func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessOwner)
+		}},
+	{"access_restricted", []string{"GET /api/v1/projects/{key}/access", "GET /api/v2/projects/{key}/access"},
+		func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessRestricted)
+		}},
+	{"write", []string{
+		"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
+		"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
+		"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}",
+	}, func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
 		return newDispatchRequest(t, http.MethodPut, "/api/v2/projects/"+key+"/access/persons/"+accessFull, nil, accessOwner)
 	}},
-}
-
-var visibilityAnswerRoutes = map[string]string{
-	"GET /api/v1/projects/{key}/access":                    "access",
-	"GET /api/v2/projects/{key}/access":                    "access",
-	"GET /api/v1/projects/{key}/membership":                "membership",
-	"GET /api/v2/projects/{key}/membership":                "membership",
-	"PUT /api/v1/projects/{key}/access":                    "write",
-	"PUT /api/v2/projects/{key}/access":                    "write",
-	"PUT /api/v1/projects/{key}/access/persons/{email}":    "write",
-	"PUT /api/v2/projects/{key}/access/persons/{email}":    "write",
-	"DELETE /api/v1/projects/{key}/access/persons/{email}": "write",
-	"DELETE /api/v2/projects/{key}/access/persons/{email}": "write",
 }
 
 func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
@@ -76,14 +71,30 @@ func theTableListsEveryAnswerRoute(t *testing.T) {
 			}
 		}
 	}
-	for _, route := range class {
-		if _, listed := visibilityAnswerRoutes[route]; !listed {
-			t.Errorf("%s answers a visibility_revision and is no route of the table: map it to its answer path, so each rule is proven for it alone", route)
+	listed := map[string]bool{}
+	for _, path := range visibilityAnswerPaths {
+		for _, route := range path.routes {
+			listed[route] = true
 		}
 	}
-	for route := range visibilityAnswerRoutes {
+	for _, route := range class {
+		if !listed[route] {
+			t.Errorf("%s answers a visibility_revision and no path of the table lists it: give it to the path whose request it answers, so each rule is proven for it alone", route)
+		}
+	}
+	for route := range listed {
 		if !slices.Contains(class, route) {
 			t.Errorf("the table lists %s, which is no route that answers a visibility_revision", route)
+		}
+	}
+	mux := http.NewServeMux()
+	for _, route := range class {
+		mux.HandleFunc(route, func(http.ResponseWriter, *http.Request) {})
+	}
+	for _, path := range visibilityAnswerPaths {
+		request := path.request(t, visibilityFieldsFixture{}, "PRIV")
+		if _, route := mux.Handler(request); !slices.Contains(path.routes, route) {
+			t.Errorf("path %s sends %s %s, which route %q answers, and lists only %v", path.name, request.Method, request.URL.Path, route, path.routes)
 		}
 	}
 }
@@ -107,12 +118,6 @@ func holdsVisibilityRevision(body reflect.Type, seen map[reflect.Type]bool) bool
 		field := body.Field(position)
 		name, encoded := jsonName(field)
 		if !encoded {
-			continue
-		}
-		if field.Anonymous && field.Tag.Get("json") == "" {
-			if holdsVisibilityRevision(field.Type, seen) {
-				return true
-			}
 			continue
 		}
 		if name == "visibility_revision" || holdsVisibilityRevision(field.Type, seen) {
@@ -146,6 +151,13 @@ func (f visibilityFieldsFixture) answerAlone(t *testing.T, step string, handler 
 	return visibilityAnswerOf(t, step+": "+request.Method+" "+request.URL.String(), response)
 }
 
+func (f visibilityFieldsFixture) floorAboveTheClock(t *testing.T, key string) int64 {
+	t.Helper()
+	floor := storetest.ClockMicros(t, f.database) + 60_000_000
+	f.served.revisions.Served(key, floor)
+	return floor
+}
+
 func wantFloorUnset(t *testing.T, f visibilityFieldsFixture) {
 	t.Helper()
 	if floor := f.served.revisions.Floor("PRIV"); floor != 0 {
@@ -155,7 +167,7 @@ func wantFloorUnset(t *testing.T, f visibilityFieldsFixture) {
 
 func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t, "AA")
-	before := f.servedPublicThenRestored(t, "PRIV")
+	before, _ := f.servedPublicThenRestored(t, "PRIV")
 
 	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
 	b := f.startServerB(t, true)
@@ -180,8 +192,7 @@ func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 func anAnswerBelowTheFloorRaisesTheRow(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t)
 	wantFloorUnset(t, f)
-	floor := storetest.ClockMicros(t, f.database) + 60_000_000
-	f.served.revisions.Served("PRIV", floor)
+	floor := f.floorAboveTheClock(t, "PRIV")
 
 	answer, ok := f.answerAlone(t, "step 3: A's answer, with A's floor for PRIV a minute past the database clock", f.handler, path)
 	if !ok {
