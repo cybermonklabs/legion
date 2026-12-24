@@ -980,7 +980,7 @@ func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 	})
 }
 
-func TestTheWorkerImageNamesTheGitleaksOfItsInstalledCheck(t *testing.T) {
+func TestTheWorkerImageNamesAGitleaksItHoldsOutsideALauncherPod(t *testing.T) {
 	t.Parallel()
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
 	if err != nil {
@@ -993,17 +993,20 @@ func TestTheWorkerImageNamesTheGitleaksOfItsInstalledCheck(t *testing.T) {
 	if n, err := strconv.Atoi(string(pinned[1])); err != nil || n < 75 {
 		t.Errorf("the worker image pins leak-check-v%s; leak-check-v75 is the first tag whose install holds gitleaks-build/gitleaks, the gitleaks that starts under an address-space limit of 2 GiB", pinned[1])
 	}
-	want := InstallDir + "/gitleaks-build/gitleaks"
 	named := regexp.MustCompile(`(?m)^ENV PUBLIC_LEAK_CHECK_GITLEAKS=(\S+)$`).FindAllSubmatch(dockerfile, -1)
-	if len(named) != 1 || string(named[0][1]) != want {
-		var got []string
-		for _, m := range named {
-			got = append(got, string(m[1]))
-		}
-		t.Errorf("the worker image names PUBLIC_LEAK_CHECK_GITLEAKS %q, want once %s, the gitleaks of the check a pod installs", got, want)
+	if len(named) != 1 {
+		t.Fatalf("worker.Dockerfile names PUBLIC_LEAK_CHECK_GITLEAKS %d times, want once", len(named))
 	}
-	const release = `test "$(/usr/local/bin/gitleaks version)" = "$GITLEAKS_VERSION"`
-	if !bytes.Contains(dockerfile, []byte(release)) || bytes.Contains(dockerfile, []byte(`"$PUBLIC_LEAK_CHECK_GITLEAKS" version`)) {
-		t.Errorf("the image build checks the gitleaks release with %s alone: the installed check's gitleaks exists only once a pod installs the tag", release)
+	gitleaks := string(named[0][1])
+	held := false
+	for _, copied := range regexp.MustCompile(`(?m)^COPY (?:--\S+ )*\S+ (\S+)$`).FindAllSubmatch(dockerfile, -1) {
+		held = held || string(copied[1]) == gitleaks
+	}
+	if !held || strings.HasPrefix(gitleaks, InstallDir+"/") {
+		t.Errorf("the worker image names PUBLIC_LEAK_CHECK_GITLEAKS=%s, which no COPY of the image puts there: a container of this image or of an image built on it whose launcher installed no check at %s finds no file there, and the check exits 2 on every line", gitleaks, InstallDir)
+	}
+	const build = `test "$("$PUBLIC_LEAK_CHECK_GITLEAKS" version)" = "$GITLEAKS_VERSION"`
+	if !bytes.Contains(dockerfile, []byte(build)) {
+		t.Errorf("the image build does not run %s as the image's own user: it must show that the gitleaks the image names runs in a container no launcher set up", build)
 	}
 }
