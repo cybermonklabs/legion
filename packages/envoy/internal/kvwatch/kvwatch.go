@@ -83,15 +83,6 @@ type Watcher struct {
 	applied         uint64
 	appliedChanged  chan struct{}
 	streamReads     uint64
-	// waitSince is when the current read began waiting for its consumer to deliver the newest
-	// record of its keys (completeRead's settle), on now, zero while it waits for none. The wait
-	// ends where its read stops waiting: the read's end past it (finishRead, finishWaitedRead), its
-	// idle expiry (expireWait), and the end of its generation (watch, recordEnd, Stop, retire).
-	// incompleteSince is when the first of an unbroken run of reads that completeRead read again
-	// without completing began waiting, or failed for one that never waited (readIncomplete), zero
-	// once a read completes (finishRead); incompleteRuns counts the run's reads and incompleteErr
-	// is the last one's error. ReadErr reports the run, or else the wait, once it outlasts the
-	// stale bound.
 	waitSince       time.Time
 	incompleteSince time.Time
 	incompleteRuns  int

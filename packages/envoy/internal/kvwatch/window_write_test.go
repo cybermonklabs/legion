@@ -15,18 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The keys of this file's tests.
 const (
-	// writtenInTheWindow is written into the bucket, and into the copy as a write-through, after
-	// the read's watch made its consumer and before the read began: the read's scan does not
-	// deliver it, and the bucket holds it.
-	writtenInTheWindow = "written-in-the-window"
-	// deletedFromTheBucket is written the same way, then deleted from the bucket alone: the copy
-	// is not told, so only the read's own look at the bucket can remove it.
+	writtenInTheWindow   = "written-in-the-window"
 	deletedFromTheBucket = "deleted-from-the-bucket"
-	// goneFromTheBucket is a row the copy holds whose every record was purged from the bucket
-	// before the read's watch read the stream, leaving no delete marker: no read delivers it again.
-	goneFromTheBucket = "gone-from-the-bucket"
+	goneFromTheBucket    = "gone-from-the-bucket"
 )
 
 // A write that lands after a read's watch made its consumer and before the read began
@@ -46,22 +38,12 @@ const (
 func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
-		name string
-		// read is which read the watcher begins is the one under test: 1 for its first.
-		read int
-		// recreated is whether the read under test reads a bucket deleted and created again.
+		name      string
+		read      int
 		recreated bool
-		// handle is the handle the watcher starts on, whose watch held, when it holds one, is the
-		// read under test's. A reconnect's and a resync's first watch holds every record after its
-		// scan's end (holdsAfter): that watcher runs until the read under test installs, and would
-		// otherwise hand the copy the window's records before that read begins, the delete of
-		// deletedFromTheBucket among them.
-		handle func(t *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue
-		// options are the watcher's options beyond the ones every path sets.
-		options []kvwatch.Option
-		// begin begins the read under test, whose watch holds in held once it made its consumer,
-		// and returns what waits for begin's own call to return once held lets the watch go.
-		begin func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, kv bus.KeyValue, held *heldCreate, timers *pending) func()
+		handle    func(t *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue
+		options   []kvwatch.Option
+		begin     func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, kv bus.KeyValue, held *heldCreate, timers *pending) func()
 	}{
 		{
 			name: "the first read",
@@ -78,7 +60,6 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			name: "a reconnect's read",
 			read: 2,
 			handle: func(t *testing.T, kv bus.KeyValue, _ *heldCreate) bus.KeyValue {
-				// The first read's scan is two entries: goneFromTheBucket and its nil.
 				_, gen1 := holdsAfter(t, 2)
 				return scripted(kv, gen1).handle()
 			},
@@ -135,12 +116,8 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
 			w := kvwatch.New("test cache", path.handle(t, kv, held), cache, options...)
 			t.Cleanup(w.Stop)
-			// Runs before Stop: a delivery held after the read under test completed holds the
-			// watcher's apply lock.
 			t.Cleanup(cache.letGo)
 
-			// The copy holds the gone key before the read under test: the first read's copy as a
-			// write-through left it, a later read's as the first read delivered it.
 			if path.read == 1 {
 				if outcome := cache.put(w, goneFromTheBucket, goneRevision); outcome != kvwatch.Applied {
 					t.Fatalf("the write of %s into the copy came to outcome %d, want Applied (%d)", goneFromTheBucket, outcome, kvwatch.Applied)
@@ -159,8 +136,6 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 
 			returned := path.begin(t, w, conn, kv, held, timers)
 			wait(t, held.created, "the read's watch to make its consumer")
-			// The window: the watch has made its consumer and holds before it takes the watcher's
-			// locks, so the read has not begun.
 			for _, key := range []string{writtenInTheWindow, deletedFromTheBucket} {
 				if outcome := cache.writeThrough(t, w, key); outcome != kvwatch.Applied {
 					t.Fatalf("the write of %s into the copy came to outcome %d, want Applied (%d)", key, outcome, kvwatch.Applied)
@@ -179,7 +154,6 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			if got, want := bucketKeys(t, kv), []string{writtenInTheWindow}; !slices.Equal(got, want) {
 				t.Fatalf("the bucket holds %v, want %v", got, want)
 			}
-			// The control first: the read still removes what the bucket does not hold.
 			if cache.has(deletedFromTheBucket) || cache.has(goneFromTheBucket) {
 				t.Fatalf("the completed read left the copy holding %v, want %s and %s out of it", cache.keyList(), deletedFromTheBucket, goneFromTheBucket)
 			}
@@ -187,7 +161,6 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 				t.Fatalf("the completed read swept %s, which the bucket holds: the copy holds %v", writtenInTheWindow, cache.keyList())
 			}
 
-			// Once the deliveries after the scan go on, the copy holds what the bucket holds.
 			cache.letGo()
 			eventually(t, "the copy to hold what the bucket holds", func() bool {
 				return slices.Equal(cache.keyList(), bucketKeys(t, kv))
@@ -262,7 +235,6 @@ func TestARecreatedReadRestoresARowADelayedDeleteOfTheOldBucketRemoved(t *testin
 	if !cache.has(key) {
 		t.Fatalf("the first read did not deliver %s", key)
 	}
-	// The delete lands in the old bucket; the copy hears of it only below.
 	oldKV, oldEpoch := w.Handle()
 	if err := oldKV.Delete(key); err != nil {
 		t.Fatalf("delete %s from the old bucket: %v", key, err)
@@ -275,8 +247,6 @@ func TestARecreatedReadRestoresARowADelayedDeleteOfTheOldBucketRemoved(t *testin
 	held := newHeldCreate(t)
 	returned := watchOnInBackground(t, w, scripted(wrap(t, conn, recreated), held.step()).handle())
 	wait(t, held.created, "the recreated bucket's watch to make its consumer")
-	// The write lands in the new bucket; whatever the fence makes of it, the late delete then
-	// removes the key's row.
 	cache.writeThrough(t, w, key)
 	if outcome := cache.evictAt(w, oldEpoch, key, marker); outcome != kvwatch.Applied || cache.has(key) {
 		t.Fatalf("the late delete came to outcome %d with the row kept %v, want Applied (%d) and the row gone", outcome, cache.has(key), kvwatch.Applied)
@@ -311,7 +281,6 @@ func TestAReadAfterAStaleWatchWasDiscardedKeepsItsWindowWrite(t *testing.T) {
 	w.Start()
 	eventually(t, "the first read's completion", func() bool { return len(cache.completions()) == 1 })
 
-	// The stale watch reads the old stream and is held with that answer in hand.
 	stale := &heldStreamRead{JetStream: kv.Streams(), answered: make(chan struct{}), release: make(chan struct{})}
 	t.Cleanup(stale.let)
 	staleReturned := watchOnInBackground(t, w, bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), stale))
@@ -330,7 +299,6 @@ func TestAReadAfterAStaleWatchWasDiscardedKeepsItsWindowWrite(t *testing.T) {
 		t.Fatalf("reads begun %+v, want the first and the new bucket's, the stale watch discarded", reads)
 	}
 
-	// A write-through older than what the watcher delivered is fenced out.
 	first, err := kv.Put(deliveredTwice, []byte("1"))
 	if err != nil {
 		t.Fatalf("put %s: %v", deliveredTwice, err)
@@ -345,7 +313,6 @@ func TestAReadAfterAStaleWatchWasDiscardedKeepsItsWindowWrite(t *testing.T) {
 		t.Fatalf("a write-through at revision %d, after the watcher delivered %d, came to outcome %d, want Fenced (%d)", first, second, outcome, kvwatch.Fenced)
 	}
 
-	// A write in the window of a read through the public Rewatch is kept.
 	cache.beforeTarget(func(kvwatch.Read) {
 		if outcome := cache.writeThrough(t, w, writtenInTheWindow); outcome != kvwatch.Applied {
 			t.Errorf("the write of %s into the copy came to outcome %d, want Applied (%d)", writtenInTheWindow, outcome, kvwatch.Applied)
@@ -426,15 +393,10 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 	t.Parallel()
 	const rewritten = "rewritten-in-the-window"
 	for _, path := range []struct {
-		name string
-		// handle is the handle the watcher starts on, whose first watch is gen1 and whose second,
-		// when the watcher's own handle makes the re-read's watch, holds in held.
-		handle func(kv bus.KeyValue, gen1 watchStep, held *heldCreate) bus.KeyValue
-		// options are the watcher's options beyond the ones every path sets.
+		name    string
+		handle  func(kv bus.KeyValue, gen1 watchStep, held *heldCreate) bus.KeyValue
 		options []kvwatch.Option
-		// begin begins the re-read, whose watch holds in held once it made its consumer, and
-		// returns what waits for begin's own call to return once held lets the watch go.
-		begin func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, held *heldCreate, timers *pending) func()
+		begin   func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, held *heldCreate, timers *pending) func()
 	}{
 		{
 			name: "a reconnect's read",
@@ -474,7 +436,6 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			if _, err := kv.Put(rewritten, []byte("1")); err != nil {
 				t.Fatalf("put %s: %v", rewritten, err)
 			}
-			// The first read's scan is two entries: rewritten and its nil.
 			_, gen1 := holdsAfter(t, 2)
 			held := newHeldCreate(t)
 			cache := newWindowCache(2)
@@ -482,8 +443,6 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
 			w := kvwatch.New("test cache", path.handle(kv, gen1, held), cache, options...)
 			t.Cleanup(w.Stop)
-			// Runs before Stop: a delivery held after the re-read completed holds the watcher's
-			// apply lock.
 			t.Cleanup(cache.letGo)
 			w.Start()
 			eventually(t, "the first read's completion", func() bool { return len(cache.completions()) == 1 })
@@ -496,8 +455,6 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			}
 			returned := path.begin(t, w, kv, held, timers)
 			wait(t, held.created, "the re-read's watch to make its consumer")
-			// The window: the re-read's watch has made its consumer and holds before it takes the
-			// watcher's locks, so the re-read has not begun.
 			revision, err := other.Put(rewritten, []byte("2"))
 			if err != nil {
 				t.Fatalf("put %s through another writer: %v", rewritten, err)
@@ -517,11 +474,6 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 	}
 }
 
-// windowCache is a seen that watches one read, the target'th the watcher begins: it runs before
-// that read's BeginRead what beforeTarget set, and once the read has completed holds every record
-// delivered after it until letGo, so the copy that read's completion left can be read before any
-// later delivery changes it. Each test makes its window writes while the read's consumer is held
-// after it was made (heldCreate), so none of them is in the read's scan.
 type windowCache struct {
 	*seen
 	target  int
@@ -538,8 +490,6 @@ func newWindowCache(target int) *windowCache {
 	return &windowCache{seen: newSeen(), target: target, let: make(chan struct{})}
 }
 
-// beforeTarget sets what runs before the target read's BeginRead: after its watch made its
-// consumer and installed, before the copy begins the read.
 func (c *windowCache) beforeTarget(before func(kvwatch.Read)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -579,7 +529,6 @@ func (c *windowCache) CompleteRead(read kvwatch.Read) {
 	}
 }
 
-// targetDone reports whether the target read has completed.
 func (c *windowCache) targetDone() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -588,9 +537,6 @@ func (c *windowCache) targetDone() bool {
 
 func (c *windowCache) letGo() { c.letOnce.Do(func() { close(c.let) }) }
 
-// putThrough writes key into the bucket through kv and hands the copy that write as a store's
-// write-through does once it answered, through epoch, the epoch the store captured with kv
-// (kvwatch.Copy.Put). It returns what became of the write in the copy.
 func (s *seen) putThrough(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string) kvwatch.Outcome {
 	t.Helper()
 	revision, err := kv.Put(key, []byte("1"))
@@ -600,38 +546,30 @@ func (s *seen) putThrough(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue, epo
 	return s.putAt(w, epoch, key, revision)
 }
 
-// writeThrough is putThrough through the handle and epoch the watcher's Handle names now.
 func (s *seen) writeThrough(t *testing.T, w *kvwatch.Watcher, key string) kvwatch.Outcome {
 	t.Helper()
 	kv, epoch := w.Handle()
 	return s.putThrough(t, w, kv, epoch, key)
 }
 
-// putAt hands the copy key at revision through a handle of epoch (kvwatch.Copy.Put).
 func (s *seen) putAt(w *kvwatch.Watcher, epoch uint64, key string, revision uint64) kvwatch.Outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.keys.Put(w, epoch, key, true, revision)
 }
 
-// evictAt hands the copy the delete of key at revision through a handle of epoch, as a store's
-// delete does when it cannot read its own record back (kvwatch.Copy.Evict).
 func (s *seen) evictAt(w *kvwatch.Watcher, epoch uint64, key string, revision uint64) kvwatch.Outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.keys.Evict(w, epoch, key, revision)
 }
 
-// fenceOf is the revision the copy's fence holds for key in the watcher's current epoch.
 func (s *seen) fenceOf(w *kvwatch.Watcher, key string) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.keys.FenceFor(w.Epoch(), key)
 }
 
-// watchOnInBackground installs a read on kv through WatchOn, as a Rewatch does once it has opened
-// its handle, from a goroutine of its own, since kv's watch may hold; it returns what waits for
-// that call to return.
 func watchOnInBackground(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) func() {
 	done := make(chan error, 1)
 	go func() { done <- kvwatch.WatchOn(w, kv) }()
@@ -643,9 +581,6 @@ func watchOnInBackground(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) func
 	}
 }
 
-// heldStreamRead is a bucket's jetstream context whose first stream read, once answered, is held
-// until the test lets it go: a watch that reads its bucket's stream through it holds with that
-// answer in hand, before it makes its consumer. answered closes once it holds.
 type heldStreamRead struct {
 	jetstream.JetStream
 	answered, release chan struct{}
@@ -663,8 +598,6 @@ func (s *heldStreamRead) Stream(ctx context.Context, name string) (jetstream.Str
 
 func (s *heldStreamRead) let() { s.released.Do(func() { close(s.release) }) }
 
-// purgeKey removes every record of key from the test bucket's stream and leaves no marker in
-// their place, so no read of the bucket delivers key again.
 func purgeKey(t *testing.T, conn *natsgo.Conn, key string) {
 	t.Helper()
 	subject := "$KV." + testBucketName + "." + key
@@ -673,8 +606,6 @@ func purgeKey(t *testing.T, conn *natsgo.Conn, key string) {
 	}
 }
 
-// lastRevision is the revision of key's latest record in the bucket kv is a handle on: a delete's
-// own marker once key was deleted.
 func lastRevision(t *testing.T, kv bus.KeyValue, key string) uint64 {
 	t.Helper()
 	history, err := kv.ReadHistory(testwait.Context(t), key)

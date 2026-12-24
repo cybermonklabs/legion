@@ -144,7 +144,6 @@ func TestAReadKeepsWritesAnotherWriterMadeInItsWindow(t *testing.T) {
 	}
 }
 
-// shortKeys is keys with any key past 40 bytes shortened to its length, for a failure message.
 func shortKeys(keys []string) []string {
 	short := make([]string, len(keys))
 	for i, key := range keys {

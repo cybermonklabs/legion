@@ -35,9 +35,6 @@ func TestAReadHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T) {
 	readHoldsAWindowKeyOnlyAnotherWriterWrote(t, kv, other)
 }
 
-// readHoldsAWindowKeyOnlyAnotherWriterWrote runs TestAReadHoldsAWindowKeyOnlyAnotherWriterWrote's
-// order on the test bucket: kv is the handle the watcher reads, and other a handle on the same
-// bucket through another connection, which another listener writes through.
 func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyValue) {
 	paused := newPausedWatch(t, kv.Streams())
 	cache := newWindowCache(1)
@@ -53,8 +50,6 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 		t.Fatalf("the other listener's window write of k: %v", err)
 	}
 	paused.held.let()
-	// The scan's idle wait, armed as the read installs, and the one completeRead arms once the scan
-	// has ended, while the read waits for K@1.
 	eventually(t, "the read to wait past its scan's end, or to complete", func() bool {
 		return cache.targetDone() || len(timers.idleWaits()) >= 2
 	})
@@ -93,8 +88,6 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	stream := "KV_" + testBucketName
 	leaderRead := "$JS.API.STREAM.MSG.GET." + stream
 	refusal := `Permissions Violation for Publish to "` + leaderRead + `"`
-	// Every request the bucket's create, its writes, the watcher's stream reads and its watches send,
-	// and not the leader read.
 	allow := []string{"_INBOX.>", "$JS.API.INFO", "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.CONSUMER.>", "$JS.FC.>", "$KV." + testBucketName + ".>"}
 	seed, public := testnats.User(t)
@@ -115,9 +108,6 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	into.hold(held)
 	timers := &pending{}
 	logger, records := jsonLogger(t)
-	// With the stream probe off and the scans' idle waits kept apart (idleFunc), every wait the
-	// watcher arms through afterFunc is a re-read. A run of reads that complete nothing waits
-	// longer before each (readIncomplete), so the re-reads are counted whatever their delay.
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithKeys("a.*"), kvwatch.WithAfterFunc(timers.afterFunc()),
 		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
 	t.Cleanup(w.Stop)
@@ -169,22 +159,13 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	}
 }
 
-// all is every wait the watcher armed through afterFunc, of any delay, in the order it armed them.
 func (p *pending) all() []*pendingWait {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.waits)
 }
 
-// pausedWatch is a first read's watch whose consumer the server holds paused from its creation
-// until resume (nats-server v2.11+ consumer pause, which stops delivery before the consumer
-// fetches its next record; consumer.go:5611-5615 of the fork go.mod pins): the watch creates its
-// watcher on the bucket, pauses the watcher's consumer, and holds the watcher, as heldCreate does,
-// until the test lets it go. Records written meanwhile are stored and not delivered, so the bucket
-// can replace one ahead of the consumer's cursor.
 type pausedWatch struct {
-	// ctx bounds the requests the test makes of the consumer, and lends its deadline to the
-	// pause's: the moment the test's waits give up (testwait.Context).
 	ctx     context.Context
 	held    *heldCreate
 	streams jetstream.JetStream
@@ -209,9 +190,6 @@ func (p *pausedWatch) step() watchStep {
 	}
 }
 
-// pause pauses the bucket's one consumer, the watcher's, for an hour. Its requests end with ctx,
-// the watch's, or at the moment the test's waits give up (p.ctx's deadline), whichever comes
-// first.
 func (p *pausedWatch) pause(ctx context.Context) error {
 	if end, bounded := p.ctx.Deadline(); bounded {
 		var cancel context.CancelFunc
@@ -242,7 +220,6 @@ func (p *pausedWatch) pause(ctx context.Context) error {
 	return nil
 }
 
-// resume resumes the paused consumer.
 func (p *pausedWatch) resume(t *testing.T) {
 	t.Helper()
 	ctx := p.ctx
@@ -254,7 +231,6 @@ func (p *pausedWatch) resume(t *testing.T) {
 	}
 }
 
-// unexpectedConsumers is the error of a pause that found other than the one consumer it pauses.
 type unexpectedConsumers struct{ names []string }
 
 func (e *unexpectedConsumers) Error() string {

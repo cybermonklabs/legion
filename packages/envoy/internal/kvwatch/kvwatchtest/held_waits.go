@@ -27,7 +27,6 @@ func (h *HeldWaits) After(d time.Duration, _ func()) kvwatch.Timer {
 // Rereads is how many waits of exactly kvwatch.RereadDelay the watcher has armed.
 func (h *HeldWaits) Rereads() int { return int(h.rereads.Load()) }
 
-// heldWait is a wait HeldWaits keeps, which never fires.
 type heldWait struct{}
 
 func (heldWait) Stop() bool { return true }

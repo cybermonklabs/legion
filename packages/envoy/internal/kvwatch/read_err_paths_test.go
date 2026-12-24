@@ -17,18 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file pin each path into ReadErr's count, and each way out of it, that no other
-// test pins. The others are a run whose leader reads fail and that a completed read ends
-// (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), a wait that times out on a stream
-// check that answers and a wait still under way (TestAReadsWaitForItsNewestRecordIsBoundedAndReported),
-// and a wait its generation ends (TestAWaitItsGenerationEndedIsNoWaitToReadErr).
-
-// pastTheBound is how far a test moves the watcher's clock before it reads ReadErr: past the
-// 2-minute stale bound.
 const pastTheBound = 2*time.Minute + time.Second
 
-// unreadStreams is a bucket's jetstream context whose reads of a stream (STREAM.INFO, the stream
-// check's) fail while unread is set, counting those it failed.
 type unreadStreams struct {
 	jetstream.JetStream
 	unread *atomic.Bool
@@ -43,9 +33,6 @@ func (s unreadStreams) Stream(ctx context.Context, name string) (jetstream.Strea
 	return s.JetStream.Stream(ctx, name)
 }
 
-// unreadAtScanEnd is a watch that sets unread as it hands the watcher its scan's nil, so every
-// stream check after the read's scan ends fails (unreadStreams) and the stream read the watch made
-// before its create answered.
 func unreadAtScanEnd(unread *atomic.Bool) watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		watcher, err := kv.WatchAll(ctx)
@@ -70,9 +57,6 @@ func unreadAtScanEnd(unread *atomic.Bool) watchStep {
 	}
 }
 
-// closedConn is a bucket's jetstream context whose connection, the one a read of the newest record
-// of its keys from the stream's leader sends on (bus.KeyValue.LastRevisionFromLeader), is closed
-// while closing is set, while its stream reads and watches go through the open one it embeds.
 type closedConn struct {
 	jetstream.JetStream
 	closed  *natsgo.Conn
@@ -86,8 +70,6 @@ func (s closedConn) Conn() *natsgo.Conn {
 	return s.JetStream.Conn()
 }
 
-// newClosedConn is js with a connection to uri closed under its leader reads (closedConn), closing
-// set.
 func newClosedConn(t *testing.T, uri string, js jetstream.JetStream) closedConn {
 	t.Helper()
 	closed := testnats.Connect(t, uri)
@@ -97,10 +79,6 @@ func newClosedConn(t *testing.T, uri string, js jetstream.JetStream) closedConn 
 	return closedConn{JetStream: js, closed: closed, closing: closing}
 }
 
-// heldInTheWindow lets h's watch go once its watcher has received its whole scan and the test has
-// stored key in the bucket: a record the scan does not hold, which h holds back after the scan's
-// end, so the read's stream read once its scan has ended finds it past what the read applied and
-// the read reads the newest record of its keys from the stream's leader (completeRead).
 func heldInTheWindow(t *testing.T, kv bus.KeyValue, h *createdThenWritten, key string) {
 	t.Helper()
 	testwait.Receive(t, "the read's watcher to receive its whole scan", h.scanned)
@@ -109,9 +87,6 @@ func heldInTheWindow(t *testing.T, kv bus.KeyValue, h *createdThenWritten, key s
 	testwait.Receive(t, "the watch to hold the record stored after its create", h.holding)
 }
 
-// readErrWatcher is a watcher, not yet started, over handle and a copy that holds each of held,
-// on clock, with the package's held waits, a long scan idle wait that no other wait has and no
-// stream probe.
 func readErrWatcher(t *testing.T, handle bus.KeyValue, clock *clock, held ...string) (*kvwatch.Watcher, *seen, *pending) {
 	t.Helper()
 	into := newSeen()
@@ -125,8 +100,6 @@ func readErrWatcher(t *testing.T, handle bus.KeyValue, clock *clock, held ...str
 	return w, into, timers
 }
 
-// countedOnce fails the test unless err is ReadErr's report of a run of one read that completed
-// nothing, whose error wraps want and names what.
 func countedOnce(t *testing.T, err, want error, what string) {
 	t.Helper()
 	if !errors.Is(err, kvwatch.ErrReadIncomplete) || !strings.Contains(err.Error(), "over 1 reads") ||
@@ -220,8 +193,7 @@ func TestReadErrCountsNoWaitThatFoundItsBucketReplaced(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		recreate bool
-		// rereads is how many reads of a new bucket the stream check arms.
-		rereads int
+		rereads  int
 	}{
 		{name: "the bucket deleted", recreate: false, rereads: 0},
 		{name: "the bucket deleted and created again", recreate: true, rereads: 1},
@@ -297,10 +269,6 @@ func TestReadErrEndsAWaitWhoseReadCompletes(t *testing.T) {
 	}
 }
 
-// runSteps is what TestAnUncountedReadLeavesARunAsItWas hands each row's uncounted step: the
-// watcher, the bucket it reads and its connection, the watcher's clock and waits, the copy, how
-// many stream checks failed, and the held create of the second read's watch, which a row whose
-// second read waits for its newest record lets go (waitingSecondRead).
 type runSteps struct {
 	w      *kvwatch.Watcher
 	conn   *natsgo.Conn
@@ -312,21 +280,12 @@ type runSteps struct {
 	held   *createdThenWritten
 }
 
-// waitingSecondRead has the run's second read wait for its newest record, a record stored in its
-// window (heldInTheWindow), and returns once that wait is bounded: the second read's scan idle
-// wait and its wait past the scan, after the first read's scan idle wait.
 func (r runSteps) waitingSecondRead(t *testing.T) {
 	t.Helper()
 	heldInTheWindow(t, r.kv, r.held, "written-in-the-second-window")
 	eventually(t, "the second read's wait for its newest record to be bounded", func() bool { return len(r.timers.armed(7*time.Hour)) == 3 })
 }
 
-// replacedWaitAfterARun is the uncounted step of TestAnUncountedReadLeavesARunAsItWas whose second
-// read waits for its newest record while the test deletes the bucket, and creates it again when
-// recreate is set, and then times the wait out: the stream check after the timeout finds the
-// bucket replaced. rereads is how many reads of a new bucket that check arms. The wait's end
-// (kvwatch.Waiting) is enough to read ReadErr after here: expireWait ends it once that check has
-// returned, and does nothing after it but release readiness, which ReadErr does not read.
 func replacedWaitAfterARun(recreate bool, rereads int) func(*testing.T, runSteps) {
 	return func(t *testing.T, r runSteps) {
 		r.waitingSecondRead(t)
@@ -354,17 +313,11 @@ func replacedWaitAfterARun(recreate bool, rereads int) func(*testing.T, runSteps
 // returned and has counted the read or not.
 func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 	t.Parallel()
-	// heldSecond is the second read's watch for a row whose second read waits for its newest
-	// record: it holds its create on held (waitingSecondRead).
 	heldSecond := func(held *createdThenWritten, _ *atomic.Bool) watchStep { return held.step() }
 	for _, row := range []struct {
-		name string
-		// inner is the bucket's jetstream context under the connection the first read's leader read
-		// goes out on closed.
-		inner func(kv bus.KeyValue, unread *atomic.Bool, failed *atomic.Int64) jetstream.JetStream
-		// second is the second read's watch.
-		second func(held *createdThenWritten, unread *atomic.Bool) watchStep
-		// uncounted drives the second read down its uncounted path and returns once it has ended.
+		name      string
+		inner     func(kv bus.KeyValue, unread *atomic.Bool, failed *atomic.Int64) jetstream.JetStream
+		second    func(held *createdThenWritten, unread *atomic.Bool) watchStep
 		uncounted func(t *testing.T, r runSteps)
 	}{
 		{
@@ -439,8 +392,6 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 			eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
 
 			closed.closing.Store(false)
-			// The re-read's watch holds its create until the row lets it go (waitingSecondRead), so
-			// the re-read runs on a goroutine of its own, as the watcher's own timer runs it.
 			reread := timers.last(t, readAgainAfter)
 			go reread.fire()
 			row.uncounted(t, runSteps{w: w, conn: conn, kv: kv, clock: clock, timers: timers, into: into, failed: failed, held: second})

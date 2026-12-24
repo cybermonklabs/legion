@@ -28,10 +28,6 @@ const (
 
 const unrepairedDelay = bus.RepairGrace
 
-// readAgainLater ends generation's read without completing it, under mu, so the cache removes
-// nothing, and reads the bucket again after delay (rereadDelay chooses it). It does not wait for a
-// Rewatch that nothing would start: the watcher has not ended, so Err stays nil and the listener's
-// self-health rebuild has nothing to rebuild. cause names the re-read in the line a failed one logs.
 func (w *Watcher) readAgainLater(generation uint64, delay time.Duration, cause string) {
 	if generation != w.generation || w.stopped {
 		return
@@ -40,20 +36,6 @@ func (w *Watcher) readAgainLater(generation uint64, delay time.Duration, cause s
 	w.armReread(generation, delay, cause)
 }
 
-// rereadDelay is how long the watcher waits, under mu, before it reads its bucket again after a
-// read or a re-read that did not complete. It is the one place that says which wait each takes:
-//   - the re-read wait, rereadWait (RereadDelay, or the wait WithRereadDelay set), after a timed-out
-//     scan (endScan), a stream that could not be confirmed before a read completed
-//     (streamBeforeCompletion), a run of stream reads that failed past the stale bound (unread), a
-//     re-read that failed to start (reread), and a read that counts for nothing (readIncomplete);
-//   - with counted, after a read that counts toward ReadErr's run (readIncomplete), the re-read wait
-//     doubled once for each read of the run before this one, and never more than
-//     incompleteRetryMax (Backoff.Wait);
-//   - none, for a recreated bucket that a stream read found: it is read again at once, or at the
-//     re-read already armed (confirmStream).
-//
-// In place of each of these, a watcher with a re-read backoff (WithRereadBackoff) waits by the
-// backoff (armReread), the recreated bucket's re-read included.
 func (w *Watcher) rereadDelay(counted bool) time.Duration {
 	if !counted {
 		return w.rereadWait
@@ -61,18 +43,8 @@ func (w *Watcher) rereadDelay(counted bool) time.Duration {
 	return Backoff{First: w.rereadWait, Max: incompleteRetryMax}.Wait(w.incompleteRuns - 1)
 }
 
-// incompleteRetryMax is the longest wait rereadDelay doubles a run's re-read wait to, so a bucket
-// whose newest record no read can read or wait for is read at most once a minute, while the first
-// reads after a blip still come within seconds.
 const incompleteRetryMax = time.Minute
 
-// readIncomplete ends a read that counts toward ReadErr's run: one whose read of the newest record
-// of its keys failed (completeRead), or whose wait for that record outlasted the idle timeout
-// (expireWait). Under mu, and only while the read may still complete (completes) - one a
-// disconnect, a stop or a replaced bucket took that right from counts for nothing - it adds the read
-// and err, its error, to the run, which a first read starts at its wait's start, or now for one
-// that never waited. It ends the read's wait either way, and reads the bucket again after the wait
-// rereadDelay chooses for it (readAgainLater).
 func (w *Watcher) readIncomplete(generation uint64, cause string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

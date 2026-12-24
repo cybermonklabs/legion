@@ -104,7 +104,6 @@ func TestReadsWhoseNewestRecordCannotBeReadAreReadAgainLessOften(t *testing.T) {
 	t.Cleanup(w.Stop)
 	w.Start()
 
-	// The last re-read stays unfired, so no read runs while the copy is read below.
 	wants := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute, time.Minute}
 	armed := 0
 	for i, want := range wants {

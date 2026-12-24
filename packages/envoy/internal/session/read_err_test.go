@@ -30,15 +30,12 @@ func TestReadErrReportsSessionReadsThatCannotReadTheirNewestRecord(t *testing.T)
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
-	// A row the bucket does not hold, as a delete the copy missed leaves one.
 	value, err := json.Marshal(SessionEntry{MachineID: "test-machine", UpdatedAt: time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the row: %v", err)
 	}
 	sessionCache{reg}.Apply(kvwatch.Entry{Key: "ses_held_by_the_copy", Value: value, Revision: 1, Created: time.Now(), Op: kvwatch.OpPut}, kvwatch.Read{})
 
-	// The registry's watcher is replaced by one whose reads cannot read the newest record of their
-	// keys from the stream's leader (leaderUnread).
 	kv := reg.watcher.KV()
 	reg.watcher.Stop()
 	unread := newLeaderUnread(t, kv)
@@ -64,12 +61,6 @@ func TestReadErrReportsSessionReadsThatCannotReadTheirNewestRecord(t *testing.T)
 	}
 }
 
-// leaderUnread holds a watcher's read in its window (kvwatchtest.WindowWatch), where the test
-// stores a record the read's scan does not deliver (failed), so the read's stream read once its
-// scan has ended finds that record past what the read applied, and the read then reads the newest
-// record of its keys from the stream's leader (kvwatch's completeRead) on a closed connection
-// (kvwatchtest.ClosedLeaderReads), which fails. The watcher's clock is the test's (advance), and
-// waits keeps its waits unfired, counting the re-reads its failed reads arm.
 type leaderUnread struct {
 	window *kvwatchtest.WindowWatch
 	handle bus.KeyValue
@@ -78,7 +69,6 @@ type leaderUnread struct {
 	now    time.Time
 }
 
-// newLeaderUnread is a leaderUnread over kv's bucket, its window let through as the test ends.
 func newLeaderUnread(t *testing.T, kv bus.KeyValue) *leaderUnread {
 	t.Helper()
 	u := &leaderUnread{window: kvwatchtest.NewWindowWatch(kv.WatchHandle()), now: time.Now()}
@@ -99,13 +89,10 @@ func (u *leaderUnread) advance(d time.Duration) {
 	u.now = u.now.Add(d)
 }
 
-// options are the watcher's: its clock, no stream probe, and waits.
 func (u *leaderUnread) options() []kvwatch.Option {
 	return []kvwatch.Option{kvwatch.WithNow(u.clock), kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(u.waits.After)}
 }
 
-// failed stores value under key in kv's bucket in the read's window, lets the read begin, and
-// returns once the read has failed and armed its re-read.
 func (u *leaderUnread) failed(t *testing.T, kv bus.KeyValue, key string, value []byte) {
 	t.Helper()
 	testwait.Receive(t, "the read's consumer to be made", u.window.Made())

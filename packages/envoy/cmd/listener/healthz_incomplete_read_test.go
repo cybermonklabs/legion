@@ -61,8 +61,6 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 				t.Fatalf("wait for the session cache: %v", err)
 			}
 
-			// The row's cache's reads cannot complete: a watcher whose reads of the newest record of
-			// their keys from the stream's leader fail, on a clock the test moves.
 			clock := &listenerClock{now: time.Now()}
 			waits := &kvwatchtest.HeldWaits{}
 			incomplete := incompleteReadWatcher(t, client, row.watcher, clock.Now, waits)
@@ -147,8 +145,6 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 	stream := "KV_" + bus.KnownSessionBucket
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream)
-	// The server's admin makes the bucket, on a fixture's connection, since no listener creates
-	// a bucket it copies.
 	admin := bustest.Fixture(testnats.Connect(t, uri))
 	js, err := admin.JetStream()
 	if err != nil {
@@ -197,8 +193,6 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 	}
 }
 
-// incompleteReads is one of the listener's caches with ReadErr taken from watcher, none of whose
-// reads completes; every other method is that cache's own.
 type incompleteReads struct {
 	kvCache
 	watcher *kvwatch.Watcher
@@ -206,12 +200,6 @@ type incompleteReads struct {
 
 func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
 
-// incompleteReadWatcher is a watcher, not yet started, over a bucket of its own on client, whose
-// stream ends past every record it holds: its one record is purged. So each read's stream read
-// once its scan has ended finds the stream past what the read applied, and the read then reads the
-// newest record of its keys from the stream's leader (kvwatch's completeRead) on a closed
-// connection (kvwatchtest.ClosedLeaderReads), which fails, so no read completes. Its copy keeps
-// nothing. It measures on now and keeps its waits, unfired, on waits.
 func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now func() time.Time, waits *kvwatchtest.HeldWaits) *kvwatch.Watcher {
 	t.Helper()
 	const bucket = "healthz-incomplete-read"

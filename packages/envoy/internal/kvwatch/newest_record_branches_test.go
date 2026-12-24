@@ -160,8 +160,6 @@ func TestAReplacedReadsScanEndIsNotToldToTheCache(t *testing.T) {
 	}
 }
 
-// scanEnds is a seen that asks to hear each scan's end (kvwatch.ScanEnd) and records the read of
-// each end it hears, in order.
 type scanEnds struct {
 	*seen
 	mu    sync.Mutex
@@ -194,8 +192,6 @@ func TestAReadsWaitPastItsScanIsMeasuredFromItsScansEnd(t *testing.T) {
 	timers := &pending{}
 	idleAfter := timers.idleFunc()
 	var arms atomic.Int32
-	// The scan's own idle wait is armed first, as the read installs; the second is the wait past
-	// the scan's end.
 	armedAsTheClockMoves := func(d time.Duration, f func()) kvwatch.Timer {
 		if arms.Add(1) == 2 {
 			now.advance(kvwatch.ScanIdleTimeout)

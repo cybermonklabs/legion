@@ -60,16 +60,6 @@ func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
 	w.finishRead(generation, read)
 }
 
-// expireWait ends generation's wait for its newest record (completeRead's settle), whose consumer
-// delivered nothing for the idle timeout, without completing the read. A read that may no longer
-// complete (completes), as after a disconnect, ends through finishRead, which refuses it, counts
-// for nothing and arms no re-read: the reconnect's Rewatch reads the bucket again. Otherwise the
-// bucket's stream is read first, in completeRead's order (confirmStream): a consumer left on a
-// bucket deleted, or deleted and created again, never delivers the record, so the read counts for
-// nothing and is left to what that read did, the re-read of a recreated bucket it arms, or for a
-// deleted one the stream probe's once the bucket is created again. Any other finding counts the
-// read toward ReadErr and reads the bucket again (readIncomplete), a stream read that failed under
-// its own cause.
 func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
 	w.mu.RLock()
 	completes := w.completes(generation)
@@ -90,7 +80,6 @@ func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
 		settle, w.scanIdle))
 }
 
-// endWait ends generation's wait for its newest record (waitSince) while generation is current.
 func (w *Watcher) endWait(generation uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

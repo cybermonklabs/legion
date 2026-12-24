@@ -39,9 +39,6 @@ func TestACensusRowAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	known := open("this listener's")
 	other := open("the other listener's")
 
-	// This store's read under test is its new watcher's, on a handle that holds the read in its
-	// window. The watcher is ended rather than the store stopped (StopWatch), which would keep the
-	// store from installing another. Only the new watcher counts its scan idle waits on waits.
 	base := known.watch()
 	base.End(t.Context())
 	kv := base.KV()

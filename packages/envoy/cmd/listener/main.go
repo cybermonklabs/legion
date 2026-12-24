@@ -103,22 +103,16 @@ type kvCache interface {
 	NeedsRead() bool
 	Disconnected()
 	Ping() error
-	// ReadErr is the cache watcher's report of reads that do not complete (kvwatch.Watcher.ReadErr):
-	// /healthz answers it 200 "degraded".
 	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
 
 type listenerCache struct {
-	name    string
-	cache   kvCache
-	buckets []string
-	missing *missingBuckets
-	// readsReportedApart leaves the cache out of /healthz's report of reads that have not
-	// completed (kvCache.ReadErr), because a report of its own already names them: the role
-	// claim cache's reads that do not complete leave its view unable to answer or its last whole
-	// read past store.RoleClaimRepairBound, which /healthz reports as such.
+	name               string
+	cache              kvCache
+	buckets            []string
+	missing            *missingBuckets
 	readsReportedApart bool
 }
 
@@ -587,8 +581,6 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
-	// Below every 503 check: a copy whose reads do not complete repairs itself once one does, so
-	// it is degraded, never unhealthy.
 	for _, c := range d.caches {
 		if c.readsReportedApart {
 			continue
