@@ -14,7 +14,7 @@ import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceChannel, SurfaceDependencies } from "../../surface-modules";
-import type { StoreTrace } from "./evidence";
+import { linksInWindow, type StoreTrace } from "./evidence";
 import { runQuery } from "./query";
 import { checkQuestion, type ParsedQuestion, parseQuestion } from "./question";
 
@@ -106,9 +106,8 @@ function sessionsInSelection(model: ReadModel, selection: Selection) {
       model.db
         .query<{ session_id: string }, Record<string, string | number | null>>(
           `WITH ${scoped} SELECT DISTINCT lower(m.session_id) AS session_id
-           FROM memberships m JOIN scoped USING (issue_key)
-           WHERE lower(m.session_id) IN (SELECT value FROM json_each($ids))
-             AND m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`
+           FROM ${linksInWindow("scoped")} m
+           WHERE lower(m.session_id) IN (SELECT value FROM json_each($ids))`
         )
         .all({ ...bindings, ids: JSON.stringify(ids) })
         .map(({ session_id }) => session_id)

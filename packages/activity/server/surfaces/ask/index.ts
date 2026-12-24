@@ -18,7 +18,7 @@ import type {
   SurfaceDependencies,
   SurfaceProcess,
 } from "../../surface-modules";
-import { shown } from "./evidence";
+import { linksInWindow, shown } from "./evidence";
 import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
 
@@ -363,9 +363,8 @@ export function routes(deps: SurfaceDependencies) {
           read,
           issue: deps.model.db
             .query<{ issue_key: string }, Record<string, string | number | null>>(
-              `WITH ${read.scoped} SELECT m.issue_key FROM memberships m JOIN scoped USING (issue_key)
+              `WITH ${read.scoped} SELECT m.issue_key FROM ${linksInWindow("scoped")} m
                WHERE m.host = $host AND m.session_id = $session
-                 AND m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)
                ORDER BY m.issue_key LIMIT 1`
             )
             .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,

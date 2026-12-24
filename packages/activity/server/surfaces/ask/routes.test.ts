@@ -330,6 +330,11 @@ test("a follow-up keeps the session its previous question named", async () => {
     "INSERT INTO memberships VALUES ('DEMO-1', 'host-b', ?, 'Named', 'tester', ?, NULL, 'title')",
     [session, time - 3_600_000]
   );
+  model.db.run("INSERT INTO session_spans VALUES ('host-b', ?, ?, ?)", [
+    session,
+    time - 3_600_000,
+    time,
+  ]);
   const store: StoreReader = async function* () {};
   const seen = Promise.withResolvers<string[]>();
   await answer(
@@ -380,6 +385,11 @@ test("a second follow-up still reads the session the first question named", asyn
     "INSERT INTO memberships VALUES ('DEMO-1', 'host-b', ?, 'Named', 'tester', ?, NULL, 'title')",
     [session, time - 3_600_000]
   );
+  model.db.run("INSERT INTO session_spans VALUES ('host-b', ?, ?, ?)", [
+    session,
+    time - 3_600_000,
+    time,
+  ]);
   let previous: string | undefined;
   for (const question of [
     `What did session ${session} do?`,

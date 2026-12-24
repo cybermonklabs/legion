@@ -15,6 +15,7 @@ import {
   exploreTables,
   issuesEvidence,
   keysOf,
+  linksInWindow,
   type PullRead,
   pullsEvidence,
   pullTable,
@@ -188,6 +189,12 @@ export function createQuery({
         "stale_generation",
         "The data changed twice during the question. Ask again."
       );
+    if (cause instanceof ReaderError && cause.code === "spans_unavailable")
+      return new HttpError(
+        503,
+        "source_unavailable",
+        "Session links need the next refresh before Ask can read them. The result is unknown."
+      );
     return cause;
   }
 
@@ -229,8 +236,7 @@ export function createQuery({
         run.selection,
         (resolved) =>
           readHostCoverage(run.deps.model.db, resolved, {
-            sql: `${cte}\nSELECT DISTINCT m.host, m.session_id FROM memberships m JOIN selected USING (issue_key)
-WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
+            sql: `${cte}\nSELECT DISTINCT m.host, m.session_id FROM ${linksInWindow("selected")} m`,
             bindings: params,
           }),
         read.receipt.generation

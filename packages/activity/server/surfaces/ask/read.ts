@@ -33,7 +33,7 @@ export type ReadResult = {
 
 export class ReaderError extends Error {
   constructor(
-    readonly code: "stale_generation" | "invalid_sql",
+    readonly code: "stale_generation" | "invalid_sql" | "spans_unavailable",
     message: string
   ) {
     super(message);
@@ -188,9 +188,20 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
   // memory it counts toward the process's memory limit instead.
   memory.run("PRAGMA temp_store = MEMORY");
   const read = model.db.transaction(() => {
-    const current = model.db.query<{ id: string | null }, []>("SELECT id FROM generation").get();
+    const current = model.db
+      .query<{ id: string | null; spans: string | null }, []>(
+        "SELECT id, session_spans_generation_id AS spans FROM generation"
+      )
+      .get();
     if (current?.id !== request.generation)
       throw new ReaderError("stale_generation", "A newer snapshot replaced the one being read.");
+    // A rolled-back writer leaves session spans from an older generation; a session read over
+    // them would silently miss or add sessions.
+    const sql = [...request.statements, ...(request.explore?.tables ?? [])].map(
+      ({ sql: text }) => text
+    );
+    if (current.spans !== request.generation && sql.some((text) => text.includes("session_spans")))
+      throw new ReaderError("spans_unavailable", "Session spans are not ready for this snapshot.");
     const results: Record<string, Rows> = {};
     for (const statement of request.statements) {
       const query = model.db.query<Record<string, unknown>, [Record<string, Value>]>(statement.sql);

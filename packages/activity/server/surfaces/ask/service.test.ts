@@ -78,6 +78,7 @@ test("while an Ask store read is in flight the preview and Timeline answer withi
   const at = (path: string) => new URL(path, service.server.url);
   const selection = `root=DEMO-1&from=${new Date(to - 3_000_000).toISOString()}&to=${new Date(to - 1_000).toISOString()}`;
   try {
+    await service.ready;
     const started = await timed(at(`/api/ask?${selection}`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },

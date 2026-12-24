@@ -42,10 +42,10 @@ afterEach(() => {
   for (const model of models.splice(0)) model.close();
 });
 
-function publish(model: Model, id: string) {
+function publish(model: Model, id: string, spans: string | null = id) {
   model.db.run(
-    "UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?, published_at = ?",
-    [id, from, to, observedAt, observedAt]
+    "UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?, published_at = ?, session_spans_generation_id = ?",
+    [id, from, to, observedAt, observedAt, spans]
   );
 }
 
@@ -54,6 +54,13 @@ function fixture(store: StoreReader = noStore) {
   models.push(model);
   const { db } = model;
   publish(model, "recorded-ask");
+  // Sessions belong to issues over their observed span (session_spans). These fixtures give each
+  // linked session the span of its link unless a test sets a longer one.
+  db.run(`CREATE TEMP TRIGGER fixture_spans AFTER INSERT ON memberships BEGIN
+    INSERT INTO session_spans VALUES (NEW.host, NEW.session_id, NEW.started_at, coalesce(NEW.ended_at, ${to}))
+    ON CONFLICT (host, session_id) DO UPDATE SET
+      from_at = min(from_at, excluded.from_at), to_at = max(to_at, excluded.to_at);
+  END`);
   for (const key of recordedTreeKeys)
     db.run("INSERT INTO issues VALUES (?, 'DEMO', ?, 'testing')", [key, `Title of ${key}`]);
   db.run("INSERT INTO issues VALUES ('OUTSIDE-1', 'OUTSIDE', 'Outside both roots', 'testing')");
@@ -99,6 +106,43 @@ function fixture(store: StoreReader = noStore) {
   };
   return { model, deps };
 }
+
+// Fails if Ask reads the stored link span, which the store does not update while a session runs,
+// instead of the period in which the session belongs to the issue.
+test("a session whose stored link ended before the window still counts while its span overlaps", async () => {
+  const { model, deps } = fixture();
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-17', 'host-c', 'long-session', 'Long session', 'tester', ?, ?, 'title')",
+    [from - 7_200_000, from - 3_600_000]
+  );
+  model.db.run("UPDATE session_spans SET to_at = ? WHERE host = 'host-c'", [to]);
+  const result = await ask(deps, "Which sessions are linked?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT session_id FROM session_links ORDER BY session_id" }
+        : { text: "Fixture." },
+  });
+  expect(result.queries.at(-1)?.rows).toContainEqual({ session_id: "long-session" });
+});
+
+// Fails if a session read runs over session spans that an older generation left behind, which would
+// silently add or miss sessions.
+test("a session read over stale session spans fails as unknown instead of answering", async () => {
+  const { model, deps } = fixture();
+  publish(model, "recorded-ask", "older-generation");
+  await expect(
+    ask(deps, "Which sessions are linked?", {
+      mode: "exploratory",
+      complete: async (system) =>
+        system.startsWith("Write one SQLite")
+          ? { sql: "SELECT count(*) AS n FROM session_links" }
+          : { text: "Fixture." },
+    })
+  ).rejects.toMatchObject({ code: "source_unavailable" });
+  const count = await ask(deps, "How many issues are there?");
+  expect(count.kind).toBe("verified");
+});
 
 type Options = {
   complete?: (system: string, input: string, signal: AbortSignal) => Promise<unknown>;

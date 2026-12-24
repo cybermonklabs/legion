@@ -2,10 +2,20 @@ import { z } from "zod";
 import type { AskResult } from "../../../shared/ask";
 import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
 import { HttpError } from "../../http";
+import { belongingPeriods } from "../../model/session-spans";
 import { iso, type SelectionRead } from "../../selection";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import type { ExploreRows, ExploreTable, ReadResult, ReadStatement, Value } from "./read";
+
+/** Links of the issues in the CTE `issues` whose session belongs to the issue during the window,
+ * with that period as `from_at` and `to_at`. The span stored with a link is a copy that the store
+ * does not update while a session runs, so Ask, like the Timeline, never reads it. */
+export function linksInWindow(issues: string) {
+  return `(SELECT * FROM (${belongingPeriods(
+    `SELECT m.* FROM memberships m JOIN ${issues} USING (issue_key)`
+  )}) WHERE from_at < $to AND to_at > $from)`;
+}
 
 export type Query = AskResult["queries"][number];
 export type Link = AskResult["links"][number];
@@ -81,15 +91,14 @@ ORDER BY i.issue_key`,
     sessions: statement(
       "sessions",
       `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, m.title, m.role,
-  m.started_at AS startedAt, m.ended_at AS endedAt, m.evidence, count(*) OVER () AS total
-FROM memberships m JOIN selected USING (issue_key)
-WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)
-  AND (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
+  m.from_at AS startedAt, m.to_at AS endedAt, m.evidence, count(*) OVER () AS total
+FROM ${linksInWindow("selected")} m
+WHERE (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
   AND ($sessionHost IS NULL OR m.host = $sessionHost)
 ORDER BY EXISTS (
   SELECT 1 FROM activity a WHERE a.host = m.host AND a.session_id = m.session_id
     AND a.at >= $from AND a.at < $to
-) DESC, m.started_at DESC, m.issue_key, m.host, m.session_id`,
+) DESC, m.from_at DESC, m.issue_key, m.host, m.session_id`,
       shown
     ),
     dispatch: statement(
@@ -500,7 +509,6 @@ export async function transcriptOrUnknown(
 
 export function exploreTables(read: SelectionRead, focus: readonly string[]): ExploreTable[] {
   const { cte, params } = selected(read, focus);
-  const linked = `m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`;
   return [
     {
       name: "issues",
@@ -516,13 +524,13 @@ WHERE a.ancestor IN (SELECT issue_key FROM selected)`,
     {
       name: "session_links",
       sql: `${cte}\nSELECT m.issue_key, m.host, m.session_id, m.title, m.role,
-  ${isoTime("m.started_at")} AS started_at, ${isoTime("m.ended_at")} AS ended_at, m.evidence
-FROM memberships m JOIN selected USING (issue_key) WHERE ${linked}`,
+  ${isoTime("m.from_at")} AS started_at, ${isoTime("m.to_at")} AS ended_at, m.evidence
+FROM ${linksInWindow("selected")} m`,
       params,
     },
     {
       name: "session_activity",
-      sql: `${cte},\nlinked AS (SELECT DISTINCT m.host, m.session_id FROM memberships m JOIN selected USING (issue_key) WHERE ${linked})
+      sql: `${cte},\nlinked AS (SELECT DISTINCT host, session_id FROM ${linksInWindow("selected")})
 SELECT a.host, a.session_id, ${isoTime("a.at")} AS at, a.count AS events
 FROM activity a JOIN linked USING (host, session_id) WHERE a.at >= $from AND a.at < $to`,
       params,
@@ -553,7 +561,7 @@ export function pullTable(rows: readonly PullRow[]): ExploreRows {
 export const exploreSchema = `Tables (SQLite). Every table holds only rows for the selected issues and window: the server applied the scope and window before your query runs. Times are UTC ISO-8601 text.
 - issues(issue_key, project, title, status): the selected issues.
 - issue_parents(ancestor, issue_key): ancestor links between selected issues.
-- session_links(issue_key, host, session_id, title, role, started_at, ended_at, evidence): recorded links between issues and agent sessions that overlap the window. host and session_id together identify a session. A link does not measure time spent on the issue. evidence says why the link exists.
+- session_links(issue_key, host, session_id, title, role, started_at, ended_at, evidence): links between issues and agent sessions in which the session belongs to the issue during the window; started_at and ended_at bound that period. host and session_id together identify a session. A link does not measure time spent on the issue. evidence says why the link exists.
 - session_activity(host, session_id, at, events): transcript events per minute for linked sessions inside the window.
 - issue_events(issue_key, id, at, kind, label, href, host, session_id): recorded events in the window. Dispatch events have ids that start with "dispatch-" (kinds such as comment.created, artifact.created, ask.opened, ask.answered); pull request markers start with "pull-"; stage changes start with "stage-"; compactions start with "compaction-".
 - pull_request_events(issue_key, repo, number, kind, at): pull request opened, merged and closed events in the window, read live from the store.
