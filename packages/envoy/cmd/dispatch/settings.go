@@ -310,6 +310,7 @@ func mergeWindowCIGateWithoutRepos(env settingValues) error {
 	}
 	return nil
 }
+
 func mergeBotModesWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)

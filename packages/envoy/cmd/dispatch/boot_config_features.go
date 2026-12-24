@@ -256,9 +256,16 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			return err
 		})
 	}
+	problems.judge(env, privacyStoresSetting, "invalid", func(view settingValues) error {
+		_, _, err := privacyStoreEntries(view.get(privacyStoresSetting))
+		return err
+	})
 	problems.judge(env, privacyStoresSetting, "invalid", func(view settingValues) (err error) {
-		issuers, issuersErr := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
-		boot.PrivacyStores, err = privacyStores(view.get(privacyStoresSetting), issuers, issuersErr == nil)
+		if _, entries, err := privacyStoreEntries(view.get(privacyStoresSetting)); err != nil || len(entries) == 0 {
+			return nil
+		}
+		issuers, _ := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
+		boot.PrivacyStores, err = privacyStores(view.get(privacyStoresSetting), issuers)
 		return err
 	})
 	problems.judge(env, "DISPATCH_EXCLUSION_ROSTER_READERS", "invalid", func(view settingValues) (err error) {
@@ -419,44 +426,72 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 	return sizes
 }
 
-var podViewSettings = map[string]string{
-	"Project":    podViewProjectSetting,
-	"Locations":  podViewLocationsSetting,
-	"Evictions":  podViewEvictionsSetting,
-	"OOMKills":   podViewOOMKillsSetting,
-	"DiskVolume": podViewDiskVolumeSetting,
-	"SpendTable": podViewSpendTableSetting,
-	"CallsTable": podViewCallsTableSetting,
+var podViewSettings = []struct{ field, name string }{
+	{"Project", podViewProjectSetting}, {"Locations", podViewLocationsSetting}, {"Evictions", podViewEvictionsSetting},
+	{"OOMKills", podViewOOMKillsSetting}, {"DiskVolume", podViewDiskVolumeSetting}, {"SpendTable", podViewSpendTableSetting},
+	{"CallsTable", podViewCallsTableSetting},
+}
+
+func podViewRead(env settingValues, names ...string) podview.Config {
+	var config podview.Config
+	for _, name := range names {
+		value := strings.TrimSpace(env.get(name))
+		switch name {
+		case podViewProjectSetting:
+			config.Project = value
+		case podViewLocationsSetting:
+			for entry := range strings.SplitSeq(value, ",") {
+				if entry = strings.TrimSpace(entry); entry != "" {
+					cluster, namespace, _ := strings.Cut(entry, "/")
+					config.Locations = append(config.Locations, podview.Location{Cluster: cluster, Namespace: namespace})
+				}
+			}
+		case podViewEvictionsSetting:
+			for counter := range strings.SplitSeq(value, ",") {
+				if counter = strings.TrimSpace(counter); counter != "" {
+					config.Evictions = append(config.Evictions, counter)
+				}
+			}
+		case podViewOOMKillsSetting:
+			config.OOMKills = value
+		case podViewDiskVolumeSetting:
+			config.DiskVolume = value
+		case podViewSpendTableSetting:
+			config.SpendTable = value
+		case podViewCallsTableSetting:
+			config.CallsTable = value
+		}
+	}
+	return config
+}
+
+func podViewRefusal(refusals []podview.Refusal, field, name string) error {
+	for _, refusal := range refusals {
+		if refusal.Field == field {
+			return fmt.Errorf("%s: %w", name, refusal.Err)
+		}
+	}
+	return nil
 }
 
 func podViewConfig(env settingValues, problems *settingProblems) podview.Config {
-	config := podview.Config{
-		Project:    strings.TrimSpace(env.get(podViewProjectSetting)),
-		OOMKills:   strings.TrimSpace(env.get(podViewOOMKillsSetting)),
-		DiskVolume: strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
-		SpendTable: strings.TrimSpace(env.get(podViewSpendTableSetting)),
-		CallsTable: strings.TrimSpace(env.get(podViewCallsTableSetting)),
-	}
-	for name := range strings.SplitSeq(env.get(podViewEvictionsSetting), ",") {
-		if name = strings.TrimSpace(name); name != "" {
-			config.Evictions = append(config.Evictions, name)
+	names := make([]string, 0, len(podViewSettings))
+	for _, setting := range podViewSettings {
+		names = append(names, setting.name)
+		problems.judge(env, setting.name, "invalid", func(view settingValues) error {
+			return podViewRefusal(podViewRead(view, setting.name).ShapeRefusals(), setting.field, setting.name)
+		})
+		if setting.name == podViewProjectSetting {
+			continue
 		}
+		problems.judge(env, setting.name, "invalid", func(view settingValues) error {
+			if strings.TrimSpace(view.get(podViewProjectSetting)) != "" {
+				return nil
+			}
+			return podViewRefusal(podViewRead(view, setting.name).Refusals(), setting.field, setting.name)
+		})
 	}
-	for entry := range strings.SplitSeq(env.get(podViewLocationsSetting), ",") {
-		if entry = strings.TrimSpace(entry); entry != "" {
-			cluster, namespace, _ := strings.Cut(entry, "/")
-			config.Locations = append(config.Locations, podview.Location{Cluster: cluster, Namespace: namespace})
-		}
-	}
-	refusals := config.Refusals()
-	for _, refusal := range refusals {
-		name := podViewSettings[refusal.Field]
-		problems.invalid(name, fmt.Errorf("%s: %w", name, refusal.Err))
-	}
-	if len(refusals) > 0 {
-		return podview.Config{}
-	}
-	return config
+	return podViewRead(env, names...)
 }
 
 func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {

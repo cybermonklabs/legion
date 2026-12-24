@@ -119,24 +119,32 @@ type Refusal struct {
 	Err   error
 }
 
-// Refusals lists each field of c whose names a query cannot hold, in field order.
+// Refusals lists each field of c whose names a query cannot hold, in field order. Beside no
+// Project, each other field that is set is refused, since the view reads none of them.
 func (c Config) Refusals() []Refusal {
+	if c.Enabled() {
+		return c.ShapeRefusals()
+	}
+	var refusals []Refusal
+	besides := errors.New("read only beside the pod view's project")
+	for _, field := range []struct {
+		name string
+		set  bool
+	}{{"Locations", len(c.Locations) > 0}, {"Evictions", len(c.Evictions) > 0}, {"OOMKills", c.OOMKills != ""},
+		{"DiskVolume", c.DiskVolume != ""}, {"SpendTable", c.SpendTable != ""}, {"CallsTable", c.CallsTable != ""}} {
+		if field.set {
+			refusals = append(refusals, Refusal{Field: field.name, Err: besides})
+		}
+	}
+	return refusals
+}
+
+// ShapeRefusals lists each set field of c whose names a query cannot hold, in field order,
+// whether or not c names a Project.
+func (c Config) ShapeRefusals() []Refusal {
 	var refusals []Refusal
 	refuse := func(field string, err error) { refusals = append(refusals, Refusal{Field: field, Err: err}) }
-	if !c.Enabled() {
-		besides := errors.New("read only beside the pod view's project")
-		for _, field := range []struct {
-			name string
-			set  bool
-		}{{"Locations", len(c.Locations) > 0}, {"Evictions", len(c.Evictions) > 0}, {"OOMKills", c.OOMKills != ""},
-			{"DiskVolume", c.DiskVolume != ""}, {"SpendTable", c.SpendTable != ""}, {"CallsTable", c.CallsTable != ""}} {
-			if field.set {
-				refuse(field.name, besides)
-			}
-		}
-		return refusals
-	}
-	if !projectID.MatchString(c.Project) {
+	if c.Project != "" && !projectID.MatchString(c.Project) {
 		refuse("Project", fmt.Errorf("%q is not a Google Cloud project id", c.Project))
 	}
 	for _, location := range c.Locations {

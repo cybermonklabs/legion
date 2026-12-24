@@ -11,8 +11,7 @@ import (
 
 const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
 
-func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (api.PrivacyStores, error) {
-	var names, entries []string
+func privacyStoreEntries(raw string) (names, entries []string, err error) {
 	for index, item := range strings.Split(raw, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
@@ -22,12 +21,17 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 		entry = strings.TrimSpace(entry)
 		subject, _, _ := strings.Cut(entry, "=")
 		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
-			return nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
+			return nil, nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
 		}
 		names, entries = append(names, name), append(entries, entry)
 	}
-	if len(entries) == 0 || !issuersJudged {
-		return nil, nil
+	return names, entries, nil
+}
+
+func privacyStores(raw string, issuers []oidc.NamedIssuer) (api.PrivacyStores, error) {
+	names, entries, err := privacyStoreEntries(raw)
+	if err != nil || len(entries) == 0 {
+		return nil, err
 	}
 	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
 	if err != nil {
