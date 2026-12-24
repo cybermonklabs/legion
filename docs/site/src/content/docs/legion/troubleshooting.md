@@ -439,7 +439,7 @@ For a planned task, check the pull request on its merge step, not another pull r
 If GitHub shows the merge but the merge run is still open, that merge cannot end the wait.
 Dispatch receives the pull request when the run ends.
 A merge from before a reopen does not end the wait for an issue that has not started.
-The issue can start after a controller read confirms the merge conditions, if no other hold remains.
+The issue can start after the daemon's reconciliation pass confirms the merge conditions, if no other hold remains.
 
 Check, in order:
 
@@ -1561,16 +1561,13 @@ re-admission resumes it as before.
 
 The daemon may miss GitHub's close delivery.
 A report from the merger or a push to the pull request's base branch makes the daemon read GitHub and record the merge.
-If neither arrives, the controller's existing tick lists overdue merge tasks in `stalledMerges`, including a recorded-open pull request that holds the merge.
-The controller asks the merger to check that pull request on GitHub.
-The list comes from the daemon's record, so a listed pull request is not proof that it is still open on GitHub.
+If neither arrives, the task waits: ask the merger to check the pull request on GitHub and report the merge.
 
 ## A worker that stopped taking turns
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
 The daemon finds such a worker by itself and writes one `worker-silent` notice to the architect that owns the issue.
-The project's controller reads the same issue in the `silent` list of its periodic tick.
 
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
 That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads.

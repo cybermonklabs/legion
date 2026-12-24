@@ -436,7 +436,7 @@ then one every `controller_wake_interval_seconds`, an hour by default.
 
 By default, a `blocked_by` link holds an issue until its blocker is `done`.
 Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
-With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
+With the setting on, the daemon can also end the wait when its reconciliation pass confirms the blocker's merges.
 The turn uses the newest Dispatch reading of the blocker's status and links even if a later GitHub read fails.
 It reads blockers it has never checked first, then those it checked least recently.
 Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
@@ -1054,7 +1054,7 @@ What the close waits for is in the issue's document `close-wait.md`, and in `leg
 Legion writes the document again whole at each change of the wait, and posts no message for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
-On its ordinary tick the project controller reads `close_waits` and the check's evidence in Dispatch.
+In each turn the project controller reads `close_waits` and the check's evidence in Dispatch.
 If the issue merged more than 24 hours ago and an agreed check has no pass, the controller puts the issue and the check in its daily view, and has an agent run the check or asks a person in Dispatch.
 The daemon sends no notice for this wait.
 The daemon still tells the architect about other terms that hold the close, such as a changed check that needs a person's approval.
