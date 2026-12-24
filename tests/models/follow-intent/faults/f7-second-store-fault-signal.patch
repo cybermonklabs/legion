@@ -1,7 +1,7 @@
 # f7-second-store-fault-signal: A store fault that each new read still shows is signalled again at each read. Violates storeFaultSignalledOnce.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -273,7 +273,7 @@
+@@ -277,7 +277,7 @@
        lossTopics: Set() }
    // A store fault that this run already signalled for the context, shown again, is signalled no second
    // time: the context stays unknown and the library reads again.

@@ -1,7 +1,7 @@
 # 22-session-wide-latch-snapshot: An adoption from the latch replaces the session snapshot, not the context's set. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -470,10 +470,10 @@
+@@ -474,10 +474,10 @@
      // The writes that the host guards by its revision: a replacement, an id recorded alone, an adoption.
      val writes = fresh or l.adopt
      val hh = { ...h,

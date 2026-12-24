@@ -1,7 +1,7 @@
 # f2-release-other-instance-entry: A release over a head with no value takes the entries of every instance of the same host, not only its own. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -204,7 +204,7 @@
+@@ -207,7 +207,7 @@
      (s.entries.exclude(released).exists(e => e.i == j and explains(e, a)) or s.libs.get(j).hold))
    // This instance's own entries that could explain the latch, which the library may release where no
    // later answer can resolve them against a head.

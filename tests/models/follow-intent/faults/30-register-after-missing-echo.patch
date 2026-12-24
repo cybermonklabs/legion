@@ -1,7 +1,7 @@
 # 30-register-after-missing-echo: A challenge answer without its echo registers the host's intent (the rule before INFRA-7180's decision). Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -415,7 +415,7 @@
+@@ -419,7 +419,7 @@
      val stands = not(asks) and hd.kind == "absent" and l.newAt == hd.rev
      all {
        l.phase == "echoChallenge",

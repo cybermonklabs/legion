@@ -1,7 +1,7 @@
 # f13-erased-excuse-kept-transfer: The R3 excuse is applied to the transfer the restored chain resumes from (T1), which R3 did not erase, in place of the erased T2, so the loss of T2's topics after R3 counts as a silent drop. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -267,7 +267,7 @@
+@@ -271,7 +271,7 @@
    // move of each earlier transfer (generations 1 and 2) at a place above it is erased. The loss of an
    // erased transfer's topics is the store fault that the hosts which saw that place signal, not a
    // silent drop, whatever host writes. Generations 3 and 4 exist only after R3.

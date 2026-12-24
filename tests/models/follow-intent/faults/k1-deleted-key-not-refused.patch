@@ -1,0 +1,12 @@
+# k1-deleted-key-not-refused: Catch-up admits a registration whose session's transfer key is missing, as before the transfer gate. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -609,7 +609,7 @@
+     // registration under the same change.
+     all {
+       l.phase == "send",
+-      if (s.key == "deleted") s' = norm({ ...s, tags: s.tags.union(Set("keyMissingAlerted")),
++      if (false) s' = norm({ ...s, tags: s.tags.union(Set("keyMissingAlerted")),
+         lastEvent: "transfer_pending: transfer key missing" })
+       else if (s.moving) s' = norm({ ...s, lastEvent: "transfer_pending" })
+       else if (moved or challenge) s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "read", ack: false }),

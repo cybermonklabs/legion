@@ -1,7 +1,7 @@
 # 17-waits-on-retired-missing-text: A retired head's `text_missing` is taken as a store fault, so the library waits for texts that will not come back. Violates unknownEventuallyResolves.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -432,7 +432,7 @@
+@@ -436,7 +436,7 @@
      val lost = missing.exclude(follows(h, ctx(i)))
      all {
        l.phase == "resolve",

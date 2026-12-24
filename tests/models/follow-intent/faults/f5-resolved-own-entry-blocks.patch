@@ -1,7 +1,7 @@
 # f5-resolved-own-entry-blocks: The own entry that the transfer branch resolves counts as a blocker of that decision. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -222,7 +222,7 @@
+@@ -225,7 +225,7 @@
          e.latchAtBegin != { t: a.latch, place: a.sessionPlace } and
          not(j == i and (Set("absent", "lost").contains(a.head.kind) or
            (Set("live", "retired").contains(a.head.kind) and (e.change != a.head.registration or a.head.transfer == 0)))))))

@@ -1,7 +1,7 @@
 # 18-live-store-fault-signals-loss: A live head's store fault is signalled as a loss. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -435,7 +435,7 @@
+@@ -439,7 +439,7 @@
        if (not(retired) and s.storeFault and l.resolved != Set())
          s' = norm({ ...s, hosts: s.hosts.set(host(i), { ...h, unknown: h.unknown.union(Set(ctx(i))),
            position: if (h.unknown.contains(ctx(i))) h.position else h.position + 1 }),

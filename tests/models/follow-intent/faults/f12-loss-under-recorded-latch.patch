@@ -1,7 +1,7 @@
 # f12-loss-under-recorded-latch: A released entry over a head with no value goes by transfer_topics also under a latch the host recorded, so a topic the host unfollowed after recording that transfer is signalled. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -363,7 +363,7 @@
+@@ -367,7 +367,7 @@
          faultPhase(l, "conflict")
        // Over a head with no value, released entries go by transfer_topics where the host has not
        // recorded the latch's transfer; under a recorded latch, to the settle with no set below.

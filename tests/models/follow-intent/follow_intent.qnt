@@ -86,6 +86,9 @@ module follow_intent_core {
   // through is the host operation count when the call's change was composed.
   type Call = { i: int, n: int, attempt: int, retry: bool, resend: bool, committedPair: int, through: int }
   type Ack = { h: int, c: int, n: int, pair: int }
+  // key is the state of the transfer key of the newest move (generation): "open", "activated", or
+  // "deleted" (the move tool deleted it while that move is still the newest). A newer move's
+  // compare-and-set replaces it with that move's open key.
   type State = { heads: int -> Head, hosts: int -> Host, libs: int -> Lib, entries: Set[Entry],
     latch: int, key: str, generation: int, echo: bool, storeFault: bool,
     owed: Set[Obligation], held: Set[Held], signals: Set[Signal], storeFaultSignals: Set[FaultSignal],
@@ -238,7 +241,8 @@ module follow_intent_core {
   // restored; catch-up writes nothing. Every other answer echoes the latch. An answer over a retired
   // head whose ended registration activated a transfer carries that transfer, its place and accepted
   // set in the head, and no transfer_topics (catch-up v44 R2); every other answer with a latch of the
-  // current generation carries them.
+  // current generation carries them while the transfer key is held (open or activated): a deleted key
+  // gives none.
   def answer(c: int, challenge: bool): Answer = {
     val h = s.heads.get(c)
     val restored = challenge and s.echo and s.key == "activated" and
@@ -246,7 +250,7 @@ module follow_intent_core {
     val latch = if (restored) s.generation else s.latch
     val retiredActivating = h.kind == "retired" and h.transfer > 0
     { echo: s.echo, head: h, latch: if (s.echo) latch else 0, sessionPlace: if (s.echo) placeOf(latch) else 0,
-      hasTopics: s.echo and latch > 0 and s.key != "ended" and latch == s.generation and not(retiredActivating),
+      hasTopics: s.echo and latch > 0 and s.key != "deleted" and latch == s.generation and not(retiredActivating),
       topics: if (latch > 0 and not(retiredActivating)) transferSet(latch) else Set(), restored: restored }
   }
   // A loss signal for (c, t, topic).
@@ -600,9 +604,14 @@ module follow_intent_core {
     // (transfer_pending, a moved binding or a challenge) writes no latch.
     val repaired = if (s.key == "activated" and (s.latch == 0 or placeOf(s.latch) < placeOf(s.generation))) s.generation
       else s.latch
+    // Catch-up reads the session's transfer key before the latch: a missing key is refused
+    // transfer_pending and raises its missing-key alert, and nothing commits; the library retries the
+    // registration under the same change.
     all {
       l.phase == "send",
-      if (s.moving) s' = norm({ ...s, lastEvent: "transfer_pending" })
+      if (s.key == "deleted") s' = norm({ ...s, tags: s.tags.union(Set("keyMissingAlerted")),
+        lastEvent: "transfer_pending: transfer key missing" })
+      else if (s.moving) s' = norm({ ...s, lastEvent: "transfer_pending" })
       else if (moved or challenge) s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "read", ack: false }),
         entries: s.entries.filter(e => e.change != l.change), lastEvent: "registration_moved/challenge" })
       else s' = norm({ ...s, heads: s.heads.set(ctx(i), result),
@@ -856,9 +865,19 @@ module follow_intent_core {
     s' = norm({ ...s, moving: false, generation: 2, key: "open", budget: s.budget - 1,
       lastEvent: "second forward transfer" })
   }
-  action endTransfer = all {
+  // The move tool deletes the activated transfer key while its move is still the newest: catch-up
+  // refuses every registration of the session transfer_pending, with its missing-key alert, until a
+  // newer move's compare-and-set writes that move's key (forwardAgain, or R3's restored chain).
+  action deleteTransferKey = all {
     s.key == "activated", s.budget > 0,
-    s' = norm({ ...s, key: "ended", budget: s.budget - 1, lastEvent: "transfer key ended" })
+    s' = norm({ ...s, key: "deleted", budget: s.budget - 1, lastEvent: "transfer key deleted" })
+  }
+  // The collector deletes the session's latch record with no restore: no tail answer carries
+  // session_transfer or session_place until an activation writes the latch again.
+  action collectLatch = all {
+    s.latch >= 1, s.budget > 0,
+    s' = norm({ ...s, latch: 0, budget: s.budget - 1, tags: s.tags.union(Set("latchCollected")),
+      lastEvent: "collector deleted the latch" })
   }
   action protocol(i: int): bool = any {
     start(i), readTail(i), decide(i), echoChallenge(i), resolve(i), retryTexts(i), settle(i), begin(i), register(i), loss(i),
@@ -878,8 +897,8 @@ module follow_intent_core {
     nondet f = Set(true, false).oneOf()
     nondet topic = TOPICS.oneOf()
     nondet g = Set(3, 4).oneOf()
-    any { retire(c), collect(c, topic), lose(c), availability(e, f), nextTransfer, forwardAgain, endTransfer,
-      restoreR1, restoreR2, restoreR3(g) },
+    any { retire(c), collect(c, topic), lose(c), availability(e, f), nextTransfer, forwardAgain, deleteTransferKey,
+      collectLatch, restoreR1, restoreR2, restoreR3(g) },
     s' = s }
 
   // Each property is a bounded state predicate: a sticky failure bit that the violating transition
@@ -948,8 +967,12 @@ module follow_intent_core {
   // Property 2 under its assumptions: every protocol step of each instance and every call of each
   // operation key, with a delivered answer, is weakly fair; echo and stores eventually stay healthy.
   // The external-work budget bounds crashes, so each instance eventually stays up. Every temporal
-  // property also assumes that a move back eventually ends: while it lasts catch-up refuses each
-  // registration transfer_pending, an environment that no library can outlast. Checked only by TLC.
+  // property also assumes that a move back eventually ends and that a transfer key deleted under the
+  // newest move is eventually replaced: while either lasts catch-up refuses each registration
+  // transfer_pending (the deleted key with its alert), an environment that no library can outlast.
+  // Checked only by TLC.
+  def keyDeletedUnderNewestMove: bool = s.key == "deleted"
+  def refusalsEnd: bool = not(s.moving) and not(keyDeletedUnderNewestMove)
   temporal fairProtocol = INSTANCES.forall(i =>
     weakFair(start(i), s) and weakFair(readTail(i), s) and weakFair(decide(i), s) and
     weakFair(echoChallenge(i), s) and weakFair(resolve(i), s) and weakFair(retryTexts(i), s) and
@@ -968,7 +991,7 @@ module follow_intent_core {
   // stops showing to the instance: each ends when its cause ends, which a lasting R1 (a latch below a
   // place the host saw, with no activation to come) never does.
   temporal unknownEventuallyResolves =
-    (fairProtocol and eventually(always(s.echo and not(s.storeFault) and not(s.moving)))) implies
+    (fairProtocol and eventually(always(s.echo and not(s.storeFault) and refusalsEnd))) implies
     INSTANCES.forall(i => eventually(always(not(storeFaultShows(i)))) implies
       always((s.hosts.get(host(i)).unknown.contains(ctx(i)) and s.libs.get(i).phase != "down") implies
         eventually(not(s.hosts.get(host(i)).unknown.contains(ctx(i))))))
@@ -978,7 +1001,7 @@ module follow_intent_core {
   // running library reads the flagged check again after its retry period (fairTailCheck), so the
   // dropping host's intent reaches the head. Checked only by TLC, under the same assumptions.
   temporal droppedTopicEventuallyLeavesHead =
-    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault) and not(s.moving)))) implies
+    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault) and refusalsEnd))) implies
     INSTANCES.forall(i => TOPICS.forall(t =>
       eventually(always(HOSTS.forall(h => not(follows(s.hosts.get(h), ctx(i)).contains(t))))) implies
         always((s.heads.get(ctx(i)).follows.contains(t) and dropped(s.hosts.get(host(i))).contains(t) and
@@ -996,27 +1019,30 @@ module follow_intent_core {
     s.held.contains({ h: h, c: c, t: t, topic: topic }) and follows(s.hosts.get(h), c).contains(topic) and
       not(endedByLossDecision(h, c, t)) and not(erasedByR3(t))
   temporal heldTopicEventuallyInHeadOrSignalled =
-    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault) and not(s.moving)))) implies
+    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault) and refusalsEnd))) implies
       HOSTS.forall(h => CONTEXTS.forall(c => Set(1, 2, 3, 4).forall(t => TOPICS.forall(topic =>
         always(heldInIntent(h, c, t, topic) implies eventually((s.heads.get(c).kind == "live" and
           s.heads.get(c).follows.contains(topic)) or signalled(c, t, topic) or not(heldInIntent(h, c, t, topic))))))))
   // An instance that waits for an entry or a pending settle that could explain a latch eventually
   // stops waiting. A waiting library reads again and decides again, so its decide steps belong to the
   // wait. Checked only by TLC.
-  temporal waitEventuallyEnds = (fairProtocol and fairTailCheck and eventually(always(not(s.moving)))) implies
+  temporal waitEventuallyEnds = (fairProtocol and fairTailCheck and eventually(always(refusalsEnd))) implies
     INSTANCES.forall(i => always(s.libs.get(i).phase == "wait" implies
       eventually(not(Set("wait", "decide").contains(s.libs.get(i).phase)))))
-  // After R3, a restore that removes the latch (R2) or the end of the transfer key can take away every
-  // answer that carries a place before the host that saw the erased place reads again, and a library
-  // cannot signal what no answer shows. True while neither has followed R3 (R2 cannot come before R3).
-  def placesShownSinceR3: bool = not(s.tags.contains("restoredR2")) and s.key != "ended"
+  // After R3, a restore that removes the latch (R2), the collector's deletion of the latch, or the
+  // deletion of the transfer key can take away every answer that carries a place before the host that
+  // saw the erased place reads again, and a library cannot signal what no answer shows. True while none
+  // has followed R3 (R2 cannot come before R3).
+  def placesShownSinceR3: bool = not(s.tags.contains("restoredR2")) and not(s.tags.contains("latchCollected")) and
+    s.key != "deleted"
   // A host that recorded, or adopted under, a transfer whose move R3 erased, and that runs, eventually
   // signals the store fault at a read: the rollback, or, where the restored chain's next activation
   // answers the erased place again (transfer 4 after R3(4)), the equal place under another id. A read
-  // without the echo shows no place, so the echo must eventually stay on. Premise: no R2 and no end of
-  // the key follows R3 before that host's read; the model keeps no record of a host's reads, so the
-  // property holds the host to its signal only until such a step. Checked only by TLC.
-  temporal erasedTransferSignalled = (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.moving)))) implies
+  // without the echo shows no place, so the echo must eventually stay on. Premise: no R2, latch
+  // collection or key deletion follows R3 before that host's read; the model keeps no record of a
+  // host's reads, so the property holds the host to its signal only until such a step. Checked only
+  // by TLC.
+  temporal erasedTransferSignalled = (fairProtocol and fairTailCheck and eventually(always(s.echo and refusalsEnd))) implies
     HOSTS.forall(h => always((s.hosts.get(h).seen.exists(x => erasedByR3(x.t)) and placesShownSinceR3 and
       INSTANCES.exists(i => host(i) == h and s.libs.get(i).phase != "down")) implies
       eventually(s.storeFaultSignals.exists(f => f.h == h) or not(placesShownSinceR3))))

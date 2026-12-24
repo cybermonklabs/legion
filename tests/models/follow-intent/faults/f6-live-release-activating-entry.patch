@@ -1,7 +1,7 @@
 # f6-live-release-activating-entry: Over a live or retired head the own entry is released also where the registration in force is that entry's and the head names a transfer, so the transfer is settled from the head's follows, not from the entry's accepted set. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -352,7 +352,7 @@
+@@ -356,7 +356,7 @@
      // settles them with no set and decides as an instance with no entry would. Other instances' entries
      // and every hold still block.
      val freed = if (noValue) releasable(i, a)

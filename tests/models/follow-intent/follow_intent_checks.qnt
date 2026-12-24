@@ -34,7 +34,7 @@ module follow_intent_cross_host {
     nondet topic = Set("O", "T1", "X").oneOf()
     nondet g = Set(3, 4).oneOf()
     all { envSpent < ENV_BUDGET, any { M::retire(c), M::collect(c, topic), M::lose(c), M::availability(e, f), M::nextTransfer,
-      M::forwardAgain, M::endTransfer, M::restoreR1, M::restoreR2, M::restoreR3(g) } },
+      M::forwardAgain, M::deleteTransferKey, M::collectLatch, M::restoreR1, M::restoreR2, M::restoreR3(g) } },
     M::s' = M::s
   }
   action init = M::init
@@ -75,7 +75,7 @@ module follow_intent_cross_host {
   // droppedTopicEventuallyLeavesHead under fairTailCheck alone, without its premise that from some point
   // on no host's intent holds the topic; for comparison only.
   temporal droppedTopicTailCheckOnly =
-    (M::fairProtocol and M::fairTailCheck and eventually(always(M::s.echo and not(M::s.storeFault) and not(M::s.moving)))) implies
+    (M::fairProtocol and M::fairTailCheck and eventually(always(M::s.echo and not(M::s.storeFault) and M::refusalsEnd))) implies
     Set(0, 1).forall(i => M::TOPICS.forall(t => always((M::s.heads.get(M::ctx(i)).follows.contains(t) and
       M::dropped(M::s.hosts.get(M::host(i))).contains(t) and M::s.libs.get(i).phase != "down") implies
       eventually(not(M::s.heads.get(M::ctx(i)).follows.contains(t)) or
@@ -114,7 +114,7 @@ module follow_intent_cross_context {
     nondet topic = Set("O", "T1", "X").oneOf()
     nondet g = Set(3, 4).oneOf()
     all { envSpent < ENV_BUDGET, any { M::retire(c), M::collect(c, topic), M::lose(c), M::availability(e, f), M::nextTransfer,
-      M::forwardAgain, M::endTransfer, M::restoreR1, M::restoreR2, M::restoreR3(g) } },
+      M::forwardAgain, M::deleteTransferKey, M::collectLatch, M::restoreR1, M::restoreR2, M::restoreR3(g) } },
     M::s' = M::s
   }
   action init = M::init
@@ -300,7 +300,7 @@ module follow_intent_guided_cross_host {
   // droppedTopicEventuallyLeavesHead under fairTailCheck alone, without its premise that from some point
   // on no host's intent holds the topic; for comparison only.
   temporal droppedTopicTailCheckOnly =
-    (M::fairProtocol and M::fairTailCheck and eventually(always(M::s.echo and not(M::s.storeFault) and not(M::s.moving)))) implies
+    (M::fairProtocol and M::fairTailCheck and eventually(always(M::s.echo and not(M::s.storeFault) and M::refusalsEnd))) implies
     Set(0, 1).forall(i => M::TOPICS.forall(t => always((M::s.heads.get(M::ctx(i)).follows.contains(t) and
       M::dropped(M::s.hosts.get(M::host(i))).contains(t) and M::s.libs.get(i).phase != "down") implies
       eventually(not(M::s.heads.get(M::ctx(i)).follows.contains(t)) or
@@ -469,7 +469,7 @@ module follow_intent_depth_cross_host {
     nondet topic = Set("O", "T1", "X").oneOf()
     nondet g = Set(3, 4).oneOf()
     all { envSpent < ENV_BUDGET, any { M::retire(c), M::collect(c, topic), M::lose(c), M::availability(e, f), M::nextTransfer,
-      M::forwardAgain, M::endTransfer, M::restoreR1, M::restoreR2, M::restoreR3(g) } },
+      M::forwardAgain, M::deleteTransferKey, M::collectLatch, M::restoreR1, M::restoreR2, M::restoreR3(g) } },
     M::s' = M::s
   }
   action init = all { M::init, depth' = 0 }
