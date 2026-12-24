@@ -665,21 +665,32 @@ export default function legionExtension(pi: PiApi): void {
     return { systemPrompt, replaceSystemPromptPrefix: true };
   });
 
+  const hostLineage = () => {
+    const roster = host.AgentRegistry?.global();
+    return roster ? trialLineageFor(roster) : undefined;
+  };
   const vendorBaseTrial = createVendorBaseTrial({
     configPath: process.env[vendorBaseTrialVariable],
     now: Date.now,
     assigneeOf: async (issueKey) => {
-      const details = await (await sessionDispatchClient())?.getIssue(issueKey);
-      const assignee = details ? Reflect.get(details, "assignee") : undefined;
-      return typeof assignee === "string" ? assignee : undefined;
+      try {
+        const details = await (await sessionDispatchClient())?.getIssue(issueKey);
+        const read = details ? Reflect.get(details, "assignee") : undefined;
+        const assignee = typeof read === "string" ? read : undefined;
+        hostLineage()?.registerAssignee(issueKey, assignee);
+        return assignee;
+      } catch (error) {
+        const known = await hostLineage()?.assigneeOf(issueKey);
+        if (known === undefined) throw error;
+        return known ?? undefined;
+      }
     },
     importModule: async (modulePath) => await import(modulePath),
   });
   const vendorBaseInput = async (context: SessionContext) => {
     const sessionID = context.sessionManager.getSessionId();
     const subagent = context.agent?.kind === "sub";
-    const roster = host.AgentRegistry?.global();
-    const lineage = roster ? trialLineageFor(roster) : undefined;
+    const lineage = hostLineage();
     let issueKey: string | undefined;
     if (!subagent) {
       issueKey = claimSession.capability(sessionID)?.issue;

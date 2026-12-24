@@ -55,6 +55,7 @@ const lookupChannel = "legion:trial-prompt:lookup:v1";
 export class TrialPromptLineage {
   readonly #roots = new Map<string, LaunchTrialPrompt | undefined>();
   readonly #issues = new Map<string, string>();
+  readonly #assignees = new Map<string, string | null>();
   #channel: BroadcastChannel | undefined;
 
   constructor(private readonly roster?: TrialRoster) {}
@@ -75,22 +76,32 @@ export class TrialPromptLineage {
     this.#listen();
   }
 
+  /** An issue's assignee as Dispatch last gave it, for a subagent in a worker thread whose own read fails. */
+  registerAssignee(issueKey: string, assignee: string | undefined): void {
+    this.#assignees.set(issueKey, assignee ?? null);
+    this.#listen();
+  }
+
   #listen(): void {
     if (!isMainThread || !this.roster || this.#channel) return;
     this.#channel = new BroadcastChannel(lookupChannel);
     this.#channel.unref();
     this.#channel.onmessage = ({ data }: { data: unknown }) => {
       const request = recordOf(data);
-      if (
-        typeof request?.sessionID !== "string" ||
-        typeof request?.reply !== "string" ||
-        !/^[0-9a-f-]{36}$/.test(request.reply)
-      )
+      if (typeof request?.reply !== "string" || !/^[0-9a-f-]{36}$/.test(request.reply)) return;
+      let resolved: unknown;
+      if (request.want === "assignee") {
+        if (typeof request.issueKey !== "string" || !this.#assignees.has(request.issueKey)) return;
+        resolved = { assignee: this.#assignees.get(request.issueKey) };
+      } else if (typeof request.sessionID !== "string") {
         return;
-      const resolved =
-        request.want === "issue"
-          ? { issue: this.#issueOf(request.sessionID) ?? null }
-          : this.#resolve(request.sessionID);
+      } else if (request.want === "issue") {
+        const issue = this.#issueOf(request.sessionID);
+        if (issue === undefined) return;
+        resolved = { issue };
+      } else {
+        resolved = this.#resolve(request.sessionID);
+      }
       if (!resolved) return;
       const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
       try {
@@ -103,8 +114,11 @@ export class TrialPromptLineage {
 
   forget(rootSessionID: string): void {
     this.#roots.delete(rootSessionID);
+    const issue = this.#issues.get(rootSessionID);
     this.#issues.delete(rootSessionID);
-    if (this.#roots.size === 0 && this.#issues.size === 0) {
+    if (issue !== undefined && ![...this.#issues.values()].includes(issue))
+      this.#assignees.delete(issue);
+    if (this.#roots.size === 0 && this.#issues.size === 0 && this.#assignees.size === 0) {
       this.#channel?.close();
       this.#channel = undefined;
     }
@@ -116,6 +130,17 @@ export class TrialPromptLineage {
     if (!sessionID) return undefined;
     const answer = recordOf(await this.#ask({ sessionID, want: "issue" }, timeoutMs));
     return typeof answer?.issue === "string" ? answer.issue : undefined;
+  }
+
+  /**
+   * The assignee the host thread last read for `issueKey`: `null` when Dispatch gave none, undefined when no
+   * thread holds a read.
+   */
+  async assigneeOf(issueKey: string, timeoutMs = 1_000): Promise<string | null | undefined> {
+    if (isMainThread) return this.#assignees.get(issueKey);
+    const answer = recordOf(await this.#ask({ issueKey, want: "assignee" }, timeoutMs));
+    if (answer === undefined || !("assignee" in answer)) return undefined;
+    return typeof answer.assignee === "string" ? answer.assignee : null;
   }
 
   #issueOf(sessionID: string): string | undefined {

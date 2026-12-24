@@ -77,6 +77,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -220,6 +221,7 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
+  "LEGION_VENDOR_BASE_TRIAL",
   "LEGION_SLACK_CHANNELS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
@@ -9526,7 +9528,7 @@ describe("the skills of the session's row", () => {
 
 describe("the vendor base trial", () => {
   test("a Task child of a claimed root takes the root's issue key and vendor arm in both hooks", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "vendor-base-trial-"));
+    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-trial-"));
     temporaryPaths.push(dir);
     await writeFile(
       path.join(dir, "vendor-base.ts"),
@@ -9551,9 +9553,6 @@ describe("the vendor base trial", () => {
       })
     );
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    onTestFinished(() => {
-      delete process.env.LEGION_VENDOR_BASE_TRIAL;
-    });
     const roster = testAgentRoster();
     const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue({
       list: () => roster,
@@ -9582,8 +9581,10 @@ describe("the vendor base trial", () => {
     }) as typeof fetch;
     const child = await createPi({ bindEnvoy: false });
     legionExtension(child.pi);
+    const childBase = sessionContext("ses_vendor_child", path.join(worker.stateDir, "child.jsonl"));
     const childContext: SessionContext = {
-      ...sessionContext("ses_vendor_child", path.join(worker.stateDir, "child.jsonl")),
+      ...childBase,
+      sessionManager: { ...childBase.sessionManager, getBranch: () => child.entries },
       agent: { kind: "sub", id: "task-child" },
       taskDepth: 1,
     };
@@ -9631,5 +9632,23 @@ describe("the vendor base trial", () => {
     expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
     expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
     expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
+
+    const [record] = child.entries.filter((entry) => entry.customType === "experiments");
+    const data = record?.data;
+    let reads = 0;
+    Object.defineProperty(record, "data", {
+      get: () => {
+        reads += 1;
+        return data;
+      },
+    });
+    for (let turn = 0; turn < 3; turn++) {
+      await hook(child.handlers, "before_agent_start")(
+        { prompt: "Again.", systemPrompt: ["base", "context"] },
+        childContext
+      );
+    }
+    expect(reads).toBe(1);
+    expect(vendorRecords(child.entries)).toHaveLength(1);
   });
 });

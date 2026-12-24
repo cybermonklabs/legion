@@ -21,7 +21,11 @@ const child = agent("trial-child", "sub", "trial-child-session", root.id);
 const foreignRoot = agent("foreign-root", "main", "foreign-root-session");
 const foreignChild = agent("foreign-child", "sub", "foreign-child-session", foreignRoot.id);
 
-type WorkerRequest = boolean | { sessionID: string } | { issueOf: readonly string[] };
+type WorkerRequest =
+  | boolean
+  | { sessionID: string }
+  | { issueOf: readonly string[] }
+  | { assigneeOf: readonly string[] };
 
 if (parentPort) {
   const port = parentPort;
@@ -42,6 +46,11 @@ if (parentPort) {
       port.postMessage({
         isMainThread,
         issues: await Promise.all(request.issueOf.map((sessionID) => lineage.issueOf(sessionID))),
+      });
+    } else if (typeof request === "object" && "assigneeOf" in request) {
+      port.postMessage({
+        isMainThread,
+        assignees: await Promise.all(request.assigneeOf.map((issue) => lineage.assigneeOf(issue))),
       });
     } else if (typeof request === "object") {
       plugin({
@@ -154,6 +163,8 @@ if (parentPort) {
 
   test("a Task worker thread asks the host for the issue its claimed root registered", async () => {
     const lineage = trialLineageFor({ list: () => [root, child, foreignRoot, foreignChild] });
+    const unrelated = trialLineageFor({ list: () => [foreignRoot] });
+    unrelated.registerIssue("foreign-root-session", "REPO-7");
     const asked = { issueOf: ["trial-child-session", "foreign-child-session"] };
     try {
       expect(await requestOnWorker(asked)).toEqual({
@@ -167,11 +178,27 @@ if (parentPort) {
       });
     } finally {
       lineage.forget("trial-root-session");
+      unrelated.forget("foreign-root-session");
     }
     expect(await requestOnWorker(asked)).toEqual({
       isMainThread: false,
       issues: [undefined, undefined],
     });
+  });
+
+  test("a Task worker thread gets the assignee the host last read, and nothing for an issue never read", async () => {
+    const lineage = trialLineageFor({ list: () => [root, child] });
+    lineage.registerIssue("trial-root-session", "REPO-43");
+    lineage.registerAssignee("REPO-43", "person@example.com");
+    lineage.registerAssignee("REPO-44", undefined);
+    try {
+      expect(await requestOnWorker({ assigneeOf: ["REPO-43", "REPO-44", "REPO-99"] })).toEqual({
+        isMainThread: false,
+        assignees: ["person@example.com", null, undefined],
+      });
+    } finally {
+      lineage.forget("trial-root-session");
+    }
   });
 
   async function requestOnWorker(request: WorkerRequest, env: NodeJS.ProcessEnv = {}) {

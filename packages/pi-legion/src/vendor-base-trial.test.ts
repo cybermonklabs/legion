@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootSessionOf, TrialPromptLineage } from "./arm-prompt-exposure";
@@ -13,6 +13,7 @@ import {
 } from "./vendor-base-trial";
 
 const dir = mkdtempSync(join(tmpdir(), "vendor-base-trial-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const configPath = join(dir, "trial.json");
 const declared = {
   experiment: "vendor-base-test",
