@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,7 +38,14 @@ func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *t
 	}
 }
 
+const attesterJoinedHead = "0123456789abcdef0123456789abcdef01234567"
+
 func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Options)) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
+	t.Helper()
+	return attestationHandoffFixtureForRun(t, role, false, adjust)
+}
+
+func attestationHandoffFixtureForRun(t *testing.T, role claim.Role, late bool, adjust func(*Options)) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
 	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
@@ -61,6 +71,11 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		}
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(role), Type: stepType, Agent: claim.Agent(role)})
+		if late {
+			tasks[len(tasks)-1].Place.Position = 2
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 2,
+				Role: string(claim.RoleReviewer), Type: plan.TypeReview, Agent: claim.Agent(claim.RoleReviewer)})
+		}
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
@@ -74,11 +89,11 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		}
 		if role == claim.RoleReviewer {
 			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
-				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
+				Decision: &record.ReviewDecision{State: "changes_requested", Head: attesterJoinedHead}}); err != nil {
 				return err
 			}
 		}
-		return records.SetJoinedHeads(ctx, tx, key, 1, "c", "joined-head", map[string]string{"a": "source-a", "b": "source-b"})
+		return records.SetJoinedHeads(ctx, tx, key, 1, "c", attesterJoinedHead, map[string]string{"a": "source-a", "b": "source-b"})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,13 +132,16 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 			}
 		}
 		run, err = start("c", role, tester.token, 1, "Attest the work of A and B.")
+		if err == nil && late {
+			_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: at,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
-	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: "joined-head", Report: tester.report(word, 1)}
+	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: attesterJoinedHead, Report: tester.report(word, 1)}
 	return h, facts, tester, req
 }
 
@@ -148,30 +166,256 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	}
 }
 
-// An attester's failure that names only inputs whose work is already on main, each one's own pull
-// request merged, is the workflow core's to refuse, FAILED_INPUTS_ON_MAIN with its words and its key
-// unspent: the failure is main's, and the tester's pass of the same read then applies.
-func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
-	t.Parallel()
+func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		t.Run(string(role), func(t *testing.T) {
-			const key = "LEGION-211"
-			h, _, attester, req := attestationHandoffFixture(t, role, nil)
-			mergeTaskPullRequests(t, h, key, "a", "b")
-			req.FailedTasks, req.GrantID = []string{"a", "b"}, attester.grant(t)
-			refusedSaying(t, h.complete(req), http.StatusConflict, "FAILED_INPUTS_ON_MAIN",
-				"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
-					"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
-					"Nothing was recorded.")
-			if keys := completionKeys(t, h, key); len(keys) != 0 {
-				t.Fatalf("a refused report spent the completion identities %v", keys)
+		for _, merged := range []bool{true, false} {
+			name := string(role) + ", inputs merged"
+			if !merged {
+				name = string(role) + ", control: nothing merged"
 			}
-			if role != claim.RoleTester {
+			t.Run(name, func(t *testing.T) {
+				const key = "LEGION-211"
+				h, facts, attester, req := attestationHandoffFixture(t, role, nil)
+				if merged {
+					mergeTaskPullRequests(t, h, key, "a", "b")
+				}
+				req.FailedTasks, req.GrantID = []string{"a", "b"}, attester.grant(t)
+				completion(t, h.complete(req))
+				if keys := completionKeys(t, h, key); len(keys) != 1 {
+					t.Fatalf("the completion identities are %v, want the failure's one", keys)
+				}
+				defects, tasks := defectRows(t, h, key), planTasksOf(t, h, key)
+				if !merged {
+					if len(defects) != 0 || noticesOfKindOn(t, h, key, "defect-reported") != 0 {
+						t.Fatalf("the failure of unmerged inputs recorded the defects %+v, want none", defects)
+					}
+					for _, id := range []string{"a", "b"} {
+						if input := tasks[id]; input.State != record.TaskRunning || input.Counts.Pass != 1 {
+							t.Fatalf("input %s after the failure of unmerged inputs = %+v, want it returned once", id, input)
+						}
+					}
+					return
+				}
+				handoff := lastCompletion(t, facts).HandoffRecord
+				var got []string
+				for _, d := range defects {
+					if d.generation != 1 || d.kind != "defect" || d.role != string(role) || d.head != attesterJoinedHead || d.withdrawn {
+						t.Errorf("defect %+v, want an open defect of generation 1 of the %s at %s", d, role, attesterJoinedHead)
+					}
+					got = append(got, d.text)
+				}
+				want := []string{
+					"Step 1 (" + string(role) + ") of task c of LEGION-211 failed task a, whose work is already on main, so no return can take it back. " +
+						"Its report (record " + handoff + "): A failed; B passed",
+					"Step 1 (" + string(role) + ") of task c of LEGION-211 failed task b, whose work is already on main, so no return can take it back. " +
+						"Its report (record " + handoff + "): A failed; B passed"}
+				if !slices.Equal(got, want) {
+					t.Fatalf("the defects' texts are %q, want %q", got, want)
+				}
+				if told := noticesOfKindOn(t, h, key, "defect-reported"); told != 2 {
+					t.Fatalf("defect-reported notices = %d, want one to the owning architect for each defect", told)
+				}
+				var architectNotices int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+					where issue = $1 and kind = 'notice' and payload->>'kind' = 'defect-reported'
+					and payload->>'role' = 'architect'`, key).Scan(&architectNotices); err != nil {
+					t.Fatalf("read defect notices to the architect: %v", err)
+				}
+				if architectNotices != 2 {
+					t.Fatalf("defect-reported notices to the architect = %d, want 2", architectNotices)
+				}
+				if c := tasks["c"]; c.State != record.TaskRunning || c.StepWait != record.StepWaitAttestation ||
+					c.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
+					c.PassedHead != req.Commit || c.Counts.Pass != 0 {
+					t.Fatalf("c after the failure of inputs on main = %+v, want it at its merge gate with the reported head and no return", c)
+				}
+				for _, id := range []string{"a", "b"} {
+					if input := tasks[id]; input.State != record.TaskPassed || input.Counts.Pass != 0 {
+						t.Fatalf("input %s, whose work is on main, after the failure = %+v, want it passed and not returned", id, input)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T) {
+	const comparedHead = "source-b2"
+	for _, tc := range []struct {
+		name       string
+		ended      bool
+		wait       bool
+		samePlace  bool
+		inputMoved bool
+	}{
+		{name: "open_run_refuses_the_old_head", inputMoved: true},
+		{name: "unchanged_join", ended: true},
+		{name: "current_step_waits_for_a_join", ended: true, wait: true},
+		{name: "rejoin_returns_to_the_ended_tests_place", ended: true, wait: true, samePlace: true},
+		{name: "current_input_passed_at_a_new_head", ended: true, inputMoved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-211"
+			var compares atomic.Int64
+			var adjust func(*Options)
+			if tc.inputMoved {
+				endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/compare/"+comparedHead+"..."+attesterJoinedHead {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					compares.Add(1)
+					_, _ = io.WriteString(w, `{"status":"behind","ahead_by":0,"behind_by":1}`)
+				}})
+				adjust = func(o *Options) { o.GitHubAPI = endpoint }
+			}
+			h, facts, tester, req := attestationHandoffFixtureForRun(t, claim.RoleTester, tc.ended, adjust)
+			mergeTaskPullRequests(t, h, key, "a")
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if tc.samePlace {
+					id := storedTaskID(t, tx, records, key, 1, "c")
+					if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := records.SetPassedHead(ctx, tx, key, 1, "b", comparedHead); err != nil {
+						return err
+					}
+				}
+				if tc.wait {
+					var attempt int
+					return tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+						where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
+						key, int64(1), "c", string(record.StepWaitJoin), time.Now()).Scan(&attempt)
+				}
+				if tc.inputMoved {
+					return records.SetPassedHead(ctx, tx, key, 1, "b", comparedHead)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := planTasksOf(t, h, key)
+			req.FailedTasks, req.GrantID = []string{"a"}, tester.grant(t)
+			answer := h.complete(req)
+			if !tc.ended {
+				refused(t, answer, http.StatusConflict, "ATTESTATION_OLD_HEAD")
+				if compares.Load() != 1 || len(completionKeys(t, h, key)) != 0 || len(defectRows(t, h, key)) != 0 {
+					t.Fatal("the open run must compare the new input and refuse without recording a completion or defect")
+				}
 				return
 			}
-			req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, attester.grant(t)
-			completion(t, h.complete(req))
+			if answer.Code != http.StatusOK {
+				t.Fatalf("the ended tester's completion = %d %s, want 200", answer.Code, answer.Body)
+			}
+			if got := compares.Load(); got != 0 {
+				t.Errorf("the ended report compared today's input %d times, want none", got)
+			}
+			assertEndedTesterDefect(t, h, facts, req, before)
 		})
+	}
+}
+
+func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req HandoffCompleteRequest, before map[string]record.PlanTask) {
+	t.Helper()
+	const key = "LEGION-211"
+
+	handoff := h.writtenRecord(req.Report).ID
+	if fact := lastCompletion(t, facts); handoff == "" || fact.HandoffRecord != handoff || fact.Place != 1 {
+		t.Fatalf("the ended step's completion names step %d and report %q, want step 1 and the stored report %q", fact.Place, fact.HandoffRecord, handoff)
+	}
+	var verdict, report string
+	pool := h.store.Pool()
+	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record from phases
+		where issue = $1 and step_task = 'c' and step_place = 1 and role = 'tester'`, key).Scan(&verdict, &report); err != nil {
+		t.Fatal(err)
+	}
+	if verdict != "fail" || report != handoff {
+		t.Errorf("the ended step's row holds verdict %q and report %q; want fail and report %q", verdict, report, handoff)
+	}
+	var writes int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = 'step_record' and payload->>'id' = $2 and payload->>'report' = $3`,
+		key, workflow.StepID(key, 1, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 1}, 1), handoff).Scan(&writes); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 1 {
+		t.Errorf("ended step report writes = %d, want one for %q", writes, handoff)
+	}
+	defects := defectRows(t, h, key)
+	if len(defects) != 1 || defects[0].kind != "defect" || defects[0].role != "tester" || defects[0].head != req.Commit ||
+		!strings.Contains(defects[0].text, "failed task a,") || !strings.Contains(defects[0].text, handoff) ||
+		!strings.Contains(defects[0].text, req.Summary) {
+		t.Errorf("defects = %+v, want one for task a with the tester's report %q", defects, handoff)
+	}
+	for id, after := range planTasksOf(t, h, key) {
+		old := before[id]
+		if after.Place != old.Place || after.State != old.State || after.Counts.Pass != old.Counts.Pass ||
+			!maps.Equal(after.Counts.BackwardMoves, old.Counts.BackwardMoves) ||
+			after.StepWait != old.StepWait || after.JoinAttempt != old.JoinAttempt || after.PassedHead != old.PassedHead ||
+			after.JoinedHead != old.JoinedHead || !maps.Equal(after.JoinedInputs, old.JoinedInputs) {
+			t.Errorf("task %s moved from %+v to %+v", id, old, after)
+		}
+	}
+}
+
+// A failure cannot return inputs when their stored evidence is from a later join.
+// If the reporting task already merged, its own failure stands and the route keeps the report.
+func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	records := record.NewStore()
+	before := planTasksOf(t, h, key)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50,
+			Branch: branch, Base: "main", HeadSHA: attesterJoinedHead, State: record.PullRequestMerged, Failing: []string{}}); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1,
+				Task: id, Attester: "c", Position: 1, Entry: 1, Attempt: before["c"].JoinAttempt + 1,
+				SourceHead: "source-" + id, ReadHead: attesterJoinedHead, Verdict: "pass", Report: "later-report"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.GrantID, req.FailedTasks = tester.grant(t), []string{"a", "b"}
+	if answer := h.complete(req); answer.Code != http.StatusOK {
+		t.Fatalf("merged attester completion = %d %s, want 200", answer.Code, answer.Body)
+	}
+	report := lastCompletion(t, facts).HandoffRecord
+	var kept, verdict string
+	if err := h.store.Pool().QueryRow(t.Context(), `select handoff_record, verdict from phases
+		where issue=$1 and step_task='c' and step_place=1 and role='tester'`, key).Scan(&kept, &verdict); err != nil {
+		t.Fatal(err)
+	}
+	defects := defectRows(t, h, key)
+	if report == "" || kept != report || verdict != "fail" || len(defects) != 1 ||
+		!strings.Contains(defects[0].text, "failed task c,") || !strings.Contains(defects[0].text, report) {
+		t.Fatalf("stored report %q, verdict %q and defects %+v; want failed report %q and C's defect", kept, verdict, defects, report)
+	}
+	after := planTasksOf(t, h, key)
+	for _, id := range []string{"a", "b"} {
+		if after[id].Counts.Pass != before[id].Counts.Pass || after[id].State != before[id].State {
+			t.Fatalf("the fallback returned input %s: before %+v, after %+v", id, before[id], after[id])
+		}
+	}
+	var endsWithoutReturn int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+		where issue=$1 and kind='step_record' and payload->>'task'='c'
+		and payload->>'report'=$2 and payload->>'result'='failed' and not (payload ? 'returned_to')`,
+		key, report).Scan(&endsWithoutReturn); err != nil {
+		t.Fatal(err)
+	}
+	if endsWithoutReturn != 1 {
+		t.Fatalf("failed step receipts for C without a return = %d, want 1", endsWithoutReturn)
 	}
 }
 
@@ -254,11 +498,8 @@ func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// An attesting completion that names a head the inputs' recorded join does not hold compares each
-// input with that head on GitHub, minting the token and comparing under the attestation kind, so
-// none of its calls counts under other; the handoff's own pull request read keeps its kind.
+//nolint:paralleltest // githubrest.SetTransport changes the process's GitHub transport.
 func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
-	// Not parallel: githubrest.SetTransport changes the process's GitHub transport.
 	calls := &attestationKinds{}
 	githubrest.SetTransport(calls)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
@@ -291,12 +532,6 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	}
 }
 
-// INFRA-9239: the tester's step entered again at the head the pull request stands at, on entry 2,
-// while the tester's claim, in a turn of its own, still serves entry 1 and holds entry 2's task
-// unconfirmed. The workflow core takes a completion of the entry before at the recorded head, so
-// the route's ancestry read names the entry of the run the completion is of, not the claim's, and
-// the completion is taken. The control that a read of an entry the run has left is still refused
-// is the core's (step_attest_test.go).
 func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
@@ -314,7 +549,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: attesterJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})
@@ -359,6 +594,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 }
 
 func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
 			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
@@ -404,6 +640,7 @@ func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
 }
 
 func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		holdA, stale bool
@@ -430,11 +667,6 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 					}
 					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
 						return err
-					}
-					if id == "a" {
-						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
-							return err
-						}
 					}
 				}
 				return nil
@@ -495,12 +727,6 @@ func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key s
 	return p.CompletionRunner.Apply(ctx, subject, key, event)
 }
 
-// The restore path (Review11126, Review11126Deep on #11126): a rollback's roll forward marks the
-// step's run uncounted, and the boot opens a run of entry 0 in its place
-// (record.Store.OpenUncountedStep, workflow's OpenUncountedRuns), while the claim still serves the
-// entry the ended run raised, 1. The route's ancestry read names the open run's entry, 0
-// (readEntry), and rule 14c compares entries only where both are above 0, so the completion is
-// taken rather than refused at every try.
 func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
@@ -512,7 +738,7 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: attesterJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})
@@ -546,10 +772,6 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 	}
 }
 
-// A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names
-// the wait: a task held while the merging task verifies, passed or running, names that verifying and
-// that task, not its inputs or its gate (the fault it catches); a wait for attestation keeps the
-// gate's words.
 func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	t.Parallel()
 	stored := &record.StoredPlan{Tasks: []record.PlanTask{

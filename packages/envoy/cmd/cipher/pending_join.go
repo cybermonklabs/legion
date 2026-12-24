@@ -11,14 +11,8 @@ import (
 	"time"
 )
 
-// pendingRequestWords is how the broker's REQUEST_PENDING names the pending request in its
-// sentence (requests.Machine.Create), the one place its answer names it; the id is a request id of
-// the broker's shape (brokerIDShape).
 var pendingRequestWords = regexp.MustCompile(`\brequest ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) is still pending\b`)
 
-// pendingRequestOf is the id of the request err, an answer to POST /v1/requests, names as the
-// pending request it was refused over (409 REQUEST_PENDING), and false for any other answer and for
-// a refusal whose sentence names none.
 func pendingRequestOf(err error) (string, bool) {
 	var refusal *apiError
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.said == nil {
@@ -31,8 +25,6 @@ func pendingRequestOf(err error) (string, bool) {
 	return match[1], true
 }
 
-// askEnd is how the use form's ask ended: with a request to go on with, or said and over, the
-// command to exit 1 or exitPending.
 type askEnd int
 
 const (
@@ -41,21 +33,12 @@ const (
 	askStillWaiting
 )
 
-// waited is the request the use form's ask and wait ended on, as cmdExec reads it: its id and the
-// id as the lines print it (idWords), its state, grant and broker's detail, and the last status
-// poll's failure where the reads were failing when --wait ran out (awaitDecision).
 type waited struct {
 	requestID, shownID, state string
 	grantID, detail           *string
 	pollErr                   error
 }
 
-// askAndWait asks for names and locations (askOrWait), and waits up to wait for the decision of
-// the request the broker answered with: the command's own, or the pending request of the same
-// names, target and lifetime that the broker joined the ask to. A joined request that comes back
-// expired or cancelled was no person's answer to it: a pending request past its deadline still
-// reads as pending until the sweep expires it, and its session may cancel it. The command then
-// asks once for its own request, under the same --wait.
 func askAndWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, wait time.Duration, src func() source, stderr io.Writer) (waited, askEnd) {
 	w := &waitClock{wait: wait}
 	for retried := false; ; retried = true {
@@ -91,11 +74,6 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 	}
 }
 
-// askOrWait answers the broker's answer to the command's POST /v1/requests for names and
-// locations: a live grant, the command's own request, or the pending request the broker joined the
-// ask to. While a request that holds one of names and asks for anything else waits for a
-// decision, the broker refuses the ask REQUEST_PENDING naming it; the command then asks nothing
-// more until that request is decided (waitBehind), and asks again.
 func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, askEnd) {
 	var waitedOut []string
 	for {
@@ -120,14 +98,6 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 	}
 }
 
-// waitBehind waits for the decision of request id, which the broker refused the command's ask
-// over: it holds one of the command's names and asks for other names, another target or another
-// lifetime, so its grant is not one the command may run on and its denial may be of another name.
-// A request still pending is recorded for the sign-in's renewer (keepPending), and the command
-// asks nothing while it waits, and says so. It answers askGoesOn once the request is decided, for
-// the command to ask for its own; else how the command ends, where --wait ran out first or a poll
-// was refused; and false where the request cannot be read at all, for the command to refuse as
-// the broker's refusal came.
 func waitBehind(ctx context.Context, c *client, signer Signer, id string, w *waitClock, src func() source, stderr io.Writer) (askEnd, bool) {
 	status, _, err := c.GetRequest(ctx, signer, id, 0)
 	if err != nil {

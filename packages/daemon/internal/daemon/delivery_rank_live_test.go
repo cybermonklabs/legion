@@ -40,6 +40,7 @@ type deliveryRankProof struct {
 	base                                         rankDaemonBuild
 	daemonLog, dispatchLog                       io.Writer
 	builds                                       *rankBuilds
+	archives                                     *rankArchives
 }
 
 type rankStep struct {
@@ -49,8 +50,6 @@ type rankStep struct {
 	run  func(*deliveryRankProof)
 }
 
-// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
-//
 //nolint:paralleltest // it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 func TestDeliveryRankLive(t *testing.T) {
 	broker := os.Getenv(liveNATSURLEnv)
@@ -61,7 +60,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	if root == "" {
 		t.Fatal("the script must name its repository root")
 	}
-	p := deliveryRankProof{liveProof: liveProof{t: t}, root: root, broker: broker, builds: &rankBuilds{root: root, work: t.TempDir()}}
+	p := deliveryRankProof{liveProof: liveProof{t: t}, root: root, broker: broker, builds: &rankBuilds{root: root, work: t.TempDir()}, archives: newRankArchives(t, root)}
 	if log := os.Getenv(liveDaemonLogEnv); log != "" {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
@@ -145,6 +144,12 @@ func TestDeliveryRankLive(t *testing.T) {
 		steps = slices.DeleteFunc(steps, func(step rankStep) bool {
 			return !slices.ContainsFunc(picks, func(pick string) bool { return matches(step.name, strings.TrimSpace(pick)) })
 		})
+	}
+	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
+		p.archives.start(p.resolveBase(os.Getenv("DELIVERY_RANK_BASE_COMMIT")))
+	}
+	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.name == "c-event-legacy-during-read" }) {
+		p.archives.start(p.resolveBase(dispatchWithoutRankRevisions))
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")
@@ -445,8 +450,10 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate the daemon store before seeding: %v", err)
+	if r.ownMigrations {
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate the daemon store before seeding: %v", err)
+		}
 	}
 	p, err := claim.ProjectToken(r.cfg.Project)
 	if err != nil {

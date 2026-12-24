@@ -22,26 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 )
 
-// OMPHome puts in home, a fresh HOME a test runs omp under, the native module omp would otherwise
-// write there on its first run: one .node file of about 125 MiB at the pin, the variant the CPU
-// runs, which omp extracts from its own binary into .omp/natives/<version>-<digest prefix> (the
-// version and the first 12 hexadecimal digits of the embedded addons' digest) under any HOME that
-// lacks it. Oh My Pi reads that directory from elsewhere only under a variable a test would have to
-// set (getNativesDir, @oh-my-pi/pi-natives native/natives-dir.js, in this order): PI_NATIVES_DIR or
-// OMP_DOWNLOAD_ROOT, which no pod or pane sets, then $XDG_CACHE_HOME/omp/natives when
-// $XDG_CACHE_HOME/omp exists, then natives under OMP_CONFIG_ROOT, which moves its whole config
-// root, else under ~/$PI_CONFIG_DIR, which is .omp unless set. The file is instead a hardlink to one
-// copy per omp binary under the user's cache directory, or a symlink to it where home is on another
-// filesystem than the cache (linkTree), so a case writes none of them and its HOME holds nothing of
-// the operator's own ~/.omp. The copy's files are read-only: every test HOME shares their inodes,
-// so a write through one link would reach all.
-//
-// It assumes the test's environment sets none of those variables: a test that sets one reads
-// omp's natives where that variable names, and links them there itself.
-//
-// The plugins' real-binary tests keep the same copy (packages/pi-shared/test/omp-natives.ts): the
-// same directory, name, layout, lock, fill and links, so either language fills it for the other. A
-// change to one is a change to both.
 func OMPHome(t *testing.T, omp, home string) {
 	t.Helper()
 	cache, err := nativesCache(omp)
@@ -53,8 +33,6 @@ func OMPHome(t *testing.T, omp, home string) {
 	}
 }
 
-// nativesCaches holds each omp path's one lookup in this process, since naming the cache reads the
-// whole binary.
 var nativesCaches sync.Map
 
 func nativesCache(omp string) (string, error) {
@@ -68,24 +46,6 @@ func nativesCache(omp string) (string, error) {
 	return lookup.(func() (string, error))()
 }
 
-// fillNativesCache returns the directory under root holding the natives omp extracts, named for the
-// binary's content, so another pin or another build of one version gets its own. The first process
-// to ask fills it under an exclusive lock on its own lock file, so of the test binaries that ask at
-// once (`go test ./...` runs packages together, and checkouts on one machine share the cache) one
-// runs omp and the rest wait and find it filled. omp extracts into a staging HOME, and its natives
-// directory is renamed into place whole once every file in it is one the binary embeds, at its
-// embedded size, so a directory that exists is complete. A staging directory the lock's holder
-// finds is a dead filler's, which it removes.
-//
-// Which natives a binary writes is its own choice: the pin writes only the variant its CPU
-// selects, and earlier binaries wrote every variant they embed. So the check reads what was
-// extracted rather than demanding each embedded name. What it refuses is a file that is not a
-// whole native of this binary: omp writes each native to a `.tmp.<pid>.<uuid>` file and renames it
-// only once it is whole, so a failed write leaves nothing (refused as an empty extraction), or a
-// leftover temporary file when the cleanup fails too (refused by its name), and anything that is
-// not a regular file, or not at its embedded size, is refused as well. Among the fills a failed
-// write can leave, one is accepted: a failed write of the selected variant whose fallback variant
-// was then written whole. That set loads, so it is a usable cache.
 func fillNativesCache(root, omp string) (string, error) {
 	digest, embedded, err := readBinary(omp)
 	if err != nil {
@@ -127,7 +87,6 @@ func fillNativesCache(root, omp string) (string, error) {
 	}
 	defer os.RemoveAll(staging)
 	home := filepath.Join(staging, "home")
-	// Any command that loads the natives extracts them; this one reads a setting and calls nothing.
 	extract := exec.Command(omp, "config", "get", "compaction.remoteEndpoint", "--json")
 	extract.Dir, extract.Env = staging, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	if out, err := extract.CombinedOutput(); err != nil {
@@ -169,23 +128,11 @@ func fillNativesCache(root, omp string) (string, error) {
 	return cache, nil
 }
 
-// embeddedNative is one native file omp embeds, as pi-natives' scripts/embed-native.ts writes each
-// into the compiled binary: `{ variant: "modern", filename: "pi_natives.linux-x64-modern.node",
-// size: 131110824, sha256: "1a9395c6…", zstdPath: G0 }` at the pin. The scan finds each by its
-// marker with bytes.Index, since a regexp over the whole binary takes seconds, and reads no member
-// after `size`.
 var (
 	embeddedMarker = []byte(`filename: "pi_natives.`)
 	embeddedNative = regexp.MustCompile(`^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)`)
 )
 
-// readBinary returns the digest that names omp's cache and the native files omp embeds, each with
-// its size, which every extracted file must match. A binary that lists none is refused, since then
-// no file it extracted could be checked. Both are read from the file that
-// lookpath.ResolveSessionAgent, the launcher's rule, returns for path: a marked agent-session
-// wrapper (a Legion pod's /opt/omp/bin/omp) is read through its sibling omp.real, while
-// fillNativesCache still runs path, which execs omp.real when no session id is set, and any other
-// file is read where its symlinks resolve.
 func readBinary(path string) (string, map[string]int64, error) {
 	read, err := lookpath.ResolveSessionAgent(path)
 	if err != nil {
@@ -237,15 +184,6 @@ func readBinary(path string) (string, map[string]int64, error) {
 	return hex.EncodeToString(sum[:16]), embedded, nil
 }
 
-// linkTree makes each directory under source at destination and hardlinks each file into it with
-// hardLink, which is os.Link outside this package's tests. A file whose hardlink fails with EXDEV,
-// since destination is on another filesystem than source (a TMPDIR on a data disk, the cache under
-// $HOME), is a symlink to the cached file instead, so the HOME works wherever the machine puts the
-// two. omp stats a native through the link, finds it at its embedded size and loads it, and writes
-// none. A symlink costs the HOME no bytes, where a copy would cost each HOME the whole native and a
-// second copy on the HOME's filesystem would be one more cache that no hook of `go test` or `bun
-// test` can remove. The cached files are read-only, so neither kind of link lets a write reach the
-// copy, and omp replaces a native only by renaming a file over it, which replaces the link.
 func linkTree(source, destination string, hardLink func(oldname, newname string) error) error {
 	source, err := filepath.Abs(source)
 	if err != nil {

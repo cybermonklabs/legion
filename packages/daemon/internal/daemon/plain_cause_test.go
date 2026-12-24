@@ -27,15 +27,6 @@ type toldNotice struct {
 	inReason     bool
 }
 
-// When memory-related deaths fail a claim, the notice names the exceeded limit before the
-// runtime's own detail. The phase worker's architect receives worker-died and no held notice
-// (worker_lost does not hold the issue). If the tree's architect fails, the controller receives
-// worker-died. These notices carry the last death in failure.death. The row sent to the tree
-// architect's own role has no failure record and puts the same words in its reason (workflow's
-// deathReason). The deaths are real
-// ones: a `roles` container the kubelet ended OOMKilled under a 19Gi limit ends the role's open turn
-// twice, against a launch failure limit of two, and the daemon's own hook carries the failure to
-// the workflow, which writes the notices.
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (OOMKilled, exit code 137)"

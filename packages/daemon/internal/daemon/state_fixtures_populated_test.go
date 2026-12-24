@@ -272,7 +272,7 @@ func populatedRecord(s *seeding) {
 		{Issue: "LEGION-218", Repo: "acme/widgets", Number: 1251, HeadSHA: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
 			State: record.PullRequestOpen, HeadUpdatedAt: at(22, 8, 58, 40)},
 		{Issue: "LEGION-219", Repo: "zeta/tools", Number: 642, HeadSHA: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-			State: record.PullRequestOpen, MergeState: record.MergeStateBehind, HeadUpdatedAt: at(20, 14, 5, 33), StateReadAt: at(22, 9, 16, 12),
+			State: record.PullRequestOpen, MergeState: record.MergeStateDraft, HeadUpdatedAt: at(20, 14, 5, 33), StateReadAt: at(22, 9, 16, 12),
 			CheckRuns: []record.AttemptRun{
 				{Name: "test", ID: 38230245501, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 				{Name: "lint", ID: 38230245502, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
@@ -374,7 +374,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2,
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
+				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateDraft}},
 		{Issue: "LEGION-240", Role: populatedChecker},
 		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker)},
 	} {
@@ -594,6 +594,20 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	c := populatedDeployment(s)
 	populatedIntake(s)
 	populatedPodHolds(s)
+	s.in("the flow run record", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1,$2)`, c.cfg.Project, at(22, 8, 0, 0)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into flow_legacy_repos (project,repo) values ($1,'acme/widgets')`, c.cfg.Project); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into flow_runs (project,issue,began_at,began_by,ended_at,ended_by,
+			delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number) values
+			($1,'LEGION-212',$2,'admission',null,null,null,null,null,null),
+			($1,'LEGION-207',$2,'admission',$3,'done',$3,'acme/widgets','acme/widgets',1239)`,
+			c.cfg.Project, at(22, 8, 1, 30), at(22, 8, 40, 12))
+		return err
+	})
 	s.in("the live P0 bound", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := store.RecordP0BoundChangeTx(ctx, tx, store.P0BoundChange{Project: c.cfg.Project, Mode: store.P0BoundSet, Bound: 3,
 			By:     store.PauseActor{Kind: store.PauseByController, Session: "ses_controller"},

@@ -17,7 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -169,7 +170,7 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		}
 
 		sizesAfter := keywordTableSizes(t, database)
-		if _, err := database.Pool.Exec(t.Context(), `vacuum public.search_text_versions`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum public.search_text_versions`); err != nil {
 			t.Fatalf("vacuum the keyword table: %v", err)
 		}
 		t.Logf("search_text_versions on disk (heap with its maps, indexes, TOAST with its index, total; and the marks' table): before the sweep %s; after it %s; after a plain VACUUM %s",

@@ -12,15 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest) (record.PullRequest, error) {
@@ -47,13 +47,105 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
 	}
+	return w.applyReadHead(ctx, pr, head, pull.Body, pull.UpdatedAt)
+}
+
+func (w *workflowRuntime) applyReadHead(ctx context.Context, pr record.PullRequest, head, body string, updatedAt time.Time) (record.PullRequest, error) {
 	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
-	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
-		ReadHeadSHA: current.HeadSHA, ReadHeadUpdatedAt: current.HeadUpdatedAt}
+	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: body, UpdatedAt: updatedAt,
+		ReadHeadSHA: pr.HeadSHA, ReadHeadUpdatedAt: pr.HeadUpdatedAt}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		return pr, fmt.Errorf("apply the synchronize to %s: %w", head, err)
 	}
 	return w.openRecord(ctx, pr)
+}
+
+const headRecheckDelay = 30 * time.Second
+
+type headRecheck struct {
+	clock time.Time
+	due   time.Time
+	timer legionclock.Timer
+}
+
+func (w *workflowRuntime) queueHeadRecheck(read pullRead, clock time.Time) {
+	if w.mergeStates == nil || read.number == 0 {
+		return
+	}
+	w.mergeStateMu.Lock()
+	if old := w.headRechecks[read]; old != nil {
+		if !clock.After(old.clock) {
+			w.mergeStateMu.Unlock()
+			return
+		}
+		if old.timer != nil {
+			old.timer.Stop()
+		}
+	}
+	if w.headRechecks == nil {
+		w.headRechecks = make(map[pullRead]*headRecheck)
+	}
+	w.headRechecks[read] = &headRecheck{clock: clock, due: w.ladderClock().Now().Add(headRecheckDelay)}
+	w.mergeStateMu.Unlock()
+	w.mergeStates.add(read)
+}
+
+func (w *workflowRuntime) armHeadRecheckLocked(ctx context.Context, read pullRead) {
+	pending := w.headRechecks[read]
+	if pending == nil || pending.timer != nil {
+		return
+	}
+	clock := w.ladderClock()
+	pending.timer = clock.AfterFunc(pending.due.Sub(clock.Now()), func() {
+		w.mergeStateMu.Lock()
+		current := w.headRechecks[read] == pending
+		w.mergeStateMu.Unlock()
+		if current && ctx.Err() == nil {
+			err := w.recheckHead(pg.Worker(ctx, pg.ClassOutbox), read, pending.clock)
+			if err != nil && ctx.Err() == nil {
+				w.log.Warn("recheck an ambiguous pull request head", "repo", read.repo, "pullRequest", read.number, "error", err)
+			}
+		}
+		w.mergeStateMu.Lock()
+		if w.headRechecks[read] == pending {
+			delete(w.headRechecks, read)
+		}
+		w.mergeStateMu.Unlock()
+	})
+}
+
+func (w *workflowRuntime) stopHeadRechecks() {
+	w.mergeStateMu.Lock()
+	defer w.mergeStateMu.Unlock()
+	for _, pending := range w.headRechecks {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+	}
+	clear(w.headRechecks)
+}
+
+func (w *workflowRuntime) recheckHead(ctx context.Context, read pullRead, clock time.Time) error {
+	pr, err := w.pullRequestRow(ctx, read)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !pr.HeadUpdatedAt.Equal(clock) {
+		return err
+	}
+	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
+	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	_, pull, err := w.readPullRequestWithETags(bounded, *pr, nil)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			w.queueMergeState(read)
+		}
+		return err
+	}
+	head := storetext.Text(pull.Head.SHA)
+	if pull.State != "open" || head == "" || head == pr.HeadSHA || classify.LateLifecycle(pull.UpdatedAt, pr.HeadUpdatedAt) {
+		return nil
+	}
+	_, err = w.applyReadHead(ctx, *pr, head, pull.Body, pull.UpdatedAt)
+	return err
 }
 
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
@@ -108,7 +200,7 @@ func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullReq
 	return err
 }
 
-func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
+func (w *workflowRuntime) applyMergeability(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
 	rest, restAt := pull, readAt
 	pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
 	if pull.Head.SHA != rest.Head.SHA {
@@ -117,22 +209,15 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 		pull, readAt = rest, restAt
 		pull.RequestedReviewers, pull.RequestedTeams = nil, nil
 	}
-	return w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, eventID)
+	return w.applyMergeabilityAnswer(ctx, pr, pull, readAt, eventID)
 }
 
-func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
+func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
 	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
 		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
 	if pull.batch != nil {
 		fact.HeadChecks = pull.batch.checks
-	}
-	if mergeable == record.MergeabilityConflicting {
-		if base == "" {
-			base = pr.Base
-		}
-		rules := w.readBaseRules(ctx, github, pr, base)
-		fact.Rules = &rules
 	}
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...)
 	return fact, err
@@ -142,42 +227,10 @@ func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.
 	if pull.Merged || pull.batch != nil {
 		return pull, readAt
 	}
-	whole := pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable
-	if pull.mergeability() == record.MergeabilityConflicting && pull.Head.SHA == pr.HeadSHA &&
-		(pr.ConflictingHead == pr.HeadSHA || pr.ConflictRead != nil) {
-		var err error
-		whole, err = w.conflictReadsHeadChecks(ctx, pr)
-		if err != nil {
-			w.log.Warn("read where the issue stands before checking the conflicting head's rollup", "issue", pr.Issue, "error", err)
-		}
-	}
-	if whole {
+	if pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable {
 		return w.readWholeAnswer(ctx, pr, pull, readAt)
 	}
 	return pull, readAt
-}
-
-func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
-	var reads bool
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		at, hold, reviewerRuns, line, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
-		if err != nil || !ok {
-			return err
-		}
-		var reviewer *record.PhaseRow
-		if at == phase.Reviewing || hold == nil && reviewerRuns {
-			row, reviewing, err := workflow.ConflictReviewer(ctx, w.records, tx, pr)
-			if err != nil {
-				return err
-			}
-			if reviewing {
-				reviewer = &row
-			}
-		}
-		reads = classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, reviewer, pr)
-		return nil
-	})
-	return reads, err
 }
 
 func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullRequest, rest githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {

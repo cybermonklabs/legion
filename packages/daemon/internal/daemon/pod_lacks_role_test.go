@@ -94,9 +94,6 @@ func (r *lacksRoleRuntime) takeIssue(issue string) {
 	}
 }
 
-// PodLacks answers the checker of an issue whose pod was built before it, with that pod: the
-// checker is the one name such a pod lacks, as a role of a step or as a claim's slot
-// (runtime.PodLacks).
 func (r *lacksRoleRuntime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -111,7 +108,6 @@ func (r *lacksRoleRuntime) PodLacks(issue string, slot claim.Agent, role claim.R
 	return p.uid, lack
 }
 
-// IssuePod answers the pod an issue's Sandbox holds, "" once a replacement or a teardown took it.
 func (r *lacksRoleRuntime) IssuePod(issue string) (string, bool) {
 	r.mu.Lock()
 	p := r.pods[issue]
@@ -175,8 +171,6 @@ func (r *lacksRoleRuntime) Resume(ctx context.Context, prev *runtime.Locator, sp
 	return lacksRoleLocator(spec.Claim, spec.Issue, pod, spec.Generation), nil
 }
 
-// PodDrift reads a pod built before the checker drifted for the checker alone, as the Sandbox
-// runtime reads a pod against the role it is read for; every other read is the fake's.
 func (r *lacksRoleRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if slot, named := k.Claim.Slot(); named && claim.Role(slot) == checkerRole && k.Locator != nil && k.Locator.Sandbox != nil {
 		r.mu.Lock()
@@ -192,7 +186,6 @@ func (r *lacksRoleRuntime) PodDrift(ctx context.Context, k runtime.Known) (runti
 	return r.pauseRuntime.PodDrift(ctx, k)
 }
 
-// ReplacePod is the fake's, and takes the pod once due has let the replacement through.
 func (r *lacksRoleRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
 	replaced := false
 	err := r.pauseRuntime.ReplacePod(ctx, k, func(ctx context.Context) error {
@@ -206,7 +199,6 @@ func (r *lacksRoleRuntime) ReplacePod(ctx context.Context, k runtime.Known, due 
 	return err
 }
 
-// ReplaceIssuePod is the fake's, and takes the pod once due has let the replacement through.
 func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
 	replaced := false
 	err := r.pauseRuntime.ReplaceIssuePod(ctx, issue, podUID, func(ctx context.Context) error {
@@ -220,7 +212,6 @@ func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID st
 	return err
 }
 
-// ReleaseIssue is the pause rig's teardown, which takes the issue's pod once the store authorized it.
 func (r *lacksRoleRuntime) ReleaseIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {
 	released, err := r.pauseRuntime.ReleaseIssue(ctx, issue, sandbox, authorize, writing)
@@ -230,8 +221,6 @@ func (r *lacksRoleRuntime) ReleaseIssue(ctx context.Context, issue, sandbox stri
 	return released, err
 }
 
-// SuspendIssue is the pause rig's teardown of a close, which takes the issue's pod once the store
-// authorized it.
 func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	authorized := false
@@ -251,6 +240,7 @@ type lacksRoleRig struct {
 	pods  *lacksRoleRuntime
 	issue string
 	pod   string
+	trace *rigTrace
 }
 
 const lacksRoleTask = "Check the change against its plan and report pass or fail."
@@ -282,6 +272,7 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
 	}
+	r.trace = r.traced()
 	r.boot()
 	return r
 }
@@ -508,35 +499,6 @@ func (r *lacksRoleRig) wantNoChargedLaunch() {
 	}
 }
 
-// v-pod-lacks-role, whole. The issue's plan defines the checker; the issue's pod was built before
-// it, with the implementer idle in it. A start of the checker comes into that pod by each path, and
-// each waits, charged nothing, its wait naming the pod: the start row at its fence, a claim (a
-// resume, a retry) on the pod its launch was refused for.
-// Each wait is ended by the update round over the pod, which opens at once over the checker's
-// wait, replaces the pod at its bound after a clean read, and the checker then starts in the pod
-// built in its place, which runs every role, with the task its start carried; nobody is told,
-// since the round ends the wait.
-//
-// Across a pause and its end: the pause stops the implementer, which holds a task its agent never
-// took, so the pause owes it a launch in the pod, and the checker's start is queued while the
-// pause stands. After the resume the hold of the pod stands until the implementer is ready, the
-// checker's start waits on the pod, and the controller is told once that the checker waits, naming
-// the pod. Once the implementer is ready, the hold ends, the round opens and replaces the pod, and
-// the checker starts in a pod that runs it.
-//
-// After an idle release: the release read the workspace and took the pod, so the checker's start
-// launches at once in a new pod, which runs it, and waits for nothing.
-//
-// A pod whose workspace holds work that origin does not hold: the round's read finds the work, and
-// the round keeps the pod; while the decline stands, the round is held back and the controller is
-// told once that the checker waits on the pod; the pod is not replaced. Once the implementer has
-// pushed and run a turn, the decline ends, the round opens again, its read is clean, and the
-// checker starts in a pod that runs it.
-//
-// The check's two controls: with the wait of a role the pod lacks made a charged launch failure
-// again (supervise's launchTries charging runtime.ErrAwaitingPodRound), the case of a resume
-// fails; with the notice of a held wait taken out (tellPauseHeldWait telling nothing), the case
-// across a pause fails, since nobody is told and the wait does not end.
 func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *testing.T) {
 	t.Parallel()
 	t.Run("a start row", func(t *testing.T) {
@@ -612,7 +574,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Run("an idle release", func(t *testing.T) {
 		t.Parallel()
 		r := newLacksRoleRig(t, pauseRigIdleMinutes)
-		r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
+		r.advanceTicked(r.trace, pauseRigIdleMinutes*time.Minute+time.Minute)
 		if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool {
 			_, gone := r.pods.podOf(r.issue)
 			return gone

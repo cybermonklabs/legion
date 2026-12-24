@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The airlock's proxy now takes a grant's real values out of its pod's memory when the grant
+  ends, not only when the pod rolls. Each pod holds one entry per grant. An expiry index on the
+  proxy's clock takes an entry out at the grant's end, and one hour after a request last used it.
+  A request, or the watch read of a grant that carried calls depend on, whose read of the grant's
+  connection finds the grant revoked, expired or of an ended enrollment takes the entry out at
+  once. A request that makes a grant's entry reads no other grant's entry. An access token
+  exchanged for an `azure-login` name leaves its grant's entry at its own expiry. A reread of a
+  name drops that name's value and keeps each entry. The proxy's `407` to a request whose read
+  took an entry out carries
+  `Cipher-Proxy-Values-Removed`, the number of entries taken out. The proxy sets it after the
+  removal and before it writes the `407`. A request that took nothing out gets no such header: a
+  repeated refusal and a placeholder that no grant holds are among these. The proxy removes a
+  service's own header of that name from the answers of bound hosts and from plain-HTTP answers,
+  1xx answers included. A proxy that shuts down takes every entry out and clears it. Each pod
+  exports `broker_airlock_value_entries`, the grant entries it holds.
+time: 2026-12-07T00:29:33Z
+custom:
+    Issue: broker-token-validity

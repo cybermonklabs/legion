@@ -26,7 +26,6 @@ import (
 )
 
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("LEGION_ROLE", "implementer")
 	t.Setenv("LEGION_ISSUE", "ACME-7")
@@ -46,7 +45,6 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 }
 
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
 	var stdout, stderr bytes.Buffer

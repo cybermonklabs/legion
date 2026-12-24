@@ -16,16 +16,6 @@ func standsAt(id string, state record.TaskState, place record.TaskPlace, reason 
 	return Walk{Stored: true, Task: id, Line: issuePhaseLine, Merges: true, State: state, Place: place, HoldReason: reason}
 }
 
-// An issue whose plan holds several tasks stands where its least finished work stands: each task
-// done or left, done; else the phase of its running task that comes first in today's order, a step
-// of a role the issue's plan defines at the place of implementing; else, where no task runs and one
-// is held or stopped, held from the phase of the first such task in that order, for that task's
-// hold reason, or task-stopped for a stopped task; else, each task that is not done waiting,
-// admitted. A held task is read by its state (record.TaskHeld) and its own hold reason.
-//
-// The fault it catches is an issue whose slot or status follows the wrong task (its control:
-// issuePhaseOfTasks answering the last running task's phase, which answers reviewing for the first
-// case, and the issue would give its slot back while task a implements).
 func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 	t.Parallel()
 	noAct := record.TaskPlace{}

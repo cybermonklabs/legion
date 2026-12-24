@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Reviewers launch in a kept pod as other roles do, below or at the contract floor and on either
-// image. Floor drift still schedules replacement; it does not add a reviewer-only launch wait.
 func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
@@ -60,8 +58,6 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	}
 }
 
-// The published Git environment names remain unavailable to operator configuration, provider
-// keys and launch specs even though ordinary reviewer launches no longer emit them.
 func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -87,12 +83,6 @@ func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 	}
 }
 
-// A pod's reviewer is told the issue's workspace as every role is, the pull request's head and
-// base the daemon recorded (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, from the spec's
-// ReviewHead and ReviewBase), and the same shared Git configuration as every other role.
-// Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it
-// LEGION_DEFAULT_BRANCH. A reviewer given no head is told neither commit. A tester given a head
-// and a base is told none of the reviewer's variables.
 func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -162,8 +152,6 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 }
 
-// TestAReviewersRelaunchInItsPodIsToldTheNewHead keeps the issue pod but sends the
-// new generation the new head. The first generation's head is not carried on.
 func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -189,11 +177,6 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	}
 }
 
-// The reviewer is told, besides the issue's workspace every role is told, the recorded head and
-// base of its launch, by which its role-init prepares them, by the answer its machine gives the
-// launch of whether the role commits in its phase (runtime.SpawnSpec.PhaseCommits,
-// launch.reviewRole). Every other role of Legion's is told the workspace and none of the review
-// variables, though its spec carries a head and a base.
 func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -235,8 +218,6 @@ func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 	}
 }
 
-// planRolesOf is the reading of the plan in force of testTree that defines roles, and of no other
-// issue's (plan.Deployment.CommitsOf's read, internal/daemon's planRoleReader).
 func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (plan.PlanRole, bool, error) {
 	return func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
 		for _, defined := range roles {
@@ -248,7 +229,6 @@ func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Rol
 	}
 }
 
-// plannedApps is planRolesOf as the reader of a role's App reads the plan (appauth.RoleApps.Plan).
 func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (appauth.Planned, error) {
 	read := planRolesOf(roles...)
 	return func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
@@ -257,11 +237,6 @@ func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Rol
 	}
 }
 
-// A role of type review the issue's plan defines is told what a pod's reviewer is told: the recorded
-// head and base of its launch, by the answer its machine gives the launch of whether the role
-// commits in its phase, which the plan's role of the name decides (runtime.SpawnSpec.PhaseCommits,
-// plan.Deployment.CommitsInPhase, launch.reviewRole). A role of another type the plan defines is
-// told neither, though its spec carries both.
 func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	t.Parallel()
 	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
@@ -304,17 +279,6 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	}
 }
 
-// A role of type review the issue's plan defines starts only in a pod whose role-init prepares its
-// recorded review commits (Contracts.ReviewRoles): its launch into a kept pod recorded below that
-// capability is refused with the rule's one reason, which the targeted read gives too
-// (PodLacksReviewCommits). The plan's role of type testing starts in that same pod, and so do the
-// built-in reviewer and every other role of Legion's, since the pod stands above the general floor;
-// the review role starts in the kept pod once the capability covers it. Each launch carries the
-// answer its machine gives it of whether the role commits in its phase, which the plan's role of
-// the name decides (runtime.SpawnSpec.PhaseCommits). The pod's drift judges no role: read by the
-// issue or for a claim's process, it gives neither role a review commits reason. Whether a claim's
-// role reviews is the daemon's sweep's to read, by the claim's role and the plan in force
-// (internal/daemon's groupDrift and readPodPlanRoles), and its round replaces the pod.
 func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
@@ -359,7 +323,6 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the plan's prober of type testing started = %v, want it started in the kept pod", err)
 	}
-	// The reasons the rule gives the critic and the prober in this pod, which the drift must not give.
 	_, proberGap, proberLacks := r.PodLacksReviewCommits(testTree, "prober")
 	if !proberLacks || proberGap.Text == "" {
 		t.Fatalf("the targeted read for the prober = %+v, %t, want the rule's reason, so the drift's check can fail", proberGap, proberLacks)
@@ -391,12 +354,6 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	}
 }
 
-// A review role's start frame carries its recorded commits (LEGION_REVIEW_HEAD,
-// LEGION_REVIEW_BASE), so prepare counts them in the frame it measures before anything of the
-// pod is touched, by the launch's one answer of whether the role reviews
-// (runtime.SpawnSpec.PhaseCommits): a role that commits in its phase, told neither commit, launches
-// with a prompt that brings its frame to shimwire.MaxFrameBytes to the byte, and the same spec of a
-// role of type review, told both, is refused as a runtime.PromptTooLarge.
 func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())
@@ -432,11 +389,6 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 	}
 }
 
-// A launch whose spec carries no answer of whether its role commits in its phase is refused before
-// anything of the pod is touched, whatever the role: the runtime holds no reader of that answer of
-// its own (runtime.SpawnSpec.PhaseCommits), and the zero answer read as no commits would make each
-// role but the architect and the controller a review role. The same spec carrying its machine's
-// answer launches.
 func TestALaunchWhoseSpecCarriesNoCommitAnswerIsRefused(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -455,7 +407,6 @@ func TestALaunchWhoseSpecCarriesNoCommitAnswerIsRefused(t *testing.T) {
 	unanswered := tester
 	unanswered.PhaseCommits = runtime.PhaseCommits{}
 	g.clearActions()
-	// Bounded, so a runtime that takes the spec fails here rather than waits out its launch.
 	bounded, cancel := context.WithTimeout(g.ctx, 5*time.Second)
 	_, err := g.r.Spawn(bounded, unanswered)
 	cancel()

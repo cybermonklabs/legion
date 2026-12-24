@@ -20,7 +20,7 @@ case $mode in
       echo "matrix-leg.sh: models select --depth $depth --model=${id%%/*} gives no single leg $id: $legs" >&2
       exit 2
     fi
-    variables=(MODELS_JAVA=0 "MODELS_TOOLS_DIR=$TEST_TMPDIR/model-tools")
+    variables=(MODELS_JAVA=0)
     if [[ $(jq -r .java <<<"$leg") == true ]]; then
       variables[0]=MODELS_JAVA=1
     fi

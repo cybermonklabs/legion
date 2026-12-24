@@ -12,18 +12,11 @@ import (
 	"time"
 )
 
-// heldRequestID is the request heldBroker refuses the first ask over, and heldRefusal the broker's
-// sentence for that refusal.
 const (
 	heldRequestID = "5c2f9a8e-1d3b-4c6a-9e7f-0a1b2c3d4e5f"
 	heldRefusal   = "a request for one or more of these secrets is already pending: request " + heldRequestID + " is still pending"
 )
 
-// heldBroker answers the first POST /v1/requests 409 REQUEST_PENDING with refusal, and every
-// later one with a request of the command's own, req-own, granted at once by grant-own. Its reads
-// of heldRequestID answer pending, then each state of states in turn, the last of them again
-// for every read after it; a granted read names grant-held. Each grant releases HELD_ME, a value
-// that names the grant. It records each call it takes, by method and path.
 type heldBroker struct {
 	*httptest.Server
 	mu    sync.Mutex
@@ -85,7 +78,6 @@ func newHeldBroker(t *testing.T, refusal string, states ...string) *heldBroker {
 	return b
 }
 
-// took is every call the broker took, settings reads aside, in order.
 func (b *heldBroker) took() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -93,13 +85,6 @@ func (b *heldBroker) took() []string {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore: an ask the broker refuses
-// REQUEST_PENDING over a request whose sentence names it is not asked again while that request
-// waits. With --wait 0s the command exits 75 naming the request and the command that reads it. A
-// longer wait reads the request, and only once it is decided asks for its own: the command knows
-// nothing of what that request asked for, so its grant, which may release other names or another
-// target, is never released here, and its denial is not taken as the command's. A refusal whose
-// sentence names no request is refused as it came.
 func TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -167,9 +152,6 @@ func TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore(t *testing
 	}
 }
 
-// TestTheRequestAPendingRefusalNames pins pendingRequestOf: the id a 409 REQUEST_PENDING's
-// sentence names, in the broker's words and with more words after them, and none for another
-// refusal or a sentence that names no request of the broker's shape.
 func TestTheRequestAPendingRefusalNames(t *testing.T) {
 	t.Parallel()
 	refusal := func(status int, code, said string) error {
