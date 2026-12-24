@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// TestHeldTodoWakeReadsOnlyItsProjectsHeldRows holds HeldTodoWake's read to its own project's held
-// rows whatever the planner's statistics. Every project's held wakes share one next_at
-// (TodoHeldAt), so a plan that starts from outbox_due's next_at equality walks every project's held
-// rows, and one that starts from outbox_project_kind walks every controller notice of the project.
-// The fixture makes both walks long and grows both tenfold: the other projects' held rows all sit
-// before this project's in id order, and this project has as many publishable todo notices. Only
-// an index that leads with project and holds the todo notices alone answers in a constant number
-// of rows.
 func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,20 +67,6 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 	}
 }
 
-// TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment holds the held read off outbox_due under the
-// statistics that choose it: statistics in which every value of next_at is a most common value, so
-// the planner believes no row stands at TodoHeldAt and outbox_due (next_at, id) answers next_at =
-// TodoHeldAt in id order for nothing. Production holds such statistics whenever held rows come
-// after the last analyze, and a plan that starts from outbox_due's next_at equality then reads
-// every project's held rows.
-//
-// Here they come after it, so the plan depends on no sample. The analyze reads all 24,000 rows (a
-// sample of 300 times the default statistics target, 100, is the whole table) and finds two due
-// moments in physical order, at frequencies 7/8 and 1/8: exact in a float4, so their sum is 1 and
-// the estimate for any other moment is zero, and the correlation is 1. Autovacuum is off for the
-// table, so no analyze follows. Then come two thousand held wakes of other projects, this project's
-// publishable todo notice and its held wake, in that id order. The test refuses any plan that reads
-// outbox through outbox_due.
 func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -140,8 +118,6 @@ func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	}
 }
 
-// heldFixtureStatement is one statement of a held-wake fixture: pgx sends a parameterized
-// statement alone, so each runs in its own Exec.
 type heldFixtureStatement struct {
 	sql  string
 	args []any

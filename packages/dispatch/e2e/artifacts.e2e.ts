@@ -12,12 +12,14 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
+  createNamedVersion,
   createProject,
   dashboardOrigin,
   documentBase,
   editArtifact,
   getArtifactText,
   requestApproval,
+  reviewArtifact,
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
@@ -41,11 +43,9 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
-// The files a row uploads are written in that row's own output directory, which Playwright gives
-// each row of each worker (`testInfo.outputPath`): two workers running these rows at once would
-// otherwise write one path in the checkout, and a run must leave no file changed under e2e/.
 async function diagramFile(testInfo: TestInfo): Promise<string> {
   const path = testInfo.outputPath("diagram.png");
   await writeFile(path, Buffer.from(ONE_PIXEL_PNG, "base64"));
@@ -58,13 +58,10 @@ async function notesFile(testInfo: TestInfo): Promise<string> {
   return path;
 }
 
-/** The phone's review panel toggle, whose name says Open or Close as the panel is shut or open. */
 function reviewPanelToggle(page: Page): Locator {
   return page.getByRole("button", { name: /review panel/i });
 }
 
-/** Shuts the phone's review panel where it is open over the page. The toggle says which it is,
- *  and is read once the page has drawn it rather than at the instant it attaches. */
 async function shutReviewPanel(page: Page): Promise<void> {
   const toggle = reviewPanelToggle(page);
   if ((await expandedState("the review panel", toggle)) === "open") await toggle.click();
@@ -75,17 +72,10 @@ async function openArtifacts(page: Page, isPhone: boolean) {
   await page.getByRole("tab", { name: "Artifacts" }).click();
 }
 
-// Choosing a file only stages it; the row then shows a Summary field plus a confirming
-// "Upload" button (or "Cancel" to discard the pick) before it actually creates the version.
 async function confirmUpload(page: Page): Promise<void> {
   await page.getByRole("button", { exact: true, name: "Upload" }).click();
 }
 
-// Whole inside the window: no part of `control` left of the window's left edge or past its right
-// edge, where a phone reader can neither see nor press it. `name` is what a failure calls it. The
-// window is the width the browser was given, not `window.innerWidth`: a page wider than a phone's
-// window widens `innerWidth` to the page (`assertPageFits`, `unclipped.ts`), so a 480 px control
-// on a 390 px phone sits inside an `innerWidth` of 504. The failure names both.
 async function expectWithinWindow(page: Page, control: Locator, name: string): Promise<void> {
   await expect(control).toBeVisible();
   const [box, innerWidth] = await Promise.all([
@@ -102,14 +92,11 @@ async function expectWithinWindow(page: Page, control: Locator, name: string): P
   expect(right, where).toBeLessThanOrEqual(windowWidth);
 }
 
-// `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
-// cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin).
 function postAsPage(page: Page, path: string, data?: object) {
   return page.request.post(path, { data, headers: { Origin: dashboardOrigin } });
 }
 
 // SLOW(>=2s): three real uploads with the versions they build, the artifact page's version list
-// and comparison, and the references and phone layout read after them.
 test("artifacts upload, version, references, and phone layout @phone", async ({
   page,
 }, testInfo) => {
@@ -122,25 +109,17 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   });
   await createAsk(issue.key, { question: "Can this ship?" });
 
-  // Listening before the load turns Playwright's chooser interception on before the phone's
-  // press of Upload below, for the reason `e2e/agent-attach-file.e2e.ts` gives at its first row.
   page.on("filechooser", () => {});
   await page.goto(`/issues/${issue.key}`);
   await page.getByRole("tab", { name: "Spec" }).click();
   await expect(documentEditor(page)).toContainText("The original document.");
   await expect.poll(sockets).toBe(1);
   await openArtifacts(page, testInfo.project.name === "iphone");
-  // The tab's own slot of the control row ran a staged upload off a 390 px window once (CI run
-  // 43204682061), and #3508 put the `New document` control in that same slot beside `Upload`. So
-  // on the phone each control there lies whole inside the window and takes a press, and the form
-  // `New document` opens fits too. Both are now actions of the tab's control bar, items of its
-  // More below 640 px of the bar's width, as at the phone's width (R8).
   if (testInfo.project.name === "iphone") {
     const newDocument = await barAction(page, "New document");
     const pickFile = await barAction(page, "Upload");
     await expectWithinWindow(page, newDocument, "New document");
     await expectWithinWindow(page, pickFile, "Upload");
-    // Playwright holds the chooser the press opens, and it is left unanswered: nothing is staged.
     const chooser = page.waitForEvent("filechooser");
     await pickFile.click();
     await chooser;
@@ -163,8 +142,6 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   const upload = page.getByLabel("Upload artifact");
   const diagramUpload = await diagramFile(testInfo);
   await upload.setInputFiles(diagramUpload);
-  // What run 43204682061 caught: the staged file takes the slot's line, and its Summary field and
-  // the two presses that store or discard it stay inside the window.
   if (testInfo.project.name === "iphone") {
     await expectWithinWindow(
       page,
@@ -195,8 +172,6 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
     "download",
     ""
   );
-  // The tab is a compact row list now — versions, compare, and references live on the
-  // artifact's own page, not stacked under every row.
   await expect(diagram.getByRole("button", { name: "Show all versions" })).toHaveCount(0);
   await expect(page.getByLabel("Filter artifacts")).toBeVisible();
 
@@ -238,16 +213,10 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   await createComment(issue.key, {
     body: `See dispatch://${issue.key}/artifact/diagram-png before deciding.`,
   });
-  // No reload: both citations reach the open page on its event feed, and the panel below reads
-  // what the feed left.
   await openArtifacts(page, testInfo.project.name === "iphone");
 
   await diagram.getByRole("link", { name: "diagram.png" }).click();
   await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/diagram-png`);
-  // The panel names the record that cites this artifact and quotes it; its link goes to that
-  // source, not back to the artifact the reader is already on. The quote is the head of the
-  // comment's body, drawn by the renderer, so the citation in it is a reference to the artifact
-  // and no address is left as text.
   const diagramReferencedBy = page.getByRole("region", { name: "Referenced by" });
   await expect(diagramReferencedBy).toContainText(`Comment · ${issue.key}`);
   const diagramExcerpt = diagramReferencedBy.locator(".dispatch-markdown");
@@ -260,7 +229,6 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   await diagramReferencedBy.getByRole("link", { name: `Comment · ${issue.key}` }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/comments/`));
 
-  // One cold load, so the notes.md panel below is read by a page that cached nothing.
   await page.goto(`/issues/${issue.key}`);
   await openArtifacts(page, testInfo.project.name === "iphone");
   await notes.getByRole("link", { name: "notes.md" }).click();
@@ -280,7 +248,6 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
 
   if (testInfo.project.name === "iphone") {
     await page.goto("/");
-    // A phone's Inbox lists short rows; the question reads on its row's first line.
     await expect(page.locator("[data-inbox-row]").first()).toContainText("Can this ship?");
     await page.screenshot({ path: testInfo.outputPath("iphone-inbox.png"), fullPage: true });
 
@@ -303,33 +270,15 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
     await openMargin.click();
     await expect(page.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
     await page.screenshot({ path: testInfo.outputPath("iphone-margin-sheet.png"), fullPage: true });
-    // `scrollWidth <= innerWidth` cannot fail on a phone, which widens `innerWidth` to a page
-    // wider than its window; `assertPageFits` holds `innerWidth` to the window as well.
     await assertPageFits(page);
   }
 });
 
-// The base a multipart upload names: the value of its `precondition` form field, parsed, and
-// null when the upload carries no such field. The page posts a `FormData` for a picked file, and
-// the server reads the base from that field (`multipartArtifactUpload` in the server's
-// `api/artifacts.go`), so this is the base as the server receives it rather than as the page
-// meant it. No unit test reads this: every one of them mocks the client the page uploads
-// through, so what the request carries is read here or nowhere.
 function uploadedBase(request: Request): unknown {
   const field = /name="precondition"\r?\n\r?\n([^\r\n]*)/.exec(request.postData() ?? "");
   return field === null ? null : JSON.parse(field[1] ?? "");
 }
 
-// A person uploading a markdown document over a name the issue already holds must name the
-// token of the version they are replacing, so what the page sends and what it shows are read
-// here rather than in jsdom alone. The page reads that token when the person chooses the file
-// and every attempt of the press sends the one it read; the upload is then held in its own
-// route while an agent changes the document under it, so the change lands between the page's
-// read and the server's reading of the request, and no wall clock decides it. The second half
-// is what `web/src/features/artifacts/ArtifactUpload.test.tsx` asserts against a mocked client
-// - the server's own sentence names `dispatch doc-read` and `--precondition-json`, and a person
-// at a browser runs no command and pastes no token, so the row must say what the refusal means
-// instead.
 test("an upload over a document carries the token the page read, and says what a change under it means", async ({
   page,
 }, testInfo) => {
@@ -341,8 +290,6 @@ test("an upload over a document carries the token the page read, and says what a
   });
 
   const bases: unknown[] = [];
-  // What the next upload meets at the server: the first one meets nothing and is taken, and the
-  // second meets this edit, made after the page read its token.
   let changeUnderTheUpload: (() => Promise<unknown>) | null = null;
   await page.route(`**/api/v1/issues/${issue.key}/artifacts`, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
@@ -361,8 +308,6 @@ test("an upload over a document carries the token the page read, and says what a
   const row = page.getByTestId("artifact-notes-md");
   await expect(row).toContainText("1 version");
 
-  // The base the live document holds now, which is what the page reads for itself before it
-  // posts: the upload names it, and the version it writes is the proof the server took it.
   const base = await documentBase(notes.artifact.id);
   await upload.setInputFiles(await notesFile(testInfo));
   await confirmUpload(page);
@@ -372,8 +317,6 @@ test("an upload over a document carries the token the page read, and says what a
     "# Review notes\n\nThese notes replace the initial spec.\n"
   );
 
-  // The second upload names the token the document holds now, and an agent moves the document
-  // past it while the upload is held, so the server reads a base that is one version behind.
   const held = await documentBase(notes.artifact.id);
   changeUnderTheUpload = () =>
     editArtifact(
@@ -398,16 +341,11 @@ test("an upload over a document carries the token the page read, and says what a
   await expect(refusal).not.toContainText("dispatch doc-read");
   await expect(refusal).not.toContainText("--precondition-json");
   expect(bases).toEqual([base, held]);
-  // Nothing of the refused upload was written: the document still says what the agent left.
   expect((await getArtifactText(notes.artifact.id)).markdown).toBe(
     "# Review notes\n\nThe reviewer rewrote these notes.\n"
   );
 });
 
-// The From/To compare of a document shows what changed as the change view, word by word. It is
-// seeded on a document that is not the issue's primary one, because `ArtifactRoutePanel` mounts
-// `ArtifactDetails` - the version history and this compare - only off the primary document's own
-// route (`isPrimaryDocumentArtifactRoute`, `features/refs/page-routes.ts`).
 test("the version history compares two versions of a document with the change view", async ({
   page,
 }) => {
@@ -439,8 +377,6 @@ test("the version history compares two versions of a document with the change vi
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
   const compare = page.getByRole("region", { name: "Compare versions for notes.md" });
   await compare.getByRole("button", { name: "Show comparison" }).click();
-  // Each side is a list, portalled out of the region, and the one open list's options are the
-  // ones pressed.
   await compare.getByRole("button", { name: "Compare notes.md from" }).click();
   await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
   await compare.getByRole("button", { name: "Compare notes.md to" }).click();
@@ -451,19 +387,10 @@ test("the version history compares two versions of a document with the change vi
   await expect(changed.locator("ins")).toHaveText(["seven"]);
 });
 
-/** A plan saved as a JSON file: its fields spell a document version holding "", which only its
- *  answer's `Content-Disposition` tells from one. */
 const planSavedAsJson = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
 
-/** `pmdoc`'s Markdown corpus: a markdown shape is a file there and never a string in a spec
- *  (docs/testing/a-dispatch-browser-row.md). */
 const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
 
-/** Stores `name` on `issueKey` by SQL as a file with no role, a row the upload route refuses to
- *  write under a role's name: an artifact of kind file whose version 1 holds `bytes` in its row
- *  under `contentType`, with their SHA-256 beside them where `hashed` says so. The statements are
- *  `apitest.SeedRoleDocumentAsFile`'s (packages/envoy/internal/dispatch/api/apitest/role_file.go).
- *  Answers the artifact's id. */
 async function seedRoleFile(
   issueKey: string,
   name: "plan.md" | "verification.md",
@@ -488,15 +415,10 @@ async function seedRoleFile(
     SELECT artifact_id::text FROM seeded_version`);
 }
 
-/** The address of the page's own read of version `number` of the artifact `id`
- *  (`getArtifactVersion`, web/src/api/client.ts). */
 function versionPath(id: string, number: number): string {
   return `/api/v1/artifacts/${id}/versions/${number}`;
 }
 
-/** Opens version `number` of the plan `artifactId` of `issueKey` at its page address, and answers
- *  the answer to the page's own read of that version, whose wait is set before the page is asked
- *  for, so the answer cannot come before it. */
 async function openPlanVersion(
   page: Page,
   issueKey: string,
@@ -508,9 +430,6 @@ async function openPlanVersion(
   return served;
 }
 
-/** Reads the same version bytes with the page's cookies and checks its type and disposition.
- *  Chromium 156 can hide a Response.blob() body from DevTools, so the page's own answer is
- *  checked separately for its headers and exact Content-Length. */
 async function servedBytes(page: Page, answer: Response): Promise<Buffer> {
   const again = await page.request.get(answer.url());
   expect(again.status(), `a second GET of ${answer.url()}`).toBe(200);
@@ -519,26 +438,11 @@ async function servedBytes(page: Page, answer: Response): Promise<Buffer> {
   return again.body();
 }
 
-/** A run of the command as a failed assertion prints it: its status, then what it wrote. */
 function printed(run: CliRun): string {
   return `exit ${run.code}\n${run.stdout}${run.stderr}`;
 }
 
-// A document that a Markdown upload under a role's name made from a file keeps the file's
-// versions, and Dispatch serves each as the file's bytes under `Content-Disposition: attachment`,
-// whatever their type (`serveFileVersion`); a document version's own JSON carries no such header.
-// The page and the `dispatch` command tell the two apart by that header and never by the body: a
-// plan saved as JSON spells a document version holding "", which a page that reads the body draws
-// as an empty document. The upload route refuses a file under a role's name, so each plan below is
-// seeded by SQL as such a file and made its issue's plan by the real upload. What each version's
-// page shows is read beside the answer the page's own read got and the bytes Dispatch serves at
-// its address (`servedBytes`), and so is the page's compare of the JSON file's version with the
-// Markdown after it. The JSON file is read first, so a build that reads it as text fails on its own
-// message. A build whose page waits on the text of a version that holds none fails on the page's
-// loading message, and a build whose compare waits so fails on the compare's, before any later
-// check.
 // SLOW(>=2s): three plans seeded and converted, four page loads of a version, the compare on one
-// of them, and three runs of the real `dispatch` command.
 test("stored file versions are not document text, and empty Markdown remains text", async ({
   page,
 }, testInfo) => {
@@ -564,9 +468,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
     storedJson,
     false
   );
-  // The first two become plans holding the corpus's paragraphs. The third becomes an empty plan,
-  // recorded as "": an empty plan.md, which only the multipart upload takes onto an artifact that
-  // exists. Each keeps its artifact, which becomes its issue's plan document at version 2.
   const markdownPlan = {
     content: readFileSync(new URL("paragraphs.md", corpus), "utf8"),
     name: "plan.md",
@@ -588,11 +489,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
     expect(converted.version.number).toBe(2);
   }
 
-  // The JSON file: served as the file it is, its type, its disposition and its bytes as stored,
-  // and drawn as no document version. The page asked for it while it showed the version loading,
-  // so once the answer's body is whole the page is past loading it. It then shows one of two
-  // outcomes, and the shot is taken there, so a build that reads the file as text leaves its empty
-  // document on record too.
   const loading = page.getByText("Loading version…", { exact: true });
   const unavailable = page.getByText("Could not load this document version.", { exact: true });
   const firstVersion = page.getByRole("region", { name: "Document version 1" });
@@ -609,9 +505,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(firstVersion, "a JSON file is not document text").toHaveCount(0);
   await expect(unavailable, "a JSON file is not document text").toBeVisible();
 
-  // The compare on the same page, from that version to the plan's Markdown after it, picked as a
-  // reader picks them: the file's version has no text to compare, so once the Markdown's answer
-  // came too the compare says it could not load them rather than loading on.
   const compare = page.getByRole("region", { name: "Compare versions for plan.md" });
   const markdownRead = answerTo(page, "GET", versionPath(jsonPlan, 2));
   await compare.getByRole("button", { name: "Show comparison" }).click();
@@ -632,7 +525,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
   ).toBeVisible();
   await expect(compare.getByTestId("change-view")).toHaveCount(0);
 
-  // The file saved as text, the control: the same answer and the same page.
   const textFile = await openPlanVersion(page, textIssue.key, textPlan, 1);
   expect(textFile.headers()["content-type"]).toBe(textType);
   expect(textFile.headers()["content-disposition"]).toMatch(/^attachment;/);
@@ -642,8 +534,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(firstVersion).toHaveCount(0);
   await expect(loading).toHaveCount(0);
 
-  // The plan's Markdown, version 2: a document version's JSON, drawn read-only with its words,
-  // the last paragraph of the corpus file.
   const markdown = await openPlanVersion(page, jsonIssue.key, jsonPlan, 2);
   expect(markdown.headers()["content-disposition"]).toBeUndefined();
   const secondVersion = page.getByRole("region", { name: "Document version 2" });
@@ -652,8 +542,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(secondEditor).toHaveAttribute("contenteditable", "false");
   await page.screenshot({ path: testInfo.outputPath("markdown-version.png") });
 
-  // The version recorded as "": a document version's JSON, which is text, drawn as a mounted
-  // read-only editor that holds nothing. The editor is read, not the error's absence alone.
   const empty = await openPlanVersion(page, hashless.key, hashlessPlan, 2);
   expect(empty.headers()["content-type"]).toContain("application/json");
   expect(empty.headers()["content-disposition"]).toBeUndefined();
@@ -664,8 +552,6 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(unavailable).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("empty-markdown-version.png") });
 
-  // The command an agent runs, as a pane runs it, against the same server. Every run shares the
-  // one state directory under the row's own output, so each run waits for the one before it.
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
   const docRead = (issue: string, version: number) =>
@@ -673,38 +559,21 @@ test("stored file versions are not document text, and empty Markdown remains tex
       ["doc-read", "--issue", issue, "--artifact", "plan-md", "--version", String(version)],
       home
     );
-  // The hashed JSON file: the version list names its hash, so the command reads it as the file
-  // it is and prints its bytes after its header unchanged, but for the line feed it adds after
-  // a file that ends without one.
   const file = await docRead(jsonIssue.key, 1);
   expect(file.code, printed(file)).toBe(0);
   expect(file.stdout).toContain(
     `Content: sha256:${createHash("sha256").update(storedJson).digest("hex")}`
   );
   expect(file.stdout.split("\n\n").slice(1).join("\n\n")).toBe(`${planSavedAsJson}\n`);
-  // The JSON file stored with no hash: the version list names none, so the command reads it as
-  // a document version, and the reader refuses the stored file's bytes rather than print "".
   const hashlessFile = await docRead(hashless.key, 1);
   expect(hashlessFile.code, printed(hashlessFile)).toBe(1);
   expect(printed(hashlessFile)).toContain("Content-Disposition: attachment");
-  // The version recorded as "" is a document's text: the read succeeds, and the text it prints
-  // first is empty.
   const emptyText = await docRead(hashless.key, 2);
   expect(emptyText.code, printed(emptyText)).toBe(0);
   expect(emptyText.stdout.split("\n")[0], printed(emptyText)).toBe("");
 });
 
-// An approval request on a document that a person approved at a version it keeps from a stored
-// file. The diff behind the request's Show diff reads both versions, and the approved one answers
-// the file's bytes, no text, so once that answer came the card says it could not load them rather
-// than loading on. The upload route refuses a file under a role's name, so the Verification
-// document is seeded by SQL as a JSON file and made a document by the real upload. The approval is
-// seeded by SQL too, since no route writes it: a review records only a document's latest version
-// (`recordReview`, the server's `api/reviews.go`), and the file was no document while it was the
-// latest. The request's card is read in the Inbox drawer, the Inbox that draws a request as a card
-// at every width.
 // SLOW(>=2s): a Verification document seeded and converted, its approval request, the Agents page
-// loaded with the Inbox drawer over it, and the two version reads behind Show diff.
 test("an approval diff stops loading when a completed version contains no text", async ({
   page,
 }) => {
@@ -749,14 +618,12 @@ test("an approval diff stops loading when a completed version contains no text",
   const approvedRead = answerTo(page, "GET", versionPath(verification, 1));
   const requestedRead = answerTo(page, "GET", versionPath(verification, 2));
   await card.getByRole("button", { name: "Show diff" }).click();
-  // The approved version: the file's bytes as stored, under their type, as an attachment.
   const approvedFile = await approvedRead;
   expect(approvedFile.status()).toBe(200);
   expect(approvedFile.headers()["content-type"]).toBe("application/json");
   expect(approvedFile.headers()["content-disposition"]).toMatch(/^attachment;/);
   expect(await approvedFile.headerValue("content-length")).toBe(String(storedJson.length));
   expect(await servedBytes(page, approvedFile)).toEqual(storedJson);
-  // The requested version: a document version's JSON, which is its text.
   const requestedText = await requestedRead;
   expect(requestedText.headers()["content-disposition"]).toBeUndefined();
   expect(await requestedText.json()).toMatchObject({
@@ -802,21 +669,16 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
   await expect(page.getByTestId("artifact-notes-md")).toBeVisible();
 });
 
-// The tour's 390 px read is a phone's: with touch on, as a phone has it, below 1280 px each tab
-// keeps the 44 px floor, which holds only for a coarse pointer.
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
   // SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
-  // tabs with each tab's box measured, at 390 px and back, then the comment margin hidden and shown
-  // again.
   test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
     page,
   }, testInfo) => {
     await createProject({ key: "OPS", name: "Ops" });
     const issue = await createIssue({ project: "OPS", title: "Customer update" });
     await page.goto(`/issues/${issue.key}/conversation`);
-    // Every issue has its own document, so the tab opens counting one.
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
 
     const name = "cu-update-2026-09-15.md";
@@ -825,14 +687,10 @@ test.describe("with touch on, as on a phone", () => {
       name,
     });
 
-    // The live event feed refreshes the issue and its tabs: no reload.
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
     await expect(tabs).toHaveCount(11);
-    // Every tab lies whole inside the tablist, which never scrolls sideways: eleven tabs that do not
-    // fit its width wrap onto a further line (dispatch://INFRA-5200, the layout rule's 4). A tab is
-    // one line, at most 48 px tall: the tabs wrap between tabs, never inside one.
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
@@ -868,7 +726,6 @@ test.describe("with touch on, as on a phone", () => {
       "Decisions",
       "Collaborators",
     ]);
-    // At 390 px the eleven tabs take more than one line.
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
@@ -902,15 +759,12 @@ test.describe("with touch on, as on a phone", () => {
     await page.keyboard.press("End");
     await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
-    // The comment margin coming back narrows the tablist with no change of tab, and Activity, chosen
-    // with the margin hidden, is still whole inside it.
     await page.getByRole("button", { name: "Hide margin" }).click();
     await expect(page.getByTestId("margin-rail")).toBeVisible();
     const activityTab = page.getByRole("tab", { name: "Activity" });
     await activityTab.click();
     await expect(activityTab).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "Show margin" }).click();
-    // The count of eleven above settled the tabs, so one read lists them all.
     for (const tab of await tabs.all()) {
       await wholeInTablist(tab);
     }
@@ -920,8 +774,6 @@ test.describe("with touch on, as on a phone", () => {
     await expect(added).toHaveCount(1);
     await page.screenshot({ path: testInfo.outputPath("activity-added-artifact.png") });
 
-    // A second upload under the same name is a new version; its line links that version. It
-    // replaces the whole document, so it names the token of the version it replaces.
     await createIssueArtifact(issue.key, {
       content: "# Draft\n\nRevised.\n",
       name,
@@ -935,7 +787,6 @@ test.describe("with touch on, as on a phone", () => {
       `/issues/${issue.key}/artifacts/${upload.artifact.slug}?v=2`
     );
 
-    // The upload is an Activity line and nothing else: the Conversation draws no row for it.
     await page.getByRole("tab", { name: "Conversation" }).click();
     await expect(
       page.getByRole("list", { name: "Conversation turns" }).getByText(`added ${name}`)
@@ -948,11 +799,6 @@ test.describe("with touch on, as on a phone", () => {
   });
 });
 
-// A window the reader narrows is their own act: the Artifacts tab's bar it narrows below 640 px
-// moves Upload into More, and the focus Upload held goes to More, where Upload now is. At 1600 px
-// with the sidebar and a 384 px margin shown the bar stands at 640 px or more, and at 1280 px,
-// still a desktop width with both columns shown, below it; the module doc of
-// `web/src/components/focus-place.ts` states the rule.
 // SLOW(>=2s): an issue page loads, then the window is resized and the bar is drawn at its width.
 test("a window the reader narrows moves a focused Upload into More and hands the focus to More", async ({
   page,
@@ -1003,8 +849,6 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
   await expect(rows).toHaveCount(2);
   await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
 
-  // Every row shows its whole detail line: it wraps where it must rather than truncating on a
-  // row with room beside it. The count of two above waited for both rows, so one read lists them.
   for (const row of await rows.all()) {
     const details = row.locator("p").first();
     await expect(details).toContainText("Updated");
@@ -1014,8 +858,195 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
   }
 });
 
-// The repair replaces the unreadable document whatever the picked file is called: a second
-// document beside the broken one would leave it unreadable.
+test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({
+    project: "OPS",
+    spec: "# Spec\n\nThe visible issue body.\n",
+    title: "Small first issue read",
+  });
+  for (let version = 1; version <= 4; version++) {
+    await createIssueArtifact(issue.key, {
+      content: `# Audit\n\nRevision ${version}.\n`,
+      name: "audit.md",
+    });
+  }
+  const image = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const detail = `/api/v1/issues/${issue.key}`;
+  const traffic = watchApiRequests(page);
+  const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
+  page.on("response", (response) => {
+    const { pathname, search } = new URL(response.url());
+    if (response.request().method() === "GET" && /^\/(api|auth)\//u.test(pathname)) {
+      reads.push(
+        response.body().then((body) => ({
+          path: pathname + search,
+          bytes: body.length,
+          status: response.status(),
+        }))
+      );
+    }
+  });
+  const issueResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === detail
+  );
+  await page.goto(`/issues/${issue.key}/spec`);
+  await expectQueriesSettled(page, traffic, async () => {
+    await expect(documentEditor(page)).toContainText("The visible issue body.");
+    await expect(page.getByRole("tab", { exact: true, name: "Artifacts 3" })).toBeVisible();
+  });
+  const answer = await issueResponse;
+  const payload = await answer.json();
+  const answers = await Promise.all(reads);
+  console.log(
+    JSON.stringify({
+      issue_read: (await answer.body()).length,
+      bytes: answers.reduce((sum, read) => sum + read.bytes, 0),
+      requests: answers.length,
+      reads: answers,
+    })
+  );
+  await page.goto(`/issues/${issue.key}/artifacts/${image.artifact.slug}`);
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+  expect(payload.artifacts.map((artifact: { name: string }) => artifact.name)).toEqual([
+    "spec.md",
+    "audit.md",
+  ]);
+  expect(
+    payload.artifacts[1].versions.map((version: { number: number }) => version.number)
+  ).toEqual([4]);
+});
+
+test("an image read leaves a mounted Conversation draft intact", async ({ page }) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", spec: "# Spec\n", title: "Draft survives" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
+  const release = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  await page.route(`**/api/v1${path}`, async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.getByLabel("Comment", { exact: true }).fill("Draft still here");
+  await page.getByRole("tab", { name: "Artifacts 2" }).click();
+  await page.getByRole("link", { name: "diagram.png" }).click();
+  try {
+    await requested.promise;
+    await expect(page.getByTestId("issue-header")).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+  await page.getByRole("tab", { name: "Conversation" }).click();
+  await expect(page.getByLabel("Comment", { exact: true })).toHaveValue("Draft still here");
+});
+
+test("an existing image whose artifact read fails can be retried", async ({ page }) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", spec: "# Spec\n", title: "Retry image" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
+  await page.route(`**/api/v1${path}`, (route) =>
+    route.fulfill({ json: { error: "Could not read artifact" }, status: 500 })
+  );
+  await page.goto(path);
+  await expect(page.getByText("Could not load this artifact.")).toBeVisible();
+  await expect(page.getByText(/^No artifact /u)).toHaveCount(0);
+  await page.unroute(`**/api/v1${path}`);
+  await page
+    .getByRole("tabpanel", { name: "Artifacts 2" })
+    .getByRole("button", { name: "Retry" })
+    .click();
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+});
+
+test("the Spec version picker fetches its history only on open and as it scrolls", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({
+    project: "OPS",
+    spec: "# Spec\n\nInitial approved text.\n",
+    title: "A long document history",
+  });
+  const id = issue.primary_artifact_id;
+  expect((await reviewArtifact(id, { state: "approved" })).version).toBe(1);
+  // Naming the same text carries the approval forward. Change the text first
+  // so version 1 remains the approved version beyond the first page.
+  await editArtifact(
+    id,
+    { ops: [{ op: "replace", find: "Initial approved text.", with: "Revised draft text." }] },
+    { as: "agent" }
+  );
+  for (let number = 3; number <= 53; number++) {
+    const saved = await createNamedVersion(id, `Draft ${number}`);
+    expect(saved.number).toBe(number);
+  }
+
+  const pages: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === `/api/v2/artifacts/${id}/versions`) {
+      pages.push(url.searchParams.get("offset") ?? "0");
+    }
+  });
+  const traffic = watchApiRequests(page);
+  await page.goto(`/issues/${issue.key}/spec`);
+  const picker = page.getByTestId("issue-tabs").getByLabel("Version", { exact: true });
+  await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
+  expect(pages).toEqual([]);
+  const firstRead = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/v2/artifacts/${id}/versions`
+  );
+  await picker.click();
+  const firstResponse = await firstRead;
+  const first = await firstResponse.json();
+  expect(firstResponse.ok()).toBe(true);
+  expect(first).toMatchObject({ limit: 50, offset: 0, total: 53 });
+  expect(first.items.map((item: { number: number }) => item.number)).toEqual(
+    Array.from({ length: 50 }, (_, index) => 53 - index)
+  );
+
+  const options = page.getByRole("listbox", { name: "Version options" });
+  await expect(options.getByRole("option", { name: "Version 4 — Draft 4" })).toBeVisible();
+  await expect(options.getByRole("option", { name: "Version 1, Approved" })).toBeVisible();
+  await expect(options.getByRole("option", { name: "Version 3 — Draft 3" })).toHaveCount(0);
+  expect(pages).toEqual(["0"]);
+  await options.evaluate((list) => {
+    const panel = list.parentElement;
+    if (panel === null) throw new Error("The option list has no scrolling panel.");
+    panel.scrollTop = panel.scrollHeight;
+  });
+  const older = options.getByRole("option", { name: "Version 3 — Draft 3" });
+  await expect(older).toBeVisible();
+  expect(pages).toEqual(["0", "50"]);
+  await older.click();
+  await expect(page).toHaveURL(/\?v=3$/u);
+  await expect(page.getByRole("tabpanel")).toContainText("Revised draft text.");
+  await expect(
+    page.getByTestId("issue-tabs").getByRole("button", {
+      name: "Version Version 3 — Draft 3",
+    })
+  ).toBeVisible();
+});
+
 test("an out-of-schema document names its repair and uploads replacement markdown", async ({
   page,
 }) => {
@@ -1043,10 +1074,6 @@ test("an out-of-schema document names its repair and uploads replacement markdow
   expect((await getArtifactText(upload.artifact.id)).markdown).toBe("repaired\n");
 });
 
-// The reader leaves the document and opens it again without a page load, so the page still holds
-// the text it read on the first visit. The second admission reads the text afresh and shows the
-// repair; connecting on the cached text would open a socket into a tree outside the schema. The
-// count is this document's sockets alone: the issue's own spec holds a socket of its own.
 test("an out-of-schema document does not reconnect from cached text", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Do not reconnect from stale text" });
@@ -1060,7 +1087,6 @@ test("an out-of-schema document does not reconnect from cached text", async ({ p
 
   await page.goto(`/issues/${issue.key}`);
   await openArtifacts(page, false);
-  // A page load would drop this marker, and the page's cached reads with it.
   await page.evaluate(() => Object.assign(window, { __e2eNavMarker: true }));
   await openDocument();
   await expect(documentEditor(page)).toContainText("before");
@@ -1081,10 +1107,6 @@ test("an out-of-schema document does not reconnect from cached text", async ({ p
   expect(sockets()).toBe(1);
 });
 
-// A mounted editor's provider reconnects on its own after a dropped socket. Another client makes
-// the stored tree invalid while that socket is down; the server refuses the reconnect before any
-// sync, so the browser never holds the tree it would normalize and write back, and the page turns
-// the refusal into the repair message instead of reconnecting again.
 test("a mounted editor does not reconnect into a document made unreadable while its socket was down", async ({
   page,
 }) => {
@@ -1100,16 +1122,11 @@ test("a mounted editor does not reconnect into a document made unreadable while 
     name: "reconnect-repair.md",
   });
 
-  // The reconnect below waits a draw from [0, RECONNECT_SPREAD_MS) set at the previous open
-  // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`), which the page's own
-  // clock spends.
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
   await expect(documentEditor(page)).toContainText("before");
   await expect.poll(sockets).toBe(1);
 
-  // The reconnect the drop starts is held, so it reaches the server only after the tree is made
-  // invalid. A held socket opens no network connection, so it is counted once it is released.
   transport.hold();
   await transport.sever();
   const corrupted = await postAsPage(
@@ -1118,8 +1135,6 @@ test("a mounted editor does not reconnect into a document made unreadable while 
   );
   expect(corrupted.status()).toBe(204);
   await transport.release();
-  // Exactly the spread: a longer jump would arm the refusal's next re-admission and open a third
-  // socket, which is the count this row reads.
   await page.clock.fastForward(RECONNECT_SPREAD_MS);
 
   await expect(page.getByText("A person decides whether to replace the document")).toBeVisible();
@@ -1130,9 +1145,6 @@ test("a mounted editor does not reconnect into a document made unreadable while 
   expect(sockets()).toBe(2);
 });
 
-// A refetch of the document's text that fails says nothing about the editor already connected:
-// an edit typed while its socket was down lives only in the editor, so an outage that answers the
-// refetch 503 leaves the editor, and the edit reaches the server once the socket is back.
 test("an edit typed while the socket was down survives a text refetch the server answers 503", async ({
   page,
 }) => {
@@ -1144,8 +1156,6 @@ test("an edit typed while the socket was down survives a text refetch the server
     name: "offline-edit.md",
   });
 
-  // Two page timers below are the page's, not the server's: the read's two retries
-  // (`QUERY_RETRY_DELAY_MS`) and the reconnect draw from [0, RECONNECT_SPREAD_MS).
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
   await expect(documentEditor(page)).toContainText("before");
@@ -1166,15 +1176,10 @@ test("an edit typed while the socket was down survives a text refetch the server
       status: 503,
     });
   });
-  // A comment anchored in the document names it, so its event refreshes the document's reads, its
-  // text among them; the app retries a 5xx twice before it fails the read. A drop of the page's
-  // live socket would not: Dispatch replays every event the page missed (`replay_complete`), so a
-  // gap that replay covers refreshes nothing.
   await createComment(issue.key, {
     anchor: { artifact: upload.artifact.slug, quote: "before" },
     body: "On the text.",
   });
-  // Each refusal arms the next retry, so the jump repeats until the read has been given up.
   await expect
     .poll(
       async () => {
@@ -1184,8 +1189,6 @@ test("an edit typed while the socket was down survives a text refetch the server
       { intervals: [50, 50, 100, 200, 500] }
     )
     .toBeGreaterThanOrEqual(3);
-  // The third answer fails the read; nothing on a page that keeps its editor marks that moment, so
-  // the page is given a moment of real time to render the failure before what it shows is read.
   await sleep(250);
   await expect(documentEditor(page)).toBeVisible();
   await expect(documentEditor(page)).toContainText("offline edit");

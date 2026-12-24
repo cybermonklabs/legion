@@ -40,13 +40,8 @@ import {
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
-/** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
 const PINNED_AGENTS_ID = "rail-pinned-agents";
 
-/**
- * One pinned agent in the rail: its running mark, name, unread replies and unpin control.
- * The name links to the workspace. Opening another agent there replaces the workspace address.
- */
 function PinnedAgentRow({
   onNavigate,
   onUnpin,
@@ -88,12 +83,6 @@ function PinnedAgentRow({
   );
 }
 
-/** One rail entry. Its groups, in this order: Name (the label and its detail, one item) and Count
- *  (the open-ask count, when there is one). A pinned issue or a project reads its key with its
- *  title beside it, the title wrapping inside the Name item; a page of the app (`detailUnder`)
- *  reads its name with the description on a line of its own under it, so a description never
- *  stands as a second column that wraps into three lines beside a one-word name. Name shrinks and
- *  wraps inside itself, so Count keeps its place beside it. */
 function RailRow({
   badge,
   detail,
@@ -156,10 +145,6 @@ function RailRow({
   );
 }
 
-/** The rail's Inbox link, with one number on it composed in one place (`useInboxCount.ts`): the
- *  work waiting on the reader plus the threads they have not read, which the Inbox lists beside
- *  those asks. It reads the number itself, so a fetch of it draws the link again and not the
- *  rail. */
 function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined }): ReactNode {
   const { count, pending } = useDrawnInboxCount();
   return (
@@ -170,22 +155,12 @@ function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined })
       to="/"
     >
       <span>Inbox</span>
-      {/* No number while a read the count adds up has not answered (`useInboxCount`). */}
+      {}
       <InboxCountBadge count={count ?? 0} />
     </Link>
   );
 }
 
-/**
- * The navigation, in the sidebar or the phone's drawer. Its groups, top to bottom, each a section
- * of its own: the hide control; Inbox (the Inbox link with its count, then Peek, on one line);
- * Agents (the Agents link with its new replies, then the fold beside it, on one line, and the
- * pinned agents under them while the fold is open); Pages (Priorities, Delivery and Pipeline, each
- * a `RailRow` with its description under its name); Pinned (one `RailRow` per pinned issue, while
- * any is pinned); Projects (one `RailRow` per project); and Settings. Each line keeps its count
- * and its control at its right; its name shrinks and wraps inside it, so nothing scrolls sideways
- * at the sidebar's width.
- */
 export function Sidebar({
   onHide,
   onNavigate,
@@ -198,21 +173,11 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  // The navigation waits on its own two lists alone. The Inbox number is a sum of count reads,
-  // which the Inbox link reads itself (`RailInboxLink`) and draws once they answer, and no gate
-  // below waits on it: a count read that fails, as one from a server built before it answers
-  // 404, hides no navigation.
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
     queryFn: () => api.listIssues({ pinned: true }),
   });
   const projects = useQuery(projectsQuery());
-  // The number beside Priorities (INFRA-2947, R8): the two faults added - the work in flight
-  // under no priority and the priority work parked in `backlog` or `icebox` - read from the
-  // summary call alone, which answers neither list. An event that moves a relation, a status or
-  // a parent refreshes it with the page (`api/event-refresh.ts`). A deployment that has written
-  // no priority answers `empty` and no number is drawn, since nothing is yet off a list that
-  // does not exist; a read that failed draws none either, rather than a zero it did not read.
   const prioritySummary = useQuery(prioritySummaryQuery()).data;
   const priorityFaults =
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
@@ -230,8 +195,6 @@ export function Sidebar({
     () => views.opened(user.login).length > 0
   );
   const currentLiveView = workspace?.activeSession;
-  // Where the reader draws today's page, an address of the new issue page alone is no issue's,
-  // so no row is the page there, as on `main` (`unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
   const currentIssue = unknownToShell(location.pathname, newPage)
     ? undefined
@@ -254,9 +217,7 @@ export function Sidebar({
     return (
       <>
         {hideControl}
-        {/* Marked as the Inbox link is while its number is still to come: the rail draws that
-            link, and the number in it, only once these reads have answered, so until then the
-            number is not on the page, whichever of them is still out. */}
+        {}
         <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
           Loading navigation…
         </p>
@@ -278,7 +239,7 @@ export function Sidebar({
       <nav aria-label="Navigation" className="mt-8 space-y-5">
         <section className="flex items-center gap-1">
           <RailInboxLink onNavigate={onNavigate} />
-          {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
+          {}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (
             <button
               aria-label="Peek at the inbox without leaving this page"
@@ -311,8 +272,7 @@ export function Sidebar({
                 </span>
               )}
             </Link>
-            {/* The heading stays the link to the Agents page, so the fold is a control of its
-                own beside it rather than the heading itself. */}
+            {}
             <button
               aria-controls={PINNED_AGENTS_ID}
               aria-expanded={agentsOpen}
@@ -363,8 +323,6 @@ export function Sidebar({
               detailUnder
               label="Priorities"
               onNavigate={onNavigate}
-              // The entry stands for the whole of the priorities, so it stays lit on one
-              // priority's own page (`/priorities/<id>`) as well as on the list.
               selected={
                 location.pathname === PRIORITIES_PATH ||
                 location.pathname.startsWith(`${PRIORITIES_PATH}/`)
@@ -379,15 +337,6 @@ export function Sidebar({
               onNavigate={onNavigate}
               selected={location.pathname === "/delivery"}
               to="/delivery"
-            />
-            <RailRow
-              badge={undefined}
-              detail="CI and deploy step timings"
-              detailUnder
-              label="Pipeline"
-              onNavigate={onNavigate}
-              selected={location.pathname === "/pipeline"}
-              to="/pipeline"
             />
           </ul>
         </section>

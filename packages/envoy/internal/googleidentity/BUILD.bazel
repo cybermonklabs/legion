@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "googleidentity",
-    srcs = ["googleidentity.go"],
+    srcs = [
+        "googleidentity.go",
+        "testhooks.go",  # keep
+    ],
     importpath = "github.com/sjawhar/envoy/internal/googleidentity",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -14,11 +17,14 @@ go_library(
 
 go_test(
     name = "googleidentity_test",
+    size = "small",  # keep
     srcs = [
         "googleidentity_test.go",
         "printed_test.go",
+        "testhooks_test.go",
     ],
     embed = [":googleidentity"],
+    embedsrcs = ["testhooks.go"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testport",

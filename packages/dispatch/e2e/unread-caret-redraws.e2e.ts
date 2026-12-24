@@ -55,7 +55,6 @@ const keys = [
 
 type RedrawPath = (typeof paths)[number];
 
-/** The comment whose margin card the margin-hover rows hover, and its mark in the document. */
 interface MarginComment {
   commentId: string;
   markId: string;
@@ -78,8 +77,6 @@ declare global {
   }
 }
 
-/** Keeps only pulse-end callbacks, before any application script can capture setTimeout. The
- *  hold starts just before the hash change; every unrelated timer keeps its real clock. */
 async function installPulseHold(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const browserWindow: Window = window;
@@ -93,7 +90,6 @@ async function installPulseHold(page: Page): Promise<void> {
         handler.toString().includes("pulse-end")
       ) {
         held.push(() => handler(...args));
-        // Pulse timers are never cancelled. Keep their ids outside the real timer's ids.
         return -held.length;
       }
       return realSetTimeout(handler, delay, ...args);
@@ -101,8 +97,6 @@ async function installPulseHold(page: Page): Promise<void> {
   });
 }
 
-/** Positions in the paragraph's ProseMirror content, not text-character counts: the hard break
- *  occupies position 10, so the start of line two is 11 rather than the end of line one's 10. */
 function readParagraphCarets(caret: Locator): Promise<Carets> {
   return caret.evaluate((element) => {
     const view = window.__unreadCaretView;
@@ -118,8 +112,6 @@ function readParagraphCarets(caret: Locator): Promise<Carets> {
   });
 }
 
-/** What the path's redraw draws: the pulse class while the pulse lasts, the reference's title,
- *  the changed block's mark, or the active class on the comment's mark. */
 function drawingOf(
   page: Page,
   path: RedrawPath,
@@ -139,7 +131,6 @@ function drawingOf(
   }
 }
 
-/** Reads the caret paragraph from the server's markdown, retaining its hard-break spelling. */
 function caretParagraph(markdown: string): string {
   const found = markdown
     .trimEnd()
@@ -169,9 +160,6 @@ for (const path of paths) {
       } else if (path === "reference title") {
         const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
         expect(reference.key, "the issue the reference paragraph names").toBe(REFERENCE_KEY);
-        // Only the requests that carry CORE-2's title/status summary are held: DocumentReferences
-        // resolves this other issue through issueSummaryQuery, which the document view sends
-        // inside its read of several. CORE-1's issue, document text and document room still load.
         answer = await holdReads(
           page,
           (read) => read.pathname === `/api/v1/issues/${REFERENCE_KEY}/summary`
@@ -183,9 +171,6 @@ for (const path of paths) {
           ops: [{ find: OTHER_PARAGRAPH, op: "replace", with: CHANGED_PARAGRAPH }],
         });
         expect(await latestVersion(artifactId), "the changed spec's version").toBe(2);
-        // Hold only useSpecMarks' part_of read of this spec, not /artifacts/<id>/blocks, which
-        // ProofDocument also uses for its reference panel. The picker is closed, so no other
-        // surface here reads these parts; the text, block listing and document room still load.
         answer = await holdReads(
           page,
           (read) =>
@@ -202,8 +187,6 @@ for (const path of paths) {
         margin = { commentId: comment.id, markId: comment.anchor.mark_id };
       }
 
-      // A held read answers only when it is released, so `finally` releases it whichever step
-      // fails first; the page fixture closes the page itself.
       try {
         await openSpec(page, issue.key, SECOND_LINE);
         const caret = paragraph(page, 2);
@@ -223,7 +206,6 @@ for (const path of paths) {
         expect(lines[1], "the hard break draws the second line below the first").toBeGreaterThan(
           lines[0]
         );
-        // `requested` proves that the page reached this path before the row moves its caret.
         if (answer !== undefined) await answer.requested;
         if (margin !== undefined) {
           await expect(
@@ -304,8 +286,6 @@ for (const path of paths) {
           if (margin === undefined) throw new Error("the margin hover has no comment card");
           await marginCard(page, margin.commentId).hover();
         }
-        // Assert the actual drawing before delivering selectionchange, not merely that the
-        // answer arrived. This remains required even at code where the redraw loses the caret.
         await expect(drawing, `${path}: what the redraw draws before selectionchange`).toHaveCount(
           path === "pulse end" ? 0 : 1
         );

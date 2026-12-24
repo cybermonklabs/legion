@@ -231,12 +231,8 @@ def ci_only_documents(documents: dict) -> dict:
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. A file nothing
-    else calls that runs on workflow_call alone is the other case, which no workflow of this
-    repository holds today: a push condition in such a file decides nothing, as in ci.yaml."""
+    own has runs no caller starts at all. For example, release.yaml calls worker-image.yaml.
+    A push condition in a file called by ci.yaml alone decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
@@ -748,7 +744,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     expression and groups possible counterparts, not interchangeable key templates. Each save
     must serve a reader of ci.yaml's run, and each restore needs a serving save. Keys are compared
     as text and paths as ordered lists within those pairs. A family ci.yaml restores that no fill workflow saves is
-    no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
+    no fault when another workflow of the directory saves it.
     A family no save writes is one: its restore misses on every run and nothing fails, as a
     restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
     restore of the directory names a family some save writes: a workflow's own, and each restore of
@@ -763,13 +759,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     A fill workflow's own restores of a family it saves under the commit are what the fill builds
     on, and have one shape: no lookup-only at all (an expression can evaluate to true), so the
     newest entry downloads, and exactly its key followed by `-` as restore-keys, which no entry of
-    another Go version starts with. Every other restore of a fill workflow is a lookup, which must
-    be `lookup-only: true` with no
-    restore-keys: the question it asks is whether that exact key is already there, the entry it
-    would download is read by nothing in that workflow, and a prefix hit would answer for an older
-    key and skip the build that fills this one. A fill workflow that is not in the repository saves
-    nothing, and so has nothing to hold. Every refusal of a save or of a fill's restore names the
-    fill workflow it is in.
+    another Go version starts with. Other restores are exact-key lookups, except the worker tar
+    restore after its lookup misses. The tar producer imports the previous archive as BuildKit
+    input and saves its new export under the exact lookup key. A prefix match there does not
+    skip the producer. Every refusal names the fill workflow it is in.
 
     The restores are collected from every document of the set, ci.yaml and each workflow its
     jobs call, since a job that gives its steps to a called file takes its restore there with
@@ -895,8 +888,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                                  f"path into the entry's version or unpacks it where the job "
                                                  f"does not read it, and the restore never brings back what the "
                                                  f"fill saved; name one fixed absolute path outside the work "
-                                                 f"directory and the home, as setup-bazel's /tmp/legion-bazel "
-                                                 f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
+                                                 f"directory and the home, as setup-bazel's /tmp/legion-bazel"))
     read = restores.keys() | read_by_actions.keys()
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
     for where, caches in fills.items():
@@ -923,9 +915,6 @@ def serves(key: str, restored: dict) -> bool:
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
 
 
-# The Bazel disk cache's family and directory, which no actions/cache step may name: setup-bazel
-# sets no --disk_cache, and the remote cache holds the builds and test results a job reuses
-# (.github/ci-notes/ci-caches.md#the-remote-cache).
 BAZEL_DISK_FAMILY = "bazel-disk"
 BAZEL_DISK_PATH = "/tmp/legion-bazel/disk-cache"
 
@@ -965,7 +954,7 @@ def check_no_bazel_disk_cache(problems: list) -> None:
                               f"Bazel disk cache ({', '.join(found)}), which no workflow or local "
                               f"action may save, restore or look up: setup-bazel sets no "
                               f"--disk_cache, and the remote cache holds the builds and test "
-                              f"results a job reuses (.github/ci-notes/ci-caches.md#the-remote-cache)")
+                              f"results a job reuses")
         if found and refusal not in reported:
             reported.add(refusal)
             problems.append(refusal)
@@ -1064,9 +1053,7 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
 
 
 def check_fill_restores(where: str, caches: dict, refilled: set, problems: list) -> None:
-    """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
-    a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
-    is a lookup."""
+    """Check a fill's exact lookups and the restores that it reads as build inputs."""
     for job_id, family, given in cache_steps(caches, "restore", where):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()

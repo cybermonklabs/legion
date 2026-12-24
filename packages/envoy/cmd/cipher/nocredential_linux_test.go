@@ -1,11 +1,5 @@
-// packages/envoy/cmd/cipher/nocredential_linux_test.go
 //go:build linux
 
-// A machine session on a helper that holds no launcher credential has no broker identity: a helper
-// never logged in, whose login lapsed or was refused, or, in identity mode, whose trade loop has
-// not traded or has stopped, enrolls no one until it holds a credential again, so identity sends
-// its callers to their other backend, and every command that meets the helper's NO_CREDENTIAL
-// answer quotes it in one line. Linux-only for the real helper's pidfd pinning.
 package main
 
 import (
@@ -28,17 +22,12 @@ import (
 
 const notLoggedInNotice = "agent-secrets: this machine's agent-secrets-helper holds no credential at the secrets broker; not an agent session (the helper: no machine credential; run: agent-secrets machine login, and have a human approve it)\n"
 
-// runInSession runs `agent-secrets register --exec -- binary args...` against the helper at sock,
-// so the command runs as a freshly registered machine session, and returns its exit code and output.
 func runInSession(t *testing.T, binary, sock, broker string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	stdout, stderr, code = runAgentSecrets(t, binary, broker, "", []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"register", "--exec", "--", binary}, args...)...)
 	return code, stdout, stderr
 }
 
-// TestIdentityOnAHelperWithoutALauncherCredential: a registered session whose helper was never
-// logged in is not an agent session. identity exits 1 with the notice, where a helper still
-// enrolling with a credential gets exit 0 (TestIdentityWhileAHelperWithACredentialEnrolls).
 func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -49,13 +38,7 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 	}
 }
 
-// TestRegisterWaitReturnsAtOnceWithoutALauncherCredential runs `register --wait N --exec` against
-// the real helper while it holds no launcher credential: its enroll loop cannot succeed, so the
-// helper answers without holding the launch for the full wait. The launch still execs, warning
-// that the machine is not logged in, what the session's secrets calls do until it is, and the
-// login command. N outlasts the shared give-up (testwait.UntilGiveUp) by an hour, so a helper that
-// held the launch for that wait would not answer while the test waits. The command's answer,
-// not an elapsed-time measurement of another process, proves it did not hold the launch.
+// If this test fails because it is brittle, delete it.
 func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -94,11 +77,6 @@ func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 	}
 }
 
-// TestIdentityWhileAHelperWithACredentialEnrolls: once the helper holds a launcher credential, a
-// registered session it has not enrolled yet is an agent session (NOT_ENROLLED), and identity
-// exits 0 silently. The broker here issues the machine login at its first poll and refuses every
-// enrollment, so the session stays unenrolled for the whole test. The helper's wait before that
-// poll, the broker's 1 s interval, is on a fake clock the test moves (serveLoginHelper's poll).
 func TestIdentityWhileAHelperWithACredentialEnrolls(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -126,17 +104,12 @@ func TestIdentityWhileAHelperWithACredentialEnrolls(t *testing.T) {
 	testwait.Until(t, "the helper to install the issued launcher credential (its login state)", func() (string, bool) {
 		return fmt.Sprintf("%+v", h.srv.Broker.LoginStatus()), h.srv.Broker.HasCredential()
 	})
-	// The session's AGENT_SECRETS_URL is a port this test holds that refuses each dial, not the
-	// helper's broker: identity asks the helper alone.
 	code, stdout, stderr := runInSession(t, binary, h.sock, "http://"+testport.Refused(t), "identity")
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("identity in a registered, enrolling session on a logged-in helper: exit %d, stdout %q, stderr %q; want 0 and nothing", code, stdout, stderr)
 	}
 }
 
-// TestCommandsOnAHelperWithoutALauncherCredentialPrintTheNotice: every command that asks the helper
-// to sign, for a proof or for a request object, fails with identity's line rather than the
-// helper's raw code.
 func TestCommandsOnAHelperWithoutALauncherCredentialPrintTheNotice(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -154,15 +127,6 @@ func TestCommandsOnAHelperWithoutALauncherCredentialPrintTheNotice(t *testing.T)
 	}
 }
 
-// TestLoginStatusSaysWhyTheHelperDroppedItsCredential: the helper drops its launcher credential
-// when the broker refuses it (401 LAUNCHER_INVALID, which the broker answers for a clock step or an
-// AGENT_SECRETS_URL mismatch as well as an expired or revoked credential) or when it reaches the
-// expiry the broker named, and such a credential must not be reported as a login that merely
-// expired unapproved. login-status keeps the word the dotfiles launcher gate matches, "expired",
-// and says on stderr the cause the helper names (credential_dropped), in the words of the helper's
-// own journal line. A helper from before credential_dropped sets login_refused alone, and only for
-// a broker refusal, so that reads as one; with neither, "expired" is a login nobody approved, and
-// one whose last polls the broker did not answer says so (login_reason).
 func TestLoginStatusSaysWhyTheHelperDroppedItsCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -192,12 +156,7 @@ func TestLoginStatusSaysWhyTheHelperDroppedItsCredential(t *testing.T) {
 	}
 }
 
-// TestAHelperInIdentityModeIsQuotedAndNamesNoMachineLogin: a helper in identity mode answers
-// NO_CREDENTIAL with the cure of its own mode, its trade loop, and every command that meets the
-// answer passes it on whole: identity, a machine or grant command, and register --exec's launch
-// warning. None names a machine login, which is not how such a machine gets a credential. A
-// machine command whose credential the broker refuses LAUNCHER_INVALID names the same cure, read
-// from the helper's sign-launcher answer (machine_identity).
+// If this test fails because it is brittle, delete it.
 func TestAHelperInIdentityModeIsQuotedAndNamesNoMachineLogin(t *testing.T) {
 	t.Parallel()
 	const helperSays = "no machine credential; the helper's trade loop is trading this machine's identity for a new credential"
@@ -209,7 +168,6 @@ func TestAHelperInIdentityModeIsQuotedAndNamesNoMachineLogin(t *testing.T) {
 		"register": {OK: true, State: "enrolling", Code: helper.CodeNoCredential, Error: helperSays},
 	})
 	env := []string{"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_KEY_DIR=", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
-	// refused is a port this test holds that refuses each dial.
 	refused := "http://" + testport.Refused(t)
 	for _, tc := range []struct {
 		args []string

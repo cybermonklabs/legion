@@ -1,6 +1,6 @@
 # Rolling back below the release that guards the controller's pod's memory
 
-The release that added the memory guard in the controller's pod ([The memory guard in the controller's pod](../../kubernetes.md#the-memory-guard-in-the-controllers-pod)) is the one whose `packages/daemon/internal/api/version.go` carries the entry for `dispatch://INFRA-3531`.
+The release that added the memory guard in the controller's pod ([The memory guard in the controller's pod](../../kubernetes/the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)) is the one whose `packages/daemon/internal/api/version.go` carries the entry for `dispatch://INFRA-3531`.
 Its daemon API contract is 217.
 A rollback below it has two steps of its own, and one effect on the controller's pod while that pod still runs.
 A rollback below the release that guards an issue pod's memory also takes the steps of that release's own section, [Rolling back below the release that guards an issue pod's memory](rolling-back-below-the-release-that-guards-an-issue-pods-memory.md#rolling-back-below-the-release-that-guards-an-issue-pods-memory).
@@ -30,7 +30,7 @@ The controller is not told of the kills those rows held, and the `ended` line of
 This release adds no store migration, so nothing else in the database needs a statement.
 
 **The controller's pod of this release's image runs with the guard off under an earlier daemon.**
-An earlier daemon re-adopts the running controller pod and keeps it at the relaunch that installs its plugins ([Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), so the pod this release made goes on running after the earlier daemon starts.
+An earlier daemon re-adopts the running controller pod and keeps it at the relaunch that installs its plugins ([Pinning a release that drops what a running pod still uses](../../kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), so the pod this release made goes on running after the earlier daemon starts.
 The earlier daemon's answer to its launcher's hello carries no `memoryGuard` member, which the guard reads as "off" (`launcher: memory guard: off: the daemon's acknowledgement carries no settings`).
 From that answer on the guard ends nothing, and the launcher sends no `launcher_memory_kill` frame on that connection: a report waiting then is dropped with a line.
 Such a pod is bounded by the kernel's stop of the whole container alone, until a launch that installs nothing replaces it with a pod of the earlier image.

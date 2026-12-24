@@ -9,17 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The working copy line of a start names the directory the engine's WorkspaceDir gives the name of
-// the start's working copy on the issue's recorded repository, in every phase and for every role,
-// the reviewer included, at a composing and at a send alike. The name is the issue's key for the
-// issue's own branch, and the task's <KEY>.<part> for a task's branch of its own. Which directory
-// a name gets is the daemon's rule (engineWorkspaceDir, which the daemon's workspace_dir_test.go
-// tests), so the stand-in here writes the name it is asked into the directory it answers, and
-// records each question workflow asks it.
 func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
-	// question is one call of the stand-in: the working copy's name and the repository.
 	type question struct {
 		name string
 		repo ghrepo.Repository
@@ -29,8 +21,6 @@ func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 		asked = append(asked, question{name, on})
 		return "/workspaces/" + name
 	}
-	// askedOnce fails unless workflow called the stand-in exactly once since the last check, with
-	// want.
 	askedOnce := func(what string, want question) {
 		t.Helper()
 		if len(asked) != 1 || asked[0] != want {

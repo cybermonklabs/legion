@@ -18,8 +18,6 @@ const (
 
 func wfClaim(role string) string { return wfIssue + "/" + role }
 
-// wfAt is issue LEG-7 with task a standing at place of the line implementing, testing, whose step
-// there was entered once and is owed: its owe effect is 2, the last effect the issue minted.
 func wfAt(place int64, line []workflow.LineStep) workflow.State {
 	step := line[place-1]
 	return workflow.State{Issue: wfIssue, Tree: "LEG-1", Generation: 3, Owner: wfOwner,
@@ -40,7 +38,6 @@ func wfLine() []workflow.LineStep {
 	}
 }
 
-// wfOwedID is the obligation of the task s owes first.
 func wfOwedID(s workflow.State) daemon.ID {
 	o := s.Owed[0]
 	return daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(s.Issue, o.Task, o.Place, o.Role, o.Entry),
@@ -51,8 +48,6 @@ func wfSubject(issue, task string, place int64, role string, entry int64) string
 	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }
 
-// wfOpened is s with the table holding the obligation of each task s owes, opened at 900, as the
-// step that owed it left it.
 func wfOpened(l daemon.Limits, issues ...workflow.State) daemon.WorkflowState {
 	var t daemon.Table
 	for _, s := range issues {
@@ -83,7 +78,6 @@ func wfFind(t daemon.Table, id daemon.ID) (daemon.Entry, bool) {
 	return daemon.Entry{}, false
 }
 
-// wfKinds names each effect by its part and kind, in order.
 func wfKinds(effects []daemon.WorkflowEffect) []string {
 	var out []string
 	for _, f := range effects {
@@ -151,7 +145,7 @@ func TestStepWorkflow(t *testing.T) {
 		pr := issue.PullRequest
 		pr.Head = "h3"
 		e := daemon.WorkflowCoreEvent(wfIssue, workflow.NewPullRequest(5_000,
-			workflow.PullRequestEvent{Task: "a", PullRequest: pr, Own: true}))
+			workflow.PullRequestEvent{Task: "a", PullRequest: pr}))
 		next, _ := daemon.StepWorkflow(l, s, e)
 		moved, _ := workflow.Step(issue, e.Workflow)
 		if len(moved.Owed) == 0 || moved.Tasks[0].At != 2 {
@@ -201,9 +195,6 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
-	// A fail with no step of the type implementation before it runs its own step again (INFRA-6532:
-	// no task stops, and the core opens no notice obligation): the obligation of the failed entry
-	// leaves the table, and the step obligation of the entry that runs again takes its place.
 	t.Run("a fail with no step to return to runs its step again, its new entry's obligation in the table in place of the old", func(t *testing.T) {
 		t.Parallel()
 		line := []workflow.LineStep{{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")},
@@ -233,7 +224,6 @@ func TestStepWorkflow(t *testing.T) {
 	t.Run("a place entered again withdraws the obligation it supersedes", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(2, wfLine())
-		// The implementer's task of entry 1 was still owed when testing began.
 		issue.Runs = append([]workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer,
 			Claim: wfClaim(workflow.Implementer), Entry: 1, Given: true}}, issue.Runs...)
 		issue.Owed = append([]workflow.Owed{{Effect: 1, Claim: wfClaim(workflow.Implementer), Task: "a", Place: 1,
@@ -291,8 +281,6 @@ func TestStepWorkflow(t *testing.T) {
 					e.Kind, wfKinds(effects))
 			}
 		}
-		// The words of a carried notice and of a restart are events the table no longer takes, so
-		// even an entry whose owner was told stays.
 		told := s
 		told.Table.Entries = slices.Clone(s.Table.Entries)
 		told.Table.Entries[0].OwnerTold = true

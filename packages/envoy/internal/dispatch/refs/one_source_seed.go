@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The pre-filter of the one source seed: which stored text the rule that gives each mention one
@@ -130,9 +131,9 @@ var oneSourceSeedKinds = map[string]oneSourceSeedKind{
 		`select a.id, v.markdown
 		   from (select id from artifacts %s order by id limit $1) a
 		   left join lateral (
-		     select markdown from artifact_versions
-		     where artifact_id = a.id and markdown is not null
-		     order by number desc limit 1
+		     select `+versions.TextOf("stored")+` as markdown from artifact_versions stored
+		     where stored.artifact_id = a.id and `+versions.IsDocument("stored")+`
+		     order by stored.number desc limit 1
 		   ) v on true`,
 		OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
 		`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
@@ -274,8 +275,7 @@ type OneSourceSeedBatch struct {
 }
 
 // SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
-// it: it takes the cursor of the first kind not yet seeded (refs_one_source_seed_cursor, migration
-// 20261221081137), reads up to limit sources of that kind past the cursor's key in primary key
+// it: it takes the cursor of the first kind not yet seeded, reads up to limit sources of that kind past the cursor's key in primary key
 // order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
 // indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
 // and moves the cursor to the last key it read. A batch that reads fewer than limit has read the
@@ -304,7 +304,7 @@ type OneSourceSeedBatch struct {
 // since the text was written moves nothing the seed can see.
 //
 // A source written after its kind's cursor passed its key is not read again, nor need it be: the
-// relay owes each text the release before indexes and settles (migration 20261221081136), and this
+// relay owes each text the release before indexes and settles, and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
 func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {

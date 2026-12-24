@@ -4,6 +4,7 @@ third-party notices and the version paths of the legion release.
 Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."""
 
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
+load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -43,9 +44,6 @@ _ENVOY_INFRA_TARGETS = [
     "darwin/arm64",
 ]
 
-# The -X list that release-build-legion.sh's link mode links legion with (release_ldflags with its
-# placeholder values), in its order. go-release-notices.sh holds the mode's go command to this list
-# (LEGION_RELEASE_LDFLAGS below), so an -X the release gains fails the check until it is linked here.
 _LEGION_RELEASE_X_DEFS = {
     "main.revision": "0000000000000000000000000000000000000000",
     "main.release": "v0.0.0",
@@ -54,15 +52,25 @@ _LEGION_RELEASE_X_DEFS = {
     "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:",
 }
 
+_LEGIOND_RELEASE_X_DEFS = {
+    "github.com/sjawhar/legion/daemon/internal/app.revision": "0000000000000000000000000000000000000000",
+    "github.com/sjawhar/legion/daemon/internal/app.release": "v0.0.0",
+    "github.com/sjawhar/legion/daemon/internal/app.piLegionVersion": "0.0.0",
+    "github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion": "0.0.0",
+    "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:",
+}
+
 # Each command the releases cross-compile and no other target compiles for every release target:
-# legion (release.yaml), the darwin agent-secrets client (release-envoy-listener.yaml) and every
-# command of packages/envoy/infra/cmd (release-envoy-infra.yaml), as (command, binary, target).
 # Each is built for the target's rules_go platform, which has cgo off, as each of those release
 # builds sets CGO_ENABLED=0. These are Bazel actions, cached as any other, so a change compiles
 # again only the packages it touches, for each platform. A test's host go has no build cache that
 # holds these platforms' packages, and compiling them all there takes longer than the test's timeout.
 _RELEASE_BINARIES = [
-    ("legion", ":legion_release", target)
+    (command, ":%s_release" % command, target)
+    for command in [
+        "legion",
+        "legiond",
+    ]
     for target in _LEGION_RELEASE_TARGETS
 ] + [
     ("cipher", "//packages/envoy/cmd/cipher", target)
@@ -78,6 +86,7 @@ _RELEASE_BINARIES = [
 
 def release_targets():
     """Declares the targets."""
+
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
     # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
     # imports, in the sandbox: no case reaches the network, so the result is reused until an input
@@ -104,6 +113,7 @@ def release_targets():
         tools = [
             "changie",
             "pyyaml",
+            "tar",
         ],
     )
 
@@ -130,6 +140,41 @@ def release_targets():
             "release-bump.sh",
             "test-lib.sh",
         ],
+    )
+
+    # Job test-arm64: the hub publisher extracts the build's archive without changing image bytes.
+    tool_harness_test(
+        name = "release_nats_hub_archive_test",
+        size = "small",
+        src = "release_nats_hub_archive_test.py",
+        data = ["//:.github/workflows/release-envoy-infra.yaml"],
+        tools = ["jq", "pyyaml", "tar"],
+    )
+
+    go_test(
+        name = "release_concurrency_test",
+        srcs = [
+            "release_concurrency_expressions_test.go",
+            "release_concurrency_receipts_test.go",
+            "release_concurrency_test.go",
+            "release_concurrency_workflows_test.go",
+        ],
+        data = [
+            "release-bump.sh",
+            "release-push.sh",
+            "//:.github/workflows/aws-provider.yaml",
+            "//:.github/workflows/ci.yaml",
+            "//:.github/workflows/image-candidate.yaml",
+            "//:.github/workflows/release-envoy-infra.yaml",
+            "//:.github/workflows/release-envoy-listener.yaml",
+            "//:.github/workflows/release-tree-tested.yaml",
+            "//:.github/workflows/release.yaml",
+            "//:.github/workflows/worker-image.yaml",
+        ],
+        deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+        # The default import path is this package's, .github/scripts, and Go's linker panics on a
+        # generic instance's type named under a path that starts with a dot.
+        importpath = "github.com/sjawhar/legion/releaseconcurrency",
     )
 
     # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
@@ -179,16 +224,15 @@ def release_targets():
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
-    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
     harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
         data = [
             "release-build-legion.sh",
             "release-push.sh",
+            "release-smoke-legion.sh",
             "test-lib.sh",
+            "//:.github/go-release-targets.json",
         ],
         tags = ["no-sandbox"],
     )
@@ -227,6 +271,7 @@ def release_targets():
         name = "go_release_notices_go_srcs",
         deps = [
             "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/cipher",
             "//packages/envoy/cmd/cipher-helper",
             "//packages/envoy/cmd/listener",
@@ -235,13 +280,18 @@ def release_targets():
         ],
     )
 
-    # legion linked with the release's -X list, so a variable the linker refuses to set fails its
-    # link.
     go_binary(
         name = "legion_release",
         embed = ["//packages/daemon/cmd/legion:legion_lib"],
         tags = ["manual"],
         x_defs = _LEGION_RELEASE_X_DEFS,
+    )
+
+    go_binary(
+        name = "legiond_release",
+        embed = ["//packages/daemon/cmd/legiond:legiond_lib"],
+        tags = ["manual"],
+        x_defs = _LEGIOND_RELEASE_X_DEFS,
     )
 
     for command, binary, target in _RELEASE_BINARIES:
@@ -296,7 +346,10 @@ def release_targets():
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
         ],
-        env = {"LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()])},
+        env = {
+            "LEGIOND_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGIOND_RELEASE_X_DEFS.items()]),
+            "LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()]),
+        },
         tags = [
             "no-sandbox",
             "requires-network",

@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -52,8 +54,6 @@ func TestARejectedCheckerWakeClosesOnlyItsOwnUnfinishedResume(t *testing.T) {
 			payload := record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
 				Generation: root.Generation, CheckOpenedAt: check.OpenedAt, WakeKind: pods.WakeRoleMessage}
 			if name == "wrong-role" {
-				// The row still resolves the checking claim, but names a different role than the
-				// waiting check. Its resume is the claim's, not the incorrectly named role's.
 				payload.Role, payload.Claim = claim.RoleTester, token
 			}
 			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, root.Key, payload, at))
@@ -122,9 +122,6 @@ func TestARejectedCheckerWakeClosesOnlyItsOwnUnfinishedResume(t *testing.T) {
 	}
 }
 
-// A pause can replace an unfinished resume, and a newer wake can be queued or accepted before an
-// older start's retry: lifecycle leases exclude concurrency, not out-of-id-order execution.
-// Rejecting the obsolete check must leave that replacement resume alone in either window.
 func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"queued", "accepted"} {
@@ -153,7 +150,6 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				// The pause's stop closes before it takes the replacement wake (projectPause.stopTx).
 				if _, err := store.CloseRoleOpenResumeTx(ctx, tx, "legion", root.Key, token, at); err != nil {
 					return err
 				}
@@ -173,7 +169,7 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 				if err := r.runner.RunOnce(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 				if got := machine.Claim(); got.LastStartRow != newerID || len(r.rt.CallsOf("Resume")) != 1 {
 					t.Fatalf("the newer wake was not accepted and launched: %+v", got)
 				}
@@ -187,7 +183,7 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 			if err := r.runner.RunOnce(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 			var obsoleteQueued bool
 			if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1)`, obsoleteID).Scan(&obsoleteQueued); err != nil || obsoleteQueued {
 				t.Fatalf("the obsolete wake remains queued=%t, %v; want it finished", obsoleteQueued, err)
@@ -206,7 +202,7 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 				if err := r.runner.RunOnce(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 				if got := machine.Claim(); got.LastStartRow != newerID || len(r.rt.CallsOf("Resume")) != 1 {
 					t.Fatalf("the replacement wake did not run after the obsolete row finished: %+v", got)
 				}
@@ -227,9 +223,6 @@ func checkerWaitOtherResume(t *testing.T, r *retroOutboxRig, issue string, token
 		At: time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)})
 }
 
-// checkerWaitRejectedResume checks the row itself, the open-resume API, the warning selection
-// at its actual stuck-clock bound, and the warning pass's durable mark. The other claim of the
-// same role stays open and is selected and marked, so suppressing warnings cannot satisfy this.
 func checkerWaitRejectedResume(t *testing.T, r *retroOutboxRig, resume, other int64) {
 	t.Helper()
 	var closed, turned bool
@@ -264,10 +257,6 @@ func checkerWaitRejectedResume(t *testing.T, r *retroOutboxRig, resume, other in
 	}
 }
 
-// checkerWaitBeforeMessageMark uses pgx's existing query tracer at the start of the message-mark
-// statement. supervise has passed the early fence and recorded StartedBy, but has not locked the
-// claim for the mark or read its final state. before can therefore end the real machine through
-// its ordinary decisions on the fixture's original pool, without racing a clock or a held lock.
 func checkerWaitBeforeMessageMark(t *testing.T, r *retroOutboxRig, before func()) {
 	t.Helper()
 	cfg := r.pool.Config()
@@ -277,7 +266,7 @@ func checkerWaitBeforeMessageMark(t *testing.T, r *retroOutboxRig, before func()
 		t.Fatalf("open the checker wake's interleaving pool: %v", err)
 	}
 	t.Cleanup(raw.Close)
-	r.runner.pool = store.NewPool(raw)
+	r.runner.pool = testpg.ForProject(raw).(*store.Pool)
 }
 
 type checkerWakeMessageMark struct {

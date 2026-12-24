@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
@@ -24,7 +25,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 	base := h.Origin.SHA("main")
 	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		return mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: repo, DefaultBranch: "main", BaseSHA: base,
-			RequiredChecks: []string{"ci-ok", mergewindow.CheckRunName}, PullRequests: g.prs}, now), nil
+			RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck}, PullRequests: g.prs}, now), nil
 	}
 	h.Pass()
 	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" failure")

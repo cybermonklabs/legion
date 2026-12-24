@@ -7,15 +7,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// On resolves an executable on the PATH it is given, skipping a relative element (as
-// exec.LookPath refuses the result it would give), an empty one, a directory sharing the name,
-// and a file without an execute bit; among several matches the first element wins; a name on no
-// element answers false.
 func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -35,7 +32,14 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workdir, "relative", "bin", "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	searchPath := "relative/bin:" + bin
+	fifos := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(fifos, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(fifos, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	searchPath := "relative/bin:" + fifos + ":" + bin
 	if got, ok := On(searchPath, "tool"); !ok || got != filepath.Join(bin, "tool") {
 		t.Errorf("On(tool) = %q, %t, want %s", got, ok, filepath.Join(bin, "tool"))
 	}
@@ -56,7 +60,6 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	}
 }
 
-// Among two elements both carrying the name, the first wins.
 func TestOnPrefersTheFirstMatchingElement(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(first, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -71,10 +74,6 @@ func TestOnPrefersTheFirstMatchingElement(t *testing.T) {
 	}
 }
 
-// Others lists every executable of the name in PATH order with its entry's index, leaving out
-// every entry that is the directory own, a symbolic link to it included, and answers own's first
-// index. An empty entry, a file with no execute bit and a directory of the name are left out, and a
-// relative entry is kept.
 func TestOthersListsEveryExecutableOutsideOneDirectory(t *testing.T) {
 	own, first, second, plain := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	for _, dir := range []string{own, first, second} {
@@ -111,8 +110,6 @@ func TestOthersListsEveryExecutableOutsideOneDirectory(t *testing.T) {
 	}
 }
 
-// Kind reads a `#!` script, an ELF program, a file that is neither, and a file shorter than either
-// mark, and refuses a file it cannot open.
 func TestKindReadsTheFirstBytes(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -140,15 +137,12 @@ func TestKindReadsTheFirstBytes(t *testing.T) {
 	}
 }
 
-// ompWrapper is the installed OMP wrapper, which execs omp.real beside it. It is marked by its
-// first bytes: the `#!/bin/sh` line and then the `# agent-session omp wrapper:` line.
 const ompWrapper = `#!/bin/sh
 # agent-session omp wrapper: installed entry point
 real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
 exec "$real" "$@"
 `
 
-// An OMP entry this process cannot read is refused with the permission error, and no executable.
 func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
 	entry := filepath.Join(t.TempDir(), "omp")
 	if err := testexec.WriteFile(entry, []byte(ompWrapper), 0o111); err != nil {
@@ -167,8 +161,6 @@ func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
 	}
 }
 
-// A marked wrapper whose omp.real is missing, a symlink, group-writable or not executable, or a
-// world-writable wrapper, is refused, and no executable.
 func TestResolveSessionAgentRejectsAnUnsafeOMPWrapperInstallation(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

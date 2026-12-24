@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The sign-in epoch counts every write of people.signed_in_at, whoever makes it, and nothing moves
-// it back: the insert of a row leaves it at 0; each sign-in, an UPDATE that writes the very
-// timestamp the row holds, and an UPDATE that writes the epoch itself each add one; a confirmation,
-// an end and a record add nothing.
 func TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -62,14 +58,6 @@ func TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack(t
 	requireEpoch("after a domain sign-in", 4)
 }
 
-// A principal binding stands until another sign-in writes the address. A verified sign-in of the
-// same account keeps the run, so every browser of that account keeps its principal, and leaves the
-// sessions alone. A sign-in that binds no principal, as the release before makes, moves the epoch, so
-// the binding stands nowhere, and the next verified sign-in of the same account draws a new run,
-// so no earlier cookie binds again. A domain sign-in under another account of the address ends the
-// address's sessions and draws a new run; another issuer naming the same subject is another account
-// too. A principal with no issuer or subject is refused, and a run that is no binding's, or the run
-// of another address, binds nothing.
 func TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

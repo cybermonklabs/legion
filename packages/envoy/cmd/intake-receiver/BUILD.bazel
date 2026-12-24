@@ -22,21 +22,50 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+_SHORT_BOUNDS = [
+    ("main.drainLimitBuild", "1s"),
+    ("main.storeCheckBoundBuild", "2s"),
+    ("main.githubBoundBuild", "1s"),
+]
+
+# keep
+go_binary(
+    name = "intake-receiver_test_short_bounds",
+    embed = [":intake-receiver_lib"],
+    x_defs = {key: value for key, value in _SHORT_BOUNDS},
+)
+
 go_test(
     name = "intake-receiver_test",
+    size = "small",
     srcs = [
         "cli_test.go",
+        "cloudrun_test.go",
         "contract_test.go",
         "drain_test.go",
         "settings_test.go",
     ],
-    data = ["//packages/envoy:tree"],  # keep
-    embed = [":intake-receiver_lib"],
-    # These tests build the actual command with the host Go tool in the checkout.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = [
+        ":intake-receiver",
+        ":intake-receiver_test_short_bounds",
     ],  # keep
+    embed = [":intake-receiver_lib"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-intake-receiver",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :intake-receiver)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in _SHORT_BOUNDS]),
+                ],
+                "path": "$(rlocationpath :intake-receiver_test_short_bounds)",
+            },
+        ],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

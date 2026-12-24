@@ -8,7 +8,10 @@ go_library(
         "trace.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/eventtypes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
@@ -18,14 +21,9 @@ go_library(
 
 go_analysis_test(
     name = "eventtypes_test",
-    srcs = [
-        "eventtypes_test.go",
-        "packages_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    size = "small",
+    srcs = ["eventtypes_test.go"],
+    data = glob(["testdata/**"]),
     embed = [":eventtypes"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

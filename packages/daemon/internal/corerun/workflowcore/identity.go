@@ -2,21 +2,20 @@ package workflowcore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// bindOwedIdentities copies each actual table Open's identity from its three
-// AskPoint effects before the runner carries the corresponding owed start.
-// A resend opens nothing: its identity is the original matching kept Owed and
-// live table entry, and its generation is read from the live projection.
 func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject string, before, next composed.WorkflowState,
 	effects []composed.WorkflowEffect,
 ) error {
@@ -120,6 +119,285 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 		}
 		queue.identities[effect.ID] = owedIdentity{ref: record.ObligationRef{Kind: ref.Kind, Subject: ref.Subject, Episode: ref.Episode},
 			generation: generation}
+	}
+	return nil
+}
+
+// StepEntryCandidate is an open run admission has selected. CheckLoss asks
+// whether the core already owns restart of a failed run that legacy repair
+// would send because its claim is behind.
+type StepEntryCandidate struct {
+	Run       *record.Run
+	CheckLoss bool
+}
+
+// StepEntryRepair names an undelivered obligation of the exact run, or says
+// that the run's report or the core's loss policy leaves nothing to resend.
+// Whether the run's claim already holds that entry's task is admission's to
+// read from the claim it has (admit's entryCovered).
+type StepEntryRepair struct {
+	Ref          record.ObligationRef
+	Fresh        bool
+	Reason       string
+	NoLegacySend bool
+}
+
+type stepEntryKey struct {
+	issue, task, role, claim string
+	place, entry             int64
+}
+
+// StepEntryRepairs reads only the selected generations' open-step projection
+// and its kept detail, then checks the matching episodes in the project's
+// canonical table once. It neither opens nor delivers an obligation.
+func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, project string,
+	candidates []StepEntryCandidate,
+) (map[record.StepRef]StepEntryRepair, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var issues []string
+	var generations []int64
+	seen := make(map[string]struct{})
+	for _, c := range candidates {
+		issue := c.Run.Ref.Issue()
+		if _, ok := seen[issue]; !ok {
+			seen[issue] = struct{}{}
+			issues = append(issues, issue)
+			generations = append(generations, int64(c.Run.Ref.Generation()))
+		}
+	}
+	rows, err := tx.Query(ctx, `select o.issue, o.subject, o.episode, k.kind, k.effect
+		from unnest($2::text[], $3::bigint[]) s(issue, generation)
+		join core_live_obligations o on o.project = $1 and o.issue = s.issue and o.generation = s.generation
+		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
+		where o.core = $4 and o.kind = $5 and k.kind in ('owe_entry', 'owe_task')
+		and not exists (select 1 from core_events d where d.core = o.core and d.subject = o.issue
+			and d.key = 'delivered:' || o.episode::text)`, project, issues, generations, Name, workflow.ObligationStep)
+	if err != nil {
+		return nil, fmt.Errorf("read open step obligations of %s: %w", project, err)
+	}
+	type detail struct {
+		id     composed.ID
+		effect workflow.Effect
+		issue  string
+	}
+	var plansNeeded map[string]struct{}
+	details, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (detail, error) {
+		var raw []byte
+		var kind string
+		var d detail
+		d.id.Kind = workflow.ObligationStep
+		if err := row.Scan(&d.issue, &d.id.Subject, &d.id.Episode, &kind, &raw); err != nil {
+			return d, err
+		}
+		var kept composed.WorkflowEffect
+		if err := json.Unmarshal(raw, &kept); err != nil {
+			return d, fmt.Errorf("decode kept step effect %s/%d: %w", d.issue, d.id.Episode, err)
+		}
+		f := kept.Workflow
+		o := f.Owe
+		if kept.Part == composed.PartWorkflow && kept.Issue == d.issue && int64(f.ID) == d.id.Episode &&
+			string(f.Kind) == kind && !o.Resent && o.Place > 0 && o.Entry > 0 &&
+			d.id.Subject == workflow.SubjectOf(d.issue, o.Task, o.Place, o.Role, o.Entry) {
+			d.effect = f
+			if o.Task == "" {
+				if plansNeeded == nil {
+					plansNeeded = make(map[string]struct{})
+				}
+				plansNeeded[d.issue] = struct{}{}
+			}
+		}
+		return d, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read kept step effects of %s: %w", project, err)
+	}
+	for _, c := range candidates {
+		if c.Run.Ref.Kind() != record.PlaceStep && (len(details) != 0 || c.CheckLoss) ||
+			c.CheckLoss && c.Run.Ref.Task().String() == plan.DefaultTask {
+			if plansNeeded == nil {
+				plansNeeded = make(map[string]struct{})
+			}
+			plansNeeded[c.Run.Ref.Issue()] = struct{}{}
+		}
+	}
+	var lines map[string][]line
+	if len(plansNeeded) != 0 {
+		keys := make([]string, 0, len(plansNeeded))
+		for key := range plansNeeded {
+			keys = append(keys, key)
+		}
+		plans, err := records.PlansOf(ctx, tx, keys)
+		if err != nil {
+			return nil, err
+		}
+		lines = make(map[string][]line, len(keys))
+		for _, key := range keys {
+			lines[key] = linesOf(plans[key])
+		}
+	}
+	byKey := make(map[stepEntryKey]StepEntryCandidate, len(candidates))
+	lossKeys := make(map[lostPoint]record.StepRef)
+	for _, c := range candidates {
+		run := c.Run
+		issue, task := run.Ref.Issue(), run.Ref.Task().String()
+		place := int64(run.Ref.Position())
+		if ls, read := lines[issue]; read {
+			l, ok := lineOfRun(ls, task)
+			if !ok {
+				continue
+			}
+			task = l.task.Task
+			place = l.place(run.Ref.Place().TaskPlace())
+		}
+		if place == 0 {
+			continue
+		}
+		byKey[stepEntryKey{issue, task, string(run.Role), string(run.Claim), place, run.Entry.Entry}] = c
+		if c.CheckLoss {
+			lossKeys[lostPoint{issue: issue, generation: run.Ref.Generation(), claim: string(run.Claim), place: place,
+				entry: run.Entry.Entry, task: task}] = run.Ref
+		}
+	}
+	type match struct {
+		run    record.StepRef
+		role   claim.Role
+		claim  claim.Token
+		noPlan bool
+		repair StepEntryRepair
+	}
+	var matching map[composed.ID]match
+	for _, d := range details {
+		o := d.effect.Owe
+		c, ok := byKey[stepEntryKey{d.issue, o.Task, o.Role, o.Claim, o.Place, o.Entry}]
+		if !ok || d.effect.ID == 0 {
+			continue
+		}
+		if matching == nil {
+			matching = make(map[composed.ID]match)
+		}
+		next := match{run: c.Run.Ref, role: claim.Role(o.Role), claim: claim.Token(o.Claim), noPlan: o.Task == "", repair: StepEntryRepair{
+			Ref: record.ObligationRef{Kind: d.id.Kind, Subject: d.id.Subject, Episode: d.id.Episode}, Fresh: o.Fresh,
+		}}
+		if d.effect.Kind == workflow.EffectOweEntry {
+			next.repair.Reason = o.Reason
+		}
+		matching[d.id] = next
+	}
+	out := make(map[record.StepRef]StepEntryRepair)
+	if len(matching) != 0 {
+		state, err := (composedCore{}).readProject(ctx, tx, project)
+		if err != nil {
+			return nil, err
+		}
+		var open []match
+		var keys []string
+		clear(seen)
+		for _, entry := range state.Table.Entries {
+			if m, ok := matching[entry.ID]; ok {
+				open = append(open, m)
+				if _, ok := seen[m.run.Issue()]; !ok {
+					seen[m.run.Issue()] = struct{}{}
+					keys = append(keys, m.run.Issue())
+				}
+			}
+		}
+		reports, err := records.PhasesOf(ctx, tx, keys)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range open {
+			if _, found := out[m.run]; found {
+				return nil, fmt.Errorf("multiple open obligations of %s task %s place %d", m.run.Issue(), m.run.Task(), m.run.Position())
+			}
+			row, found := record.StepRowOf(reports[m.run.Issue()], m.role, m.run.Task().String(), m.run.Position())
+			if row.Completed() && (row.Claim == "" || row.Claim == m.claim) && (found == record.RowOfTheStep || m.noPlan) {
+				out[m.run] = StepEntryRepair{NoLegacySend: true}
+			} else {
+				out[m.run] = m.repair
+			}
+		}
+	}
+	if len(lossKeys) != 0 {
+		if err := fenceLostEntryRepairs(ctx, tx, issues, lossKeys, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+type lostPoint struct {
+	issue        string
+	generation   uint64
+	claim        string
+	place, entry int64
+	task         string
+}
+
+func fenceLostEntryRepairs(ctx context.Context, tx pgx.Tx, issues []string, lossKeys map[lostPoint]record.StepRef,
+	repairs map[record.StepRef]StepEntryRepair,
+) error {
+	rows, err := tx.Query(ctx, `select event_id from processed_events
+		where source = $1 and split_part(event_id, ':', 1) = any($2)`, lostWorkerKind, issues)
+	if err != nil {
+		return fmt.Errorf("read worker loss marks for entry repair: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("read a worker loss mark for entry repair: %w", err)
+		}
+		issue, generation, p, err := parseLostWorkerKey(id)
+		if err != nil {
+			return fmt.Errorf("read a worker loss mark for entry repair: %w", err)
+		}
+		ref, ok := lossKeys[lostPoint{issue: issue, generation: generation, claim: p.Claim, place: p.Place, entry: p.Entry, task: p.Task}]
+		if ok && repairs[ref].Ref.Episode == 0 {
+			repairs[ref] = StepEntryRepair{NoLegacySend: true}
+		}
+	}
+	return rows.Err()
+}
+
+func (c composedCore) keepAcceptedRows(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return nil
+	}
+	var issue *record.Issue
+	var lines []line
+	for _, outer := range effects {
+		if outer.Part != composed.PartWorkflow {
+			continue
+		}
+		f := outer.Workflow
+		if (f.Kind != workflow.EffectOweTask && f.Kind != workflow.EffectAwaitAgent) || f.Owe.Accepted == 0 {
+			continue
+		}
+		if issue == nil {
+			var err error
+			if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
+				return err
+			}
+			if issue == nil {
+				return fmt.Errorf("keep the accepted row of %s: the record holds no such issue", subject)
+			}
+			stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
+			if err != nil {
+				return err
+			}
+			lines = linesOf(stored)
+		}
+		l, ok := lineOf(lines, f.Owe.Task)
+		if !ok || !l.planned || f.Owe.Accepted > int64(len(l.phases)) {
+			continue
+		}
+		if q.accepted == nil {
+			q.accepted = map[string]record.PhaseRow{}
+		}
+		q.accepted[f.Owe.Task] = recordRowOf(q.phaseRows, issue.Key, l, f.Owe.Accepted, l.role(f.Owe.Accepted))
 	}
 	return nil
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var errPointReader = errors.New("point reader failed")
@@ -23,8 +22,6 @@ type pointTally struct {
 	fail core.EffectID
 }
 
-// PointEvent answers a point due while its obligation is open in the tally core's own table
-// (corerun_open, openObligation), and fails a point whose id is p.fail.
 func (p pointTally) PointEvent(ctx context.Context, tx pgx.Tx, point corerun.Point) (tallyEvent, bool, error) {
 	if point.ID == p.fail {
 		return tallyEvent{}, false, errPointReader
@@ -36,7 +33,6 @@ func (p pointTally) PointEvent(ctx context.Context, tx pgx.Tx, point corerun.Poi
 	return tallyEvent{Kind: "add", N: 1}, true, nil
 }
 
-// pointPool is tallyPool with the table of the tally core's open obligations.
 func pointPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := tallyPool(t)
@@ -46,12 +42,10 @@ func pointPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// tallyPoint is point id of issue: the work point, due at the epoch, of the obligation issue/a.
 func tallyPoint(issue string, id core.EffectID) corerun.Point {
 	return corerun.Point{Project: "P", Issue: issue, ID: id, Due: ms(epoch), Kind: "step", Subject: issue + "/a", Episode: 1, Point: "work"}
 }
 
-// openObligation opens the obligation of p in the tally core's own table.
 func openObligation(t *testing.T, pool *pgxpool.Pool, p corerun.Point) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into corerun_open (subject) values ($1) on conflict do nothing`, p.Subject); err != nil {
@@ -59,7 +53,6 @@ func openObligation(t *testing.T, pool *pgxpool.Pool, p corerun.Point) {
 	}
 }
 
-// spent is how many times the key of p is spent (core_events).
 func spent(t *testing.T, pool *pgxpool.Pool, p corerun.Point) int {
 	t.Helper()
 	return count(t, pool, `select count(*) from core_events where core = 'tally' and subject = $1 and key = $2`,
@@ -67,13 +60,9 @@ func spent(t *testing.T, pool *pgxpool.Pool, p corerun.Point) int {
 }
 
 func pointRunner(pool *pgxpool.Pool, adapter pointTally, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(c)
+	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), adapter).WithClock(c)
 }
 
-// DeliverPoint applies a point once, as the outbox's core-point lane hands it the row that carries
-// it: the point's event applies under the key point:<project>:<id>, and the same point handed again,
-// as a second run of the row after a lease that lapsed mid-apply hands it, applies nothing and
-// answers false.
 func TestDeliverPointAppliesAPointOnce(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)
@@ -91,9 +80,6 @@ func TestDeliverPointAppliesAPointOnce(t *testing.T) {
 	}
 }
 
-// A point the runner's time has not reached is refused (corerun.ErrPointNotYetDue) and changes
-// nothing, so its row runs again on the outbox's backoff and is never finished undelivered; at its
-// time it applies.
 func TestDeliverPointRefusesAPointBeforeItsTime(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)
@@ -113,8 +99,6 @@ func TestDeliverPointRefusesAPointBeforeItsTime(t *testing.T) {
 	}
 }
 
-// A point whose obligation has ended, which the core answers not due, applies nothing and answers
-// false with no error, so the row that carries it finishes with nothing done.
 func TestDeliverPointOfAnEndedObligationAppliesNothing(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)
@@ -128,8 +112,6 @@ func TestDeliverPointOfAnEndedObligationAppliesNothing(t *testing.T) {
 	}
 }
 
-// Each point is delivered in a transaction of its own: a point whose delivery fails, after an
-// earlier point of the same issue committed, leaves that one done and itself undelivered.
 func TestAFailedPointLeavesAnEarlierCommittedPointDone(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)

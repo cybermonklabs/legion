@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 )
 
-// Filtering the composed result to workflow effects would hide the three
-// table points the runner must durably schedule for an owed task.
 func TestApplyReturnsTheActualComposedEffects(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

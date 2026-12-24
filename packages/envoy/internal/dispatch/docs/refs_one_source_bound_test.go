@@ -364,3 +364,36 @@ func TestASeedStoppedByItsContextLogsNoError(t *testing.T) {
 		})
 	}
 }
+
+func TestTheSeedRetriesATimedOutBatchWithOneSource(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	storeCodeComments(t, database)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		update refs_one_source_seed_cursor set done_at = now() where kind <> 'comment';
+		create function refuse_large_one_source_batch() returns trigger language plpgsql as $$
+		begin
+			if (select count(*) from added) > 1 then
+				raise exception 'planted statement timeout on a seed batch' using errcode = '57014';
+			end if;
+			return null;
+		end $$;
+		create trigger refuse_large_one_source_batch after insert on refs_one_source_seed_owed
+			referencing new table as added for each statement execute function refuse_large_one_source_batch();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	seeder := newOneSourceSeeder()
+	seeder.size = 8
+	seeder.held = func(refs.OneSourceSeedBatch) time.Duration { return time.Millisecond }
+	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); err == nil || !strings.Contains(err.Error(), "57014") {
+		t.Fatalf("the oversized batch returned %v, want the planted statement timeout", err)
+	}
+	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); err != nil {
+		t.Fatalf("the next pass must make progress with one source: %v", err)
+	}
+	if seeder.seeded != 1 || seeder.done {
+		t.Fatalf("the retry seeded %d sources, done %t, want one source and more work", seeder.seeded, seeder.done)
+	}
+}

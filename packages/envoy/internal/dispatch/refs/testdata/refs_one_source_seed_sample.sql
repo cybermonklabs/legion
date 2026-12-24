@@ -48,9 +48,14 @@ select 'artifact',
        null
   from (select id from artifacts tablesample system (1)) a
   left join lateral (
-    select markdown from artifact_versions
-    where artifact_id = a.id and markdown is not null
-    order by number desc limit 1
+    select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end as markdown
+      from artifact_versions stored
+     where stored.artifact_id = a.id
+       and (stored.markdown is not null or exists (
+           select from public.artifact_version_forms version_form
+            where version_form.version_id = stored.id and version_form.text_form is not null
+       ))
+     order by stored.number desc limit 1
   ) v on true;
 -- sample:end
 rollback;

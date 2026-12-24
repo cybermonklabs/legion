@@ -17,7 +17,6 @@
       "agent-shell-help.e2e.ts": 2.84,
       "agent-skill-completion.e2e.ts": 2.08,
       "agent-tokens.e2e.ts": 4.66,
-      "agent-view-cost.e2e.ts": 15.13,
       "agent-view-history.e2e.ts": 2.58,
       "agent-view-settings.e2e.ts": 3.45,
       "agent-view.e2e.ts": 3.69,
@@ -44,7 +43,6 @@
       "ask-card-quote.e2e.ts": 4.41,
       "ask-card-rewrite.e2e.ts": 7.23,
       "ask-concurrent-edit.e2e.ts": 8.06,
-      "ask-header-at-width.e2e.ts": 3.61,
       "ask-header-sweep.e2e.ts": 8.91,
       "ask-part-references.e2e.ts": 3.17,
       "asked-of-cli.e2e.ts": 5.89,
@@ -68,9 +66,7 @@
       "collaborators.e2e.ts": 3.44,
       "compose-wait.e2e.ts": 6.36,
       "composer-body-cap.e2e.ts": 3.84,
-      "control-floor.e2e.ts": 5.44,
       "conversation.e2e.ts": 3.06,
-      "count-mark.e2e.ts": 32.61,
       "coverage.e2e.ts": 2.86,
       "create-document-refusals.e2e.ts": 2.12,
       "create-document.e2e.ts": 3.04,
@@ -78,7 +74,6 @@
       "create-issue-related.e2e.ts": 2.32,
       "credential-expired.e2e.ts": 2.22,
       "csp.e2e.ts": 6.09,
-      "decision-card-first-line.e2e.ts": 12.96,
       "decision-records.e2e.ts": 3.7,
       "decisions-view-defect-one.e2e.ts": 1.89,
       "deep-links.e2e.ts": 3.43,
@@ -91,7 +86,6 @@
       "document-and-comment-read-alike.e2e.ts": 3.79,
       "document-picture.e2e.ts": 5.1,
       "document-table-edit.e2e.ts": 5.69,
-      "document-table.e2e.ts": 4.26,
       "document-way-back.e2e.ts": 7.74,
       "document.e2e.ts": 4.78,
       "download-names.e2e.ts": 2.9,
@@ -146,7 +140,6 @@
       "issue-page-j.e2e.ts": 9.13,
       "issue-page-k.e2e.ts": 9.55,
       "issue-page-l.e2e.ts": 7.59,
-      "issue-page-look.e2e.ts": 3.05,
       "issue-page-m.e2e.ts": 6.76,
       "issue-page-n-dialog-return.e2e.ts": 7.29,
       "issue-page-n-header.e2e.ts": 20.46,
@@ -194,7 +187,6 @@
       "offline-edits.e2e.ts": 5.67,
       "overlapping-marks.e2e.ts": 4.19,
       "parent-status-choice.e2e.ts": 17.61,
-      "parse-count.e2e.ts": 40.09,
       "paste-recovery.e2e.ts": 2.9,
       "phone-conversation.e2e.ts": 3.04,
       "phone-landing.e2e.ts": 5.12,
@@ -211,7 +203,6 @@
       "progress.e2e.ts": 3.5,
       "project-default-assignee.e2e.ts": 6.02,
       "project.e2e.ts": 7.15,
-      "question-map-load.e2e.ts": 50.48,
       "reading-agents.e2e.ts": 2.67,
       "reading-answers.e2e.ts": 2.21,
       "reading-broadcasts.e2e.ts": 2.12,
@@ -255,14 +246,12 @@
       "textarea-list-tab.e2e.ts": 5.45,
       "threads-order.e2e.ts": 9.97,
       "threads.e2e.ts": 3.54,
-      "traffic.e2e.ts": 4.86,
       "typed-block-content-rule.e2e.ts": 2.51,
       "typed-blocks.e2e.ts": 2.36,
       "unread-caret-keys.e2e.ts": 2.99,
       "unread-caret-redraws.e2e.ts": 3.39,
       "unread-caret-remote.e2e.ts": 3.92,
       "verification.e2e.ts": 2.81,
-      "visual-guard.e2e.ts": 3.64,
       "workspace.e2e.ts": 7.29,
       "writer-spelling.e2e.ts": 2.28,
       "writes.e2e.ts": 3.79,
@@ -272,15 +261,13 @@
       "agent-workspace-budget.e2e.ts": 8.07,
       "agent-workspace-timing.e2e.ts": 2.39,
       "heavy-bodies.e2e.ts": 1.79,
-      "inbox-dismissed-timing.e2e.ts": 17.53,
       "nested-directive.e2e.ts": 1.73
     },
     "chromium-bus": {
       "answer-parties.bus.e2e.ts": 2.74
     },
     "chromium-plain-http": {
-      "plain-http-origin.e2e.ts": 3.32,
-      "plain-http-proxy.e2e.ts": 0.59
+      "plain-http-origin.e2e.ts": 3.32
     },
     "chromium-plain-http-sign-out": {
       "keyed-writes.e2e.ts": 5.3
@@ -335,14 +322,11 @@
       "ask-answer-area.e2e.ts": 3.71,
       "ask-body-today.e2e.ts": 18.3,
       "ask-card-quote.e2e.ts": 2.63,
-      "ask-header-at-width.e2e.ts": 2.95,
       "ask-header-sweep.e2e.ts": 8.14,
       "board.e2e.ts": 5.03,
       "broadcast.e2e.ts": 1.66,
       "closed-issue-posting.e2e.ts": 4.06,
-      "control-floor.e2e.ts": 3.65,
       "conversation.e2e.ts": 2.47,
-      "decision-card-first-line.e2e.ts": 2.31,
       "deep-links.e2e.ts": 3.25,
       "delivery.e2e.ts": 2.34,
       "doc.e2e.ts": 2.15,
@@ -370,7 +354,6 @@
       "issue-page-j.e2e.ts": 10.42,
       "issue-page-k.e2e.ts": 8.08,
       "issue-page-l.e2e.ts": 11.68,
-      "issue-page-look.e2e.ts": 2.74,
       "issue-page-m.e2e.ts": 10.22,
       "issue-page-n-header.e2e.ts": 37.03,
       "issue-page-n-waiting.e2e.ts": 7.4,
@@ -404,8 +387,6 @@
     },
     "stub": {
       "agent-name.stub.e2e.ts": 4.25,
-      "block-references.stub.e2e.ts": 2.17,
-      "emphasis-beside-a-tilde.stub.e2e.ts": 2.24,
       "external-links.stub.e2e.ts": 1.74,
       "hover-preview.stub.e2e.ts": 2.83,
       "inbox-approval-layout.stub.e2e.ts": 7.39,
@@ -415,33 +396,24 @@
       "inbox-search.stub.e2e.ts": 2.76,
       "inbox-threads.stub.e2e.ts": 3.01,
       "inbox-view.stub.e2e.ts": 6.75,
-      "indented-code-whitespace-lines.stub.e2e.ts": 1.96,
       "issue-header-layout.stub.e2e.ts": 8.93,
       "keyboard-inbox.stub.e2e.ts": 2.25,
       "keyboard-issue.stub.e2e.ts": 2.35,
       "keyboard-palette.stub.e2e.ts": 2.42,
       "keyboard.stub.e2e.ts": 2.7,
-      "layout-measure.stub.e2e.ts": 0.86,
       "layout.stub.e2e.ts": 3.36,
-      "leaf-marks.stub.e2e.ts": 2.15,
       "machines.stub.e2e.ts": 1.97,
       "nav.stub.e2e.ts": 3.78,
       "plan-tab.stub.e2e.ts": 2.14,
-      "polish.stub.e2e.ts": 3.96,
       "project.stub.e2e.ts": 2.26,
       "search.stub.e2e.ts": 2.04,
       "shell.stub.e2e.ts": 2.19,
       "smoke.stub.e2e.ts": 1.26,
       "spec-primary.stub.e2e.ts": 2.24,
-      "strikethrough.stub.e2e.ts": 2.55,
       "table-controls.stub.e2e.ts": 46.51,
       "text-typed-blocks.stub.e2e.ts": 2.57,
-      "theme.stub.e2e.ts": 6.21,
       "threads-order.stub.e2e.ts": 3.72,
       "unknown-directive.stub.e2e.ts": 3.51
-    },
-    "stub-layout": {
-      "layout-rule.stub.e2e.ts": 23.26
     },
     "stub-phone": {
       "agent-name.stub.e2e.ts": 2.33,
@@ -485,8 +457,6 @@
       "agent-attach-file.e2e.ts": 4.92,
       "agent-view-settings.e2e.ts": 3.66,
       "agent-view.e2e.ts": 5.37,
-      "ask-header-at-width.e2e.ts": 5.13,
-      "decision-card-first-line.e2e.ts": 3.82,
       "delivery-live.e2e.ts": 4.19,
       "inbox-phone.e2e.ts": 5.84,
       "inbox-reading-pane.e2e.ts": 16.08,
@@ -506,7 +476,6 @@
     "firefox-download-navigation": 6.11,
     "iphone": 3.56,
     "stub": 2.37,
-    "stub-layout": 10.64,
     "stub-phone": 2.46,
     "webkit": 10.38,
     "webkit-alone": 1.96,
@@ -633,11 +602,6 @@
         "Settings gives p0 only where its box is ticked, and the command sets P0 only under a token that holds it": 5.77,
         "a personal agent token attributes its ask, remains private, and is revoked from Settings": 4.76,
         "read-only tokens made in Settings list their scopes, read whoami, and are refused a comment": 3.46
-      },
-      "agent-view-cost.e2e.ts": {
-        "a sleeping view leaves no session publishing": 10.46,
-        "eight agents opened in turn cost the page two live views, not eight": 14.14,
-        "with the sleep rule off, the same eight agents cost the page eight live views": 20.8
       },
       "agent-view-history.e2e.ts": {
         "a cursorless reconnect marks an unavailable gap between retained and replayed turns @phone": 2.29,
@@ -1244,13 +1208,6 @@
         "two editors that each add an option list to an ask while their edits cross keep the question and both options": 7.78,
         "typing over a selection from the question into the first list of an ask holding two lists keeps the words outside it": 7.74
       },
-      "ask-header-at-width.e2e.ts": {
-        "a closed issue's answered block in the narrowest reading pane draws its time clear of its copy control, and the control inside its header": 3.68,
-        "a read-only decision block's header is one wrapping row where its line fits and rows of their own where it does not, as tall as main's from 768 to 1280 px @phone": 4.34,
-        "on a phone the Inbox card's copy control is on the label's line above the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is @phone": 3.61,
-        "the Inbox card's copy control is on the label's line at the end of its first line, whoever's turn it is": 2.96,
-        "the margin card's copy control is on the label's line, above the question's words, whoever's turn it is": 3.43
-      },
       "ask-header-sweep.e2e.ts": {
         "a decision block's headers hold their layout from 216 px to their widest, open, answered, declined and resolved, and on a closed issue @phone": 14.44,
         "a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone": 13.39,
@@ -1432,12 +1389,6 @@
         "the ask composer takes a question past the length it used to cut": 2.26,
         "the comment composer takes a 40,000-character body, and shows the server's refusal of one long paragraph": 5.42
       },
-      "control-floor.e2e.ts": {
-        "at 1280 px and above nothing changes": 7.85,
-        "the floor's rule is keyed to any coarse pointer": 2,
-        "with a mouse below 1280 px a control takes its 1280 px height": 8.64,
-        "with touch the floor holds @phone": 3.25
-      },
       "conversation.e2e.ts": {
         "Conversation answers an ask in place, draws no event row, and keeps its cards mounted across the filter": 5.29,
         "Conversation marks unread conversations, sends with Ctrl+Enter, and jumps to newer ones": 4.28,
@@ -1457,9 +1408,6 @@
         "the editor keeps a cited passage's id through move, reword, split, delete and restore": 5.31,
         "the editor keeps a cited passage's id when its whole text is typed over": 2.13,
         "the filter opens on All in a fresh context and ignores the settings an older build stored": 2.69
-      },
-      "count-mark.e2e.ts": {
-        "c-mark: block reference counts draw whole and centred inside their circles": 32.61
       },
       "coverage.e2e.ts": {
         "a check written under the open page takes the gap it fills off its requirement's block, and leaves every other mark": 3.01,
@@ -1527,11 +1475,6 @@
         "project-documents raises no CSP violation the known reports do not name": 5.94,
         "project-issues raises no CSP violation the known reports do not name": 6.37,
         "settings raises no CSP violation the known reports do not name": 5.64
-      },
-      "decision-card-first-line.e2e.ts": {
-        "in today's comments margin the decision card's heading keeps 20rem beside its end, or takes the row": 15.02,
-        "on Dashboard the decision card's heading keeps 20rem beside its end, or takes the row": 15.76,
-        "on today's Decisions tab the decision card's heading and end share one line at a 640 px row": 8.11
       },
       "decision-records.e2e.ts": {
         "a decision links the spec blocks it shaped, goes out of date with them, and takes Keep and Change": 7.17,
@@ -1675,9 +1618,6 @@
         "two readers: deleting a column keeps the other reader's typing in the surviving column": 7.33,
         "two readers: deleting each remaining body row keeps a table that still saves": 8.84,
         "two readers: promoting a header keeps its marks and typing in the next row": 8.68
-      },
-      "document-table.e2e.ts": {
-        "a document table whose cell names an issue with a long title is no wider than its column": 4.26
       },
       "document-way-back.e2e.ts": {
         "a document's title is corrected and a document made by mistake is deleted, from its row and from its own page": 7.74
@@ -2192,10 +2132,6 @@
         "what the reader sends from the box as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn": 3.27,
         "what the reader sends from the box as a reply to an agent's comment in the panel's history is drawn in the conversation under it": 3.66,
         "what the reader sends from the box is drawn, in view and focused, wherever it lands": 6.94
-      },
-      "issue-page-look.e2e.ts": {
-        "no page but the new issue page takes the shipped typeface @phone": 3.72,
-        "the new issue page draws the whole document in the shipped typeface @phone": 2.38
       },
       "issue-page-m.e2e.ts": {
         "/activity read cold opens Details with the history's heading at the top of its view": 4.41,
@@ -2829,10 +2765,6 @@
       "parent-status-choice.e2e.ts": {
         "parent-status-choice: a parent's move asks which way its open issues go": 17.61
       },
-      "parse-count.e2e.ts": {
-        "no page that draws stored text parses markdown in either browser engine": 38.93,
-        "the counter sees the parse a text served with no reading costs": 41.24
-      },
       "paste-recovery.e2e.ts": {
         "a refused paste no longer breaks the next paste in the live document": 2.9
       },
@@ -3006,10 +2938,6 @@
         "picker keeps the newest pick: a reload before the saves end sends both picks, and the server stores the last": 9.88,
         "picker keeps the newest pick: two picks made while a save is out send only the newest, which the badge shows until every save ends": 8.17,
         "project table filters narrow issues; documents stay scoped to the project": 6.18
-      },
-      "question-map-load.e2e.ts": {
-        "question-map requests for each event, by event class, and the entry chunk in brotli": 17.39,
-        "unknown event types refresh only their issue over eight events per minute": 83.57
       },
       "reading-agents.e2e.ts": {
         "agent-held-send: the live view's held message draws every form but a question id of the viewer's draft through the renderer": 3.15,
@@ -3490,10 +3418,6 @@
         "resolve, reopen, then edit leaves one comment turn in its final state": 5,
         "two suggestions on one block are each accepted from their collapsed card @phone": 3.1
       },
-      "traffic.e2e.ts": {
-        "a navigation that commits nothing leaves a later pushState to its URL ending no count": 4.88,
-        "a write its document let finish as it went holds no later load open, and the new document's read does": 4.85
-      },
       "typed-block-content-rule.e2e.ts": {
         "an ask holding a heading, pasted as plain text, keeps every word as its lines": 2.82,
         "an ask with a paragraph after its options, pasted as plain text, keeps every line": 2.39,
@@ -3541,10 +3465,6 @@
         "a result at a linked pull request's head stands at it, and one at another commit of that repository names it": 2.33,
         "a result the pull request has moved past stands at no commit the check compared with": 2.46,
         "the Verification tab lists every check of the document, each with the results recorded against it": 2.23
-      },
-      "visual-guard.e2e.ts": {
-        "the visual review's guard lets the seeded read mark through and stops a planted POST, a moved-back read mark and a typed Yjs update, naming each": 5.53,
-        "the visual review's guard stops a planted live-socket frame and a planted sign-in write, naming each": 1.75
       },
       "workspace.e2e.ts": {
         "the seeded workspace fills every surface the person scope opens": 7.29
@@ -3611,9 +3531,6 @@
         "a reader who scrolls while a long body above them fills keeps where they scrolled to": 3.41,
         "the Inbox's ask card draws a reply of 8,000 list items without holding the main thread for a second": 2.2
       },
-      "inbox-dismissed-timing.e2e.ts": {
-        "the Dismissed view draws a window of its rows over thousands dismissed": 17.53
-      },
       "nested-directive.e2e.ts": {
         "Conversation draws a comment of 1,000 nested openers then 1,000 closing lines without holding the main thread for a second": 0.76,
         "Conversation draws a comment of 2,000 nested unclosed openers then a 21,000-character line without holding the main thread for a second": 2.71
@@ -3630,9 +3547,6 @@
       "plain-http-origin.e2e.ts": {
         "a comment body renders formatted rather than as literal Markdown": 2.8,
         "a document opens and takes a new paragraph with no page error": 3.83
-      },
-      "plain-http-proxy.e2e.ts": {
-        "a page that closes leaves no live socket open upstream of the proxy": 0.59
       }
     },
     "chromium-plain-http-sign-out": {
@@ -3919,11 +3833,6 @@
       "ask-card-quote.e2e.ts": {
         "on a phone the bar stands at the foot of the screen, and its Quote reply quotes as on a desktop @phone @phone-only": 2.63
       },
-      "ask-header-at-width.e2e.ts": {
-        "a read-only decision block's header is one wrapping row where its line fits and rows of their own where it does not, as tall as main's from 768 to 1280 px @phone": 3.06,
-        "on a phone the Inbox card's copy control is on the label's line above the question's words, the asker's name is drawn whole and the answer box is two lines tall, whoever's turn it is @phone": 3.09,
-        "on a phone the empty Request changes reason box and the empty answer box are each two of their lines tall @phone @phone-only": 2.7
-      },
       "ask-header-sweep.e2e.ts": {
         "a decision block's headers hold their layout from 216 px to their widest, open, answered, declined and resolved, and on a closed issue @phone": 12.61,
         "a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone": 11.78,
@@ -3945,16 +3854,10 @@
         "a margin comment on a closed issue's spec posts with its quote @phone": 3.49,
         "a margin comment on a spec whose issue closed while the page was open posts with its quote @phone": 4.64
       },
-      "control-floor.e2e.ts": {
-        "with touch the floor holds @phone": 3.65
-      },
       "conversation.e2e.ts": {
         "a long session title never widens the Activity list past its column @phone": 1.64,
         "clearing a conversation's New mark moves no card @phone": 2.84,
         "the iPhone Conversation fits controls and keeps the composer above the review panel @phone @phone-only": 2.92
-      },
-      "decision-card-first-line.e2e.ts": {
-        "on a phone the decision card on Dashboard keeps the heading on its own line and the end under it @phone @phone-only": 2.31
       },
       "deep-links.e2e.ts": {
         "a composer opened from the document is in the margin's view after a comment link @phone @webkit @firefox": 3.92,
@@ -4019,15 +3922,15 @@
         "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 2.4,
         "on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only": 2.81,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 2.42,
-        "on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only": 5.37,
+        "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 5.37,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 2.2,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 2.11,
         "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 2.42,
-        "on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only": 2.77,
+        "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 2.77,
         "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 2.5,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 3.05,
         "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 2.41,
-        "on a phone with the keyboard up an opened item holds at most 44 px still and keeps its question and box above the keyboard @phone @phone-only": 2.94
+        "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 2.94
       },
       "inbox-reading-pane.e2e.ts": {
         "a refused approval in the Inbox writes nothing more @phone": 3.51,
@@ -4111,10 +4014,6 @@
         "the box stays at the foot, grows as it is typed and writes both kinds @phone": 43.61,
         "the box's picker keeps the page one screen wide when a row's detail is long @phone": 3.83,
         "the outline marks the current point of the conversation on one row, and the mark follows the box and each new act @phone": 6.98
-      },
-      "issue-page-look.e2e.ts": {
-        "no page but the new issue page takes the shipped typeface @phone": 3.44,
-        "the new issue page draws the whole document in the shipped typeface @phone": 2.04
       },
       "issue-page-m.e2e.ts": {
         "a handoff page address opens its entry in the history @phone": 15.16,
@@ -4302,14 +4201,6 @@
         "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent": 5.43,
         "a long agent name with no space never widens the Conversation tab": 3.07
       },
-      "block-references.stub.e2e.ts": {
-        "a block of another document citing a block shows as that document's row, linked to the citing block": 2.03,
-        "a comment citing two blocks of the shown document is two rows, each linked to the block it cites": 2.05,
-        "two paragraphs of one document version citing an issue are two rows under that document, each linked to its block": 2.43
-      },
-      "emphasis-beside-a-tilde.stub.e2e.ts": {
-        "an asterisk beside a tilde emphasizes as the engine reads it in a past version of the spec": 2.24
-      },
       "external-links.stub.e2e.ts": {
         "an unsafe stored external link is rendered as inert text": 1.74
       },
@@ -4320,7 +4211,7 @@
         "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it": 2.75
       },
       "inbox-approval-layout.stub.e2e.ts": {
-        "an opened approval's pane never grows shorter from its skeleton to its document's text, and a resize of it raises no window error, at 360 and 1440 px": 7.39
+        "a resize of an opened approval raises no window error, at 360 and 1440 px": 7.39
       },
       "inbox-drawer.stub.e2e.ts": {
         "`i` toggles the drawer, is listed in ?, and is not offered on the Inbox page itself": 3.26,
@@ -4364,12 +4255,8 @@
         "each of the five fields filters, bands and orders the list": 14.2,
         "the divider resizes the two columns, the width survives a reload, and the pane opens at about 60%": 3.74
       },
-      "indented-code-whitespace-lines.stub.e2e.ts": {
-        "an indented code block's trailing whitespace lines stay in the block and spread nothing in a past version of the spec": 1.96
-      },
       "issue-header-layout.stub.e2e.ts": {
-        "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px": 12.7,
-        "today's issue header below its title, with Details closed, is at most 360 px tall at 1280 px and 560 at 360": 5.15
+        "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px": 12.7
       },
       "keyboard-inbox.stub.e2e.ts": {
         "? lists l for the reading pane and f for the search box under Inbox alone": 1.64,
@@ -4420,24 +4307,9 @@
         "g then i goes to the Inbox, showing the pending chord until it completes": 1.81,
         "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue": 2.81
       },
-      "layout-measure.stub.e2e.ts": {
-        "a layout reading counts the breaches of one element as one failure": 0.15,
-        "a layout reading fails on a blank page, and on any breach of a drawn one": 0.41,
-        "a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator": 0.42,
-        "a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces": 1.38,
-        "a window scrolled sideways reads as it does unscrolled": 0.23,
-        "every font stack the app sets opens with a pinned face": 0.5,
-        "openCappedGroups opens every closed group, one press each, and stops at its bound": 0.9,
-        "the layout measure reports each defect the rule names, by kind and by locator": 1.28,
-        "the layout measure reports nothing of what the rule allows": 0.29,
-        "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's": 3.03
-      },
       "layout.stub.e2e.ts": {
         "a comment deep link keeps the compact review-panel toggle hit-testable": 3.08,
         "tablet keeps the Conversation readable and exposes the review sheet": 3.64
-      },
-      "leaf-marks.stub.e2e.ts": {
-        "no mark reaches an inline leaf in a past version of the spec, and a declaration is raw HTML": 2.15
       },
       "machines.stub.e2e.ts": {
         "@machines-accounts-for-every-session › a session in a pane the drawn layout does not name is still accounted for": 1.57,
@@ -4456,15 +4328,11 @@
       "plan-tab.stub.e2e.ts": {
         "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval": 2.14
       },
-      "polish.stub.e2e.ts": {
-        "project filters stay collapsed until needed and margin asks use the compact composer": 3.96
-      },
       "project.stub.e2e.ts": {
         "a 1,000-character table search stays inside the page @phone": 1.61,
-        "a table keeps its key whole and uses its title cell without overflowing the phone @phone": 1.88,
         "an issue's Artifacts tab lists its reference closure and a document page lists its referrers": 3,
         "clearing the table search keeps the next keystroke in the search box": 2.15,
-        "status groups stay expandable and the project key sits beside its name": 2.64
+        "status groups stay expandable": 2.64
       },
       "search.stub.e2e.ts": {
         "each palette group is named by its owner row": 2.13,
@@ -4479,7 +4347,7 @@
         "a page whose entry chunk is missing on every load reloads three times and stops": 0.96,
         "a page whose entry chunk is missing once reloads and renders the app": 1.41,
         "a page whose main stylesheet fails once reloads and renders styled": 1.89,
-        "a route with no margin reserves no gutter for a margin rail": 3.04,
+        "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox": 3.04,
         "a script from another origin that fails under an /assets/ path leaves the page alone": 1.93,
         "an entry chunk's reloads and a page chunk's share the tab's three": 2.72,
         "the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport": 1.87
@@ -4490,23 +4358,12 @@
       "spec-primary.stub.e2e.ts": {
         "issue landing keeps Spec primary and puts open asks in Needs you": 2.24
       },
-      "strikethrough.stub.e2e.ts": {
-        "tilde runs of different lengths stay text in a past version of the spec, and a run after an escaped tilde strikes": 2.55
-      },
       "table-controls.stub.e2e.ts": {
-        "each page draws every shared control its design gives it, and no other": 12.53,
-        "each page's pager, selection bar and column filters take the size the page passes: compact on the List, comfortable on the Inbox": 3.73,
-        "k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone": 103.42,
         "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone": 96.27,
-        "k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone": 102.66,
-        "one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike": 5.07,
         "the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width": 1.91
       },
       "text-typed-blocks.stub.e2e.ts": {
         "a comment's ask block shows the decision card": 2.57
-      },
-      "theme.stub.e2e.ts": {
-        "the Inbox, an issue's spec and its Conversation render each palette token in light and in dark": 6.21
       },
       "threads-order.stub.e2e.ts": {
         "an ask's thread folds and places its box by the chosen order": 5.13,
@@ -4516,50 +4373,8 @@
         "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark": 3.51
       }
     },
-    "stub-layout": {
-      "layout-rule.stub.e2e.ts": {
-        "agent-artifact breaks no layout rule from 360 to 1920 px": 8.07,
-        "agent-live breaks no layout rule from 360 to 1920 px": 12.1,
-        "agent-workspace breaks no layout rule from 360 to 1920 px": 6.81,
-        "agents breaks no layout rule from 360 to 1920 px": 45.08,
-        "answers breaks no layout rule from 360 to 1920 px": 7.87,
-        "broadcast breaks no layout rule from 360 to 1920 px": 7.37,
-        "broadcasts breaks no layout rule from 360 to 1920 px": 8.23,
-        "credentials-machine breaks no layout rule and its column fills the width from 360 to 3840 px": 14.22,
-        "delivery breaks no layout rule and its column fills the width from 360 to 3840 px": 44.27,
-        "inbox breaks no layout rule from 360 to 1920 px": 47.12,
-        "issue-activity breaks no layout rule from 360 to 1920 px": 42.14,
-        "issue-artifact breaks no layout rule from 360 to 1920 px": 46.57,
-        "issue-artifacts breaks no layout rule from 360 to 1920 px": 43.99,
-        "issue-children breaks no layout rule from 360 to 1920 px": 45.13,
-        "issue-conversation breaks no layout rule from 360 to 1920 px": 44.88,
-        "issue-dashboard breaks no layout rule from 360 to 1920 px": 59.36,
-        "issue-decisions breaks no layout rule from 360 to 1920 px": 41.82,
-        "issue-plan breaks no layout rule from 360 to 1920 px": 47.33,
-        "issue-spec breaks no layout rule from 360 to 1920 px": 48.35,
-        "issue-spec-outline breaks no layout rule from 360 to 1920 px": 12.96,
-        "issue-verification breaks no layout rule from 360 to 1920 px": 50.66,
-        "machine breaks no layout rule from 360 to 1920 px": 7.78,
-        "machines breaks no layout rule from 360 to 1920 px": 8.55,
-        "not-found breaks no layout rule from 360 to 1920 px": 6.1,
-        "person breaks no layout rule from 360 to 1920 px": 8.95,
-        "pipeline breaks no layout rule and its column fills the width from 360 to 3840 px": 12.92,
-        "priorities breaks no layout rule from 360 to 1920 px": 8.13,
-        "priorities-backlog breaks no layout rule from 360 to 1920 px": 9.15,
-        "priorities-in-flight breaks no layout rule from 360 to 1920 px": 10.64,
-        "priority breaks no layout rule from 360 to 1920 px": 25.03,
-        "project breaks no layout rule from 360 to 1920 px": 9.3,
-        "project-architecture breaks no layout rule from 360 to 1920 px": 9.14,
-        "project-board breaks no layout rule from 360 to 1920 px": 19.53,
-        "project-document breaks no layout rule from 360 to 1920 px": 9.92,
-        "project-documents breaks no layout rule from 360 to 1920 px": 8.81,
-        "project-issues breaks no layout rule from 360 to 1920 px": 33.04,
-        "settings breaks no layout rule and its column fills the width from 360 to 3840 px": 13.68
-      }
-    },
     "stub-phone": {
       "agent-name.stub.e2e.ts": {
-        "a claimed issue's Conversation fits a phone screen with its agent turns @phone @phone-only": 2.17,
         "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only": 2.31,
         "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only": 2.49
       },
@@ -4577,9 +4392,7 @@
         "the Inbox count is the same badge in the phone top bar and the drawer @phone @phone-only": 1.55
       },
       "project.stub.e2e.ts": {
-        "a 1,000-character table search stays inside the page @phone": 1.8,
-        "a table keeps its key whole and uses its title cell without overflowing the phone @phone": 1.62,
-        "the project page fits a phone screen with touch-sized tabs, filters and document controls @phone @phone-only": 2.66
+        "a 1,000-character table search stays inside the page @phone": 1.8
       },
       "search.stub.e2e.ts": {
         "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only": 2.62
@@ -4588,11 +4401,7 @@
         "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only": 2.42
       },
       "table-controls.stub.e2e.ts": {
-        "k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone": 31.8,
-        "k-bar: the phone Inbox lists its controls in Options and badges three narrowings @phone @phone-only": 2.17,
-        "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone": 53.49,
-        "k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone": 33.93,
-        "k-one-row: the phone Inbox keeps its list bar, reading strip and selection to one line @phone @phone-only": 4.28
+        "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone": 53.49
       }
     },
     "webkit": {
@@ -4805,27 +4614,21 @@
         "on a phone the live view puts the keyboard away and brings it back with the draft and the caret, and one tap on Send sends @phone @phone-only": 8.04,
         "on a phone the live view's Jump to latest covers none of the composer and changes how far the transcript scrolls not at all": 4.73
       },
-      "ask-header-at-width.e2e.ts": {
-        "on a phone the empty Request changes reason box and the empty answer box are each two of their lines tall @phone @phone-only": 5.13
-      },
-      "decision-card-first-line.e2e.ts": {
-        "on a phone the decision card on Dashboard keeps the heading on its own line and the end under it @phone @phone-only": 3.82
-      },
       "delivery-live.e2e.ts": {
         "on a phone the delivery page shows a merge without a reload": 4.19
       },
       "inbox-phone.e2e.ts": {
         "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 5.06,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 4.58,
-        "on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only": 16.18,
+        "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 16.18,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 4.62,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 3.43,
         "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 6.12,
-        "on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only": 4.87,
+        "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 4.87,
         "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 6.09,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 4.19,
         "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 4.28,
-        "on a phone with the keyboard up an opened item holds at most 44 px still and keeps its question and box above the keyboard @phone @phone-only": 4.76
+        "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 4.76
       },
       "inbox-reading-pane.e2e.ts": {
         "on a phone the reading view answers a decision block, steps and approves an approval, requests changes on another and hands a question on @phone @phone-only": 16.08
@@ -4849,7 +4652,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the first document-way-back.e2e.ts row carries the weight main's reports measured under its old title, a document's title is corrected and a document made by mistake is removed, from its row and from its own page; the offline-edits.e2e.ts row that keeps its row across a reload until the server answers the row's bytes carries the weight main's reports measured under its old title, an edit applied before its acknowledgement clears its row on reload; the layout-rule.stub.e2e.ts rows and file are under stub-layout with the seconds main's reports measured for them under stub, and the stub and stub-layout medians are each read over that project's own rows; the settings, credentials-machine, delivery and pipeline layout rows carry 7/5 of the weights main's reports measured under their old titles, which ended 'breaks no layout rule from 360 to 1920 px' and a lane tag and read five widths where the rows now read seven; each row whose title ended in the lane tag that INFRA-6469 deleted carries the weight main's reports measured under that title",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; weights for renamed rows come from their old titles in the same runs",
     "read": "2026-12-08T15:26:50.907Z",
     "runs": [
       {

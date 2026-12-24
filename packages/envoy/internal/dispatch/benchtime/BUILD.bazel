@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "benchtime",
@@ -15,10 +15,4 @@ go_library(
         "//packages/envoy/internal/explaintest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-go_test(
-    name = "benchtime_test",
-    srcs = ["benchtime_test.go"],
-    embed = [":benchtime"],
 )

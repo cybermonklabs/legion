@@ -1,9 +1,3 @@
-# One browser-job.sh run of cybermonklabs/legion: `bazel test --config=ci` of the named targets at
-# one commit (and a patch), in a build pod of the image ci.yaml's test-browser job runs in, as that
-# job's uid 1001. pod.sh, which render.sh puts into the args, says what the pod does. render.sh
-# fills every @...@ value; the namespace, the label domain, the classes and the bucket are the
-# catalog's (browser-job.sh reads them at run time), so this public file names none of them.
-# browser-job.sh dry-runs it on the server, creates it, follows its pod and deletes it.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -13,14 +7,10 @@ metadata:
     owner: &owner @OWNER@
     project: &project @PROJECT@
     @LABEL_DOMAIN@/omp-session: &omp-session "@SESSION@"
-    # browser-job.sh deletes the Job by this label, so a Job whose name it never read goes too.
     @LABEL_DOMAIN@/browser-job-run: @RUN@
   annotations:
     @LABEL_DOMAIN@/omp-session-title: &omp-session-title '@TITLE@'
 spec:
-  # A Spot reclaim or a drain starts the run again from the start, at most twice; any other end of
-  # the container that is not exit 0 ends the Job, since pod.sh exits 0 once it has reported, a
-  # failed setup included, and a rerun would fail the same way.
   backoffLimit: 2
   podReplacementPolicy: Failed
   podFailurePolicy:
@@ -41,7 +31,7 @@ spec:
       annotations:
         @LABEL_DOMAIN@/omp-session-title: *omp-session-title
         size.@LABEL_DOMAIN@/source: placeholder
-        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder: @CPU@ cores and @MEM@ for Bazel building the web build and the server, and one four-worker browser target at a time, as each target is tagged exclusive and cpu:4"}'
+        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder: @CPU@ cores and @MEM@ for Bazel building the web build and the server, and one four-worker browser target at a time, as each target is tagged exclusive-if-local and cpu:16"}'
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -55,11 +45,6 @@ spec:
         runAsGroup: 1001
         fsGroup: 1001
       volumes:
-      # The checkout, Bazel's output base, its disk and repository caches, the outputs and their
-      # archives: all on the claim, never on the container's own ephemeral storage. The claim is
-      # /tmp as well: a real-stack target's suite starts its file store under /tmp when no
-      # RUNNER_TEMP reaches it (the case under Bazel), and SeaweedFS grows no volume on the
-      # container's small root, so the store never gets ready.
       - name: work
         ephemeral:
           volumeClaimTemplate:
@@ -83,7 +68,6 @@ spec:
         - {name: BJ_BUILD, value: "@BUILD@"}
         - {name: BJ_PATCH, value: "@PATCH@"}
         - {name: BJ_SELECT, value: "@SELECT@"}
-        - {name: BJ_LANE, value: "@LANE@"}
         - {name: BJ_CACHE, value: "@CACHE@"}
         - {name: BJ_CACHE_SAVE, value: "@CACHE_SAVE@"}
         - {name: BJ_BUCKET, value: "@BUCKET@"}
@@ -98,6 +82,8 @@ spec:
 @POD_SH@
         - browser-job
         - https://github.com/cybermonklabs/legion
+        - |
+@RUNTIME_INPUTS_SH@
         volumeMounts:
         - {name: work, mountPath: /work}
         - {name: work, mountPath: /tmp}

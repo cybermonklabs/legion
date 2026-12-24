@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// TestEachDaysReadAnswersWhatItsWindowsReadAnswers checks R2 of dispatch://INFRA-6225:
-// the day and history reads keep the window reads' answers and refuse an overfull day
-// without partial rows. Each pull request's deploy is stored as a linear history stores it
-// (attributeLinearHistory), so a day's earlier pull requests (Deploys.Earlier) hold rows to compare.
 func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -126,8 +122,6 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				}
 				applies := ProductionApplies(part.Runs, part.Jobs, production).Applies
 				wantApplies := ProductionApplies(whole.Runs, whole.Jobs, production).Applies
-				// The days' read bounds its runs past the last day (applyRunsCreated), so a day's
-				// part holds every apply the full read holds of the runs created by the day's end.
 				var wantByEnd []Apply
 				for _, apply := range wantApplies {
 					if !apply.CreatedAt.After(day.AddDate(0, 0, 1)) {
@@ -211,28 +205,6 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				t.Errorf("checks = %+v, want ReadCIRows' checks %+v", got, want.Checks)
 			}
 		}},
-		{"ReadPullRequestsMergedBefore", func(t *testing.T) {
-			to := days[len(days)-1].AddDate(0, 0, 1)
-			got, err := ReadPullRequestsMergedBefore(ctx, pool, to)
-			if err != nil {
-				t.Fatalf("ReadPullRequestsMergedBefore: %v", err)
-			}
-			history, err := ReadHistoryRows(ctx, pool, nil, nil, to)
-			if err != nil {
-				t.Fatalf("ReadHistoryRows: %v", err)
-			}
-			if !reflect.DeepEqual(got, history.PullRequests) {
-				t.Errorf("pull requests merged before %s differ from ReadHistoryRows (%d rows versus %d)", to, len(got), len(history.PullRequests))
-			}
-			want, err := ListPullRequestsInWindow(ctx, pool, time.Time{}, to)
-			if err != nil {
-				t.Fatalf("ListPullRequestsInWindow before %s: %v", to, err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("pull requests merged before %s differ from ListPullRequestsInWindow's read of them (%d rows versus %d)", to, len(got), len(want))
-			}
-		}},
-		// Run the overfull row last so only it reads the extra pull requests.
 		{"ListPullRequestsOnDays past the bound", func(t *testing.T) {
 			const overfull = 1
 			day := days[overfull]

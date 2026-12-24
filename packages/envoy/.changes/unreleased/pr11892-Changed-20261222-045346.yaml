@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge bot uses `ci-ok` for a split CI run and `ci` for a run with just that job.
+  It reads failed targets from the one-job run's `bazel-bep` artifact. Target labels without
+  input files do not identify a responsible pull request or permit a keyed retry.
+time: 2026-12-22T04:53:46Z
+custom:
+    Issue: pr11892

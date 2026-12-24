@@ -1,107 +1,3 @@
-/** `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>]
- *  [--deadline <s>] --out <dir>`: runs one lane of the Dispatch unit suite with every test run `k`
- *  times, and reports each row that failed.
- *
- *    bun run test:repeat --lane web --out /tmp/repeat-web
- *    bun run test:repeat --lane web-cold --reruns 1 --out /tmp/repeat-web-cold
- *    bun run test:repeat --lane harness --reruns 5 --seed 1234 --out /tmp/repeat-harness
- *    bun run test:repeat --lane harness --deadline 7800 --out /tmp/repeat-harness
- *
- *  The web lane is `bun run test:web web/src`. The web-cold lane is
- *  `bun run test:web:cold web/src`: the web lane with each module the web app loads lazily held
- *  back on each load once a file's rows begin, as web/src/__tests__/hold-lazy-loads.ts lists
- *  them. A rerun of a file keeps the modules its first run loaded, so only the first run of each
- *  file is cold: run that lane with `--reruns 1`. The harness lane is
- *  `bun run test:harness e2e/__tests__`. The tool runs the lane from this package's directory,
- *  whatever directory it starts in. It adds `--seed`, `--rerun-each` and Bun's junit reporter. It
- *  prints the seed before the run starts, so a run killed midway still names its seed. During the
- *  run it prints only Bun's summary lines. Bun's whole output goes to `<out>/bun.log`.
- *
- *  `<out>` then holds `junit.xml`, `bun.log`, `report.json` and `report.md`. Where
- *  `GITHUB_STEP_SUMMARY` is set, `report.md` is also appended to the file it names. Under GitHub
- *  Actions the tool prints one `::error` per failure that belongs to no row, then one per file
- *  whose runs are projected past the deadline, then one per file running at the stop, then one
- *  per file a worker died in, then one per failing row, and one `::notice` with the totals.
- *  GitHub keeps at most 10 errors a step, so when there are more, the tenth error says how many
- *  more failures report.md lists.
- *
- *  While Bun runs, the tool reads MemTotal and MemAvailable from /proc/meminfo, once at the start
- *  and then every 5 s. The report gives MemTotal, the lowest MemAvailable, and the difference,
- *  which is the most memory in use that a reading saw. That is the whole machine's memory: it
- *  counts every process on the machine, not Bun's alone. Where /proc/meminfo cannot be read, as
- *  on a machine that is not Linux, the report says that memory was not measured.
- *
- *  The reader reads the junit file Bun 1.4.4 writes, and only that grammar. It was measured on
- *  real runs:
- *
- *  - one top-level `<testsuite>` per file. Its `file` is the path from the directory Bun ran in,
- *    which is packages/dispatch for every lane;
- *  - one nested `<testsuite>` per `describe`. A rerun may open it again or add to the one before,
- *    so the reader knows a row by its describe names, not by the element;
- *  - every rerun of a file in that file's one top-level suite, after the run before it, so the
- *    runs of a row are its `<testcase>`s in document order;
- *  - `<failure>` or `<skipped/>` in a `<testcase>` (a todo row is skipped too). A failure's
- *    message is its `message`. Bun writes none for an error with no message, such as
- *    `new Error("")` or a thrown string, and writes the error's text and stack only as the
- *    failure's body. Where `message` is missing or empty, the reader takes the body instead.
- *    Bun writes no other text between its tags;
- *  - `<properties>` in each suite under GitHub Actions, which the reader passes over;
- *  - no junit file at all when no testcase ran.
- *
- *  A file that fails to load leaves no suite in the junit file. Bun counts it on a ` N error`
- *  line of its summary, and the report names that count as a failure that belongs to no row.
- *
- *  A leg's deadline. A SIGTERM or a SIGINT the tool receives is a stop: the workflow runs the
- *  tool under `exec timeout --foreground --signal=TERM` inside its step's budget, which sends
- *  the tool that SIGTERM at the deadline, and which passes on the SIGINT that GitHub's runner
- *  sends the step's top process when it cancels the step or the step reaches its budget. The
- *  tool adds e2e/tools/unit-repeat-progress.ts to the lane's preloads, which writes to
- *  `<out>/progress.jsonl` where each test file is: which run of it, which row of that run. On a
- *  stop while Bun runs the tool reads that file first, then passes the signal on to Bun. Once Bun
- *  has ended, it runs each running file alone under the seed to read its rows' names, and writes
- *  the report as for any run. The report names each test file a worker was in: the file, its
- *  run, the row of that run by its place in the seed's order and its name, how long since that
- *  file's last event, and the command that runs the file again in that order. A stop that comes
- *  after Bun has ended by itself, while the tool writes its report, is named in the report too,
- *  beside every result Bun wrote. The tool listens for both signals until its report is written,
- *  so a stop never ends it with no report.
- *
- *  A file that cannot end in time. Bun runs every run of a test file one after another, in the
- *  one worker that loaded it, so a file whose one run takes long holds its worker for that run
- *  times the reruns, whatever the other workers do. With `--deadline <s>`, the leg's deadline in
- *  seconds, the tool reads what the progress file added, nominally every 5 s, while Bun runs, and
- *  for each file with a run ended projects the soonest its last run can end: the end of its latest
- *  ended run, then each run still to come as fast as its fastest ended one. Where that comes past
- *  the deadline, the leg cannot pass unless a later run of the file is faster than every one
- *  before it, and the tool stops it then, as a stop at the deadline stops it, rather than run on
- *  to the deadline. The report names each such file first, with its runs ended, its fastest run
- *  and the projection. The projection counts from Bun's start, which comes a little after the
- *  step's `timeout` starts its count, so it errs
- *  toward no stop. A file whose projection stays inside the deadline does not trigger a stop of
- *  the leg, and without `--deadline` the tool projects nothing.
- *
- *  A worker, or Bun's test process, killed from outside Bun ends Bun early: Bun gives the file a
- *  `(worker crashed)` testcase, or writes no junit file at all, and names no row. The progress
- *  file still says where each worker was, so the report names each file a worker died in by its
- *  run and its row, as a stop does, and so it does for a worker that died before a stop. The
- *  progress file stays in `<out>` after a stop or a failed run; after a run that passed it is
- *  removed, since the junit file then holds every row's result.
- *
- *  Bun and each run that reads names run in a process group of their own, and the tool kills
- *  each group whole: Bun's when its grace after the stop has passed, a names run's when its bound
- *  has passed, and every group once it has ended, so that no process of a run outlives the tool.
- *  Both bounds are settable (`stopBounds` below), and the report says when one of them ended a
- *  run.
- *
- *  A run that read nothing is refused, not reported as clean. The exit status is 1 when a row
- *  failed, when Bun exited non-zero, when no testcase was read, when a failure belongs to no
- *  row, or when the run was stopped. It is 2 for a bad command line, and 0 otherwise. An `--out`
- *  that cannot be the output directory - a file, a path under a file, a place the tool may not
- *  write - is a bad command line too, refused before Bun starts, and so is a nonempty value of
- *  a bound's variable or `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is no whole number of
- *  milliseconds of at least 1, and so is a `--deadline` that is no whole number of seconds of
- *  at least 1.
- */
 import {
   appendFileSync,
   closeSync,
@@ -117,83 +13,47 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-export type Lane = "web" | "web-cold" | "harness";
+export type Lane = "web" | "web-cold";
 
 interface LaneScript {
-  /** The script of package.json that runs the lane. */
   readonly script: string;
-  /** The directory the lane tests. */
   readonly target: string;
 }
 
 const lanes: Readonly<Record<Lane, LaneScript>> = {
   web: { script: "test:web", target: "web/src" },
   "web-cold": { script: "test:web:cold", target: "web/src" },
-  harness: { script: "test:harness", target: "e2e/__tests__" },
 };
 
 const laneNames = Object.keys(lanes);
 
-/** Whether `text` is the name of a lane. */
 function isLane(text: string): text is Lane {
   return Object.hasOwn(lanes, text);
 }
 
-/** This package's directory. Every lane runs from it. */
 const packageDirectory = fileURLToPath(new URL("../..", import.meta.url));
 
-/** The preload that writes where each test file is, which a stop reads. */
 const progressPreload = fileURLToPath(new URL("./unit-repeat-progress.ts", import.meta.url));
 
-/** The largest seed Bun 1.4.4 accepts. Its `--seed` takes a decimal number from 0 to 2^32 - 1. */
 const MAX_SEED = 2 ** 32 - 1;
 const DEFAULT_RERUNS = 20;
-/** How many characters of a failure's message the report keeps. */
 const MESSAGE_LIMIT = 500;
-/** How many lines of bun.log the report shows when a failure belongs to no row. */
 const LOG_TAIL_LINES = 40;
-/** The most `::error` annotations GitHub keeps for one step. GitHub's REST "Check runs" page says:
- *  "GitHub Actions are limited to 10 warning annotations and 10 error annotations per step". */
 const ERROR_LIMIT = 10;
-/** How often the tool reads /proc/meminfo while Bun runs. */
 const MEMORY_SAMPLE_MS = 5_000;
-/** The two bounds of a stop, each a hang guard that decides no verdict on its own: `grace`, how
- *  long Bun gets to end after the stop is passed on to it, before the tool kills Bun's whole
- *  process group; and `names`, how long the run that reads a running file's rows' names gets
- *  before its process group is killed. The report says when either of them ended a run.
- *
- *  Each default is at least three times the largest reading of its kind. The readings come from
- *  nine stopped legs, three of each lane, on 2026-11-20. Each leg ran under the workflow's own
- *  `timeout` on 4 CPUs with 8 busy loops on them, with the box at a load of 383 to 671, and was
- *  stopped before its lane ended:
- *  - Bun ended 86 to 966 ms after the stop. 3 x 966 ms is 2.9 s, and the grace is 10 s.
- *  - 31 names runs, 3 or 4 at once in each leg, took 57 ms to 4,178 ms. 3 x 4,178 ms is 12.5 s,
- *    and the bound is 20 s.
- *  Together they keep the report inside the 60 s that the step's `timeout --kill-after` gives the
- *  tool after the stop. A caller sets either bound with its variable, a whole number of
- *  milliseconds. */
 const stopBounds = {
   grace: { variable: "DISPATCH_UNIT_REPEAT_STOP_GRACE_MS", defaultMs: 10_000 },
   names: { variable: "DISPATCH_UNIT_REPEAT_NAMES_BOUND_MS", defaultMs: 20_000 },
 } as const;
-/** How often, nominally, the tool reads what the progress file added, to project whether each
- *  file's runs can end by the deadline, while Bun runs with `--deadline`. Each read decides from
- *  the runs that had ended by then. Settable with its variable, as the stop bounds are. */
 const projectionCheck = {
   variable: "DISPATCH_UNIT_REPEAT_PROJECTION_MS",
   defaultMs: 5_000,
 } as const;
-/** How long Bun's pipes get to close after Bun ended on a stop, before the tool stops reading
- *  them: a process Bun left behind can hold a pipe open, and the report must not wait on it. */
 const PIPE_GRACE_MS = 2_000;
-/** The name of the testcase Bun 1.4.4's junit file gives a file whose `--parallel` worker ended
- *  before it reported, with the message "worker process crashed before reporting results". */
 const WORKER_CRASHED = "(worker crashed)";
 
-/** The value `--lane` takes, as the usage writes it: `<web|web-cold|harness>`. */
 const laneChoice = `<${laneNames.join("|")}>`;
 
-/** The lanes as a refusal names them: `web, web-cold or harness`. */
 const laneList = `${laneNames.slice(0, -1).join(", ")} or ${laneNames.at(-1)}`;
 
 const usage =
@@ -218,20 +78,15 @@ export interface RepeatOptions {
   readonly reruns: number;
   readonly seed: number;
   readonly out: string;
-  /** The leg's deadline in seconds, which a file's projected runs are held to, or null for no
-   *  projection. */
   readonly deadlineSeconds: number | null;
 }
 
-/** The options of a good command line, or what is wrong with a bad one. */
 export type Parsed = { readonly options: RepeatOptions } | { readonly problem: string };
 
-/** A random seed from the whole range Bun accepts. */
 function randomSeed(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0];
 }
 
-/** The number `text` spells in decimal digits, or undefined for anything else. */
 function wholeNumber(text: string): number | undefined {
   if (!/^[0-9]+$/.test(text)) return undefined;
   const value = Number(text);
@@ -242,7 +97,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Reads the command line. `seed` gives the seed when the command line names none. */
 export function parseArguments(argv: readonly string[], seed: () => number = randomSeed): Parsed {
   let values: { lane?: string; reruns?: string; seed?: string; deadline?: string; out?: string };
   try {
@@ -285,34 +139,25 @@ export function parseArguments(argv: readonly string[], seed: () => number = ran
 
 export type Outcome = "passed" | "failed" | "skipped";
 
-/** One run of one row, as one `<testcase>` of the junit file says it. */
 export interface Testcase {
   readonly file: string;
-  /** The names of the `describe`s the row is in, outermost first. */
   readonly describe: readonly string[];
   readonly name: string;
   readonly outcome: Outcome;
-  /** The failure's message or, where Bun wrote none, the failure's body: the error's text and
-   *  stack. It is empty unless the testcase failed. */
   readonly message: string;
 }
 
 export interface Junit {
-  /** Each file the junit file holds a suite for, once, in document order. */
   readonly files: readonly string[];
-  /** Every testcase, in document order. */
   readonly testcases: readonly Testcase[];
 }
 
-/** One tag of the junit file. */
 interface Tag {
   readonly name: string;
   readonly attributes: ReadonlyMap<string, string>;
-  /** `open` for `<name>`, `close` for `</name>`, `empty` for `<name/>`. */
   readonly kind: "open" | "close" | "empty";
 }
 
-/** The text between two tags of the junit file, with its entities decoded. */
 interface TextBetween {
   readonly kind: "text";
   readonly text: string;
@@ -326,8 +171,6 @@ const entities: Readonly<Record<string, string>> = {
   quot: '"',
 };
 
-/** An attribute value or a text with its five named entities and its numeric references decoded.
- *  A `&` that starts none of them is refused. */
 function decodeEntities(text: string): string {
   return text.replace(
     /&(?:#x([0-9A-Fa-f]+);|#([0-9]+);|(amp|apos|gt|lt|quot);)?/g,
@@ -342,9 +185,6 @@ function decodeEntities(text: string): string {
 
 const NAME = "[A-Za-z_][-A-Za-z0-9_.:]*";
 
-/** Every tag of `xml`, and every text between two tags that is not white space alone, in order.
- *  It skips the XML declaration and comments. Bun writes such text only as a failure's body, and
- *  quotes every attribute value with `"`. */
 function* tags(xml: string): Generator<Tag | TextBetween> {
   const opening = new RegExp(`<(/?)(${NAME})`, "y");
   const attribute = new RegExp(`\\s+(${NAME})="([^"<]*)"`, "y");
@@ -398,8 +238,6 @@ function attributeOf(tag: Tag, name: string): string {
 
 type OpenTestcase = { -readonly [K in keyof Testcase]: Testcase[K] };
 
-/** The files and testcases of a junit file Bun 1.4.4 wrote. It throws on anything else: a tag or
- *  a text in a place Bun puts none, a tag left open, or a file with no `<testsuites>`. */
 function readJunit(xml: string): Junit {
   const files = new Set<string>();
   const testcases: Testcase[] = [];
@@ -444,13 +282,10 @@ function readJunit(xml: string): Junit {
           if (testcase.outcome === "passed") testcase.outcome = "skipped";
         } else if (testcase.outcome !== "failed") {
           testcase.outcome = "failed";
-          // Bun writes no `message` for an error with no message, and writes the error's text and
-          // stack only as the failure's body, which `read` then takes as the message.
           testcase.message = tag.attributes.get("message") ?? "";
         }
         break;
       default:
-        // `<properties>`, its `<property>`s, and anything else Bun adds outside a row.
         if (parent === undefined) throw misplaced();
     }
     open.push(tag.name);
@@ -493,10 +328,8 @@ function readJunit(xml: string): Junit {
   return { files: [...files], testcases };
 }
 
-/** The junit file's text, or why there is none to read. */
 export type JunitText = { readonly text: string } | { readonly unreadable: string };
 
-/** Reads the junit file at `path`. */
 export function junitAt(path: string): JunitText {
   try {
     return { text: readFileSync(path, "utf8") };
@@ -508,46 +341,29 @@ export function junitAt(path: string): JunitText {
   }
 }
 
-/** What one run of a lane left behind. */
 export interface LaneRun {
   readonly lane: Lane;
-  /** What the lane tested: its directory, or the narrower path a smoke run gives `runLane`. */
   readonly target: string;
   readonly seed: number;
   readonly reruns: number;
   readonly wallMs: number;
-  /** Bun's exit code. It is null when a signal ended Bun. */
   readonly exitCode: number | null;
   readonly signal: string | null;
   readonly junit: JunitText;
-  /** Bun's whole stdout and stderr, as bun.log holds them. */
   readonly log: string;
-  /** The variables GitHub Actions sets. `runLane` passes `process.env`. */
   readonly environment: Readonly<Record<string, string | undefined>>;
-  /** The readings of /proc/meminfo taken while Bun ran. It is empty where none could be read. */
   readonly memory: readonly MemorySample[];
-  /** The stop of the leg, or null where none came: a signal the tool received, while Bun ran or
-   *  while it wrote its report after, or the tool's own stop by its projection, while Bun ran. */
   readonly stop: Stop | null;
-  /** Where Bun's workers were when Bun ended early with no stop while it ran, or null where it
-   *  did not (`endedEarly`). */
   readonly early: EarlyEnd | null;
 }
 
-/** The progress file as the tool read it once Bun had ended early, and the names of the rows of
- *  each file a worker was in, which it read after. */
 export interface EarlyEnd {
-  /** When the tool read it, in milliseconds since the epoch, the clock the progress file writes. */
   readonly at: number;
   readonly progress: { readonly text: string } | { readonly unreadable: string };
   readonly names: Readonly<Record<string, RowNames>>;
   readonly namesRuns: Readonly<Record<string, NamesRunEnd>>;
 }
 
-/** Whether Bun ended early, by no stop of the tool's: it ended by a signal, wrote no junit file
- *  the reader can read, or gave a file a `(worker crashed)` testcase, which Bun 1.4.4 writes for
- *  a file whose worker died before it reported. Then the junit file does not hold every row of
- *  the leg, and the progress file names the row each dead worker was in. */
 export function endedEarly(junit: JunitText, signal: string | null): boolean {
   if (signal !== null || "unreadable" in junit) return true;
   try {
@@ -557,63 +373,37 @@ export function endedEarly(junit: JunitText, signal: string | null): boolean {
   }
 }
 
-/** Whether `testcase` is the one Bun 1.4.4 writes for a file whose worker died before it
- *  reported. */
 function workerCrashed(testcase: Testcase): boolean {
   return testcase.name === WORKER_CRASHED && testcase.describe.length === 0;
 }
 
-/** A stop by a SIGTERM or a SIGINT the tool received. */
 export interface SignalCause {
   readonly by: "signal";
   readonly signal: NodeJS.Signals;
 }
 
-/** The tool's own stop, where each file of `overruns` had its runs projected past the leg's
- *  deadline of `deadlineSeconds`. The tool then passes Bun a SIGTERM, as a stop by a signal
- *  does, but no signal reached the tool. */
 export interface ProjectionCause {
   readonly by: "projection";
   readonly deadlineSeconds: number;
   readonly overruns: readonly Overrun[];
 }
 
-/** What stopped the leg. */
 export type StopCause = SignalCause | ProjectionCause;
 
-/** What every stop holds. Where it came while Bun ran: the progress file as it read at that
- *  moment, before the tool passed the stop on to Bun, and the names of the rows of each file that
- *  was running, which it read once Bun had ended. */
 interface StopReading {
-  /** When it came, in milliseconds since the epoch, the clock the progress file writes. */
   readonly at: number;
-  /** How long after Bun started it came, in milliseconds. */
   readonly afterMs: number;
-  /** The text of `<out>/progress.jsonl`, or why it could not be read. */
   readonly progress: { readonly text: string } | { readonly unreadable: string };
-  /** The pids of the workers the progress file names that were alive at the stop. */
   readonly alive: readonly number[];
-  /** For each running file that had begun a row, its rows' names in the order Bun runs them under
-   *  the leg's seed, or why they could not be read. */
   readonly names: Readonly<Record<string, RowNames>>;
-  /** How Bun ended after the stop, or null where no Bun ran, as in a report built by hand. */
   readonly bunEnd: BoundedEnd | null;
-  /** How each run that read a running file's names ended, by file. */
   readonly namesRuns: Readonly<Record<string, NamesRunEnd>>;
 }
 
-/** A stop of the leg, and what stopped it. One that came while Bun ran is a signal or the tool's
- *  own projection. One that came after Bun had ended by itself, while the tool wrote its report,
- *  is a signal alone. Then no file was running, every result Bun wrote stands, and the progress
- *  file is not read, so `progress` is empty, and `alive`, `names` and `namesRuns` are too. */
 export type Stop =
   | (StopReading & { readonly afterBun: false; readonly cause: StopCause })
   | (StopReading & { readonly afterBun: true; readonly cause: SignalCause });
 
-/** A test file whose runs cannot all end by the leg's deadline, as its ended runs project them:
- *  its runs ended, its fastest ended run, and the soonest its last run can end, from Bun's start,
- *  with each run still to come as fast as that fastest one. The reruns and the deadline are the
- *  leg's, on the report and on the stop's cause. */
 export interface Overrun {
   readonly file: string;
   readonly runsEnded: number;
@@ -621,30 +411,22 @@ export interface Overrun {
   readonly projectedSeconds: number;
 }
 
-/** What the report says of an overrun: the overrun, and the command, run from packages/dispatch,
- *  that runs every run of its file again under the leg's seed. */
 export interface OverrunReport extends Overrun {
   readonly reproduce: string;
 }
 
-/** How a process group the tool started ended against its bound: its time, and whether the
- *  bound passed first and the tool killed the group. */
 export interface BoundedEnd {
   readonly ms: number;
   readonly boundMs: number;
   readonly killed: boolean;
 }
 
-/** How a run that read a file's names ended: as a group against its bound, and whether the tool
- *  ended it once it had read the names it needed, before the run ended by itself. */
 export interface NamesRunEnd extends BoundedEnd {
   readonly read: boolean;
 }
 
-/** A file's rows by name, in the order Bun runs them, or why they could not be read. */
 export type RowNames = { readonly names: readonly string[] } | { readonly unreadable: string };
 
-/** One reading of /proc/meminfo, in KiB, which the file writes as `kB`. */
 export interface MemorySample {
   readonly memTotalKiB: number;
   readonly memAvailableKiB: number;
@@ -672,15 +454,11 @@ export interface Testcases {
 
 export interface FailingRow {
   readonly file: string;
-  /** The names of the row's `describe`s and its own name, joined with ` > ` as Bun prints them. */
   readonly name: string;
   readonly fails: number;
   readonly runs: number;
-  /** The run the row first failed on, counted from 1. */
   readonly firstFailedRun: number;
-  /** The first failure's message, cut to MESSAGE_LIMIT characters. */
   readonly message: string;
-  /** The command, run from packages/dispatch, that runs the row's file again in the same order. */
   readonly reproduce: string;
 }
 
@@ -693,66 +471,32 @@ export type RowlessKind =
   | "stopped"
   | "worker-died";
 
-/** A test file a worker of Bun was in when the leg was stopped, or when that worker or Bun's
- *  test process died with a run of the file not ended, as the progress file says. */
 export interface RunningFile {
   readonly file: string;
-  /** The run of the file it was in, counted from 1. */
   readonly run: number;
-  /** Where in that run it was:
-   *  - `loading`: the run had not begun, so the file's own code ran, which Bun runs again for
-   *    each run of it;
-   *  - `before-first-row`: the run had begun and no row of it, so a `beforeAll` hook ran;
-   *  - `row`: row `rowsBegun` had begun and not ended, so its body ran or a hook after it (the
-   *    preload's `end` comes after the file's own `afterEach` hooks, and a hook that throws skips
-   *    it);
-   *  - `after-row`: row `rowsBegun` had ended, so a hook ran, or the code around the rows;
-   *  - `rows-at-once`: the file runs its rows at once (`describe.concurrent` and its kin), and
-   *    `rowsRunning` of them had begun and not ended, so the row in hand is not told. */
   readonly place: "loading" | "before-first-row" | "row" | "after-row" | "rows-at-once";
-  /** How many rows of that run had begun: in a file that runs one row at a time, the row in hand
-   *  is this one in the seed's order. */
   readonly rowsBegun: number;
-  /** In a file that runs its rows at once, how many rows had begun and not ended; 0 otherwise. */
   readonly rowsRunning: number;
-  /** The name of row `rowsBegun`, its `describe`s first as Bun prints them. Null where no row had
-   *  begun, where the file runs its rows at once, or where the names could not be read. */
   readonly rowName: string | null;
-  /** Why `rowName` is null although a row had begun, or null. */
   readonly nameUnread: string | null;
-  /** Seconds from the file's last event in the progress file to the stop, or to Bun's end where
-   *  no stop came first. */
   readonly quietSeconds: number;
-  /** The command, run from packages/dispatch, that runs the file again in the same order up to
-   *  that run. */
   readonly reproduce: string;
 }
 
-/** The tool's own stop as the report gives it: its cause, each overrun with the command that
- *  runs its file again. */
 export interface ProjectionReport extends ProjectionCause {
   readonly overruns: readonly OverrunReport[];
 }
 
-/** What every stop of the report holds. */
 interface StopReportReading {
   readonly afterSeconds: number;
   readonly running: readonly RunningFile[];
-  /** Why the progress file could not be read, or null where it was read. */
   readonly progressUnreadable: string | null;
-  /** The pids of the workers the progress file names that were alive at the stop. */
   readonly alive: readonly number[];
-  /** The files Bun gave a `(worker crashed)` testcase: it had not taken in their results when
-   *  the stop came. */
   readonly unreported: readonly string[];
-  /** How Bun ended after the stop, against the grace. */
   readonly bunEnd: BoundedEnd | null;
-  /** How each run that read a running file's names ended, against its bound, by file. */
   readonly namesRuns: Readonly<Record<string, NamesRunEnd>>;
 }
 
-/** What the report says of a stop, and what stopped it, as `Stop` holds them: a stop after Bun
- *  had ended by itself, while the tool wrote its report, is a signal alone. */
 export type StopReport =
   | (StopReportReading & {
       readonly afterBun: false;
@@ -760,21 +504,15 @@ export type StopReport =
     })
   | (StopReportReading & { readonly afterBun: true; readonly cause: SignalCause });
 
-/** A failure that belongs to no row. */
 export interface RowlessFailure {
   readonly kind: RowlessKind;
   readonly text: string;
 }
 
-/** The memory of the whole machine while Bun ran, in MiB. It counts every process on the
- *  machine, not Bun's alone. */
 export interface MachineMemory {
   readonly memTotalMiB: number;
-  /** The lowest MemAvailable of the readings. */
   readonly lowestAvailableMiB: number;
-  /** MemTotal minus the lowest MemAvailable: the most memory in use that a reading saw. */
   readonly mostInUseMiB: number;
-  /** How many readings of /proc/meminfo were taken. */
   readonly samples: number;
 }
 
@@ -783,25 +521,16 @@ export interface Report {
   readonly lane: Lane;
   readonly seed: number;
   readonly reruns: number;
-  /** The lane's command, without the reporter flags. */
   readonly command: string;
-  /** Bun's exit code, or the signal that ended it. */
   readonly bunExit: string;
   readonly wallSeconds: number;
-  /** Each total divided by the number of reruns. */
   readonly oneRun: OneRun;
-  /** The testcases of every run together. */
   readonly testcases: Testcases;
   readonly failingRows: readonly FailingRow[];
   readonly rowlessFailures: readonly RowlessFailure[];
-  /** The last lines of bun.log. It is empty unless a failure belongs to no row. */
   readonly bunLogTail: readonly string[];
-  /** The whole machine's memory while Bun ran. It is null where no reading could be taken. */
   readonly machineMemory: MachineMemory | null;
-  /** The stop that came, while Bun ran or while the report was written, or null where none came. */
   readonly stop: StopReport | null;
-  /** Each test file whose worker, or Bun's test process, died with a run of it not ended, before
-   *  a stop or when Bun ended early with no stop, by the place and the row it was in. */
   readonly died: readonly RunningFile[];
   readonly exitCode: 0 | 1;
 }
@@ -826,28 +555,22 @@ function githubRun(environment: LaneRun["environment"]): GithubRun {
   };
 }
 
-/** A count of one run: a whole number, or two decimals when the reruns do not divide it. */
 function perRun(total: number, reruns: number): number {
   return Math.round((total / reruns) * 100) / 100;
 }
 
-/** The number of errors outside any test that Bun's summary counts, from its last ` N error`
- *  line. */
 function bunErrors(log: string): number {
   let count = 0;
   for (const [, errors] of log.matchAll(/^ (\d+) errors?$/gm)) count = Number(errors);
   return count;
 }
 
-/** The last `count` lines of `text`, without the empty one after a final newline. */
 function lastLines(text: string, count: number): string[] {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   return lines.slice(-count);
 }
 
-/** The most memory in use that the readings saw: MemTotal minus the lowest MemAvailable, in MiB.
- *  It answers null for no reading, so that a run with no reading never shows a 0. */
 function machineMemory(samples: readonly MemorySample[]): MachineMemory | null {
   if (samples.length === 0) return null;
   let lowest = samples[0];
@@ -864,7 +587,6 @@ function machineMemory(samples: readonly MemorySample[]): MachineMemory | null {
   };
 }
 
-/** One line of the progress file, as e2e/tools/unit-repeat-progress.ts writes it. */
 type ProgressLine =
   | {
       readonly event: "load";
@@ -880,8 +602,6 @@ type ProgressLine =
       readonly at: number;
     };
 
-/** The line `text` holds, or undefined for one that is not a line the preload writes: the last
- *  line of a file read while a worker wrote to it can be cut short. */
 function progressLine(text: string): ProgressLine | undefined {
   let value: unknown;
   try {
@@ -904,16 +624,11 @@ function progressLine(text: string): ProgressLine | undefined {
     : undefined;
 }
 
-/** Where one load of a test file had got to, as its lines in the progress file say: its runs
- *  begun and ended, its rows begun and ended in its latest run, and, for the projection, when its
- *  latest run began and ended and how long its fastest ended run took, in milliseconds. */
 interface LoadState {
   readonly file: string;
-  /** Whether the file runs its rows at once. */
   readonly atOnce: boolean;
   runs: number;
   done: number;
-  /** The rows begun and ended in its latest run. */
   begun: number;
   ended: number;
   lastAt: number;
@@ -922,8 +637,6 @@ interface LoadState {
   fastestRunMs: number;
 }
 
-/** The loads the progress file's lines have named so far: each by its id, and each worker's
- *  latest by the worker's pid. */
 interface ProgressRead {
   readonly loads: Map<string, LoadState>;
   readonly latest: Map<number, LoadState>;
@@ -933,25 +646,6 @@ function progressRead(): ProgressRead {
   return { loads: new Map(), latest: new Map() };
 }
 
-/** Takes one line of the progress file into `read`: the one reader of those lines, for both a
- *  stop's report of where each file was and the projection of each file's runs.
- *
- *  A row's `end` is written by the preload's `afterEach`, which Bun 1.4.4 runs after the file's
- *  own `afterEach` hooks, and which a throwing one of them skips (both measured on 2026-11-20).
- *  So an `end` can be missing for a row that did end. In a file that runs one row at a time, the
- *  next row's `start` shows that the row before it ended, and counts it so. In a file that runs
- *  its rows at once, a `start` shows nothing of the rows beside it, and only `end`s count.
- *
- *  Bun runs a load's runs one after another, so a `done` shows that every run begun so far has
- *  ended, and it times the run that began last, from its own `run`. An earlier preload's throwing
- *  `afterAll` skips the tool's, and so its `done` (the `afterAll` in
- *  `web/src/__tests__/setup.ts`; the web lanes load `register-dom.ts` and `setup.ts` before the
- *  tool's preload). The next `done` makes up for it: both the stop's report and the projection
- *  count every run before it as ended, and the projection times only the latest. An earlier
- *  preload's throwing `beforeAll` skips the
- *  tool's, and so its `run`, while its `done` is still written: a `done` that follows no new `run`
- *  ends no run, so it counts and times nothing, where a time from the run before, or from the
- *  `load`, would be far too short and keep the file's projection inside any deadline. */
 function takeProgressLine(read: ProgressRead, line: ProgressLine): void {
   if (line.event === "load") {
     const state = {
@@ -989,7 +683,6 @@ function takeProgressLine(read: ProgressRead, line: ProgressLine): void {
   }
 }
 
-/** Each worker's latest load, from the progress file's `text`, by the worker's pid. */
 function latestLoads(text: string): Map<number, LoadState> {
   const read = progressRead();
   for (const line of text.split("\n")) {
@@ -999,28 +692,17 @@ function latestLoads(text: string): Map<number, LoadState> {
   return read.latest;
 }
 
-/** The pids of the workers the progress file's `text` names that are alive now, which the stop
- *  reads before it passes the signal on to Bun. A worker that died before the stop, a crash of
- *  its own, is not among them. */
 function liveWorkers(text: string): number[] {
   const alive: number[] = [];
   for (const pid of latestLoads(text).keys()) {
     try {
       process.kill(pid, 0);
       alive.push(pid);
-    } catch {
-      // Gone: ESRCH. A worker of this run is this user's, so EPERM does not arise.
-    }
+    } catch {}
   }
   return alive;
 }
 
-/** Each load of `loads` whose runs cannot all end by the deadline, `deadlineSeconds` after
- *  `startedAt`, Bun's start in milliseconds since the epoch, as its ended runs project them: one
- *  with a run ended and runs still to come, whose latest ended run's end, and then each run still
- *  to come as fast as its fastest ended one, comes past the deadline. Only a later run faster than
- *  every one before it ends sooner. The latest projection first; each projection is rounded up to
- *  a tenth of a second, so the report never shows one at or under the deadline it passed. */
 function overrunsOf(
   loads: Iterable<LoadState>,
   startedAt: number,
@@ -1043,10 +725,6 @@ function overrunsOf(
   return found.sort((one, other) => other.projectedSeconds - one.projectedSeconds);
 }
 
-/** The projection of a leg that Bun started at `startedAt`, in milliseconds since the epoch, with
- *  `reruns` and `deadlineSeconds`: each call takes the progress file's lines read since the last
- *  one, with the one reader a stop uses (`takeProgressLine`), and answers each file whose runs
- *  they project past the deadline (`overrunsOf`). */
 export function projection(
   startedAt: number,
   reruns: number,
@@ -1059,10 +737,6 @@ export function projection(
   };
 }
 
-/** Until it is closed, reads the lines the progress file at `path` gains every `intervalMs`,
- *  projects each file's runs (`projection`), and calls `stop` once, with the tool's own cause, at
- *  the first read that finds a file whose runs it projects past the deadline. Answers what ends the
- *  watch. */
 function watchProjection(
   path: string,
   leg: { readonly startedAt: number; readonly reruns: number; readonly deadlineSeconds: number },
@@ -1086,9 +760,6 @@ function watchProjection(
   };
 }
 
-/** An overrun's numbers in words, with the leg's `reruns` and `deadlineSeconds`: `1 of 20 runs
- *  ended, the fastest in 448.1 s; at that speed its 20 runs end 9126.4 s after Bun's start, past
- *  the leg's 7800 s deadline`. */
 function overrunFacts(overrun: Overrun, reruns: number, deadlineSeconds: number): string {
   const { runsEnded, fastestSeconds, projectedSeconds } = overrun;
   return (
@@ -1098,8 +769,6 @@ function overrunFacts(overrun: Overrun, reruns: number, deadlineSeconds: number)
   );
 }
 
-/** How many files the tool's own stop projected past the deadline:
- *  `1 test file's runs are projected past the leg's 7800 s deadline`. */
 function projectedPast({ deadlineSeconds, overruns }: ProjectionCause): string {
   return (
     `${counted(overruns.length, "test file's runs are", "test files' runs are")} projected past ` +
@@ -1107,8 +776,6 @@ function projectedPast({ deadlineSeconds, overruns }: ProjectionCause): string {
   );
 }
 
-/** Why the tool stopped the leg, file by file, with the leg's `reruns`:
- *  `1 test file's runs are projected past the leg's 7800 s deadline: <file>: <facts>`. */
 function projectionText(cause: ProjectionCause, reruns: number): string {
   const files = cause.overruns.map(
     (overrun) => `${overrun.file}: ${overrunFacts(overrun, reruns, cause.deadlineSeconds)}`
@@ -1116,34 +783,21 @@ function projectionText(cause: ProjectionCause, reruns: number): string {
   return `${projectedPast(cause)}: ${files.join("; ")}`;
 }
 
-/** Who stopped the leg, as a sentence names it: the signal, or `the tool`. */
 function stopperText(cause: StopCause): string {
   return cause.by === "signal" ? cause.signal : "the tool";
 }
 
 type LaneOf = { readonly reruns: number; readonly seed: number; readonly script: string };
 
-/** Bun runs a file's rows in an order that depends only on the seed and the file, and keeps that
- *  order on every rerun (measured on Bun 1.4.4). The file alone with the seed and `--rerun-each=n`
- *  runs as it did up to run n; the flag is unnecessary for one run. */
 function reproduceCommand(script: string, file: string, seed: number, runs: number): string {
   return `bun run ${script} ${file} --seed=${seed}${runs > 1 ? ` --rerun-each=${runs}` : ""}`;
 }
 
-/** The test file each worker alive at the stop was in, from the progress file the stop read:
- *  that worker's latest load, unless every run of that file had ended. Each row it names takes
- *  its name from the stop's `names`. The file quiet the longest comes first, since it is the one
- *  most likely to hang. */
 export function runningFiles(stop: Stop, lane: LaneOf): RunningFile[] {
   if ("unreadable" in stop.progress) return [];
   return filesAt(stop.progress.text, (pid) => stop.alive.includes(pid), stop.at, stop.names, lane);
 }
 
-/** The test file each worker that died was in, with a run of it not ended, from the progress
- *  file. After a stop while Bun ran, these are the workers not alive at the stop: each died
- *  before it, a crash of its own or a kill from outside Bun. After an early end of Bun with no
- *  stop (`endedEarly`), every worker has died, and each one's latest load that had not ended is
- *  where Bun's end, or that worker's own death, cut it short. */
 export function diedFiles(run: Pick<LaneRun, "stop" | "early">, lane: LaneOf): RunningFile[] {
   const { stop, early } = run;
   if (stop !== null && !stop.afterBun) {
@@ -1160,8 +814,6 @@ export function diedFiles(run: Pick<LaneRun, "stop" | "early">, lane: LaneOf): R
   return filesAt(early.progress.text, () => true, early.at, early.names, lane);
 }
 
-/** The latest load of each worker `taken` picks from the progress file's `text`, unless every run
- *  of that file had ended, named by its place at `at` and, for a row, by its name in `names`. */
 function filesAt(
   text: string,
   taken: (pid: number) => boolean,
@@ -1211,8 +863,6 @@ function filesAt(
   return running.sort((one, other) => other.quietSeconds - one.quietSeconds);
 }
 
-/** The failures that follow from a stop alone: Bun was stopped before it wrote its junit file
- *  and before every run of every file ended, and it exits non-zero on the signal. */
 const followsFromStop: ReadonlySet<RowlessKind> = new Set([
   "bun-exit",
   "junit-unreadable",
@@ -1220,8 +870,6 @@ const followsFromStop: ReadonlySet<RowlessKind> = new Set([
   "uneven-file",
 ]);
 
-/** Where a running file was, in words:
- *  `row 3, "a > b", or a hook after it, of run 2 of 20, 61.2 s since it began`. */
 function placeText(file: RunningFile, reruns: number): string {
   const run = `run ${file.run} of ${reruns}`;
   const quiet = `${file.quietSeconds.toFixed(1)} s`;
@@ -1247,17 +895,11 @@ function placeText(file: RunningFile, reruns: number): string {
   }
 }
 
-/** The report of one run of a lane. */
 export function summarise(run: LaneRun): Report {
   const { script } = lanes[run.lane];
-  // A stop that came while Bun ran. One that came after Bun had ended by itself leaves Bun's
-  // results as they are: no file was running, and its junit file and exit are its own.
   const during = run.stop === null || run.stop.afterBun ? null : run.stop;
   const lane = { reruns: run.reruns, seed: run.seed, script };
   const running = during === null ? [] : runningFiles(during, lane);
-  // Each file a worker died in with a run of it not ended, before a stop or in an early end of
-  // Bun: Bun's `(worker crashed)` testcase of such a file is named by the place and the row the
-  // worker was in, and makes no failing row of its own.
   const died = diedFiles(run, lane);
   const diedIn = new Set(died.map((file) => file.file));
   const rowless: RowlessFailure[] = [];
@@ -1281,14 +923,6 @@ export function summarise(run: LaneRun): Report {
     }
   }
   const lost: string[] = [];
-  // Bun 1.4.4 writes its junit file on a stop too, with a `(worker crashed)` testcase for each
-  // file whose results it had not taken in when the stop came: the file in hand, and also a file
-  // whose worker had ended it, or had ended its rows and exited, a moment before (both measured
-  // on 2026-11-20). That testcase says the stop came first, not that a row failed. So after a
-  // stop each such file is named as a file whose results Bun did not report, and no failing row
-  // is made of it, unless its worker had died before the stop in a run of it: that file is one
-  // the worker died in. With no stop, the testcase stays a failing row of its file unless the
-  // progress file names the place the worker died in.
   junit = {
     files: junit.files,
     testcases: junit.testcases.filter((each) => {
@@ -1324,7 +958,6 @@ export function summarise(run: LaneRun): Report {
     if (failed.length === 0) continue;
     const first = runs.findIndex((each) => each.outcome === "failed") + 1;
     const { file, describe, name } = runs[0];
-    // The message of a failed `expect` ends with a newline. The report would show an empty line.
     const message = failed[0].message.trimEnd();
     failingRows.push({
       file,
@@ -1371,8 +1004,6 @@ export function summarise(run: LaneRun): Report {
   let stop: StopReport | null = null;
   let failures = rowless;
   if (run.stop?.afterBun === true) {
-    // Bun had ended by itself, and the stop came while the tool wrote this report: the leg ran
-    // past its deadline in the tool's own work. It still fails, as the step's `timeout` fails it.
     const { cause, afterMs } = run.stop;
     const afterSeconds = Math.round(afterMs / 100) / 10;
     stop = {
@@ -1467,9 +1098,6 @@ export function summarise(run: LaneRun): Report {
     machineMemory: machineMemory(run.memory),
     stop,
     died,
-    // A non-zero exit of Bun leaves a failing row or a `bun-exit` failure, a run with no
-    // testcase leaves a `junit-unreadable` or a `no-testcase` one, and a stop leaves a `stopped`
-    // one, so these two hold every failure.
     exitCode: failingRows.length > 0 || failures.length > 0 ? 1 : 0,
   };
 }
@@ -1478,7 +1106,6 @@ function longestBacktickRun(text: string): number {
   return Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
 }
 
-/** `text` as inline code on one line, with its line breaks written as `\n`. */
 function code(text: string): string {
   const flat = text.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
   const ticks = "`".repeat(longestBacktickRun(flat) + 1);
@@ -1486,13 +1113,11 @@ function code(text: string): string {
   return `${ticks}${pad}${flat}${pad}${ticks}`;
 }
 
-/** `text` as a fenced code block. */
 function fenced(text: string, language: string): string[] {
   const fence = "`".repeat(Math.max(3, longestBacktickRun(text) + 1));
   return [`${fence}${language}`, text, fence];
 }
 
-/** `count` with its noun: `one` when the count is 1, `many` otherwise. */
 function counted(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -1524,15 +1149,12 @@ function memoryText(memory: MachineMemory | null): string {
   );
 }
 
-/** How a process group ended against its bound, in words. */
 function endText(end: BoundedEnd): string {
   return end.killed
     ? `was killed at its ${(end.boundMs / 1000).toFixed(1)} s bound`
     : `ended after ${(end.ms / 1000).toFixed(1)} s of its ${(end.boundMs / 1000).toFixed(1)} s bound`;
 }
 
-/** The summary lines of a stop: when it came, how Bun ended after it, and how each run that read
- *  a running file's names ended. */
 function stopLines(stop: StopReport): string[] {
   return [
     `- Stopped: by ${stopperText(stop.cause)} after ${stop.afterSeconds.toFixed(1)} s, ${
@@ -1554,7 +1176,6 @@ function stopLines(stop: StopReport): string[] {
   ];
 }
 
-/** The report as markdown, for report.md and the step summary. */
 export function markdown(report: Report): string {
   const lines = [`## Repeated unit tests: ${report.lane} lane`, ""];
   const { github } = report;
@@ -1650,7 +1271,7 @@ export function markdown(report: Report): string {
       ...fenced(row.message, "text"),
       "",
       "To run its file again in the order it failed in, run this from `packages/dispatch`. A",
-      "failure that came from the lane's load can pass there: docs/testing.md (\"A Dispatch unit",
+      "failure that came from the lane's load can pass there: docs/testing/a-dispatch-unit-test-runs-in-random-order.md (\"A Dispatch unit",
       'test runs in random order") says what it needs.',
       "",
       ...fenced(row.reproduce, "sh"),
@@ -1674,12 +1295,10 @@ export function markdown(report: Report): string {
   return lines.join("\n");
 }
 
-/** GitHub's escaping of a workflow command's message. */
 function escapeData(text: string): string {
   return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
-/** GitHub's escaping of a workflow command's property. */
 function escapeProperty(text: string): string {
   return escapeData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
 }
@@ -1695,12 +1314,6 @@ function workflowCommand(
   return `::${command} ${list}::${escapeData(message)}`;
 }
 
-/** The GitHub Actions annotations of the report: one `::error` per failure that belongs to no
- *  row, then one per test file whose runs are projected past the deadline, then one per test file
- *  that was running when the leg was stopped, then one per test file a worker died in, then one
- *  per failing row, and one `::notice` with the totals. GitHub keeps
- *  ERROR_LIMIT errors a step. So where there are more, the last of the ERROR_LIMIT errors takes
- *  the place of the rest and says how many more failures report.md lists. */
 export function annotations(report: Report): string[] {
   const rowless = report.rowlessFailures.map((failure) =>
     workflowCommand(
@@ -1813,12 +1426,9 @@ export function annotations(report: Report): string[] {
   return lines;
 }
 
-/** Bun's summary lines: the seed, the counts, and the `Ran N tests` line. */
 const summaryLine =
   /^(?: --seed=\d+| \d+ (?:pass|fail|skip|todo|errors?)|Ran \d+ tests? across \d+ files?\. \[[^\]]*\])$/;
 
-/** Copies one of Bun's streams into bun.log as it arrives, and prints Bun's summary lines. It
- *  ends at the stream's end, or when the caller cancels `reader`. */
 async function relay(reader: ReadableStreamDefaultReader<Uint8Array>, log: number): Promise<void> {
   const decoder = new TextDecoder();
   let pending = "";
@@ -1833,35 +1443,15 @@ async function relay(reader: ReadableStreamDefaultReader<Uint8Array>, log: numbe
   if (summaryLine.test(pending)) console.log(pending);
 }
 
-/** A heading of Bun's output, the file whose results follow: `<file>:`, or `::group::<file>:`
- *  under GitHub Actions. */
 const fileHeading = /^(?:::group::)?(\S.*\.(?:test|spec)\.[cm]?[jt]sx?):$/;
-/** A failed row of Bun's output: `(fail) <name> [<time>]`, its `describe`s first. */
 const failedRow = /^\(fail\) (.*?)(?: \[\d+(?:\.\d+)?m?s\])?$/;
 
-/** Sends SIGKILL to every process of the group `leader` leads: a child the tool spawned with
- *  `detached`, which makes it the leader of a group of its own, and every process it started
- *  that stayed in that group, Bun's test process and its workers among them. A group that has
- *  already ended is no error. */
 function killGroup(leader: number): void {
   try {
     process.kill(-leader, "SIGKILL");
-  } catch {
-    // ESRCH: no process of the group is left.
-  }
+  } catch {}
 }
 
-/** The names of `file`'s rows, in the order Bun runs them under `seed`: one run of the file alone
- *  through the lane's script, in which the progress preload fails every row in its first
- *  `beforeEach`, before the row's body, so a row that hung runs no code of its own here. Bun runs
- *  a file's rows in an order that depends only on the seed and the file, the same on every rerun,
- *  so the names of this one run are the names of every run of the leg's. Bun prints each failed
- *  row on stderr, under its file's heading, as the row fails. The tool needs the first `wanted`
- *  of them, so it ends the run once it has read that many: the rest of the file, its hooks
- *  included, can take as long as it likes, or hang. The run runs the file's own code and hooks,
- *  so it runs in a process group of its own, which the tool kills whole once it has read the
- *  names it needs, when `boundMs` passes if it has not, and again once the run has ended, so that
- *  no process of it outlives the report. */
 async function rowNamesOf(
   script: string,
   file: string,
@@ -1870,8 +1460,6 @@ async function rowNamesOf(
   boundMs: number
 ): Promise<{ readonly names: RowNames; readonly end: NamesRunEnd }> {
   const environment = Object.fromEntries(
-    // Under GitHub Actions Bun would print each of this run's failures as an annotation too, and
-    // they are none of the lane's.
     Object.entries(process.env).filter(
       ([name]) => name !== "DISPATCH_UNIT_REPEAT_PROGRESS" && name !== "GITHUB_ACTIONS"
     )
@@ -1892,8 +1480,6 @@ async function rowNamesOf(
   let killed = false;
   let read = false;
   let cancel: Timer | undefined;
-  // The group is killed, at the bound or once the names are read: a holder of the pipe that left
-  // the group gets PIPE_GRACE_MS more before the pipe is read no further.
   const end = () => {
     killGroup(child.pid);
     cancel ??= setTimeout(() => reader.cancel().catch(() => {}), PIPE_GRACE_MS);
@@ -1941,8 +1527,6 @@ async function rowNamesOf(
   };
 }
 
-/** MemTotal and MemAvailable from /proc/meminfo. It answers undefined where the file or either
- *  field cannot be read, as on a machine that is not Linux. */
 function readMeminfo(): MemorySample | undefined {
   let text: string;
   try {
@@ -1956,8 +1540,6 @@ function readMeminfo(): MemorySample | undefined {
   return { memTotalKiB: Number(total[1]), memAvailableKiB: Number(available[1]) };
 }
 
-/** The progress file's text, as a stop reads it. A file that is not there yet is empty: no
- *  worker has loaded a test file. */
 function progressAt(path: string): Stop["progress"] {
   try {
     return { text: readFileSync(path, "utf8") };
@@ -1967,10 +1549,6 @@ function progressAt(path: string): Stop["progress"] {
   }
 }
 
-/** A reader of what the progress file at `path` gains: each `read` answers the whole lines
- *  written since the last one, so the projection reads every line once however long the leg
- *  runs. A file that is not there yet has none, and a read that fails answers none, so the next
- *  read takes what this one left. `close` closes the file. */
 export function progressTail(path: string): {
   readonly read: () => ProgressLine[];
   close(): void;
@@ -2003,15 +1581,11 @@ export function progressTail(path: string): {
   };
 }
 
-/** Prints `problem` and the usage on stderr, and answers the exit status of a bad command line. */
 function refuse(problem: string): 2 {
   console.error(`unit-repeat: ${problem}\n${usage}`);
   return 2;
 }
 
-/** The bound of `bound` in milliseconds, or the projection's interval: its variable's whole number
- *  where it is set, else its default; or the problem with a value that is no whole number of at
- *  least 1. */
 function boundMs(bound: {
   readonly variable: string;
   readonly defaultMs: number;
@@ -2024,12 +1598,6 @@ function boundMs(bound: {
     : `${bound.variable} is a whole number of milliseconds, at least 1, not ${JSON.stringify(text)}`;
 }
 
-/** Runs the lane once with `options` and writes its report. Answers the exit status: 2, with
- *  nothing run, where `options.out` cannot be the output directory, or where a bound's or the
- *  projection's variable holds no whole number of milliseconds, as for any bad command line.
- *  `target` is the path the lane tests, its whole directory unless a caller names a narrower one:
- *  that is how a smoke run drives the real path over one file, in a pod where a whole lane may
- *  not run. */
 export async function runLane(
   options: RepeatOptions,
   target: string = lanes[options.lane].target
@@ -2046,12 +1614,9 @@ export async function runLane(
   const junitPath = join(out, "junit.xml");
   const logPath = join(out, "bun.log");
   const progressPath = join(out, "progress.jsonl");
-  // The tool's first writes to `out`, before it prints or starts anything: where one fails, `out`
-  // cannot be the output directory, and the command line that named it is refused.
   let log: number;
   try {
     mkdirSync(out, { recursive: true });
-    // A junit or progress file an earlier run left here would be read as this run's.
     rmSync(junitPath, { force: true });
     rmSync(progressPath, { force: true });
     log = openSync(logPath, "w");
@@ -2064,11 +1629,7 @@ export async function runLane(
   console.log(`running bun run ${script} ${target} in ${packageDirectory}; its output: ${logPath}`);
 
   const started = performance.now();
-  // Bun's start on the clock the progress file writes, which a file's projected runs count from.
   const startedAt = Date.now();
-  // `detached` makes Bun's `bun run` the leader of a process group of its own, which Bun's test
-  // process and its workers stay in, so that the tool can kill all of them at once, at the
-  // grace's end after a stop and once Bun has ended, and none of them outlives the report.
   const child = Bun.spawn(
     [
       process.execPath,
@@ -2091,30 +1652,20 @@ export async function runLane(
       stderr: "pipe",
     }
   );
-  // Read before the stop handler is registered, which cancels them at the grace's end.
   const readers = [child.stdout.getReader(), child.stderr.getReader()];
   const relays = Promise.all(readers.map((reader) => relay(reader, log)));
-  // A holder, not a `let`: the stop is set in a signal listener, which the compiler's narrowing of
-  // a local to its first value does not see.
   const held: { stop: Stop | null } = { stop: null };
   const stopped = Promise.withResolvers<void>();
   let killer: Timer | undefined;
   let graceKilled = false;
   let stoppedAt = 0;
-  // Set once Bun has ended. A stop after that comes while the tool writes its report: there is
-  // nothing left to stop, and the report is written again to name it.
   let bunEnded = false;
-  // A stop by a signal the tool received, or the tool's own stop by its projection, for which it
-  // passes Bun a SIGTERM. The watch of the projection is closed only in the `finally` below, after
-  // `await child.exited`, so a read of it can land between Bun's end and that close: the
-  // `bunEnded` check below drops such a projection, and keeps a signal, which the report names.
   const stopFor = (cause: StopCause) => {
     if (held.stop !== null) return;
     stoppedAt = performance.now();
     const afterMs = stoppedAt - started;
     const after = `${(afterMs / 1000).toFixed(1)} s`;
     if (bunEnded) {
-      // Bun has ended: a projection has nothing left to stop, so only a signal is a stop now.
       if (cause.by !== "signal") return;
       held.stop = {
         cause,
@@ -2133,8 +1684,6 @@ export async function runLane(
       );
       return;
     }
-    // Read first, before Bun hears of the stop: a row its worker's end cuts off must still read
-    // as begun and not ended.
     const progress = progressAt(progressPath);
     const alive = "text" in progress ? liveWorkers(progress.text) : [];
     held.stop = {
@@ -2155,11 +1704,6 @@ export async function runLane(
         : `unit-repeat: stopped after ${after}, since ${projectionText(cause, reruns)}. Bun is ` +
             "stopped, and the report names that and what was running"
     );
-    // To `bun run` alone, which passes it on to Bun's test process; that process ends its
-    // workers, prints the files still running and writes its junit file, and `bun run` can end
-    // before it does. So Bun's end is the end of its pipes, which its test process holds. At the
-    // grace's end the tool kills the whole group, and a holder of a pipe that left the group gets
-    // PIPE_GRACE_MS more before the pipes are read no further.
     child.kill(cause.by === "signal" ? cause.signal : "SIGTERM");
     killer = setTimeout(() => {
       graceKilled = true;
@@ -2171,8 +1715,6 @@ export async function runLane(
     stopped.resolve();
   };
   const onStop = (signal: NodeJS.Signals) => stopFor({ by: "signal", signal });
-  // The listeners stay until the report is written: a signal with none would end the tool at
-  // once, with no report, and a second signal during the names runs would too.
   process.on("SIGTERM", onStop);
   process.on("SIGINT", onStop);
   try {
@@ -2183,7 +1725,6 @@ export async function runLane(
     };
     sample();
     const sampler = setInterval(sample, MEMORY_SAMPLE_MS);
-    // Project only with runs remaining: one run per file gives overrunsOf nothing to find.
     const watch =
       deadlineSeconds === null || reruns === 1
         ? null
@@ -2197,7 +1738,6 @@ export async function runLane(
       await Promise.race([relays, stopped.promise]);
       const stop = held.stop;
       if (stop === null) {
-        // Bun's pipes have closed: it has ended by itself.
         bunEnded = true;
       } else {
         await relays;
@@ -2220,21 +1760,15 @@ export async function runLane(
     const wallMs = performance.now() - started;
     let stop = held.stop;
     const junit = junitAt(junitPath);
-    // With no stop while Bun ran, Bun can still have ended early: a worker or its test process
-    // killed from outside, as the out-of-memory killer does. The junit file then lacks the row
-    // each was in, and the progress file names it.
     const early =
       (stop === null || stop.afterBun) && endedEarly(junit, child.signalCode)
         ? { at: Date.now(), progress: progressAt(progressPath), names: {}, namesRuns: {} }
         : null;
-    // Bun has ended, so a run of each file a worker was in alone, the run that reads its rows'
-    // names, races nothing of the leg's: each file running at the stop, and each a worker died in.
     const laneOf = { reruns, seed, script };
     const begun = [
       ...(stop === null ? [] : runningFiles(stop, laneOf)),
       ...diedFiles({ stop, early }, laneOf),
     ].filter((file) => file.rowsBegun > 0 && file.place !== "rows-at-once");
-    // Each file's names are read up to the furthest row a worker of it had begun.
     const toRead = new Map<string, number>();
     for (const file of begun) {
       toRead.set(file.file, Math.max(toRead.get(file.file) ?? 0, file.rowsBegun));
@@ -2276,11 +1810,6 @@ export async function runLane(
       return { report, text };
     };
     let written = write(stop);
-    // A signal that lands while the report is built waits for the event loop, which the work
-    // above never yields to. One turn lets its listener run: on Bun 1.4.4 a SIGTERM that another
-    // process sent during synchronous work reached its listener before the first `setImmediate`
-    // after the work, in 30 of 30 runs. Such a stop came after Bun had ended, and the report is
-    // written again to name it.
     const turn = Promise.withResolvers<void>();
     setImmediate(turn.resolve);
     await turn.promise;
@@ -2289,9 +1818,6 @@ export async function runLane(
       written = write(stop);
     }
     const { report, text } = written;
-    // A leg that passed with no stop has its every row's result in the junit file, so the
-    // progress file says nothing more. After a stop or a failure it is the record of where each
-    // file was, and it stays.
     if (stop === null && report.exitCode === 0) rmSync(progressPath, { force: true });
     const stepSummary = process.env.GITHUB_STEP_SUMMARY;
     if (stepSummary !== undefined && stepSummary !== "") appendFileSync(stepSummary, text);

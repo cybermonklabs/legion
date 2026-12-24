@@ -2,13 +2,41 @@ package legion
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testing.T) {
+	t.Parallel()
+	payload := fmt.Sprintf(`{"project":"INFRA","stateId":%q,"firstSeq":1,"seq":1,"at":%q,
+		"events":[{"seq":1,"kind":"admission","admission":{"cap":2,"held":[{"issue":"INFRA-2","reason":"design_gate","heldBy":["INFRA-1"]}]}}]}`,
+		rigStateID, time.Now().UTC().Format(time.RFC3339Nano))
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: payload}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations := lastValues(message.Events)
+	if len(observations) != 1 || observations[0].Field != FieldAdmission {
+		t.Fatalf("admission event made observations %+v", observations)
+	}
+	admission := AdmissionOf(observations[0].Value)
+	if reason := admission.HoldReasonOf("INFRA-2"); reason != "design_gate" {
+		t.Errorf("recorded admission hold reason = %q, want design_gate; observation was %s", reason, observations[0].Value)
+	}
+	encoded, err := json.Marshal(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"cap":2}` {
+		t.Errorf("public admission block = %s, want cap only", encoded)
+	}
+}
 
 // TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName: Roles lists every claim with its
 // state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
@@ -99,8 +127,9 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 // no other project's, and whether a `phase` row older than the newest holds a value distinct from
 // the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
 // writes, are no start: a probe that asked only whether an older row exists would call that one
-// seen. An issue whose newest phase is `null`, or that has no row, is not recorded, and an
-// admission block written `null` is none.
+// seen, and the phase stands since the first of the two, when Dispatch first saw its value
+// (legion_current.changed_at keeps it through the repeat). An issue whose newest phase is `null`,
+// or that has no row, is not recorded, and an admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -188,7 +217,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	}{
 		{"a phase that moved", "INFRA-2", PhaseImplementing, hour(2), true},
 		{"a phase that came back after a null", "INFRA-3", PhasePlanning, hour(3), true},
-		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(2), false},
+		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(1), false},
 	} {
 		got := read("INFRA", row.key)
 		if !got.Recorded || got.State.Phase != row.phase || !got.State.PhaseSince.Equal(row.since) || got.PhaseStartSeen != row.seen {

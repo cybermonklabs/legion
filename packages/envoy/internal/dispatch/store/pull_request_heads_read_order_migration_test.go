@@ -6,19 +6,8 @@ import (
 	"time"
 )
 
-// pullRequestHeadsReadOrderVersion is the migration whose trigger orders two answers of one
-// GitHub updated_at second by the place each read took in the order of reads (github_read_order),
-// and not by the clock of the process that read (github_read_at).
 const pullRequestHeadsReadOrderVersion = 20261130131128
 
-// TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads: after the migration, an update of
-// a row by a write of the same event_at whose read took an earlier place writes nothing, whatever
-// the two reads' clocks say, and owes the pull request a read where a fact GitHub answers differs.
-// A write whose read took a later place applies, and owes where a fact differs, whatever its
-// clock; so does one of another second, one onto a row with no place, and a write of the release
-// before, which names neither column and leaves the place as it was. The control is the set
-// through pullRequestHeadsReadStartVersion, which orders by the clocks: its case 1 (a later clock,
-// an earlier place) applies the older answer, and its case 3 skips the newer.
 func TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads(t *testing.T) {
 	t.Parallel()
 	for _, through := range []int{pullRequestHeadsReadStartVersion, pullRequestHeadsReadOrderVersion} {
@@ -30,7 +19,6 @@ func TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads(t *testing.T) 
 			second := time.Now().UTC().Truncate(time.Second)
 			clock := second.Add(-time.Minute)
 			ahead, behind := clock.Add(time.Hour), clock.Add(-time.Hour)
-			// place is the order of the stored read; earlier and later are a writer's.
 			const earlier, place, later = int64(10), int64(20), int64(30)
 			insert := func(number int, order *int64) {
 				t.Helper()
@@ -51,9 +39,6 @@ func TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads(t *testing.T) 
 					t.Fatalf("store #%d: %v", number, err)
 				}
 			}
-			// write writes GitHub's answer at head and at, read by a read whose clock read readAt
-			// and which took the place order; readAt nil is a write of the release before, which
-			// names neither column.
 			write := func(number int, head string, at time.Time, readAt *time.Time, order *int64) int64 {
 				t.Helper()
 				if !after {
@@ -89,14 +74,12 @@ func TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads(t *testing.T) 
 				return head, owed
 			}
 			for _, kase := range []struct {
-				number int
-				why    string
-				head   string
-				at     time.Time
-				readAt *time.Time
-				order  int64
-				// stored is the row's place; 0 is none. kept is whether the row keeps head B
-				// after the write: after the migration, and before it.
+				number            int
+				why               string
+				head              string
+				at                time.Time
+				readAt            *time.Time
+				order             int64
 				stored            int64
 				keptAfter, keptBy bool
 				owed              bool

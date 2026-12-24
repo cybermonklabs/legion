@@ -9,15 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// mergeWindowDecisionsV2 is GET /api/v2/merge-window/decisions's answer: the merge window's
-// decision journal of the repository on the day, oldest first.
 type mergeWindowDecisionsV2 struct {
 	Events []mergeWindowDecisionEventV2 `json:"events" nullable:"false"`
 }
 
-// mergeWindowDecisionEventV2 is one row of merge_window_events: an event that can change a pull
-// request's verdict, and what the pass of the window that judged it decided, decided_at null
-// until one has.
 type mergeWindowDecisionEventV2 struct {
 	Number    int                   `json:"number"`
 	Head      string                `json:"head"`
@@ -32,22 +27,16 @@ type mergeWindowDecisionEventV2 struct {
 	Holders   []mergeWindowHolderV2 `json:"holders" nullable:"false"`
 }
 
-// mergeWindowHolderV2 is one pull request a held verdict names, at the head it holds at.
 type mergeWindowHolderV2 struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 }
 
-// mergeWindowDecisionsRefusals are the refusals of the merge-bot day reads' query
-// (parseMergeBotDay). Every Dispatch holds the journal, so none is FEATURE_OFF.
 var mergeWindowDecisionsRefusals = []apicode.Refusal{
 	undeclaredKeyRefusal, repositoryPathInvalidRefusal,
 	{Condition: apicode.MergeBotDayInvalid, Code: apicode.InvalidQuery},
 }
 
-// getMergeWindowDecisions answers GET /api/v2/merge-window/decisions: the rows of
-// merge_window_events of repo whose event_at falls in the UTC day, by event_at and then id. It
-// writes nothing.
 func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

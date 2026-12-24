@@ -7,17 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// keepAddressesWhole puts back as the text it showed each literal autolink of run, a run of text
-// nodes and the literal autolinks between them (textRuns), whose first character stands inside a
-// `dispatch://` address of the run's text (runText, text.DispatchSpans). A person's login is an
-// email address, and both of the engine's readers of bare addresses start an email or a URL after
-// any punctuation - the tokenizer after a `=`, a `;` or a `_`, the transform after a `.` or a `-` -
-// so `dispatch://person/john.doe@example.com` would read as the text `dispatch://person/john.` and
-// a link to `mailto:doe@example.com`, and no reader would have the address whole to name the
-// person by. Every other autolink stays as it was made, an angle autolink and one standing after an
-// address among them. It merges no text into the texts beside it, as the engine merges none. Its
-// twin is remarkKeepAddressesWhole in packages/proof-editor/src/whole-addresses.ts, which the
-// browser editor's engine runs after remark-gfm.
 func keepAddressesWhole(run []ast.Node, source []byte) {
 	holds := false
 	for _, node := range run {
@@ -52,10 +41,6 @@ func literalAutolink(link *ast.AutoLink, source []byte) bool {
 	return source[link.Pos()] != '<'
 }
 
-// unlinkedText is the text link showed, over its label's bytes in the source. The transform's
-// autolink (decodedLabelAttr) showed its label decoded, and comes back as a text, which is read
-// decoded; the tokenizer's showed its source as written, and comes back as a raw text, which is
-// read as written (parseTextValue), as it showed linked and as the engine shows it.
 func unlinkedText(link *ast.AutoLink, source []byte) *ast.Text {
 	segment := gmtext.NewSegment(link.Pos(), link.Pos()+len(link.Label(source)))
 	if _, decoded := link.AttributeString(decodedLabelAttr); decoded {

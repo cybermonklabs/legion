@@ -75,6 +75,8 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		}
 		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, clock.Real())
 		if err != nil {
+			// Retry the uncommitted cursor position with the smallest batch.
+			seeder.size = 1
 			return spent, err
 		}
 		held := batch.Held
