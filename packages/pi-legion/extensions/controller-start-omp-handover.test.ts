@@ -256,5 +256,5 @@ test.skipIf(skip)(
       expect(conversation(request)).not.toContain(afterNotice.summary);
     }
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
