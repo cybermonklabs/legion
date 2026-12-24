@@ -138,7 +138,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		runtime:         cfg.Runtime.Name,
 		admissionCap:    cfg.AdmissionCap,
 		p0Bound:         cfg.AdmissionP0Bound,
-		flowTargets:     cfg.Projects[cfg.Project].FlowTargetHours,
+		flowTargets:     flowTargetHours(cfg),
 		startedAt:       startedAt,
 		now:             p.clock.Now,
 		secretsLogin:    p.secretsLogin,

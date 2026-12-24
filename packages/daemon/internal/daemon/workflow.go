@@ -345,7 +345,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
 	w.engine.UseFlowResume(w.admission.RecordResumedFlowRun)
-	flowTargets := cfg.Projects[cfg.Project].FlowTargetHours
+	flowTargets := flowTargetHours(cfg)
 	w.admission.UseFlowTargets(flowTargets, w.flowReadingReasons)
 	if len(flowTargets) != 0 {
 		w.flowWake = newLingerWake()
