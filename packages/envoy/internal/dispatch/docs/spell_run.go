@@ -19,6 +19,8 @@ const maxSpellingTries = 3
 
 var errSpellBeforeLock = errors.New("docs: the write's tree is not the one it spelled before its lock")
 
+var errSpellRunEnded = errors.New("docs: the request's spelling run has ended")
+
 // UnwoundForSpelling reports whether err is a write's unwinding to spell its tree before its lock
 // (errSpellBeforeLock): no refusal, which the try that meets it answers nothing for, since its
 // request runs it again (SpellingTries).
@@ -381,9 +383,14 @@ func (r *spellRun) keep(spelled runSpelling) int {
 	return len(r.spelled) - 1
 }
 
+// takePlace takes the run's place, which the run holds until it ends. A run that ended takes none
+// (errSpellRunEnded): end released the place the run held, and nothing after it releases another.
 func (r *spellRun) takePlace(ctx context.Context) error {
 	if r.place != nil {
 		return nil
+	}
+	if r.ended.Load() {
+		return errSpellRunEnded
 	}
 	place, err := r.service.places.take(ctx, false)
 	if err != nil {

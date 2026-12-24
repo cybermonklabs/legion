@@ -163,6 +163,13 @@ func TestAContextKeptPastItsRequestKeepsNoneOfItsSpellings(t *testing.T) {
 	if holds := observer.OwnerLockSavepoint(); holds != 0 {
 		t.Fatalf("an owner lock taken on the kept context left %d holds on its ended run, want none", holds)
 	}
+	run := kept.Value(spellRunKey{}).(*spellRun)
+	run.mu.Lock()
+	err = run.takePlace(kept)
+	run.mu.Unlock()
+	if held, _ := service.SpellPlacesHeldForTest(); !errors.Is(err, errSpellRunEnded) || held != 0 {
+		t.Fatalf("a place taken on the ended run answered %v and left %d places held, want errSpellRunEnded and none", err, held)
+	}
 }
 
 // A spelling or a search that took its request's run from its context as the run ended, and
