@@ -111,9 +111,13 @@ func TestNativeClockBuild(t *testing.T) {
 	t.Cleanup(func() { nativeClockWritable(t, filepath.Join(work, "go-mod-cache")) })
 	declaredCache := filepath.Join(filepath.Dir(runfiles["the repository cache"]), "repository-cache")
 	sdk := filepath.Join(declaredCache, strings.TrimSpace(testrepo.Read(t, filepath.Dir(runfiles["the Go SDK"]), filepath.Base(runfiles["the Go SDK"]))))
-	sealedbazel.Unpack(t, sdk, filepath.Join(work, "go-sdk"))
+	if err := sealedbazel.Unpack(sdk, filepath.Join(work, "go-sdk")); err != nil {
+		t.Fatal(err)
+	}
 	fixture := filepath.Join(work, "fixture")
-	sealedbazel.Unpack(t, runfiles["the fixture"], fixture)
+	if err := sealedbazel.Unpack(runfiles["the fixture"], fixture); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", filepath.Join(work, "go-sdk", "go", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOROOT", "")
 	cache := sealedbazel.Setup(t, work, sealedbazel.Inputs{
@@ -515,7 +519,9 @@ func nativeClockCarriedCheckout(t *testing.T, carried string) (*nativeCheckout, 
 	dropPodEnvironment(t)
 	testrepo.Isolate(t)
 	parent := t.TempDir()
-	sealedbazel.Unpack(t, carried, parent)
+	if err := sealedbazel.Unpack(carried, parent); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(parent, "legion")
 	testrepo.Git(t, parent, "init", "-q", "-b", "main", dir)
 	testrepo.Git(t, dir, "fetch", "-q", "--no-tags", filepath.Join(parent, "carried.git"), "refs/heads/base:refs/heads/base", "refs/heads/head:refs/heads/head")
@@ -535,7 +541,9 @@ func nativeClockCarriedCheckout(t *testing.T, carried string) (*nativeCheckout, 
 func nativeClockCarriedDifference(t *testing.T, c *nativeCheckout, carried, base, head string) (string, string) {
 	t.Helper()
 	parent := t.TempDir()
-	sealedbazel.Unpack(t, carried, parent)
+	if err := sealedbazel.Unpack(carried, parent); err != nil {
+		t.Fatal(err)
+	}
 	testrepo.Git(t, c.dir, "fetch", "-q", "--no-tags", filepath.Join(parent, "carried.git"), "+refs/heads/base:refs/carried/base", "+refs/heads/head:refs/carried/head")
 	for _, side := range []struct{ name, own string }{{"base", base}, {"head", head}} {
 		if paths := strings.Fields(testrepo.Git(t, c.dir, "diff", "--name-only", "--no-renames", side.own, "refs/carried/"+side.name)); len(paths) > 0 {
