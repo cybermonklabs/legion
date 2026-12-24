@@ -190,4 +190,45 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 			t.Fatalf("look starts of %s after its resume and its bound = %d, want %d", waitChild, got, looks+1)
 		}
 	})
+
+	t.Run("a look whose start the park dropped", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		rig.ranOut(waitChild, "supervise")
+		check := rig.check(waitChild)
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		starts := rig.lookStarts(waitChild)
+		if len(starts) != 1 || starts[0].CheckLook != check.Looks || starts[0].LookID != check.LookID || !starts[0].CheckOpenedAt.Equal(check.OpenedAt) {
+			t.Fatalf("look starts of %s after its resume with look %d open and no checker = %+v, want that look's start queued again", waitChild, check.Looks, starts)
+		}
+		var due int
+		if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' and payload ? 'checkLook' and next_at <= $2`, waitChild, rig.now).Scan(&due); err != nil || due != 1 {
+			t.Fatalf("look starts of %s due at its resume = %d (%v), want 1: the checker starts at the resume, not at the look's bound", waitChild, due, err)
+		}
+		if got := rig.check(waitChild); got.Looks != check.Looks || !got.LookOpen || got.LookID != check.LookID {
+			t.Fatalf("the check of %s after its resume = %+v, want look %d still open under its own id", waitChild, got, check.Looks)
+		}
+	})
+
+	t.Run("control: a look whose checker still runs", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		rig.ranOut(waitChild, "supervise")
+		check := rig.check(waitChild)
+		token := seedPhaseWorker(t, rig.pool, waitChild, check.Role, "")
+		if _, err := rig.pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
+			check_look, check_opened_at, look_id, queued_at) values ($1, 'outbox:1', 'Production check of LEGION-209.', '', $2, $3, $4, $5, now())`,
+			string(token), int64(waitGeneration), check.Looks, check.OpenedAt, check.LookID); err != nil {
+			t.Fatalf("seed the %s's look task: %v", check.Role, err)
+		}
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		if starts := rig.lookStarts(waitChild); len(starts) != 0 {
+			t.Fatalf("look starts of %s after its resume while its checker runs look %d = %+v, want none: no second checker", waitChild, check.Looks, starts)
+		}
+	})
 }
