@@ -43,10 +43,6 @@ func endsAcceptance(effects []Effect, task string, place int64) bool {
 	})
 }
 
-// A tester's fail that names the acceptance it passed returns the task into that acceptance, where
-// it waits for the owner: the entry clears the acceptance's completion of the earlier visit, so the
-// step's own settle does not read that sign-off as this visit's and move the task on to its tester
-// again, and the acceptance's run does not end.
 func TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere(t *testing.T) {
 	t.Parallel()
 	next, effects := returnedToAcceptance(t)
@@ -62,8 +58,6 @@ func TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere(t *testing.T) {
 	}
 }
 
-// The control of the return: once the task stands at the acceptance it re-entered, the owner's
-// sign-off of this visit moves it on to its tester and ends the acceptance's run.
 func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
 	t.Parallel()
 	returned, _ := returnedToAcceptance(t)
@@ -77,10 +71,8 @@ func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
 	}
 }
 
-// A task whose only step is the owner's acceptance, signed off and passed, is joined again when its
-// input passes at a new head (rejoinAttester), which sends it back into its acceptance. Once that
-// join ends, the settle leaves it at its acceptance: the sign-off of the visit before the rejoin is
-// no sign-off of this visit. Its control: the owner's sign-off after the join ends moves it on.
+// When its input passes at a new head, a non-implementing task returns to its acceptance with
+// the new input pinned. A sign-off from the earlier visit cannot move it on; a fresh one can.
 func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
 	t.Parallel()
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
@@ -97,25 +89,21 @@ func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
 		Rows: []Row{{Task: "c", Place: 1, Role: Architect, Completed: 150}},
 	}
 	rejoined, effects := Step(start, NewSettle(200))
-	if c := rejoined.Tasks[1]; c.At != 1 || c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 ||
-		!slices.Contains(kindsOf(effects), EffectJoin) {
-		t.Fatalf("the settle left c at %d (%s, wait %q, attempt %d) with %v, want it joined again at its acceptance at attempt 2: this case proves nothing",
-			c.At, c.State, c.Wait, c.JoinAttempt, kindsOf(effects))
+	if c := rejoined.Tasks[1]; c.At != 1 || c.State != TaskRunning || c.Wait != "" || c.JoinAttempt != 2 ||
+		c.JoinedHead != "" || headOf(c.JoinedInputs, "a") != "a2" || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectStartCarriedTask && e.CarriedTask == "c"
+	}) {
+		t.Fatalf("the settle left c at %+v with %v, want acceptance at attempt 2 with a2 pinned and a start owed",
+			c, kindsOf(effects))
 	}
-	joined := with(rejoined, func(s *State) {
-		s.Tasks[1].Wait, s.Tasks[1].JoinedHead, s.Tasks[1].JoinedInputs = "", "a2", []Input{{Key: "a", Head: "a2"}}
-	})
-	if !joinedCurrent(joined.Tasks, joined.Tasks[1]) {
-		t.Fatalf("c's join is not current once it ended: this case proves nothing")
-	}
-	settled, effects := Step(joined, NewSettle(300))
+	settled, effects := Step(rejoined, NewSettle(300))
 	if c := settled.Tasks[1]; c.At != 1 || c.State != TaskRunning || c.Wait != "" || endsAcceptance(effects, "c", 1) {
-		t.Errorf("the settle after the join ended left c at %d (%s, wait %q) and answered %s, want it running at its acceptance, 1, waiting for a sign-off of this visit: the sign-off before the rejoin moved it on",
+		t.Errorf("the settle left c at %d (%s, wait %q) and answered %s, want it running at acceptance without a sign-off of this visit",
 			c.At, c.State, c.Wait, encoded(effects))
 	}
-	signed, effects := Step(joined, NewSignOff(310, "c"))
+	signed, effects := Step(settled, NewSignOff(310, "c"))
 	if c := signed.Tasks[1]; !stepsPassed(c) || !endsAcceptance(effects, "c", 1) {
-		t.Errorf("control: the sign-off after the join ended left c %s at %d and answered %s, want it passed, its acceptance's run ended",
+		t.Errorf("control: the fresh sign-off left c %s at %d and answered %s, want it passed and its acceptance run ended",
 			c.State, c.At, encoded(effects))
 	}
 }

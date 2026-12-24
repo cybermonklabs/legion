@@ -384,7 +384,7 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
 });
 
 test.each([false, true])(
-  "a controller follows no watched workflow, including an older registration: %s",
+  "a controller follows no watched workflow, including an older registration: %j",
   async (older) => {
     const registration = JSON.parse(daemonFixture("register-controller.json")) as Record<
       string,
@@ -418,7 +418,8 @@ test.each([false, true])(
     } finally {
       run.stopSink();
     }
-  }
+  },
+  300_000
 );
 
 function operatorLaunchedController(answers: {

@@ -1,0 +1,15 @@
+["TestANumberedStepStartsOnItsOwnClaimAndSession"]	120
+["TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads"]	120
+["TestARenamedAwayRowStillFindsItsMerge"]	120
+["TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking"]	120
+["TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid"]	120
+["TestASlowLogReadDoesNotStarveTheReconcile"]	120
+["TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone"]	120
+["TestAnIntakePreparationCountsUnderItsOwnKind"]	120
+["TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne"]	120
+["TestCatchUpAnswersWithAPersonsActOnAnyAskOfTheRoot"]	120
+["TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds"]	120
+["TestProjectReleaseAsksARoleThatReportsBackgroundWork"]	120
+["TestTheBootRefusesAListenerThatRefusesTheDaemonsToken"]	120
+["TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses"]	120
+["TestTwoObservationsOfOneCloseQueueOneBranchRead"]	120

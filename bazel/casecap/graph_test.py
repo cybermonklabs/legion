@@ -1,0 +1,158 @@
+"""Millisecond graph-control fixtures; no Bazel process or real test runs."""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from bazel_patterns import RuleGraph
+from casecap.graph import compare, declarations, read_rows, scan_scope, trusted_rows
+
+A = "//a:test"
+B = "//b:test"
+OLD = '["TestOld"]'
+NEW = '["TestNew"]'
+
+
+def row(label=A, case=OLD, limit=122, origin="-", runner="go"):
+    return f"{label}\t{runner}\t{case}\t{limit}\t{origin}\n"
+
+
+def rows(*lines):
+    return read_rows("".join(sorted(lines)).encode(), "fixture")
+
+
+def test_rule(
+    label, *, source="//bazel/go:wrapper.sh", cap=None, fragment=None, runner=None
+):
+    data = ["//bazel/casecap:check"]
+    if fragment:
+        data.append(fragment)
+    env = {"LEGION_CASE_CAP_TARGET": label}
+    if cap is not None:
+        env["LEGION_CASE_CAPS"] = cap
+    tags = ["bun-runner"] if runner == "bun" else []
+    return json.dumps(
+        {
+            "type": "RULE",
+            "rule": {
+                "name": label,
+                "ruleClass": "sh_test",
+                "attribute": [
+                    {"name": "srcs", "stringListValue": [source]},
+                    {"name": "data", "stringListValue": data},
+                    {"name": "tags", "stringListValue": tags},
+                    {
+                        "name": "args",
+                        "stringListValue": ["--junit"] if runner == "bun" else [],
+                    },
+                    {
+                        "name": "env",
+                        "stringDictValue": [
+                            {"key": k, "value": v} for k, v in env.items()
+                        ],
+                    },
+                ],
+            },
+        }
+    )
+
+
+class CaseGraphTests(unittest.TestCase):
+    def test_only_consumed_base_allowances_can_move(self):
+        before = rows(row())
+        origin = f'[{json.dumps(A)},"go",{OLD}]'
+        for name, head, want in (
+            ("raise", rows(row(limit=123)), "rose from 122 to 123"),
+            ("added independently", rows(row(case=NEW)), "new exception needs from"),
+            ("same-cap move", rows(row(B, NEW, origin=origin)), None),
+            ("move and raise", rows(row(B, NEW, 123, origin)), "rose from 122 to 123"),
+            ("copied", rows(row(), row(B, NEW, origin=origin)), "still has"),
+            ("lowered", rows(row(limit=121)), None),
+            ("removed to lower default", rows(), None),
+        ):
+            with self.subTest(name=name):
+                errors = []
+                compare(head, before, {A: 60, B: 60}, errors)
+                if want:
+                    self.assertIn(want, "\n".join(errors))
+                else:
+                    self.assertEqual(errors, [])
+
+    def test_removing_lower_ceiling_does_not_raise_runnable_case(self):
+        errors = []
+        compare(rows(), rows(row(limit=59)), {A: 60}, errors)
+        self.assertIn("removing cap 59 raises", "\n".join(errors))
+        errors = []
+        compare(rows(), rows(row(limit=59)), {}, errors)
+        self.assertEqual(errors, [])
+
+    def test_strict_row_format(self):
+        for content in (
+            row() + row(),
+            row(case='[ "TestOld"]'),
+            row(limit="0122"),
+            row(origin='["//a:test","bun",["a.ts","row"]]'),
+        ):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                rows(content)
+
+    def test_fragment_matches_one_public_action(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{OLD}\t122\n")
+            wrong = root / "a/test.case-caps.tsv"
+            wrong.parent.mkdir()
+            wrong.write_bytes(file.read_bytes())
+            label = "//bazel/casecap/fragments:a/test.tsv"
+            reference = f"$(rlocationpath {label})"
+            for cap, fragment, limit, want in (
+                (reference, label, 122, None),
+                (
+                    "$(rlocationpath //a:test.case-caps.tsv)",
+                    "//a:test.case-caps.tsv",
+                    122,
+                    "must be //bazel/casecap/fragments:a/test.tsv",
+                ),
+                (reference, label, 123, "fragment differs"),
+                (reference, label, 121, "target ceiling"),
+                (reference, None, 122, "not in data"),
+                ("default", None, 122, "missing exception fragment"),
+                (None, label, 122, "missing LEGION_CASE_CAPS"),
+            ):
+                head = rows(row(limit=123 if want == "fragment differs" else 122))
+                graph = RuleGraph(
+                    [
+                        test_rule(A, cap=cap, fragment=fragment),
+                        test_rule(B, cap="default"),
+                    ]
+                )
+                errors = []
+                declarations(graph, {A: limit, B: 60}, head, root, errors)
+                if want:
+                    self.assertIn(want, "\n".join(errors))
+                else:
+                    self.assertEqual(errors, [])
+
+    def test_case_scan_scope_keeps_launch_changes_full(self):
+        self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())
+        self.assertIsNone(scan_scope({"a/test.ts": "A"}, True))
+        self.assertIsNone(scan_scope({"a/BUILD.bazel": "M"}, True))
+        self.assertIsNone(scan_scope({"a/test.ts": "M"}, False))
+        self.assertEqual(
+            scan_scope({"bazel/casecap/fragments/a/test.tsv": "M"}, True),
+            {"//bazel/casecap/fragments:a/test.tsv"},
+        )
+
+    def test_missing_base_is_instrumentation_failure(self):
+        with (
+            TemporaryDirectory() as temp,
+            self.assertRaisesRegex(ValueError, "comparison UNKNOWN"),
+        ):
+            trusted_rows("0" * 40, Path(temp))
+
+
+if __name__ == "__main__":
+    unittest.main()

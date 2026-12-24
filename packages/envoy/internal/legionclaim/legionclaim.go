@@ -70,6 +70,16 @@ func CutClaimToken(token string) (project, issue, agent string, ok bool) {
 	return match[1], strings.ToUpper(match[2]) + "-" + match[3], match[4], true
 }
 
+var controllerTokenPattern = regexp.MustCompile(`^legion-([a-z0-9]+)-controller$`)
+
+func CutControllerToken(token string) (project string, ok bool) {
+	match := controllerTokenPattern.FindStringSubmatch(token)
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
 // RoleToken is the token of role on issue under the Legion project token project,
 // legion-<project>-<issue lower-cased>-<role>, the shape CutClaimToken reads back. It is the one
 // builder of a role token in Envoy, which the Legion agent registry's entries and Dispatch's

@@ -1,0 +1,15 @@
+["TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt"]	120
+["TestAKeptFactReadsItsConditionInItsTransaction"]	120
+["TestALaunchsKeepOfAStoppedPodStandsOverATurnThatEndedBeforeItsRead"]	120
+["TestARetroWakeLeavesAStepSuspendedArchitectSuspended"]	120
+["TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry"]	120
+["TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake"]	120
+["TestAnOpenIssueThatIsWorkingHasNoClaimStopped"]	120
+["TestAnOwnersLaunchReadsThePlanGuidanceCopy"]	120
+["TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer"]	120
+["TestEveryRetiredReportMatchesBeforeAndAfterEviction"]	120
+["TestGitHubQuotaMetricsObservesBootAndWorkflowResponses"]	120
+["TestNoReaderNoticeWaitsForItsRecipient"]	120
+["TestPodUpdateAskWakesNoReleasedPod"]	120
+["TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure"]	120
+["TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones"]	120

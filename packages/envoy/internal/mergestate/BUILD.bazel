@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -58,6 +58,7 @@ go_test(
         "//tests/models:stall_notice_envoy",  # keep
     ],
     embed = [":mergestate"],
+    shared_inner = True,  # The model supplies its own selector.
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
@@ -66,6 +67,7 @@ go_test(
         "//packages/envoy/modelreplay",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
 )
 
 # keep
@@ -100,6 +102,11 @@ with_tools_test(
     ],
 )
 
+_GO_REPLAY = model_go_case_cap(
+    "formal_model_stall_notice_envoy_go_tests",
+    "//bazel/casecap/fragments:packages/envoy/internal/mergestate/formal_model_stall_notice_envoy_go_tests.tsv",
+)
+
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_go_tests",
@@ -112,15 +119,17 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/go-tests",
     ],
-    data = [
-        ":mergestate_test",
+    data = _GO_REPLAY.data + [
+        ":mergestate_test_inner",
+        ":test_files",
         "//bazel/go:test2json",
         "//tests/models:model_reads",
+        "//tests/models:stall_notice_envoy",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
-    env = {"MODELS_GO_TEST_BINARY": json.encode({
-        "binary": "$(rlocationpath :mergestate_test)",
+    env = _GO_REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :mergestate_test_inner)",
         "import_path": "github.com/sjawhar/envoy/internal/mergestate",
         "model": "stall-notice-envoy",
         "module": "packages/envoy",
@@ -128,6 +137,7 @@ with_tools_test(
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [
+        "go-case-cap",
         "block-network",
         "cpu:16",
         "resources:memory:4000",

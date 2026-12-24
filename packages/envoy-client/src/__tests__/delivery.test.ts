@@ -688,7 +688,7 @@ describe("renderInbound dispatch events", () => {
 
   // If this test fails because it is brittle, delete it.
   test.each([false, true])(
-    "a delivery reply ends at its named minute, after silence alone: %s",
+    "a delivery reply ends at its named minute, after silence alone: %j",
     async (silent) => {
       jest.useFakeTimers();
       const otherFetch = globalThis.fetch;

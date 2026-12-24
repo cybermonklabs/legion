@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -28,17 +29,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ResolvedMention binds a canonical mention to the session that owned it when the comment was
-// created: its live holder, or the stopped Legion agent's session the listener said its daemon
-// takes a send to (resolveDeliveryTarget). SessionID is nil when neither was found;
-// attemptSessionID remains internal so legacy message attempts retain their existing session-id
-// representation. redirect is set only on such a stopped agent's session or on a role no live
-// session holds whose project answers (handoffRedirect): it carries the resolution the listener's
-// own answer gave, which the attempt records when the listener refuses the send, and for such a
-// role the role token the delivery is published on, which pins no session.
-// unheldRole is the role token of a Legion role no session holds whose project states no
-// answering (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is
-// published for (keptForIssueRole).
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -109,6 +99,16 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
+	session := ""
+	if routeRole(d.route) == "" && target.redirect == nil {
+		session = deref(target.SessionID)
+	}
+	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
+	if err != nil {
+		slog.Error("dispatch: filter session delivery audience", "error", err)
+		return sendOutcome{failure: "could not read the receiving session's audience"}
+	}
+	d.frame = frame
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}

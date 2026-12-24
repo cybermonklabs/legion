@@ -55,8 +55,11 @@ for (const row of vectors.formats) {
     }
   });
 }
+const senderOccurrences = new Map<string, number>();
 for (const row of vectors.senders) {
-  test(`stated sender: ${row.name}`, () => {
+  const occurrence = (senderOccurrences.get(row.name) ?? 0) + 1;
+  senderOccurrences.set(row.name, occurrence);
+  test(`stated sender: ${row.name}${occurrence > 1 ? ` (vector ${occurrence})` : ""}`, () => {
     for (const body of senderBodies(row)) expect(statedSender(body)).toBe(row.sender);
   });
 }

@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "inputidentity_test",
     srcs = ["identity_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/inputidentity/inputidentity_test.tsv",
     embed = [":inputidentity"],
 )

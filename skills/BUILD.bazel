@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 
 all_files()
 
@@ -17,4 +18,14 @@ filegroup(
 exports_files(
     ["dispatch-first/SKILL.md"],
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+harness_test(
+    name = "decision_support_validator_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "skills/dispatch-decision-support/scripts",
+        "test_validate_list",
+    ],
+    data = glob(["dispatch-decision-support/scripts/*.py"]),
 )

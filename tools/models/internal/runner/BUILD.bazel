@@ -72,6 +72,7 @@ go_test(
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 120,  # keep
     embed = [":runner"],

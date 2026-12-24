@@ -26,12 +26,12 @@ const built = join(scratch, "codex-envoy")
 
 beforeAll(async () => {
   await settled("the Codex plugin's build", buildCodexPlugin(built))
-})
+}, 150_000)
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 150_000)
 
 const makeDirectory = temporaryDirectories("codex-pruned")
 

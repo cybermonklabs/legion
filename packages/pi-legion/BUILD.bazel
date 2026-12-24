@@ -1,6 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
@@ -257,6 +257,15 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
+)
+
+_RIG_CAP = go_case_cap(
+    "bun_test",
+    {"LEGION_GO_RIG_ADAPTER": "$(rlocationpath @rules_go//go/tools/bzltestutil/caprunner)"},
+    ["//bazel/go:wrapper.sh", "@rules_go//go/tools/bzltestutil/caprunner"],
+    "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
+    mixed = True,
 )
 
 bun_test(
@@ -266,12 +275,12 @@ bun_test(
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values(),
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
-    ),
+    ) | _RIG_CAP.env,
     git_index = "objects",
     output_files = ["test-timings.json"],
     overlay = API_GENERATED,
@@ -282,9 +291,11 @@ bun_test(
     ],
     tags = [
         "cpu:4",
+        "go-case-cap",
         "x86_64",
     ],
     tools = _GO_TOOLS,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
 )
 
 bun_test(

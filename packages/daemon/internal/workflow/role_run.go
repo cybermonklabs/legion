@@ -20,10 +20,6 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	}
 }
 
-// asking whether a start is a root architect's next move, catch_up.go's queuedRowCovers, asking
-// whether a queued row covers a ready claim, and admit's entryCovered, asking whether a queued
-// start covers a phase worker's entry. One body is what keeps them from reading the same rows
-// differently.
 func ActingStop(run record.RoleRun, root record.Issue) int64 {
 	lastStart := lastStartRow(run)
 	var stop int64
@@ -64,17 +60,10 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	return false
 }
 
-// StartActs is whether queued is a start for current with an id above stop, the newest stop that
-// still acts (ActingStop), which is a start that will reach the claim. queuedStartActs,
-// ArchitectRelaunchOf and admit's entryCovered read it, so they count the same starts. A start
-// queued for news alone is no such start (StartsWork): it finishes without acting at a claim that
-// failed or retired, so it is no relaunch of an architect's claim either.
 func StartActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
 	return StartsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
 }
 
-// of the claims nothing will wake (StartFor), admission's worker silence classification
-// (unpromptedPhaseWorker), the
 func StartsWork(request record.SuperviseRequest) bool {
 	return request.Op == "start" && !request.News
 }

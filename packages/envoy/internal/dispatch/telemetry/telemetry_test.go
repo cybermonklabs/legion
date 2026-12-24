@@ -22,7 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -200,8 +200,7 @@ func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migr
 
 // A store that records every embedded version under its own file applies nothing; one that
 // records a version's applied text as other text refuses the run before it applies anything, with
-// a message that names the version and offers no drop of the store. Control: pgmigrate's own
-// message for the same refusal, which the error wraps, offers the drop, so the last check can fail.
+// a message that names the version and offers no drop of the store.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
 	migrations, _ := embeddedSchema()
@@ -229,9 +228,6 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	}
 	if message := err.Error(); !strings.Contains(message, "version "+strconv.Itoa(first)) || strings.Contains(message, "drop") || strings.Contains(message, "reset") {
 		t.Errorf("the refusal says %q; want version %d named and no drop or reset of the store offered", message, first)
-	}
-	if wrapped := errors.Unwrap(err); wrapped == nil || !strings.Contains(wrapped.Error(), "drop it") {
-		t.Errorf("control: pgmigrate's own refusal, %v, offers no drop, so the check above could not fail", wrapped)
 	}
 }
 

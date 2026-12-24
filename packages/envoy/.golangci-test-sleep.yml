@@ -20,7 +20,7 @@ linters:
           pkg: ^time$
           msg: >-
             a test waits for a fact, not for a span: wait on the fact with internal/testwait's
-            Until, Receive or Eventually, move time with internal/clock/clocktest.Fake, or call
+            Until, Receive or Eventually, move time with clock/clocktest.Fake, or call
             synctest.Sleep inside a synctest bubble
   exclusions:
     # A file headed as generated is read too: the rule names no file it leaves out.

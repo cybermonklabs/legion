@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
-# (concurrency, and the targets job's base step and its MIGRATION_BASE handoff, run through
-# edited-migrations-base.sh over a fixture git remote) evaluated directly through
-# workflow_expressions.py over actual .github/workflows/ci.yaml. Which jobs each route starts is
-# ci-route.test.sh's.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -259,6 +254,22 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertIn(request, title("workflow_dispatch", "refs/heads/feature", {"request_id": request}))
         self.assertIn("inputs.request_id", CI_DOC["run-name"])
         self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
+
+    def test_keep_failed_targets_by_event_and_status(self):
+        name = "Keep the failed targets"
+        step = next(step for step in CI_DOC["jobs"]["test-arm64"]["steps"] if step.get("name") == name)
+        staging_ref = "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1"
+        for event, ref, failure, expected in (
+            ("workflow_dispatch", "refs/heads/main", True, True),
+            ("workflow_dispatch", "refs/heads/feature", True, False),
+            ("workflow_dispatch", "refs/heads/main", False, False),
+            ("push", staging_ref, True, True),
+            ("merge_group", None, True, True),
+            ("pull_request", None, True, False),
+        ):
+            context = make_context(CI_DOC, event, ref=ref)
+            with self.subTest(event=event, ref=context["github"]["ref"], failure=failure):
+                self.assertEqual(runs(step, Evaluator(context, failure=failure), name), expected)
 
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), (f"ci-42-{HEAD_SHA}", True))

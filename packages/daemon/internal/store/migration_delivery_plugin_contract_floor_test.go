@@ -19,16 +19,6 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('supervise', 'LEGION-209', '{"op":"start","tree":"LEGION-209","role":"architect","generation":1,"phase":"accepting","task":"Accept LEGION-209."}', 0, now(), ''),
 	('notice', 'LEGION-209', '{"kind":"owner-step","role":"architect","phase":"accepting","reason":"Accept LEGION-209.","ownerStep":{"task":"default","kind":"step","place":5,"starts":1}}', 0, now(), '');`
 
-// The floor migration's way back (migrations.WayBack), which an operator runs with every daemon of
-// the database stopped before the release before starts, goes up, back and up again over a
-// database the release before left: the schema, the versions recorded and every row stand after
-// the way back as they stood before the migration, and after the second application as after the
-// first. Over rows this release wrote, the way back drops both delivery columns and strips
-// minPluginContract and ownerStep from supervise rows alone, since the release before decodes
-// those strictly; an owner-step notice keeps its ownerStep, which the release before reads.
-//
-// The controls are the way back without its drop of owner_step, which the comparison must report,
-// and without its strip of the supervise payloads, under which a supervise row keeps both keys.
 func TestTheFloorMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	block, err := migrations.WayBack(deliveryPluginContractFloorVersion)

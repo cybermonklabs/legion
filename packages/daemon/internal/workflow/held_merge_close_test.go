@@ -436,16 +436,13 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 	ran := waitMergedAt.Add(-time.Hour)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
+		if _, err := records.AdvanceJoinAttempt(ctx, tx, waitChild, waitGeneration, "a"); err != nil {
 			return err
 		}
 		if err := records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "a", "joined-a", map[string]string{"b": "head-b"}); err != nil {
 			return err
 		}
-		if err := records.SetJoinResult(ctx, tx, waitChild, waitGeneration, "a", nil, false); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
+		return nil
 	})
 	child := rig.issue(waitChild)
 	child.Status, child.DispatchStatus = PhaseStatus(phase.Implementing), PhaseStatus(phase.Implementing)

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The one reader of a worker-loss mark reads back every field its writer wrote, a task id with a
-// colon in it whole, and refuses a mark cut short; the core's loader and the entry repair's fence
-// both read marks through it.
 func TestAWorkerLossMarkReadsBackWhatItsWriterWrote(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 3}

@@ -1,0 +1,14 @@
+["TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRegisters"]	120
+["TestAProjectMovesBackToTheFirstCluster"]	120
+["TestAPullRequestMergedWhileTheDaemonWasDownSettlesAfterBoot"]	120
+["TestAStartOfALeftIssueRetiresItsUnstartedClaim"]	120
+["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
+["TestCatchUpAttemptStopsWhenItsParentIsCancelled"]	120
+["TestEachWakeReadsWhatItsLossOwes"]	120
+["TestFollowHeadComparesWithTheRecordAsItStandsNow"]	120
+["TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing"]	120
+["TestRunStopsWithTheErrorWhenItsIntakeEnds"]	120
+["TestRunsLastWaitForTheGatewayClassLaneIsBounded"]	120
+["TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner"]	120
+["TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive"]	120
+["TestTheIdleReleaseLetsAPodAPauseStoppedARoleInOnTheSquashMergedHeadGo"]	120

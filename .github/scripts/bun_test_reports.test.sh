@@ -22,6 +22,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ws="$work/ws"
 export GITHUB_WORKSPACE="$ws"
+if [ -n "${LEGION_WORKFLOW_CASE_CHECKER_RUNFILE:-}" ]; then
+  export LEGION_WORKFLOW_CASE_CHECKER="$TEST_SRCDIR/$LEGION_WORKFLOW_CASE_CHECKER_RUNFILE"
+fi
 mkdir -p "$work/empty"
 
 wrap() {

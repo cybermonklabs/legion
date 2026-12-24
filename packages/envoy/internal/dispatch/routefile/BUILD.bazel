@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "routefile_test",
     srcs = ["routefile_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/routefile/routefile_test.tsv",
     embed = [":routefile"],
 )

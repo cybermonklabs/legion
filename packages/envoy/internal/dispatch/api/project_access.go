@@ -37,7 +37,30 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeAccessError(w, r, err)
 		return
 	}
+	if viewer.Restricted {
+		answer = limitedAccessRecord(answer, viewer.Person)
+	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
+	person, owner := model.CanonicalLogin(person), model.CanonicalLogin(record.Owner)
+	people := slices.DeleteFunc(record.People, func(email string) bool {
+		login := model.CanonicalLogin(email)
+		return login != person && login != owner
+	})
+	if people == nil {
+		people = []string{}
+	}
+	return model.ProjectAccess{
+		Project:       record.Project,
+		Owner:         record.Owner,
+		Visibility:    record.Visibility,
+		People:        people,
+		Groups:        []string{},
+		NotSignedIn:   []string{},
+		SlackChannels: []string{},
+	}
 }
 
 func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {

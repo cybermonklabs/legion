@@ -27,6 +27,7 @@ go_test(
         "cold_migration_time_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/coldmigration/coldmigration_test.tsv",
     # The server's start, a migration and the drop.
     deadline = 180,  # keep
     embed = [":coldmigration_lib"],

@@ -54,7 +54,8 @@ const (
 	goingWriteReadAsPost      = "a read sent as a POST, which writes nothing"
 	goingWriteLegionRecord    = "the Legion daemon's record of the issue's workflow, which its session alone writes"
 	goingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
-	goingWritePushDevice      = "a signed-in browser subscribes itself to push notifications, which no agent's command does"
+	goingWritePushDevice      = "a signed-in browser's own push subscription, which it makes and ends itself and no agent's command does"
+	goingWritePrivacyAck      = "a listed store acknowledges the project's privacy revision itself, which no agent's command does"
 )
 
 func goingToolsLeftOutNames() string {

@@ -1,8 +1,13 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":defs.bzl", "bun_test")
 
 exports_files(
     [
         "build.sh",
+        "case-caps.ts",
+        "case-hook.ts",
+        "case-timeout.sh",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
@@ -11,20 +16,30 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The compiler's JavaScript module from the pinned install. A syntax-tree reader takes this
+# file, not the install archive, so it need not package the workspace to parse a source.
 genrule(
     name = "typescript",
-    srcs = ["@bun_checkout//:install.tar"],
-    outs = ["typescript.js"],
-    cmd = """
-work=$$(mktemp -d)
-trap 'rm -rf "$$work"' EXIT
-tar -xf $< -C "$$work" --occurrence=1 node_modules/typescript
-if [ -L "$$work/node_modules/typescript" ]; then
-  tar -xf $< -C "$$work" --occurrence=1 "node_modules/$$(readlink "$$work/node_modules/typescript")/lib/typescript.js"
-fi
-cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
-""",
+    srcs = ["@bun_deps//:node_modules/typescript/lib/typescript.js"],
+    outs = ["typescript.cjs"],
+    cmd = "cp -L $< $@",
     visibility = ["//visibility:public"],
 )
 
+harness_test(
+    name = "case_cap_test",
+    size = "small",
+    src = "case-cap.test.sh",
+    data = [
+        "case-caps.ts",
+        "case-timeout.sh",
+        "runner.sh",
+        "//bazel/casecap:check",
+        "@bun",
+    ],
+    env = {
+        "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
+        "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
+    },
+)
 all_files()

@@ -10,14 +10,13 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -796,50 +795,6 @@ func (kv *interleavingSessionWriteKeyValue) Create(key string, value []byte) (ui
 
 func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
-}
-
-type interleavingSessionGetKeyValue struct {
-	natsgo.KeyValue
-
-	key         string
-	value       []byte
-	interleaves int
-
-	mu       sync.Mutex
-	gets     int
-	firstGot []byte
-}
-
-func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if key != kv.key || err != nil {
-		return entry, err
-	}
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	kv.gets++
-	if kv.firstGot == nil {
-		kv.firstGot = append([]byte(nil), entry.Value()...)
-	}
-	if kv.gets > kv.interleaves {
-		return entry, nil
-	}
-	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-func (kv *interleavingSessionGetKeyValue) reads() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.gets
-}
-
-func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.firstGot
 }
 
 type historyFailSessionKeyValue struct {

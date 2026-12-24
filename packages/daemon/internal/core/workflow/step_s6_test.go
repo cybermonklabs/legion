@@ -478,10 +478,6 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 	}
 }
 
-// At S6's per-run loss limit the step stays open and is owed no more automatically: the
-// architect is told, in worker-restarts-stopped, to find the cause and escalate, and the
-// controller's ordinary claims retry owes the same entry once, raising no entry and keeping the
-// count. So a later loss of that run, after the retried start was delivered, is still at the limit.
 func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
 	t.Parallel()
 	const at core.Time = 5 * 60 * 60 * 1000

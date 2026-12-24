@@ -132,8 +132,8 @@ var OwnTransactionFunctions = []Function{
 // it is armed for a moment already reached).
 var AfterFuncPackages = []string{
 	"time",
-	"github.com/sjawhar/envoy/internal/clock",
-	"github.com/sjawhar/envoy/internal/clock/clocktest",
+	"github.com/sjawhar/envoy/clock",
+	"github.com/sjawhar/envoy/clock/clocktest",
 }
 
 // LockTaker is a function the rule must see take at least Takes.
