@@ -278,7 +278,7 @@ func TestTheCleanupVacuumRunsWithNoParallelWorker(t *testing.T) {
 	// among them: each index takes part in a parallel vacuum whatever its size.
 	h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set min_parallel_index_scan_size = 0`)
 	h.exec(`create table par (id int primary key, a int, b int, embedding vector(3)) with (autovacuum_enabled = false, vacuum_index_cleanup = off, parallel_workers = 2)`)
-	h.exec(`insert into par select g, g % 97, g % 89, array[random(), random(), random()]::vector from generate_series(1, 20000) g`)
+	h.exec(`insert into par select g, g % 97, g % 89, array[random(), random(), random()]::vector from generate_series(1, 2000) g`)
 	h.exec(`create index par_a on par (a)`)
 	h.exec(`create index par_b on par (b)`)
 	h.exec(`create index par_g on par using hnsw (embedding vector_l2_ops)`)

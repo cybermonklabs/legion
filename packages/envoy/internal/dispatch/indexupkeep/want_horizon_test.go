@@ -13,34 +13,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARebuildRecordsTheHorizonItReadBeforeItsReindex (cf-want): a named table's one HNSW index is
-// built over a function that sleeps 10 ms for each row, so its rebuild's build runs for seconds.
-// Once the build has taken its snapshot and indexed a row, a transaction of the test's own replaces
-// one row's vector and, once no older transaction runs on the server, commits. The record keeps for
-// the rebuilt index, with the file node it produced, a horizon at most that transaction's ID, the
-// horizon its start line and its end line name; a horizon read after the REINDEX ends would be above
-// it. The control shows that the rebuilt index holds the replaced version: within one transaction, a
+// TestARebuildRecordsTheHorizonItReadBeforeItsReindex (cf-want): a named table's 100 rows have one
+// HNSW index over a function that, once the index is built, sleeps 10 ms for each row (sleeper), so
+// its rebuild's build runs for a second. Once the build has taken its snapshot and indexed a row, a
+// transaction of the test's own, on a connection opened before the pass, replaces one row's vector
+// and, once the REINDEX waits for it and no older transaction runs on the server, commits. The record
+// keeps for the rebuilt index, with the file node it produced, a horizon at most that transaction's
+// ID, the horizon its start line and its end line name; a horizon read after the REINDEX ends would
+// be above it. The controls show that the REINDEX ended after that commit, as it waited for the
+// transaction, and that the rebuilt index holds the replaced version: within one transaction, a
 // forced scan of it for the replaced vector returns one more entry than it fetches live rows.
 func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 	// Not parallel: a horizon read late must find no older transaction of a test beside it open,
 	// or it could fall below the replacement by chance and the wrong build would pass.
 	h := newHarness(t, Config{})
 	h.upkeep = h.buildWith(Config{Tables: named(t, "public.hz")})
-	h.exec(`create function hz_slow(v vector) returns vector immutable language plpgsql as $$ begin perform pg_sleep(0.01); return v; end $$`)
+	h.sleeper("hz_slow", false)
 	h.exec(`create table hz (id int primary key, embedding vector(3)) with (autovacuum_enabled = false, vacuum_index_cleanup = off)`)
-	h.exec(`insert into hz select g, array[random(), random(), random()]::vector from generate_series(1, 400) g`)
+	h.exec(`insert into hz select g, array[random(), random(), random()]::vector from generate_series(1, 100) g`)
 	h.exec(`update hz set embedding = '[5,5,5]' where id = 1`)
 	h.exec(`create index hz_graph on hz using hnsw ((hz_slow(embedding)::vector(3)) vector_l2_ops)`)
 	h.exec(`analyze hz`)
+	h.sleeper("hz_slow", true)
+	// On a connection opened before the pass, the replacement takes tens of milliseconds of the
+	// build's second after its first row; one too late for the REINDEX to wait for it fails the
+	// control below rather than passing.
+	replacer := h.connect()
 	h.pass()
-	testwait.Until(t, "the rebuild's build to have indexed a row", func() (struct{}, bool) {
-		var n int
-		err := h.db.Pool.QueryRow(h.ctx, `select count(*) from pg_stat_progress_create_index p join pg_stat_activity a on a.pid = p.pid
-			where p.datname = current_database() and a.application_name = $1 and p.phase like 'building index%' and p.tuples_done > 0`,
-			store.MaintenanceReindexApplication).Scan(&n)
-		return struct{}{}, err == nil && n > 0
-	})
-	tx, err := h.connect().Begin(h.ctx)
+	h.building()
+	tx, err := replacer.Begin(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +54,10 @@ func TestARebuildRecordsTheHorizonItReadBeforeItsReindex(t *testing.T) {
 		t.Fatal(err)
 	}
 	replaced := xid(t, text)
+	if !h.reindexWaitsFor(replacer.PgConn().PID()) {
+		t.Fatal("control: the rebuild's REINDEX ended before it waited for the replacement's transaction, so a horizon read after " +
+			"the REINDEX could not be told from one read before it")
+	}
 	h.noOlderTransaction(replaced)
 	if err := tx.Commit(h.ctx); err != nil {
 		t.Fatal(err)
@@ -266,18 +271,34 @@ func TestAWantedRebuildKeepsTheBaselineOutsideACycle(t *testing.T) {
 	}
 }
 
-// slowGraph creates public.<table>, with vacuum_index_cleanup off and 400 rows, and one HNSW index
-// <table>_graph over a function that sleeps 10 ms for each row, so a rebuild's build runs for
-// seconds.
+// sleeper creates public.<name>(vector), the identity on a vector, or with slow replaces it with
+// one that first sleeps 10 ms. CREATE INDEX runs an index's expression once for each row and
+// ANALYZE once for each sampled row, so a graph over it is built and analyzed while it is quick,
+// and made slow for its rebuild alone.
+func (h *harness) sleeper(name string, slow bool) {
+	h.t.Helper()
+	sleep := ""
+	if slow {
+		sleep = "perform pg_sleep(0.01); "
+	}
+	h.exec(`create or replace function ` + pgx.Identifier{name}.Sanitize() + `(v vector) returns vector immutable language plpgsql as $$ begin ` +
+		sleep + `return v; end $$`)
+}
+
+// slowGraph creates public.<table>, with vacuum_index_cleanup off and 100 rows, and one HNSW index
+// <table>_graph over a function that, once the index is built, sleeps 10 ms for each row
+// (sleeper), so a rebuild's build runs for a second.
 func (h *harness) slowGraph(table string) {
 	h.t.Helper()
 	ident := pgx.Identifier{table}.Sanitize()
-	slow := pgx.Identifier{table + "_slow"}.Sanitize()
-	h.exec(`create function ` + slow + `(v vector) returns vector immutable language plpgsql as $$ begin perform pg_sleep(0.01); return v; end $$`)
+	slow := table + "_slow"
+	h.sleeper(slow, false)
 	h.exec(`create table ` + ident + ` (id int primary key, embedding vector(3)) with (autovacuum_enabled = false, vacuum_index_cleanup = off)`)
-	h.exec(`insert into ` + ident + ` select g, array[random(), random(), random()]::vector from generate_series(1, 400) g`)
-	h.exec(`create index ` + pgx.Identifier{table + "_graph"}.Sanitize() + ` on ` + ident + ` using hnsw ((` + slow + `(embedding)::vector(3)) vector_l2_ops)`)
+	h.exec(`insert into ` + ident + ` select g, array[random(), random(), random()]::vector from generate_series(1, 100) g`)
+	h.exec(`create index ` + pgx.Identifier{table + "_graph"}.Sanitize() + ` on ` + ident + ` using hnsw ((` + pgx.Identifier{slow}.Sanitize() +
+		`(embedding)::vector(3)) vector_l2_ops)`)
 	h.exec(`analyze ` + ident)
+	h.sleeper(slow, true)
 }
 
 // building waits until the maintenance rebuild of h's database is building its new index and has
@@ -290,6 +311,20 @@ func (h *harness) building() {
 			where p.datname = current_database() and a.application_name = $1 and p.phase like 'building index%' and p.tuples_done > 0`,
 			store.MaintenanceReindexApplication).Scan(&n)
 		return struct{}{}, err == nil && n > 0
+	})
+}
+
+// reindexWaitsFor waits until the maintenance rebuild of h's database waits for the backend pid,
+// as a REINDEX INDEX CONCURRENTLY does for each transaction that held a lock on its table when one
+// of its waits began, and reports whether it did: false where the rebuild ended first.
+func (h *harness) reindexWaitsFor(pid uint32) bool {
+	h.t.Helper()
+	return testwait.Until(h.t, "the rebuild to wait for backend "+strconv.FormatUint(uint64(pid), 10)+" or to end", func() (bool, bool) {
+		var running, waits bool
+		err := h.db.Pool.QueryRow(h.ctx, `select count(*) > 0, coalesce(bool_or($2::int = any(pg_blocking_pids(p.pid))), false)
+			from pg_stat_progress_create_index p join pg_stat_activity a on a.pid = p.pid
+			where p.datname = current_database() and a.application_name = $1`, store.MaintenanceReindexApplication, int64(pid)).Scan(&running, &waits)
+		return waits, err == nil && (waits || !running)
 	})
 }
 

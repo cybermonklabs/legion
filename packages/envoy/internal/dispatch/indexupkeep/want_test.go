@@ -615,6 +615,11 @@ func TestAWantThatLeavesTheCycleNoRoomWaits(t *testing.T) {
 		{"the cycle's own table", 50 * time.Minute, true, 0, false, "dr_due", "public.dr_due_a", true, "", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			// The rows run beside each other: a row's transactions end with its own statements, so
+			// noOlderTransaction waits on another row's only briefly, and a transaction that takes an
+			// ID after a row's want committed takes one above it, so once noOlderTransaction holds
+			// for a row, no other row can make it false.
+			t.Parallel()
 			h := newHarness(t, Config{})
 			h.upkeep = h.buildWith(Config{Tables: named(t, "public.dr_due", "public.dr_want"), CycleDeadline: row.deadline})
 			h.graphTable("dr_due", true, "a", "all")

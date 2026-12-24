@@ -11,9 +11,10 @@ import (
 // TestAShortCleanupReportsUnknownIndexScans: a cycle cleanup that ends before its first sample, 5 s
 // after its start, logs index_scans=unknown. With samples every 20 ms, a cleanup held in its heap
 // truncation, whose lock PostgreSQL waits for up to 5 s, by a session of the test's own that holds
-// the table's ACCESS SHARE lock to the cleanup's end, is sampled in truncating heap, and its line
-// logs the index scans that a reader of the test's own saw pg_stat_progress_vacuum show there. A
-// cleanup the reader did not see in that phase is made owed and run again, five times at most.
+// the table's ACCESS SHARE lock until the record holds the upkeep's sample of that phase, is sampled
+// in truncating heap, and its line logs the index scans that a reader of the test's own saw
+// pg_stat_progress_vacuum show there. A cleanup the reader did not see in that phase is made owed
+// and run again, five times at most.
 func TestAShortCleanupReportsUnknownIndexScans(t *testing.T) {
 	t.Parallel()
 	t.Run("ended before the first sample", func(t *testing.T) {
@@ -36,15 +37,15 @@ func TestAShortCleanupReportsUnknownIndexScans(t *testing.T) {
 		h.exec(`create table trunc (id serial primary key, kind text not null, embedding vector(3), pad text)
 			with (autovacuum_enabled = false, vacuum_index_cleanup = off)`)
 		h.exec(`insert into trunc (kind, embedding, pad) select 'a', array[random(), random(), random()]::vector, repeat(md5(g::text), 8)
-			from generate_series(1, 2000) g`)
+			from generate_series(1, 200) g`)
 		h.hnsw("trunc", "a")
 		// PostgreSQL waits for the truncation's lock at most 5 s, and in a full run of this
 		// package under -race a cleanup held so ended within a second, before a reader saw the
 		// phase: each attempt that misses it makes the cleanup owed again.
 		for attempt := 1; ; attempt++ {
 			h.exec(`insert into trunc (kind, embedding, pad) select 'a', array[random(), random(), random()]::vector, repeat(md5(g::text), 8)
-				from generate_series(1, 2000) g`)
-			h.exec(`delete from trunc where id > (select min(id) + 1999 from trunc)`)
+				from generate_series(1, 200) g`)
+			h.exec(`delete from trunc where id > (select min(id) + 199 from trunc)`)
 			reader, err := h.connect().Begin(h.ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -59,26 +60,38 @@ func TestAShortCleanupReportsUnknownIndexScans(t *testing.T) {
 				t.Fatalf("the pass recorded no cleanup start; the log:\n%s", h.logs.String())
 			}
 			// The cleanup's phase, read at each poll of the waits' own fixed pace (testwait.Poll),
-			// which the phase outlasts: the truncation waits up to 5 s for the reader's lock.
+			// which the phase outlasts: the truncation waits for the reader's lock, which the reader
+			// keeps until the record holds the upkeep's own sample of the phase, the one its line
+			// reports, rather than for the 5 s PostgreSQL waits at most.
 			var seen *int64
 			var readErr error
+			released := false
 			testwait.Until(t, "the cleanup's end, its vacuum phase read at each poll", func() (struct{}, bool) {
-				var phase *string
+				var phase, sampled *string
 				var scans int64
 				if readErr = h.db.Pool.QueryRow(h.ctx, `select (select phase from pg_stat_progress_vacuum where pid = $1),
-					coalesce((select index_vacuum_count from pg_stat_progress_vacuum where pid = $1), 0)`, pid).Scan(&phase, &scans); readErr != nil {
+					coalesce((select index_vacuum_count from pg_stat_progress_vacuum where pid = $1), 0),
+					(select cleanup_phase from index_upkeep_tables where table_name = 'public.trunc')`, pid).Scan(&phase, &scans, &sampled); readErr != nil {
 					return struct{}{}, true
 				}
 				if phase != nil && *phase == "truncating heap" {
 					seen = &scans
+					if !released && sampled != nil && *sampled == "truncating heap" {
+						released = true
+						if readErr = reader.Rollback(h.ctx); readErr != nil {
+							return struct{}{}, true
+						}
+					}
 				}
 				return struct{}{}, len(h.upkeep.slot) == 0
 			})
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			if err := reader.Rollback(h.ctx); err != nil {
-				t.Fatal(err)
+			if !released {
+				if err := reader.Rollback(h.ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if seen == nil {
 				if attempt == 5 {
