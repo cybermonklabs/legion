@@ -43,14 +43,20 @@ func WithKeepClock(c clock.Clock) ConnectOption {
 // ErrSessionPullStalled, so a test of a program that connects through this package hands it a
 // clocktest.Fake that nothing moves where the server stays live: no pull then calls itself stalled
 // because a loaded machine delayed the server's heartbeats past the stall on the machine's clock.
-// It is exported for those tests, as WithKeepClock is: no deployment sets it, and no caller
-// outside a test may.
+// FetchCI arms its whole wait for a CI pull, the pull's expiry plus ciPullMargin, on c too, so on
+// such a fake a CI pull returns only once the server ended it, its batch came, or its caller's
+// context ended. It is exported for those tests, as WithKeepClock is: no deployment sets it, and no
+// caller outside a test may.
 func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
 
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
+	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{span: guard} })
+}
+
+func withKeeperStepGuardUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{end: end} })
 }
 
 // WithStartHangGuard sets the start's hang guard of the client in place of startHangGuard: the
@@ -58,14 +64,26 @@ func withKeeperStepGuard(guard time.Duration) ConnectOption {
 // client's connection (EnsureKeyValue), each update of such a bucket's age (SetKeyValueMaxAge) and
 // the client's own ensure of the stream (ensureStreamWithConfig) arm, and which each step of its
 // keeper's passes arms too, unless withKeeperStepGuard set that one. A d of zero or less keeps
-// startHangGuard. It serves two kinds of caller: a test build of a program that connects through
-// this package, whose process no clock or option of a test reaches (cmd/listener's main sets it
-// only from its test-build variable, storeRequestWaitBuild, which is empty in every deployed
-// build), and a client in a test's own process whose start the row needs answered, which sets the
-// time left to the shared give-up. No deployment sets it, and production keeps startHangGuard's
-// 36 s.
+// startHangGuard. It serves a test build of a program that connects through this package, whose
+// process no clock or option of a test reaches (cmd/listener's main sets it only from its
+// test-build variable, storeRequestWaitBuild, which is empty in every deployed build), and a row
+// that holds a guard of its own on the client's clock; a client in a test's own process whose start
+// the row needs answered sets the shared give-up through WithStartHangGuardUntil instead. No
+// deployment sets it, and production keeps startHangGuard's 36 s.
 func WithStartHangGuard(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.startGuard = d })
+	return clientOption(func(o *connectOpts) { o.startGuard = setWait{span: d} })
+}
+
+// WithStartHangGuardUntil is WithStartHangGuard with the guard ending at end: each step that arms
+// it takes the time left to end as the step starts, so a step that starts after the options were
+// read, as a bucket's open after the client's first read of the deployed subjects does, still ends
+// at end, and one that starts at end or later ends at once. The zero Deadline sets nothing, and no
+// end at all, a test's under -timeout 0, has each step take noEnd. A test's client whose start the
+// row needs answered sets the test's give-up here (clock.DeadlineAt(testwait.GiveUpAt(t))); no
+// deployment sets it, and production keeps startHangGuard's 36 s. Of it and WithStartHangGuard,
+// the later wins.
+func WithStartHangGuardUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.startGuard = setWait{end: end} })
 }
 
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
@@ -137,8 +155,8 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 
 func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) error) error {
 	guard := c.ownStartGuard()
-	if c.keeperStepGuard > 0 {
-		guard = c.keeperStepGuard
+	if step := c.keeperStepGuard.left(); step > 0 {
+		guard = step
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()

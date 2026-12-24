@@ -14,8 +14,8 @@ go_library(
 
 go_test(
     name = "programbound_test",
+    size = "small",
     srcs = ["programbound_test.go"],
-    deadline = 900,  # keep
     embed = [":programbound"],
     tags = ["x86_64"],
 )

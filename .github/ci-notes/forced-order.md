@@ -2,8 +2,8 @@
 
 ## The forced-order execution and time budget
 
-Three targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs in a merge group or train run wherever a change reaches them; a pull request's run leaves them out, as their timeout is long ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the two below run the envoy module's, and `forced_order_intake_test` the daemon module's.
-`forced_order_linked_test` runs `forced-order-run.sh` on the tests of `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/`, `./internal/session/` and `./internal/store/`, which `forced_order_linked_binaries` builds in advance against the nats-server version the workspace links, v2.15.4, which the clustered hub runs; each test runs in its own process.
+Three targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the two below run the envoy module's, and `forced_order_intake_test` the daemon module's.
+`forced_order_linked_test` runs `forced-order-run.sh` on the tests of `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./cmd/dispatch/`, `./internal/dispatch/legion/`, `./internal/session/` and `./internal/store/`, which `forced_order_linked_binaries` builds in advance against the nats-server version the workspace links, v2.15.4, which the clustered hub runs; each test runs in its own process.
 `forced_order_v2_10_29_test` runs `./consumernames/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
 Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored` and `forcedorder.StoredState`), so the target runs beside the others: a busy machine only makes such a reader read again.
@@ -17,13 +17,14 @@ The linked target is the runner for the three tests in `internal/dispatch/legion
 
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.
 They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reports completion while that signal is held, then release it and check the settled cursor and phase.
-The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
-`forced_order_linked_binaries` applies the server hooks with `forced-order.sh` and builds each package's tests with `-tags odatrace -race`; `forced-order-run.sh` runs their `^TestForcedOrder` tests.
-It fails a package whose forced-order tests all skip.
+These tests require `odatrace`; the ordinary Go test targets do not execute them.
+The linked target uses `forced-order.sh` to compile race-test binaries with the server hooks and `odatrace`. `forced-order-run.sh` lists the `TestForcedOrder` tests, assigns each to one shard, and fails if a scheduled test does not pass.
 
-The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
-`forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
+The Dispatch test `TestForcedOrderCIPurgeRecordsTheStoredCopyBeforeItsConsumerCountsIt` holds the same `stream.signal` checkpoint. It requires the purge to record the gap for the stored copy even though the consumer has not counted it yet.
+
+The linked target declares both packages' `all_files` so their tagged tests are inputs even when the default Go configuration excludes them.
+`forced_order_linked_go_srcs` takes their Go test targets to declare transitive Go sources and embedded files.
+The tests open their databases through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
 The service gives it `DISPATCH_TEST_DATABASE_URL` and waits until the server is ready before the tests run.
 An absent database must not turn this proof into skipped tests.
 
@@ -48,8 +49,8 @@ In each collision row of `internal/bus`:
 - A Raft group a server recovers at its start votes first when its 4 to 9 s election timeout runs out, and the row restarts each cluster.
   `forcedorder.Servers.Restart` has each recovered group that knows no leader campaign from its least-ID peer, once a second until the stream's consumers are led (`packages/envoy/internal/testnats/testdata/hooked/zz_measure.go#MeasureCampaign`), as nats-server has a new group campaign.
 
-Bazel keeps a 900-second deadline for each target.
-The linked and intake targets build their tests in an action of their own (`forced_order_binaries`), so compilation is outside their deadline; the v2.10.29 target compiles inside its own, where a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
+Bazel gives each shard of the three targets the `small` size's short timeout, 60 s under CI's `--test_timeout` (`.bazelrc`).
+The three targets build their tests in an action of their own (`forced_order_binaries`), so compilation is outside that timeout.
 The three forced-order targets can overlap with each other and with the leg's other tests; none is exclusive.
 The linked and intake targets' deadlines include their Postgres service startup and cleanup.
 CI's job service initialization, tool and cache setup, service checks and Bazel analysis are outside the test actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.

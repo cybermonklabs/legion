@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// retiredAnswererSettings are the answerer's settings, each with a value a deployment that still
-// sets it holds.
 var retiredAnswererSettings = map[string]string{
 	"DISPATCH_ANSWERER":                     "azure",
 	"DISPATCH_AZURE_CHAT_API_VERSION":       "2024-05-01-preview",
@@ -30,9 +28,6 @@ var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
 	return cases
 }())
 
-// retiredAnswererSetting is one of the answerer's settings as the boot reads it: unset, nothing is
-// logged; set to value, one warning names it and the command bar's model group that replaces it,
-// and the boot goes on with no command bar model configured.
 func retiredAnswererSetting(name, value string) func(t *testing.T) {
 	return func(t *testing.T) {
 		log := &logtest.Recorder{}
@@ -61,8 +56,6 @@ func retiredAnswererSetting(name, value string) func(t *testing.T) {
 	}
 }
 
-// A deployment that still sets the answerer's settings passes config check: each is retired, so
-// none is named, and no value is printed.
 func TestConfigCheckTakesTheAnswerersRetiredSettings(t *testing.T) {
 	t.Parallel()
 	out, errOut := requireConfigCheck(t, retiredAnswererSettings, 0, "OK")

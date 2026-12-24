@@ -548,7 +548,7 @@ func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *t
 	envelope := offSubjectEnvelope
 	envelope.DedupeKey = "dispatch.event.stored_read_loss"
 	publishCtx := func(t *testing.T) context.Context {
-		return context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour)
+		return readsUntilTheGiveUp(t, testwait.Context(t))
 	}
 	lostRead := func(t *testing.T, client *Client, publisher readLossPublisher) {
 		t.Helper()
