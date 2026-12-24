@@ -1010,7 +1010,7 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 			},
 			{
 				name: "the issue's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("issues"), at: "insert into issues (",
+				hold: holdTableWrites("issues"), at: "with created as ( insert into issues (",
 				takes: []tableLock{{"issues", rowExclusiveMode}},
 			},
 			{

@@ -48,6 +48,8 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.ask(t, issue)
 	tour.decision(t, issue)
 	tour.writeTwoTasks(t, issue)
+	seedExec(t, tour.database, "record HIDDEN's work", `insert into work_records (issue_key, record_revision) values ($1, 1)`, issue.Key)
+	seedExec(t, tour.database, "record HIDDEN's task", `insert into work_tasks (issue_key, task_id) values ($1, 'hidden-work')`, issue.Key)
 	tour.publishRoleHolders(t, issue, tourHolders)
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -69,7 +71,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	for path, body := range map[string]map[string]any{
 		"/api/v1/projects/" + sightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + sightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
-		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl},
+		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl, "labels": []string{"hidden-work"}},
 	} {
 		method := http.MethodPut
 		if strings.HasPrefix(path, "/api/v1/issues/") {
