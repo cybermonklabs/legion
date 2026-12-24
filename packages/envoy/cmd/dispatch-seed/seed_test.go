@@ -49,7 +49,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), measureLines{t: t, prefix: fmt.Sprintf("MEASURE seed %d +", index+1), started: started})
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -61,6 +61,23 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 		}
 	}
 	return runs
+}
+
+type measureLines struct {
+	t       *testing.T
+	prefix  string
+	started time.Time
+}
+
+var measuredLine = regexp.MustCompile(`done in|^planned| in [0-9.]+(µs|ms|s)$|row counts`)
+
+func (m measureLines) Write(p []byte) (int, error) {
+	for _, line := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
+		if measuredLine.MatchString(line) {
+			m.t.Logf("%s%.2fs %s", m.prefix, time.Since(m.started).Seconds(), line)
+		}
+	}
+	return len(p), nil
 }
 
 const testScale = 0.01
@@ -82,7 +99,9 @@ const dropBeforeSearchTable = `
 // in this shard. The pair is seeded concurrently and compared before either
 // database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
+	opened := time.Now()
 	first, second := storetest.Open(t), storetest.Open(t)
+	t.Logf("MEASURE open both in %s", time.Since(opened).Round(time.Millisecond))
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
