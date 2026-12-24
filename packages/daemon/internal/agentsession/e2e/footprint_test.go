@@ -211,13 +211,20 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 				}
 				t.Logf("%s: %s resumed %d rows, %d bytes, earliest seq %d, checkpoint seq %d",
 					m, sid, snap.Rows, snap.BytesRead, snap.MinSeq, snap.Head.CheckpointSeq)
-				if snap.Rows == 0 || snap.Head.CheckpointSeq == 0 || snap.Checkpoint == nil || snap.MinSeq == 0 {
+				if snap.Rows == 0 || snap.Head.CheckpointSeq == 0 || snap.MinSeq == 0 {
 					t.Errorf("%s: expected a checkpoint and at least one measured row", sid)
 					continue
 				}
 				// A checkpoint covers up to the request seq of its newest answered reply, so the events
-				// after that seq, the reply among them, may come before the checkpoint's own seq.
-				cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
+				// after that seq, the reply among them, may come before the checkpoint's own seq. What it
+				// covers is read from the log as stored, not from the checkpoint Load returns, which a
+				// faulty loader could rewrite.
+				stored, err := r.log.Range(r.ctx, sid, snap.Head.CheckpointSeq, snap.Head.CheckpointSeq)
+				if err != nil || len(stored) != 1 {
+					t.Errorf("%s: read the newest checkpoint %d: %d events, %v", sid, snap.Head.CheckpointSeq, len(stored), err)
+					continue
+				}
+				cp, err := event.Decode[event.Checkpoint](stored[0].Body)
 				if err != nil {
 					t.Error(err)
 					continue
