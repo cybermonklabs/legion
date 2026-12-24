@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/core/agentsession",
         "//packages/envoy/agentloop",
@@ -22,6 +23,7 @@ go_test(
     name = "reqctx_test",
     size = "small",  # keep
     srcs = [
+        "compact_test.go",
         "log_test.go",
         "reqctx_test.go",
         "window_changes_test.go",

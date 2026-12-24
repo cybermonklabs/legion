@@ -22,7 +22,10 @@ go_library(
 go_test(
     name = "toolwrap_test",
     size = "small",
-    srcs = ["record_test.go"],
+    srcs = [
+        "directory_linux_test.go",
+        "record_test.go",
+    ],
     embed = [":toolwrap"],
     deps = ["@com_github_google_uuid//:uuid"],
 )

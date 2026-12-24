@@ -219,7 +219,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return fmt.Errorf("Load shows the started calls with no result %v, the model %v", got, want)
 		}
 		return nil
-	case "markMayHaveRun", "settleUnreachable", "startTurn", "reply", "applyCancel", "compact":
+	case "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact":
 		d, dr := driver()
 		if st.Action == "settleUnreachable" {
 			// The trace injects a route expiry or an unconfirmed stop at the driver
@@ -238,6 +238,18 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			}
 			if len(added) != 1 || added[0].Kind != "tool_result" || added[0].Call != c || added[0].Status != "may_have_run" {
 				return fmt.Errorf("executor failure for %s added %v, want one may_have_run result", c, added)
+			}
+		}
+		if st.Action == "settleLostRun" {
+			c := str(mustPick(st, "c"))
+			// A command still in flight has not reached the executor. Obtain the real
+			// reconciliation answer before committing the driver result.
+			rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: dr.Epoch, Calls: []string{c}})
+			if err != nil || !slices.Equal(rec.Missing, []string{c}) {
+				return fmt.Errorf("reconcile lost Run %s under epoch %d: missing %v, %v", c, dr.Epoch, rec.Missing, err)
+			}
+			if len(added) != 1 || added[0].Kind != "tool_result" || added[0].Call != c || added[0].Status != "may_have_run" {
+				return fmt.Errorf("lost Run %s added %v, want one may_have_run result", c, added)
 			}
 		}
 		if len(added) == 0 {
@@ -916,6 +928,9 @@ func (r *replayRun) probe(s modelState) error {
 			// These starts have no registration by design: call-state refusals must take precedence.
 			ts := mustEvent(r.t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: c, ExecutorID: "probe"})
 			_, err := r.db.log.Write(r.ctx, r.sid, s.LeaseEpoch, ts)
+			if !started && !cancelled && resultSeq > 0 && !errors.Is(err, sessionlog.ErrResultExists) {
+				return fmt.Errorf("late tool_started for %s after its result at seq %d: %v, want ErrResultExists", c, resultSeq, err)
+			}
 			if !errors.Is(err, sessionlog.ErrStarted) && !errors.Is(err, sessionlog.ErrResultExists) && !errors.Is(err, sessionlog.ErrCancelled) {
 				return fmt.Errorf("a tool_started for %s (started %t, result seq %d, turn cancelled %t) answered %v, want a refusal", c, started, resultSeq, cancelled, err)
 			}
@@ -931,7 +946,7 @@ func (r *replayRun) probe(s modelState) error {
 	return nil
 }
 
-var quintWitnessActions = []string{"exRunCrash", "resendReconcile", "toolwrapDie", "toolwrapGateClosed"}
+var quintWitnessActions = []string{"exRunCrash", "resendReconcile", "toolwrapDie", "toolwrapGateClosed", "settleLostRun"}
 
 // replayQuint checks the full action census, then replays this part's random
 // traces and fixed witnesses. Every trace is assigned to exactly one part.
@@ -1072,9 +1087,17 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 		if err != nil {
 			t.Fatalf("read %s: %v", header.Name, err)
 		}
-		if action, witness := witnesses[header.Name]; witness &&
-			(len(trace.States) < 2 || trace.States[len(trace.States)-1].Action != action) {
-			t.Fatalf("Quint replay witness %q does not end at action %s", header.Name, action)
+		if action, witness := witnesses[header.Name]; witness {
+			last := action
+			if action == "settleLostRun" {
+				last = "exRun"
+				if !slices.ContainsFunc(trace.States, func(s modelreplay.State) bool { return s.Action == action }) {
+					t.Fatalf("lost Run witness %q lacks its settlement", header.Name)
+				}
+			}
+			if len(trace.States) < 2 || trace.States[len(trace.States)-1].Action != last {
+				t.Fatalf("Quint replay witness %q does not end at action %s", header.Name, last)
+			}
 		}
 		trace.Name = header.Name
 		names[trace.Name] = true
@@ -1117,7 +1140,7 @@ func readActions(r io.Reader) (modelreplay.Trace, error) {
 // modelActions is every action of the model's step.
 var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
-	"acquire", "markMayHaveRun", "settleUnreachable", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
+	"acquire", "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
 	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
 	"machineLost", "resendReconcile", "toolwrapGateClosed", "toolwrapDie",

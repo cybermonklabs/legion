@@ -359,6 +359,18 @@ func TestDollarBudgetSkipsAnUnpricedProviderRoute(t *testing.T) {
 	}
 }
 
+func TestUnpricedRouteIsRefusedForCompactionOutsideATurn(t *testing.T) {
+	unpriced := newStandIn(t, textAndCall("unpriced"))
+	_, routes := deployment(t, unpriced)
+	out, err := (Client{RequirePrice: true}).Call(t.Context(), routes, 0, same(request()), nil)
+	if err != nil || out.Answer != nil || len(out.Attempts) != 1 || unpriced.requests() != 0 {
+		t.Fatalf("unpriced compaction returned %+v, %v after %d requests; want one refusal without any request", out, err, unpriced.requests())
+	}
+	if refused := out.Attempts[0]; refused.Err == nil || !strings.Contains(refused.Err.Error(), "no input or output price") {
+		t.Fatalf("attempt = %+v; want the missing-price reason", refused)
+	}
+}
+
 // TestARecordThatFailsEndsTheCall stops at a record the log refused, as a driver that lost its
 // lease must call no further model.
 func TestARecordThatFailsEndsTheCall(t *testing.T) {

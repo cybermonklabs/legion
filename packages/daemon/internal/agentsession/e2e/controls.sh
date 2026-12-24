@@ -16,16 +16,19 @@ daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 
 # The tests each control must fail, and the messages their failure must hold, separated by |:
-# the log must hold each one.
+# the log must hold each one. Name only the tests that hold those messages: every test a
+# pattern matches runs in full against the mutant, and a prefix such as ^TestDriverMemory
+# matches each memory test.
 declare -A runs=(
-	[accept-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
+	[accept-ineffective-shake]='^TestAShakeThatLeavesTheRequestTooLargeFallsThrough$'
+	[accept-unshrinking-shake]='^TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing$'
 	[accept-oversized-prompt]='^TestAcceptedInputsStaySendable$/^(run|split)$/^unshrinkable_text$'
 	[authenticate-first-caller]='^TestActorsAcceptance$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
-	[driver-keeps-history]='^TestDriverMemory'
+	[driver-keeps-history]='^TestDriverMemoryTurns(Run|Split)$'
 	[driver-loads-whole-history]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
-	[driver-reads-whole-log]='^(TestDriverMemory.*|TestStepOverheadDeep(Run|Split))$'
+	[driver-reads-whole-log]='^(TestDriverMemoryA10|TestStepOverheadDeep(Run|Split))$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[fail-when-no-compaction-fits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^no_compaction_fits_the_first_route$'
 	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
@@ -36,14 +39,16 @@ declare -A runs=(
 	[ignore-summary-size]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_fits_the_larger_fallback$'
 	[ignore-tool-tokens]='^TestAcceptedInputsStaySendable$/^(run|split)$/^tools_count_toward_(the_model_window|compaction)$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
-	[loader-reads-and-discards-older]='^TestDriverMemory'
+	[loader-reads-and-discards-older]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
 	[measure-tail-by-index]='^TestMeteredSizeCountsInputCommittedDuringTheCall$'
 	[shallow-step-prefix]='^TestStepOverheadLong999Run$'
+	[stop-at-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
 	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
 	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
 declare -A messages=(
-	[accept-ineffective-shake]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
+	[accept-ineffective-shake]='want soft, after a shake that left the request too large'
+	[accept-unshrinking-shake]='less than its minimum'
 	[accept-oversized-prompt]='want prompt_too_large|refused prompt committed|Code:context_overflow'
 	[authenticate-first-caller]="the peer must not read the owner's session"
 	[driver-ignores-gone-executors]='the call never ended'
@@ -52,7 +57,7 @@ declare -A messages=(
 	[driver-loads-whole-history]="a held turn's memory must not grow with the history behind its checkpoint|200MiB: resume must read only from the newest checkpoint|resume read an event from before the newest checkpoint"
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 	[executor-ignores-lost-records]='the executor kept running without its records'
-	[fail-when-no-compaction-fits]='prompt 2 ended context_overflow'
+	[fail-when-no-compaction-fits]='prompt 2 ended context_overflow|found 1 checkpoints, want the opening and a compacted window'
 	[ignore-anthropic-many-image-limit]='image 21 ended|Code:provider_error|an image exceeds 3000 pixels in a many-image request'
 	[ignore-fallback-image-tokens]='provider rejected an oversized request on image-window'
 	[ignore-provider-image-budgets]='third request had 101 images|large image 4 ended provider_error|provider request byte limit exceeded'
@@ -64,8 +69,9 @@ declare -A messages=(
 	[loader-reads-and-discards-older]='resume read an event from before the newest checkpoint'
 	[measure-tail-by-index]='the metering-gap request went to "small", want big'
 	[shallow-step-prefix]='step window resumed at the wrong depth'
+	[stop-at-ineffective-shake]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 	[treat-all-images-as-wide]='the 21st small-image request carried 20 images'
-	[unbound-summary-transcript]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
+	[unbound-summary-transcript]='prompt 2 ended context_overflow|no model wrote the summary: context_overflow'
 )
 
 controls=("$@")
@@ -100,7 +106,8 @@ for control in "${controls[@]}"; do
 	test_args=(.)
 	harness=$work/legion-harness
 	toolwrap=$work/legion-toolwrap
-	if [ "$control" = measure-tail-by-index ]; then
+	if [ "$control" = measure-tail-by-index ] || [ "$control" = accept-ineffective-shake ] || [ "$control" = accept-unshrinking-shake ]; then
+		# These controls break a driver test, not an end-to-end one.
 		test_dir=$daemon
 		test_args=(-overlay "$work/overlay.json" ./internal/agentsession/driver)
 	elif [ "$control" = shallow-step-prefix ]; then

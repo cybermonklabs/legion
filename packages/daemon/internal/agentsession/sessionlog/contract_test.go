@@ -919,3 +919,31 @@ func TestNotStartedIsTheCallsOneResult(t *testing.T) {
 		t.Fatalf("open calls after not_started: %v, %v; want none", snap.Head.OpenCalls, err)
 	}
 }
+
+func TestLostRunResultRefusesLateExecutorStart(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid, start := registeredToolWorkspace(t, l, "late-start")
+	epoch := acquire(t, l, sid, "driver")
+	plan := func(id string) event.Event {
+		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+			event.ToolPlanned{Turn: 1, CallID: id, Name: "bash", Placement: event.PlacementExecutor})
+	}
+	startEvent := func(id string) event.Event {
+		b := start
+		b.CallID = id
+		return mustEvent(t, event.KindToolStarted, event.AuthorExecutor, b)
+	}
+	// The live lease and registered executor permit a start before there is a result.
+	mustWrite(t, l, sid, epoch, plan("control"), startEvent("control"))
+	mustWrite(t, l, sid, epoch, plan("late"))
+	seqs := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolResult, event.AuthorDriver,
+		event.ToolResult{CallID: "late", Status: event.StatusMayHaveRun, Result: event.TextResult("Run outcome unknown", true)}))
+	if got, err := l.Write(ctx, sid, epoch, startEvent("late")); !errors.Is(err, ErrResultExists) || len(got) != 0 {
+		t.Fatalf("late start under the live lease: %v, %v; want no event and ErrResultExists", got, err)
+	}
+	if h := actorHead(t, l, sid); h.HeadSeq != seqs[0] || slices.Contains(h.OpenCalls, "late") {
+		t.Fatalf("late start moved the head or reopened the call: %+v", h)
+	}
+}

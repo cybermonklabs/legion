@@ -172,12 +172,12 @@ module agentsession {
   val oCheckpointKeepsPairs = log.foldl(true, (b, e) => b and (e.kind == "checkpoint" implies oPairsKept(e.covers)))
 
   pure def oUnreachable(e: Entry): bool =
-    e.unreachableCause == "registration_expired" or e.unreachableCause == "stop_unconfirmed"
+    e.unreachableCause == "registration_expired" or e.unreachableCause == "stop_unconfirmed" or e.unreachableCause == "lost_run"
 
   val oMayHaveRunOnlyWithoutRecord = log.indices().forall(i => {
     val e = log[i]
     (e.kind == "tool_result" and e.status == "may_have_run") implies
-      (anyIn(log.slice(0, i), x => x.kind == "tool_started" and x.call == e.call) and
+      ((e.unreachableCause == "lost_run" or anyIn(log.slice(0, i), x => x.kind == "tool_started" and x.call == e.call)) and
         (P::records.get(e.call) == "none" or oUnreachable(e)))
   })
 
@@ -309,6 +309,12 @@ module agentsession {
   action settleUnreachable(d: str, c: str, cause: str): bool = all {
     P::settleUnreachable(d, c, cause),
     log' = log.append({ ...oDriverEntry("tool_result", P::drvEpoch.get(d)), call: c, status: "may_have_run", unreachableCause: cause }),
+    startList' = startList,
+  }
+
+  action settleLostRun(d: str, c: str): bool = all {
+    P::settleLostRun(d, c),
+    log' = log.append({ ...oDriverEntry("tool_result", P::drvEpoch.get(d)), call: c, status: "may_have_run", unreachableCause: "lost_run" }),
     startList' = startList,
   }
 
@@ -445,7 +451,7 @@ module agentsession {
       applyCancel(d),
       compact(d),
       nondet c = CALLS.oneOf()
-      any { sendRun(d, c), sendKill(d, c) },
+      any { sendRun(d, c), sendKill(d, c), settleLostRun(d, c) },
       resendReconcile(d),
       driverFenced(d),
     }
@@ -648,6 +654,27 @@ module agentsession {
       .expect(startList == [{ call: "c1", epoch: 2, afterOutcome: false, afterNewer: false, afterCancel: false }])
       .expect(Agrees)
 
+  // A Run stays in flight while reconciliation reports it missing. The committed
+  // result fences the late tool_started even under the current lease.
+  run lostRunResultRefusesLateStartTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(settleLostRun("d1", "c1"))
+      .expect(all {
+        oStatuses("c1") == Set("may_have_run"),
+        not(oStartedIn("c1")),
+        P::inbox.exists(cmd => cmd.kind == "run" and cmd.call == "c1"),
+        Agrees,
+      })
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(not(oStartedIn("c1")) and P::inbox == Set() and P::busyCall == "" and P::NoStartAfterResult)
+      .expect(oStatuses("c1") == Set("may_have_run") and Agrees)
+
   // A cancel during a running tool: the driver applies it, kills the process and the executor
   // logs the cancelled result.
   run cancelKillsRunningTest =
@@ -730,8 +757,9 @@ module agentsession {
       .then(exCrashWith(false, Set()))
       .then(pause("d1"))
       .then(acquire("d2"))
+      .expect(not(attachedWhileStarting))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
-      .expect(oAttachedWhileStarting)
+      .expect(attachedWhileStarting and Agrees)
       .then(markMayHaveRun("d2"))
       .then(toolwrapGateClosed("c1"))
       .then(exCollect("c1"))
@@ -1172,7 +1200,7 @@ module agentsessionInd {
     any {
       P::acquire(d),
       nondet c = CALLS.oneOf()
-      any { P::sendRun(d, c), P::sendKill(d, c) },
+      any { P::sendRun(d, c), P::sendKill(d, c), P::settleLostRun(d, c) },
       P::resendReconcile(d),
       P::driverFenced(d),
     }

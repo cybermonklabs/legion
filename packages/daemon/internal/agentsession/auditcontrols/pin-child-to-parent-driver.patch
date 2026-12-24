@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
 --- a/packages/daemon/internal/agentsession/sessionlog/pg.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
-@@ -412,3 +412,6 @@ func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, re
+@@ -446,3 +446,6 @@ func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, re
  				select id, lease_epoch, lease_build, quarantined, h.driver_head,
 -					(lease_expires_at is null or lease_expires_at <= clock_timestamp()) and `+eligibleBuild("$4", "$5", "$6", reader)+` as free,
 +					(lease_expires_at is null or lease_expires_at <= clock_timestamp()) and `+eligibleBuild("$4", "$5", "$6", reader)+`

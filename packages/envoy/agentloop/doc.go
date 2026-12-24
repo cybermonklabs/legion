@@ -76,12 +76,12 @@
 // both the end on that clock and any deadline of the caller's own context leave more than the
 // wait. It retries at once, too, on a 401 to the first attempt, with the endpoint's token read
 // again, so a token file rewritten since the first attempt read it is read. A call makes two
-// attempts at most: the retry's own answer, a second 401 or an outage, is the call's. No other
-// status is retried. A stream that breaks after its first byte is FaultProviderError and is never
-// retried, so a caller's OnText never sees the same text twice. A FaultProviderError whose last
-// call was answered with an error status carries that status in Result.Status, read by the
-// transport off the response, so a caller can tell a request the provider refuses outright (a
-// 400) from one it failed to serve. Where that status is an outage whose response named a wait
+// attempts at most. On HTTP errors, x-should-retry overrides status-based retry eligibility in
+// both directions; it does not extend the time bound or allow a second retry.
+// A broken body is never retried on the same route. A response body with five minutes between
+// bytes ends with FaultTime; keep-alive bytes count, and the whole-call deadline still applies.
+// FaultProviderError carries the last HTTP failure in Result.Status, so a caller can tell
+// an outright refusal (400) from a service outage. Where that outage named a wait
 // the run did not wait out - one longer than the run had time for, or one named on the retry's
 // refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
 // first. Each 429 is logged at WARN as the transport reads it, "agentloop: the model service
@@ -97,13 +97,12 @@
 // stream carried it, on every step a run returns, a run that ended on a fault or an error
 // included, and a Chat Completions refusal is what an openai-chat call says in place of
 // a reply. Both are read off the SDK's stream of raw provider chunks, which the run asks for on
-// those two protocols and no other. The HTTP transport keeps no response body of its own: it is
-// the token, the endpoint's query parameters, the Final schema's place and order (see "The
-// structured reply"), the retry, the error status of each call's final attempt (Result.Status),
-// whether the first 64 KiB of that refusal's body name the provider's content filter
-// (FaultContentFilter), and the few hundred bytes of that body that say the filter's verdict -
-// each error's code and message and the labels it flagged (ContentFilterRefusal), which
-// Result.Detail names - and nothing else.
+// those two protocols and no other. The transport observes complete usage frames during a
+// Call, before the SDK can discard them on failure or cancellation. CallResult.AttemptUsage
+// retains reported counts and marks estimates separately. Estimates use four bytes per token
+// after acceptance or after a request was written with no HTTP status. For a broken Anthropic
+// stream, the initial output count is a floor until the provider reports final usage.
+// The transport also reads the start of a failed response to report a content filter's verdict.
 //
 // A caller with read-only message blocks can keep a RequestPrefix for sequential calls in one
 // context window. On anthropic-messages, azure-anthropic, openai-responses and openai-chat the

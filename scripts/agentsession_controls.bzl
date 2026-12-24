@@ -9,6 +9,7 @@ def agentsession_controls():
         size = "small",
         controls = [
             "//packages/daemon/internal/agentsession/e2e:control_e2e_accept_ineffective_shake",
+            "//packages/daemon/internal/agentsession/e2e:control_e2e_accept_unshrinking_shake",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_accept_oversized_prompt",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_fail_when_no_compaction_fits",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_anthropic_many_image_limit",
@@ -19,6 +20,7 @@ def agentsession_controls():
             "//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_size",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_tool_tokens",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_measure_tail_by_index",
+            "//packages/daemon/internal/agentsession/e2e:control_e2e_stop_at_ineffective_shake",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_treat_all_images_as_wide",
             "//packages/daemon/internal/agentsession/e2e:control_e2e_unbound_summary_transcript",
         ],

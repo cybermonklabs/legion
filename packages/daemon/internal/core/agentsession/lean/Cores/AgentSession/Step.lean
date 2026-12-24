@@ -101,15 +101,20 @@ def replied (s : State) (requestSeq : Int64) (fault : Fault) : State :=
     joined := if fault = .stepLimit then s.joined else []
     waiting := s.waiting.dropWhile seen }
 
+/-- The state a reply leaves when it answered (`fault.answered`): the model read the log up to its
+request seq `r`. -/
+def markShown (s : State) (r : Int64) (fault : Fault) : State :=
+  { s with shown := if fault.answered && s.shown < r then r else s.shown }
+
 def reply (s : State) (q t k r : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
     State × List Effect :=
   if s.phase == .running && s.calling && t == s.turn && k == s.step then
-    if fault != .none then endTurn (replied s r fault) fault.code
+    if fault != .none then endTurn (markShown (replied s r fault) r fault) fault.code
     else if (addCalls s.turn q s.calls calls).2 != [] then
-      ({ replied s r fault with calls := (addCalls s.turn q s.calls calls).1 },
+      ({ markShown (replied s r fault) r fault with calls := (addCalls s.turn q s.calls calls).1 },
         (addCalls s.turn q s.calls calls).2)
-    else if !final || (replied s r fault).waiting != [] then callModel (replied s r fault)
-    else endTurn (replied s r fault) .done
+    else if !final || (replied s r fault).waiting != [] then callModel (markShown (replied s r fault) r fault)
+    else endTurn (markShown (replied s r fault) r fault) .done
   else (s, [])
 
 def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effect :=
@@ -270,18 +275,23 @@ def unanswered (s : State) : Int64 :=
       (fun oldest q => if oldest == 0 || q < oldest then q else oldest) 0
   else 0
 
-/-- The newest seq that splits no call and covers no input the open model call's reply has not
-answered, found by moving below each call that splits it. -/
+/-- The newest seq the model has read: `shown`, or `seq` where that is lower. -/
+def readTo (s : State) : Int64 :=
+  if s.shown < s.seq then s.shown else s.seq
+
+/-- The newest seq that the model has read, splits no call and covers no input the open model
+call's reply has not answered, found by moving below each call that splits it. -/
 def boundary (s : State) : Int64 :=
   lower s.calls (s.calls.length + 1)
-    (if 0 < unanswered s && unanswered s - 1 < s.seq then unanswered s - 1 else s.seq)
+    (if 0 < unanswered s && unanswered s - 1 < readTo s then unanswered s - 1 else readTo s)
 
 /-- A compaction request: a checkpoint up to the newest boundary, or `compactSkipped` when no
 boundary is above the newest checkpoint; nothing while a compaction runs, whose outcome ends the
 request. -/
 def contextFull (s : State) (method : String) : State × List Effect :=
   if s.compacting then (s, [])
-  else if s.floor < boundary s && boundary s ≤ s.seq && validBoundary s.calls (boundary s) then
+  else if s.floor < boundary s && boundary s ≤ s.seq && boundary s ≤ s.shown &&
+      validBoundary s.calls (boundary s) then
     ({ s with compacting := true, method := method, coversTo := boundary s },
       [.compact method (boundary s)])
   else (s, [.compactSkipped "nothing_to_compact"])
@@ -314,6 +324,7 @@ def recoverCalls (s : State) (found : List String) : List Call → List Call × 
 no input of the open model call, and splits no call. -/
 def keepCompact (s : State) : Bool :=
   s.compacting && decide (s.floor < s.coversTo) && decide (s.coversTo ≤ s.seq) &&
+    decide (s.coversTo ≤ s.shown) &&
     (unanswered s == 0 || decide (s.coversTo < unanswered s)) &&
     validBoundary s.calls s.coversTo
 

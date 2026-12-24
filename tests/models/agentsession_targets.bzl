@@ -61,6 +61,36 @@ def agentsession_targets(catalog_reads):
             ],
         )
 
+    # TurnEventuallyEnds on liveness.qnt, a temporal instance of agentsession/protocol.qnt.
+    # A missing, timed-out or skipped verdict exits nonzero.
+    with_tools_test(
+        name = "formal_model_agentsession_liveness",
+        size = "small",
+        args = [
+            "--",
+            "env",
+            "MODELS_JAVA=1",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "run",
+            "agentsession-liveness",
+            "--depth",
+            "ci",
+            "--jobs",
+            "4",
+            "--enforce-limit",
+        ],
+        data = catalog_reads,
+        deadline = 60,
+        tags = ["block-network", "cpu:4"],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+
     # The proved and sampled steps take the same branches. The preservation
     # selectors cover each branch of the proved step exactly once.
     deadline_test(
