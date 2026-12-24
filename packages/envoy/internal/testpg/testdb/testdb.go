@@ -143,7 +143,7 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 	if !bounded {
 		return context.WithCancel(context.Background())
 	}
-	if late := time.Now().Add(testwait.CleanupShare); late.After(end) {
+	if late := time.Now().Add(testwait.CleanupShare()); late.After(end) {
 		end = late
 	}
 	return context.WithDeadline(context.Background(), end)
@@ -307,7 +307,7 @@ func ConnectEnd(t testing.TB) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-testwait.Margin), true
+	return deadline.Add(-testwait.Margin()), true
 }
 
 func TimeoutUntil(end time.Time) time.Duration {

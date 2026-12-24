@@ -1298,6 +1298,11 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 
 func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
+	applyAboveWith(t, store, migrations, after, maxVersion, (*Store).applyMigration)
+}
+
+func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, apply func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error) {
+	t.Helper()
 	ctx := context.Background()
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
@@ -1312,7 +1317,7 @@ func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, af
 		if migration.Version > maxVersion {
 			break
 		}
-		if err := store.applyMigration(ctx, migrations, migration); err != nil {
+		if err := apply(store, ctx, migrations, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
@@ -1354,6 +1359,7 @@ const latestVersion = math.MaxInt
 type templateLadder struct {
 	migrations  func(t *testing.T) []pgmigrate.Migration
 	migrateHead func(t *testing.T, database *Store)
+	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
 	rungs map[int]*templateRung
@@ -1377,6 +1383,7 @@ type templateRung struct {
 func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *templateLadder {
 	return &templateLadder{
 		migrations: migrations,
+		apply:      (*Store).applyMigration,
 		rungs:      map[int]*templateRung{},
 	}
 }
@@ -1493,7 +1500,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.migrateHead != nil && rung.version == latestVersion {
 		l.migrateHead(t, database)
 	} else {
-		applyAbove(t, database, l.migrations(t), from, rung.version)
+		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
