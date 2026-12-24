@@ -899,8 +899,9 @@ function hmacSha256Hex(key: Uint8Array, message: Uint8Array): string {
  * presence-lapse wake the presence key's last revision; a re-store's the session, the lane and the
  * re-wake interval; a restore wake's the owner lane, the bucket and its new identity; a mark's
  * answer's the session, the lane, N and the publication id; and an end's answer's the session, the
- * lane, N and the case, and, where the end has a key, that key's subject and sequence and
- * `envoy_session_ends`' stream identity.
+ * lane, N and the case, then, where the end has a key, that key's subject and sequence and
+ * `envoy_session_ends`' stream identity, and where it has none (an end (c) or (m)), the ended
+ * mark's binding generation, since N need not rise across bindings.
  */
 export function laneMsgId(
   key: Uint8Array,

@@ -24,6 +24,11 @@
           "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2,\"title\":\"a\\bb\\fc d e<f>g&h\"}"
         },
         {
+          "name": "a title holding every byte below 0x20 and 0x7f",
+          "subject": "notifications.envoy.mark.owner.legion.ses_mark_a",
+          "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2,\"title\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}"
+        },
+        {
           "name": "a mark at every bound",
           "subject": "notifications.envoy.mark.owner.{{o*64}}.{{s*1905}}",
           "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"{{a*128}}\",\"n\":9007199254740991,\"binding_generation\":9007199254740991,\"host\":\"{{\\u0001*64}}\",\"title\":\"{{\\u0001*256}}\"}",
@@ -174,6 +179,10 @@
         {
           "name": "a title holding \\b, \\f, U+2028, U+2029, <, > and &",
           "encoded": "{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"host\":\"devbox-1\",\"title\":\"a\\bb\\fc d e<f>g&h\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}"
+        },
+        {
+          "name": "a title and a host holding every byte below 0x20 and 0x7f",
+          "encoded": "{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"host\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\",\"title\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}"
         },
         {
           "name": "an empty project list",
@@ -362,19 +371,19 @@
         },
         {
           "name": "an owner of 65 bytes",
-          "encoded": "{\"owner\":\"{{o*65}}\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}",
+          "encoded": "{\"owner\":\"{{o*65}}\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.{{o*65}}\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}",
           "field": "owner",
           "reason": "owner is not an owner token"
         },
         {
           "name": "an owner holding an upper-case character",
-          "encoded": "{\"owner\":\"Legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}",
+          "encoded": "{\"owner\":\"Legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.Legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}",
           "field": "owner",
           "reason": "owner is not an owner token"
         },
         {
           "name": "an empty owner",
-          "encoded": "{\"owner\":\"\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}",
+          "encoded": "{\"owner\":\"\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}",
           "field": "owner",
           "reason": "owner is not an owner token"
         },
@@ -1417,6 +1426,10 @@
           "encoded": "{\"error\":\"the retirement request was refused\"}"
         },
         {
+          "name": "an error holding every byte below 0x20 and 0x7f",
+          "encoded": "{\"error\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}"
+        },
+        {
           "name": "the longest error",
           "encoded": "{\"error\":\"{{\\u0001*256}}\"}",
           "largest": true
@@ -1475,7 +1488,8 @@
       "key": "c8d5e2effc091623303d4a5764717e8b98a5b2bfccd9e6f3000d1a2734414e5b",
       "kind": "marked_mail",
       "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "97"],
-      "id": "envoy-fanout:marked_mail:a501e12974c745548ba61200dc33f0b5884602b8e5a57ae3358ed3c55bf46e38"
+      "id": "envoy-fanout:marked_mail:a501e12974c745548ba61200dc33f0b5884602b8e5a57ae3358ed3c55bf46e38",
+      "distinct_from": "a first wake: the session, the lane, P and the lowest unhandled record"
     },
     {
       "name": "a presence-lapse wake: the first wake's inputs and the presence key's last revision",
@@ -1541,18 +1555,26 @@
       "id": "envoy-fanout:end_answer:99a9bf032158c8b22745ddf31acd625dda74ebdea2a0740fea7d2c9487d1a9fa"
     },
     {
-      "name": "an end (m) answer: the session, the lane, N and the case, no key",
+      "name": "an end (m) answer: the session, the lane, N, the case and the binding generation, no key",
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "kind": "end_answer",
-      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "3", "m"],
-      "id": "envoy-fanout:end_answer:c7bc4395492adad12f4c3e28af26a83a21f5bbd69455048b925567c21a526148"
+      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "3", "m", "2"],
+      "id": "envoy-fanout:end_answer:7803e7ccad851124cd1ac66ba6e4148b0226a36dc769bf0988c0cd6e88ced2e0"
     },
     {
-      "name": "an end (c) answer: the session, the lane, N and the case, no key",
+      "name": "the same end (m) answer in another binding generation",
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "kind": "end_answer",
-      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "7", "c"],
-      "id": "envoy-fanout:end_answer:cf193188eac09f085ca60c337bfaf1c15978d2d957755b8ede01944e51aa8615"
+      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "3", "m", "3"],
+      "id": "envoy-fanout:end_answer:0875f3d6152d7c9c41c5557b27cdfee015542b18bb8867f594c164555fd74d26",
+      "distinct_from": "an end (m) answer: the session, the lane, N, the case and the binding generation, no key"
+    },
+    {
+      "name": "an end (c) answer: the session, the lane, N, the case and the binding generation, no key",
+      "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
+      "kind": "end_answer",
+      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "7", "c", "0"],
+      "id": "envoy-fanout:end_answer:0687d9bb2d0d9aa2a2478b47ce38dbbb59b2d8aaf6654fe9d42979df907af785"
     }
   ],
   "lane_msg_id_refused": [

@@ -33,11 +33,12 @@ type markVectors struct {
 		Refused []markRow `json:"refused"`
 	} `json:"types"`
 	LaneMsgIDs []struct {
-		Name   string   `json:"name"`
-		Key    string   `json:"key"`
-		Kind   string   `json:"kind"`
-		Inputs []string `json:"inputs"`
-		ID     string   `json:"id"`
+		Name         string   `json:"name"`
+		Key          string   `json:"key"`
+		Kind         string   `json:"kind"`
+		Inputs       []string `json:"inputs"`
+		ID           string   `json:"id"`
+		DistinctFrom string   `json:"distinct_from"`
 	} `json:"lane_msg_ids"`
 	LaneMsgIDRefused []struct {
 		Name string `json:"name"`
@@ -295,7 +296,8 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 	})
 
 	t.Run("each LaneMsgID form gives its vector's id at its inputs, which ParseLaneMsgID reads back", func(t *testing.T) {
-		atLeast(t, "lane_msg_ids", len(v.LaneMsgIDs), 10)
+		atLeast(t, "lane_msg_ids", len(v.LaneMsgIDs), 11)
+		ids := map[string]string{}
 		for _, row := range v.LaneMsgIDs {
 			key, err := hex.DecodeString(row.Key)
 			if err != nil {
@@ -309,7 +311,19 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 			if err != nil || kind != row.Kind || native.FanoutMsgIDPrefix+kind+":"+part != id {
 				t.Errorf("%s: ParseLaneMsgID = %q, %q, %v", row.Name, kind, part, err)
 			}
+			ids[row.Name] = id
 		}
+		pairs := 0
+		for _, row := range v.LaneMsgIDs {
+			if row.DistinctFrom == "" {
+				continue
+			}
+			pairs++
+			if other, ok := ids[row.DistinctFrom]; !ok || other == ids[row.Name] {
+				t.Errorf("%s: id %s, the same as %q's (%v)", row.Name, ids[row.Name], row.DistinctFrom, ok)
+			}
+		}
+		atLeast(t, "lane_msg_ids pairs", pairs, 2)
 		for _, row := range v.LaneMsgIDRefused {
 			if kind, part, err := native.ParseLaneMsgID(row.ID); err == nil {
 				t.Errorf("%s: taken as %q, %q", row.Name, kind, part)
