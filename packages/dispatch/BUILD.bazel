@@ -1187,7 +1187,17 @@ _MULTIPROCESS_PHASES = [
             _MULTIPROCESS_RELEASE,
         ],
     )
-    for shard, part in enumerate(["walk-a", "walk-b", "focus-a", "focus-b", "roll-a", "roll-b"], start = 1)
+    for shard, part in enumerate(
+        [
+            "walk-a",
+            "walk-b",
+            "focus-a",
+            "focus-b",
+            "roll-a",
+            "roll-b",
+        ],
+        start = 1,
+    )
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1259,7 +1269,10 @@ _PREVIOUS_SHARDS = 8
     bun_script_test(
         name = "e2e_cross_build_previous" + ("_%d" % shard if shard > 1 else ""),
         size = "small",
-        command = _BUILT + ["e2e/cross-build-run.sh", "--shard=%d/%d" % (shard, _PREVIOUS_SHARDS)],
+        command = _BUILT + [
+            "e2e/cross-build-run.sh",
+            "--shard=%d/%d" % (shard, _PREVIOUS_SHARDS),
+        ],
         data = _MULTIPROCESS_DATA + [
             "e2e/cross-build.multiprocess.e2e.ts",
             "e2e/cross-build-run.sh",
@@ -1279,7 +1292,10 @@ _PREVIOUS_SHARDS = 8
         ],
         tools = _HOST_BROWSER_TOOLS + ["cc"],
     )
-    for shard in range(1, _PREVIOUS_SHARDS + 1)
+    for shard in range(
+        1,
+        _PREVIOUS_SHARDS + 1,
+    )
 ]
 
 bun_script_test(
