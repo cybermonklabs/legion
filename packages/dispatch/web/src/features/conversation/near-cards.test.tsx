@@ -25,16 +25,24 @@ const Card = memo(function Card({ id }: { id: string }): ReactNode {
 function List({
   ids,
   scrollRootSelector,
+  deferBodies = false,
 }: {
   ids: readonly string[];
   scrollRootSelector?: string;
+  deferBodies?: boolean;
 }): ReactNode {
   const [list, setList] = useState<HTMLElement | null>(null);
   const cards = useNearCards(list, "data-turn", scrollRootSelector);
   return (
     <ol ref={setList}>
       {ids.map((id, index) => (
-        <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={id} key={id}>
+        <HeldUntilNear
+          cards={cards}
+          first={index < FIRST_CARDS}
+          id={id}
+          key={id}
+          offscreen={deferBodies ? <li data-turn={id} /> : undefined}
+        >
           <Card id={id} />
         </HeldUntilNear>
       ))}
@@ -82,6 +90,27 @@ test("a card after the list's first holds its references' reads until it comes n
       "false",
       "true",
     ]);
+  } finally {
+    view.unmount();
+    control.restore();
+  }
+});
+
+test("a deferred turn keeps its slot but mounts its body only on approach", async () => {
+  const control = installIntersectionObserver();
+  const view = render(<List ids={DRAWN} deferBodies />);
+  try {
+    const next = `card-${FIRST_CARDS}`;
+    const last = `card-${FIRST_CARDS + 1}`;
+    await act(async () => {});
+    expect(screen.queryByTestId(next)).not.toBeInTheDocument();
+    expect(card(next)).toBeInTheDocument();
+
+    act(() => control.show(card(next)));
+    const body = screen.getByTestId(next);
+    act(() => control.hide(card(next)));
+    expect(screen.getByTestId(next)).toBe(body);
+    expect(screen.queryByTestId(last)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     control.restore();

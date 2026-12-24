@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -115,20 +116,28 @@ export function HeldUntilNear({
   children,
   first = false,
   id,
+  offscreen,
 }: {
   cards: NearCards;
   children: ReactNode;
   first?: boolean;
   id: string;
+  offscreen?: ReactNode;
 }): ReactNode {
   const subscribe = useCallback(
     (listener: () => void) => cards.subscribe(id, listener),
     [cards, id]
   );
   const near = useSyncExternalStore(subscribe, () => first || cards.near(id));
+  const painted = useRef(false);
+  const draw = painted.current || offscreen === undefined || near || !cards.watches;
+  useLayoutEffect(() => {
+    if (draw) painted.current = true;
+  }, [draw]);
   useLayoutEffect(() => {
     if (first) cards.keep(id);
   }, [cards, first, id]);
+  if (!draw) return offscreen;
   return (
     <ReferenceReadsHeld.Provider value={cards.watches && !near}>
       {children}

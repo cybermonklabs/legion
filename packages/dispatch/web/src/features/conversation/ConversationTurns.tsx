@@ -20,6 +20,9 @@ import { HandoffTurn } from "./HandoffTurn";
 import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
 import { useDrawnCount } from "./use-drawn-count";
 
+// Keep the first two pages immediately available, including the scroll anchor at their edge.
+const EAGER_TURNS = 50;
+
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
   readonly openPhoneThread: (rootId: string) => void;
@@ -62,6 +65,7 @@ interface DrawnTurnProps extends ConversationTurnProps {
   readonly cards: NearCards;
   readonly first: boolean;
   readonly firstScreen: boolean;
+  readonly eager: boolean;
 }
 
 function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
@@ -74,7 +78,21 @@ function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
 
 const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): ReactNode {
   return (
-    <HeldUntilNear cards={props.cards} first={props.first} id={props.item.id}>
+    <HeldUntilNear
+      cards={props.cards}
+      first={props.first}
+      id={props.item.id}
+      offscreen={
+        props.eager || props.current ? undefined : (
+          <li
+            aria-hidden="true"
+            className="min-h-24"
+            data-turn={props.item.id}
+            data-turn-deferred=""
+          />
+        )
+      }
+    >
       {}
       <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
         {turnBody(props)}
@@ -232,6 +250,7 @@ export function DrawnTurns({
     if (
       kept !== undefined &&
       kept.index < FIRST_CARDS === index < FIRST_CARDS &&
+      kept.index < EAGER_TURNS === index < EAGER_TURNS &&
       (kept.index === 0) === (index === 0) &&
       sameConversation(kept.item, item)
     ) {
@@ -242,6 +261,7 @@ export function DrawnTurns({
       <ConversationTurn
         {...turnProps(item)}
         cards={cards}
+        eager={index < EAGER_TURNS}
         first={index < FIRST_CARDS}
         firstScreen={index === 0}
         key={item.id}

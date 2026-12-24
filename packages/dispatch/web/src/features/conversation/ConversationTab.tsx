@@ -544,7 +544,7 @@ export const ConversationTab = memo(function ConversationTab({
   const focusReplyId = focus?.replyId;
   const commentReplyId = replyTo?.parentKind === "comment" ? replyTo.id : undefined;
   const phoneOpen = phoneThread !== undefined;
-  const dismissed = issueState.dismissed;
+  const dismissed = state?.[issueKey]?.dismissed;
   const { actionFailure, pendingActionIds } = commentActions;
   const turnProps = useCallback(
     (item: Conversation): ConversationTurnProps => {
@@ -669,7 +669,7 @@ export const ConversationTab = memo(function ConversationTab({
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
             aria-label="Conversation turns"
-            className="flex flex-col gap-1 [&>li]:shrink-0 [&>li]:[content-visibility:auto] [&>li]:[contain-intrinsic-block-size:auto_6rem]"
+            className="flex flex-col gap-1 [&>*]:shrink-0"
             inert={phoneThread === undefined ? undefined : true}
           >
             <DrawnTurns

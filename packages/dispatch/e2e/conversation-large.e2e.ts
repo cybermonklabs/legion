@@ -321,6 +321,13 @@ async function drawsEveryCardInBounds(
       throw error;
     }
     const drawn = await drawnInPage(page);
+    const last = page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator(":scope > li")
+      .last();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).not.toHaveAttribute("data-turn-deferred", "");
+    await expect(last).not.toBeEmpty();
     const tasks = await longTasksFrom(page, pressedAt);
     const pages = await watch.pages();
 
