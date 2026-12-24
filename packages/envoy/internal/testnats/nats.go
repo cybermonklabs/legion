@@ -64,10 +64,12 @@ import (
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.4-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
-// this declaration and pull the image before each leg's bazel test; keep it a single-line string
+// nats-hub image (.github/ci-images.yaml's row built from bazel/images/nats-hub/BUILD.bazel), whose
+// server is the nats-server fork's release the Go modules replace nats-server with. Its row records
+// the version and git commit that server announces. CI's test-arm64 and test-x86_64 jobs read this
+// declaration and pull the image before each leg's bazel test; keep it a single-line string
 // constant.
-const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7e3a276a9d3d997b5080f2e226230405fb3293441b00a768bb0b43cbdb3421eb"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
 // refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
@@ -81,9 +83,9 @@ const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d
 
 // Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
 // each with the short name its subtest takes: the scratch nats:2.15.4 and the clustered hub's
-// nats:2.15.4-alpine, two official variants of one release that take their configuration by
-// different default commands and paths. No nats:2.10 is among them: Envoy requires a server whose
-// scan of a consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
+// nats-hub image, built on nats:2.15.4-alpine, which take their configuration by different
+// default commands and paths. No nats:2.10 is among them: Envoy requires a server whose scan of a
+// consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
 var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
 var (

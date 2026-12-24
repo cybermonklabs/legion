@@ -202,6 +202,21 @@
 #      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
 #      the copy past this rule.
 #
+# A ROW OF AN IMAGE A BAZEL TARGET BUILDS names, in `built:`, a BUILD.bazel that
+# .github/scripts/ci_images.py's BAZEL_IMAGES registers with the image index target, the
+# platforms, the signer workflow, the source ref its attestation must name and the start of the
+# tag that workflow pushes. Its image carries no recipe label, so the rules above read it so:
+# rule 1 also refuses such a row without a `git_commit` (7 to 40 hex characters) and a
+# `version` (as 2.15.4 is); rule 2 holds its tag to the registered start and a commit's 40 hex
+# characters, the tag the signer pushed, in place of the Dockerfile's name and the digest; rule
+# 8 admits a registered BUILD.bazel beside a registered Dockerfile; and in place of rule 10's
+# recipe label, the package mode reads each registered platform's config and refuses the row
+# unless its revision label starts with the row's `git_commit` and its version label is the
+# row's `version`, and reads the row's tag and refuses it unless the package's tag names the
+# row's digest. The signer's attestation is verified where the row moves:
+# `mirror-ci-images.sh pin-built <BUILD.bazel> <digest>` runs `gh attestation verify` with
+# ci_images.attestation_verify_args, which names the registered signer and source ref.
+#
 # CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
 # and each other file a CI job runs that names an image. The first two kinds come from those two
 # patterns over the files git tracks; REACH below is the explicit list of the other files, each
@@ -312,7 +327,10 @@
 # costs a test 1.5 seconds of pauses. The seam reads no pull token. A 200 for a built row must
 # also give the recipe label for the requested platform: rule 10 refuses a status without a
 # label rather than passing over that platform, because a seam that could turn a rule off is a
-# seam that hides what the rule would have said.
+# seam that hides what the rule would have said. For a row of an image a Bazel target builds
+# the check runs it with `<digest>`, then with `<digest> <label> <platform>` for each label
+# BAZEL_ROW_FIELDS names on each registered platform, then with the row's tag alone, where the
+# word after the 200 is the digest that tag names; a 200 without that word is refused too.
 # check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
 # rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
 # case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
@@ -359,11 +377,17 @@ from typing import NamedTuple
 import yaml
 
 from ci_images import (
+    BAZEL_IMAGES,
+    BAZEL_ROW_FIELDS,
+    BazelImage,
     BUILT,
     BUILT_IMAGES,
     BUILT_WORKFLOW,
     DIGEST,
     UPSTREAM,
+    bazel_image,
+    bazel_label_matches,
+    bazel_tag,
     built_image,
     canonical_host,
     recipe_sha256,
@@ -706,7 +730,7 @@ class Row(NamedTuple):
     """One row of .github/ci-images.yaml this check could read: the line it is written on, and
     the four things the rules below read it for. `kind` is UPSTREAM or BUILT, and `source` is
     what that kind says the row's bytes came from: the upstream reference for an UPSTREAM row,
-    and the Dockerfile this repository builds the image from for a BUILT one."""
+    and the Dockerfile or BUILD.bazel this repository builds the image from for a BUILT one."""
 
     line: int
     kind: str
@@ -716,6 +740,7 @@ class Row(NamedTuple):
 
 
 readable: list[Row] = []
+bazel_fields: dict[int, dict[str, str]] = {}
 for row in rows:
     line = line_of(row) or key_line(document, "images")
     if not isinstance(row, dict):
@@ -763,11 +788,14 @@ for row in rows:
             f"row. Name a Dockerfile in {', '.join(BUILT_IMAGES)}, or delete the row."
         )
         continue
+    bazel = bazel_image(source) if kind == BUILT else None
     if not isinstance(tag, str) or not tag.strip():
         rule = (
             "the upstream repository's last path element, then the upstream tag when this row "
             "names one, then the first eight hex characters of the digest"
             if kind == UPSTREAM
+            else f"the tag {bazel.signer} pushes, {bazel.tag_prefix} then the commit it built"
+            if bazel
             else "the Dockerfile's name without the .Dockerfile suffix, then the first eight "
             "hex characters of the digest"
         )
@@ -788,6 +816,23 @@ for row in rows:
             f"{one_line(digest)}, which is not sha256: and 64 hex characters. {read_it}"
         )
         continue
+    if bazel:
+        fields = {name: row.get(name) for name in BAZEL_ROW_FIELDS}
+        wrong = [
+            name for name, value in fields.items()
+            if not isinstance(value, str) or not BAZEL_ROW_FIELDS[name][1].fullmatch(value)
+        ]
+        if wrong:
+            problems.append(
+                f"{CI_IMAGES}:{line}: the row built from {one_line(source)} carries "
+                + ", ".join(f"{name} {one_line(fields[name])}" for name in wrong)
+                + f". A row of an image {bazel.signer} builds records the release its image's "
+                f"server announces, as its config's labels name it: `git_commit`, 7 to 40 hex "
+                f"characters that start the {BAZEL_ROW_FIELDS['git_commit'][0]} label, and "
+                f"`version`, the {BAZEL_ROW_FIELDS['version'][0]} label, as 2.15.4 is."
+            )
+            continue
+        bazel_fields[line] = fields
     readable.append(Row(line, kind, source, tag.strip(), digest.strip()))
 
 
@@ -809,16 +854,21 @@ class PackageRead(NamedTuple):
     why there is none. `labels` holds the recipe label of each registered platform of a built
     row, which rule 10 holds the row's build recipe to, and `trouble` says why a read that was
     made gave no label. For a `built` row the package holds, one of the two is always set: a
-    read that gave no label is a read rule 10 refuses on, never one it passes over."""
+    read that gave no label is a read rule 10 refuses on, never one it passes over. For a row
+    built from a BUILD.bazel BAZEL_IMAGES registers, `bazel_labels` holds the labels
+    BAZEL_ROW_FIELDS names on each registered platform, and `tag_digest` the digest the row's
+    tag names in the package, or `trouble` says why a read gave neither."""
 
     status: str
     labels: dict[str, str]
     trouble: str
     unread: str = ""
+    bazel_labels: dict[str, dict[str, str]] | None = None
+    tag_digest: str = ""
 
 
-def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
-    """Read a recipe label from the requested platform's config."""
+def platform_labels(digest: str, platform: str) -> tuple[dict[str, str], str]:
+    """The labels of the requested platform's config, or why there are none."""
     reference = f"{REGISTRY}@{digest}"
     args = ["crane", "config", "--platform", platform, reference]
     call = " ".join(args)
@@ -827,29 +877,37 @@ def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
             args, capture_output=True, text=True, check=False, timeout=CRANE_TIMEOUT
         )
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
-        return "", (
+        return {}, (
             f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and "
             f"{CRANE_ACTION} is what puts crane on PATH before this mode runs"
         )
     if done.returncode != 0:
-        return "", (
+        return {}, (
             f"`{call}` exited {done.returncode} "
             f"({one_line(done.stderr) or 'saying nothing on stderr'})"
         )
     try:
         config = json.loads(done.stdout)
     except ValueError as error:
-        return "", f"`{call}` answered what is not an image config ({one_line(error)})"
+        return {}, f"`{call}` answered what is not an image config ({one_line(error)})"
     actual = f"{config.get('os')}/{config.get('architecture')}" if isinstance(config, dict) else ""
     # The --platform flag selects a child from an index. Check the config too: a direct
     # manifest has no children to select and cannot stand in for both platforms.
     if actual != platform:
-        return "", f"`{call}` returned platform {actual or 'unknown'}, not {platform}"
-    labels = (config.get("config") or {}).get("Labels")
-    carried = (labels or {}).get(name, "")
+        return {}, f"`{call}` returned platform {actual or 'unknown'}, not {platform}"
+    labels = (config.get("config") or {}).get("Labels") or {}
+    return {name: one_line(value) for name, value in labels.items() if value}, ""
+
+
+def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
+    """Read a recipe label from the requested platform's config."""
+    labels, trouble = platform_labels(digest, platform)
+    if trouble:
+        return "", trouble
+    carried = labels.get(name, "")
     if not carried:
         return "", f"the image at that digest on {platform} carries no {name} label"
-    return one_line(carried), ""
+    return carried, ""
 
 
 class Reply(NamedTuple):
@@ -938,6 +996,51 @@ def read_ghcr(what: str, once: Callable[[], Reply], deadline: float) -> tuple[Re
     )
 
 
+def bazel_read(
+    image: BazelImage,
+    labels_of: Callable[[str], tuple[dict[str, str], str]],
+    tag_once: Callable[[], Reply],
+    tag: str,
+    deadline: float,
+) -> tuple[dict[str, dict[str, str]], str, str]:
+    """The labels BAZEL_ROW_FIELDS names on each platform `image` registers, read with
+    `labels_of`, the digest the row's `tag` names in the package, read with `tag_once`, and why
+    a read gave neither."""
+    found: dict[str, dict[str, str]] = {}
+    for platform in image.platforms:
+        labels, trouble = labels_of(platform)
+        if trouble:
+            return found, "", trouble
+        found[platform] = {label: labels.get(label, "") for label, _ in BAZEL_ROW_FIELDS.values()}
+    what = f"a manifest HEAD of the tag {tag}"
+    reply, unread = read_ghcr(what, tag_once, deadline)
+    if reply is None:
+        return found, "", unread
+    if reply.status != "200" or not DIGEST.fullmatch(reply.value):
+        return found, "", f"{what} answered {reply.status or 'nothing'} and no digest"
+    return found, reply.value, ""
+
+
+def seam_labels(
+    command: str, digest: str, deadline: float, platform: str
+) -> tuple[dict[str, str], str]:
+    """The labels BAZEL_ROW_FIELDS names, as CI_IMAGES_MANIFEST_HEAD answers for `platform`."""
+    labels = {}
+    for label, _ in BAZEL_ROW_FIELDS.values():
+        reply, unread = read_ghcr(
+            "a manifest HEAD", partial(seam_once, command, digest, label, platform), deadline
+        )
+        if reply is None:
+            return labels, unread
+        if reply.status != "200" or not reply.value:
+            return labels, (
+                f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed "
+                f"{reply.status or 'nothing'} and no {label} label after it for {platform}"
+            )
+        labels[label] = reply.value
+    return labels, ""
+
+
 def package_reads(rows: list[Row], pins: list[str]) -> dict[str, PackageRead]:
     """What the package says about each row, and about each pinned digest no row holds, by
     digest. A pin gets the manifest HEAD alone: no recipe is held to it. CI_IMAGES_MANIFEST_HEAD
@@ -977,6 +1080,19 @@ def package_reads(rows: list[Row], pins: list[str]) -> dict[str, PackageRead]:
                     )
                     break
                 reads[platform] = reply.value
+            bazel = bazel_image(row.source) if row.kind == BUILT else None
+            if bazel and status == "200":
+                found, tagged, trouble = bazel_read(
+                    bazel,
+                    partial(seam_labels, command, row.digest, deadline),
+                    partial(seam_once, command, row.tag),
+                    row.tag,
+                    deadline,
+                )
+                out[row.digest] = PackageRead(
+                    status, reads, trouble, unread=unread, bazel_labels=found, tag_digest=tagged
+                )
+                continue
             out[row.digest] = PackageRead(status, reads, trouble, unread=unread)
         for digest in pins:
             reply, unread = read_ghcr(
@@ -1026,6 +1142,22 @@ def package_reads(rows: list[Row], pins: list[str]) -> dict[str, PackageRead]:
                 if trouble:
                     break
                 labels[platform] = label
+        bazel = bazel_image(row.source) if row.kind == BUILT else None
+        if bazel and status == "200":
+            tag_once = partial(
+                ghcr_once,
+                f"https://ghcr.io/v2/{REPOSITORY}/manifests/{row.tag}",
+                {"Authorization": f"Bearer {token}", "Accept": ACCEPT},
+                "HEAD",
+                lambda answer: answer.headers.get("Docker-Content-Digest", ""),
+            )
+            found, tagged, trouble = bazel_read(
+                bazel, partial(platform_labels, row.digest), tag_once, row.tag, deadline
+            )
+            out[row.digest] = PackageRead(
+                status, labels, trouble, unread=unread, bazel_labels=found, tag_digest=tagged
+            )
+            continue
         out[row.digest] = PackageRead(status, labels, trouble, unread=unread)
     for digest in pins:
         head_once = partial(
@@ -1066,6 +1198,17 @@ for row in readable:
         )
     else:
         by_tag[tag] = row
+    bazel = bazel_image(source) if kind == BUILT else None
+    if bazel:
+        if not bazel_tag(source, tag):
+            problems.append(
+                f"{CI_IMAGES}:{line}: tag {tag} is not {bazel.tag_prefix} and 40 hex characters, "
+                f"the tag {bazel.signer} pushes when it publishes {bazel.target} at the commit it "
+                f"built on {bazel.source_ref}. A row of that image names the tag its publish "
+                f"pushed, which keeps the manifest named in the package. Name this row the tag "
+                f"that run pushed."
+            )
+        continue
     wanted = row_tag(kind, source, digest)
     if tag != wanted:
         gives = "upstream" if kind == UPSTREAM else "Dockerfile"
@@ -1090,7 +1233,7 @@ for row in readable:
 # rather than in the one job that reads the package. The path is compared as a path, which is
 # how the build reads the same key when it looks its own row up.
 for row in readable:
-    if row.kind == BUILT and built_image(row.source) is None:
+    if row.kind == BUILT and built_image(row.source) is None and bazel_image(row.source) is None:
         problems.append(
             f"{CI_IMAGES}:{row.line}: this row is built from {one_line(row.source)}, and "
             f"{BUILT_WORKFLOW} builds only the Dockerfiles .github/scripts/ci_images.py's "
@@ -1102,7 +1245,9 @@ for row in readable:
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
             f"path is in it). This is that refusal in the tree mode, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
-            f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
+            f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}. "
+            f"A row of an image a Bazel target builds names a BUILD.bazel BAZEL_IMAGES registers "
+            f"({', '.join(BAZEL_IMAGES)})."
         )
 
 
@@ -1809,6 +1954,7 @@ if MODE == PACKAGE:
     held = 0
     compared = 0
     admitted = 0
+    bazel_compared = 0
     bound = 0
     pinned = 0
     base, base_read = base_digests()
@@ -1852,6 +1998,14 @@ if MODE == PACKAGE:
                     f"reads the package, so merge this row, or re-run that job, before a job "
                     f"pins the digest."
                 )
+            elif kind == BUILT and (bazel := bazel_image(source)) is not None:
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image {bazel.signer} "
+                    f"publishes from {bazel.target}) is not in the package: a manifest HEAD "
+                    f"answered {read.status}. Only a run of {bazel.signer} on {bazel.source_ref} "
+                    f"publishes it, and it prints the digest and the tag it pushed: name those "
+                    f"once that run has pushed them, before a job pins the digest."
+                )
             else:
                 # A built row is in the package like any other, because the build pushes it
                 # there; nothing copies it, so the remedy names the build and not the mirror.
@@ -1869,6 +2023,37 @@ if MODE == PACKAGE:
             # package holds is compared, and a read that gave no label is refused below on its
             # `trouble`: a row this rule read nothing for is a row nothing held to a recipe.
             if kind != BUILT or read.status != "200":
+                continue
+            bazel = bazel_image(source)
+            if bazel is not None:
+                fields = bazel_fields[line]
+                carried = read.trouble
+                for platform in bazel.platforms if not carried else ():
+                    for field, (label, _) in BAZEL_ROW_FIELDS.items():
+                        value = (read.bazel_labels or {}).get(platform, {}).get(label, "")
+                        if not bazel_label_matches(field, fields[field], value):
+                            carried = (
+                                f"its {label} label for {platform} is {value or 'missing'}, and "
+                                f"the row's {field} is {fields[field]}"
+                            )
+                            break
+                    if carried:
+                        break
+                if not carried and read.tag_digest != digest:
+                    carried = f"the package's tag {tag} names {read.tag_digest}, another image"
+                if not carried:
+                    bazel_compared += 1
+                    continue
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this row "
+                    f"records: {carried}. A row built from {one_line(source)} names the digest "
+                    f"and the tag a run of {bazel.signer} on {bazel.source_ref} pushed, and the "
+                    f"git_commit and version its image's labels carry. Run "
+                    f"`{MIRROR_SCRIPT} pin-built {one_line(source)} <the digest that run "
+                    f"printed>`: it moves the row once `gh attestation verify` accepts the "
+                    f"digest as signed by {bazel.signer} of this repository at "
+                    f"{bazel.source_ref} on a GitHub-hosted runner."
+                )
                 continue
             if image is None:
                 problems.append(
@@ -2032,7 +2217,8 @@ if MODE == PACKAGE:
         f"{compared} built row(s) at the build recipe this tree holds and {admitted} at the "
         f"digest the change base pins ({base_read}), {bound} {TAR_STAGE} stage(s) of "
         f"{WORKER_DOCKERFILE} on the tar-build row; {pinned} pinned digest(s) no row holds, "
-        f"each of them in the package",
+        f"each of them in the package; {bazel_compared} row(s) of an image a Bazel target "
+        f"builds whose labels and tag the package holds as the row records them",
     )
 
 

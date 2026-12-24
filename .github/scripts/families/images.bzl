@@ -63,6 +63,7 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:github_runner_image",
     "//:github_tar_build",
     "//:github_workflows",
+    "//bazel/images/nats-hub:all_files",
 ] + _CI_IMAGES_REACH
 
 def images_targets():
@@ -176,6 +177,7 @@ def images_targets():
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
+            "mirror-ci-images.sh",
             "test-lib.sh",
         ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,

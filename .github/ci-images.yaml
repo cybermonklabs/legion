@@ -20,7 +20,13 @@
 #             registers the Dockerfiles and their recipe labels. .github/workflows/ci-image-build.yaml
 #             builds them and pushes the images into the package, so mirror-ci-images.sh copies
 #             nothing for such a row. Whether the package holds it is read by the gate's package
-#             mode, as it is for every row.
+#             mode, as it is for every row. A row of an image a Bazel target builds names the
+#             BUILD.bazel of that target's package, which ci_images.py's BAZEL_IMAGES registers
+#             with the workflow that builds, pushes and attests it on main and the tag that
+#             workflow pushes: bazel/images/nats-hub/BUILD.bazel is one. Its image carries no
+#             recipe label, so the row also records `version` and `git_commit`, the release its
+#             server announces, which the gate's package mode holds to the image's version and
+#             revision labels.
 #   tag       the image's tag in the package. A tag keeps the manifest from being a package
 #             version nothing names, which a retention policy may remove. For a copied row the
 #             rule is the upstream repository's last path element, then the upstream tag when
@@ -31,7 +37,9 @@
 #             then those same eight characters, so a row built from
 #             .github/docker/browser.Dockerfile carries browser- and the eight. The digest in
 #             the tag gives each digest a tag of its own: a row that moves to a new digest takes
-#             a new tag with it, and the digest it leaves keeps the tag it had.
+#             a new tag with it, and the digest it leaves keeps the tag it had. A row built from
+#             a BUILD.bazel carries the tag its workflow pushed, the registered start then the
+#             commit main built it at, as nats-hub-sha-<40 hex> is.
 #             .github/scripts/check-ci-images.sh refuses a tag that is not that whole string.
 #   digest    the manifest digest. `crane copy` keeps it, so a copied row's digest and its
 #             upstream's are one string, and a built row's digest is the one its build pushed.
@@ -152,19 +160,30 @@ images:
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
-  # NATS 2.15.4, the release packages/envoy/go.mod links and the clustered hub runs, as the scratch
-  # image: the `services:` NATS of ci.yaml's test-x86_64 legs, and packages/envoy's testnats.Image.
+  # NATS 2.15.4, the upstream release of the version packages/envoy/go.mod requires, as the scratch
+  # image: packages/envoy's testnats.Image.
   - upstream: docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     tag: nats-2.15.4-a1289766
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
-  # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on, and the NATS server of the event store's container tests (the
-  # telemetry_containers_*_test parts of //packages/envoy/internal/dispatch/telemetry), which
-  # load it.
+  # nats:2.15.4-alpine, the upstream release of the version the Go modules require: the base of the
+  # nats-hub image (//bazel/images/nats-hub), and the NATS server of the event store's container
+  # tests (the telemetry_containers_*_test parts of //packages/envoy/internal/dispatch/telemetry),
+  # which load it.
   - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     tag: nats-2.15.4-alpine-fa092d22
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+
+  # The NATS the clustered hub runs: the nats-hub image, that image with its nats-server replaced by
+  # the nats-server fork's release the Go modules replace nats-server with, an index for
+  # linux/amd64 and linux/arm64 that .github/workflows/release-envoy-infra.yaml builds, pushes and
+  # attests on main. testnats.HubImage, which the natslive tests run Envoy on, and the `services:`
+  # NATS of ci.yaml's test-x86_64 legs. `version` and `git_commit` are what its server announces.
+  - built: bazel/images/nats-hub/BUILD.bazel
+    tag: nats-hub-sha-19b8b24d8406cd015eec9dcdcb704413f36a697a
+    digest: sha256:7e3a276a9d3d997b5080f2e226230405fb3293441b00a768bb0b43cbdb3421eb
+    version: 2.15.4
+    git_commit: "9e6ca93"
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),

@@ -122,8 +122,10 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 # ---------------------------------------------------------------- a row's kind, and its tag
 # The two kinds of row, each saying where the row's bytes came from: a row carrying `upstream:`
 # is a copy .github/scripts/mirror-ci-images.sh makes with `crane copy`, and a row carrying
-# `built:` is an image this repository builds from the Dockerfile that key names, which
-# .github/workflows/ci-image-build.yaml builds and pushes. A row carries exactly one of them.
+# `built:` is an image this repository builds: from the Dockerfile that key names, which
+# .github/workflows/ci-image-build.yaml builds and pushes, or from the Bazel package whose
+# BUILD.bazel that key names, which BAZEL_IMAGES registers with the workflow that publishes it.
+# A row carries exactly one of them.
 UPSTREAM = "upstream"
 BUILT = "built"
 
@@ -173,6 +175,43 @@ BUILT_IMAGES = {
     ),
 }
 
+
+class BazelImage(NamedTuple):
+    """A Bazel-built image's row: the image index target its signer builds, the platforms that
+    index holds, the workflow whose attestation of a digest vouches that this repository built
+    it, the source ref that attestation must name, and the start of the tag that workflow
+    pushes, which the 40 hex characters of the commit it built end. Its image carries no recipe
+    label: its config's labels name the release it runs, which the row records in the fields
+    BAZEL_ROW_FIELDS names."""
+
+    target: str
+    platforms: tuple[str, ...]
+    signer: str
+    source_ref: str
+    tag_prefix: str
+
+
+# Each registered BUILD.bazel of a Bazel-built image. release-envoy-infra.yaml builds the nats-hub
+# index on main alone (its nats_hub_build), pushes it under nats-hub-sha-<the commit it built> and
+# attests the digest (its nats_hub_publish).
+BAZEL_IMAGES = {
+    "bazel/images/nats-hub/BUILD.bazel": BazelImage(
+        "//bazel/images/nats-hub:index",
+        ("linux/amd64", "linux/arm64"),
+        ".github/workflows/release-envoy-infra.yaml",
+        "refs/heads/main",
+        "nats-hub-sha-",
+    ),
+}
+
+# Each field a Bazel-built row records, the image config label it records, and the form of its
+# value: `git_commit` is the start of the revision label's commit, as nats-server announces it,
+# and `version` is the version label whole.
+BAZEL_ROW_FIELDS = {
+    "git_commit": ("org.opencontainers.image.revision", re.compile(r"[0-9a-f]{7,40}")),
+    "version": ("org.opencontainers.image.version", re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")),
+}
+
 # The repository whose workflows sign every built row.
 REPOSITORY = "cybermonklabs/legion"
 
@@ -181,15 +220,41 @@ def built_image(source: str) -> BuiltImage | None:
     return BUILT_IMAGES.get(Path(source).as_posix())
 
 
+def bazel_image(source: str) -> BazelImage | None:
+    return BAZEL_IMAGES.get(Path(source).as_posix())
+
+
+def bazel_tag(source: str, tag: str) -> bool:
+    """Whether `tag` is a tag `source`'s signer pushes: its tag_prefix, then a commit's 40 hex
+    characters."""
+    image = bazel_image(source)
+    pattern = re.escape(image.tag_prefix) + "[0-9a-f]{40}" if image else ""
+    return image is not None and re.fullmatch(pattern, tag) is not None
+
+
+def bazel_label_matches(field: str, recorded: str, label: str) -> bool:
+    """Whether an image's config `label` carries what a Bazel-built row records in `field`: the
+    revision label has the form of a `git_commit` and starts with the row's, and the version
+    label is the row's `version`."""
+    _, form = BAZEL_ROW_FIELDS[field]
+    if form.fullmatch(label) is None:
+        return False
+    return label.startswith(recorded) if field == "git_commit" else label == recorded
+
+
 def publisher_identity(dockerfile: str, repository: str) -> str:
     """The certificate identity an attestation of a digest of `dockerfile`'s image must carry,
     as the regular expression `gh attestation verify --cert-identity-regex` takes: the
     registered signer workflow of `repository`, at the row's source ref or at any ref of it.
     It names the workflow's whole path, because gh's --signer-workflow matches that path as a
-    prefix, which would accept a workflow whose name only starts the same."""
-    image = built_image(dockerfile)
+    prefix, which would accept a workflow whose name only starts the same. `dockerfile` may
+    also name a BUILD.bazel BAZEL_IMAGES registers."""
+    image = built_image(dockerfile) or bazel_image(dockerfile)
     if image is None:
-        raise ValueError(f"{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+        raise ValueError(
+            f"{dockerfile} is neither a Dockerfile registered in BUILT_IMAGES nor a BUILD.bazel "
+            f"registered in BAZEL_IMAGES"
+        )
     ref = "refs/" if image.source_ref is None else re.escape(image.source_ref) + "$"
     return f"^{re.escape(f'https://github.com/{repository}/{image.signer}')}@{ref}"
 
@@ -209,7 +274,7 @@ def attestation_verify_args(
         "--cert-identity-regex", publisher_identity(dockerfile, repository),
         "--deny-self-hosted-runners",
     )
-    source_ref = built_image(dockerfile).source_ref
+    source_ref = (built_image(dockerfile) or bazel_image(dockerfile)).source_ref
     if source_ref is not None:
         args += ("--source-ref", source_ref)
     return args
@@ -217,9 +282,9 @@ def attestation_verify_args(
 
 def row_kind(row: object) -> tuple[str, str] | None:
     """(kind, source) of a row: UPSTREAM and the reference it is copied from, or BUILT and the
-    Dockerfile it is built from, each stripped of the space around it. None for a row that says
-    neither: one that is not a mapping, one carrying both keys or neither, and one whose key is
-    not a non-empty string.
+    Dockerfile or BUILD.bazel it is built from, each stripped of the space around it. None for
+    a row that says neither: one that is not a mapping, one carrying both keys or neither, and
+    one whose key is not a non-empty string.
 
     Every reader of a row's kind reads it here, because a row one reader counts as built and
     another as copied escapes a rule: the copy would ask `crane copy` for a Dockerfile, or a

@@ -4,9 +4,10 @@
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
 # upstream's digest, and a consumer that pins the row pins that one string. A row carrying
 # `built:` where a copied row carries `upstream:` is an image this repository builds rather than
-# copies: .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing
-# for it, and the package mode of .github/scripts/check-ci-images.sh is what reads whether the
-# package holds it.
+# copies: .github/workflows/ci-image-build.yaml builds and pushes it, or, for a BUILD.bazel
+# .github/scripts/ci_images.py's BAZEL_IMAGES registers, the workflow that entry names; this
+# script copies nothing for it, and the package mode of .github/scripts/check-ci-images.sh is
+# what reads whether the package holds it.
 #
 # Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
 # already points at the row's digest is held, and nothing is copied, so the common run copies
@@ -89,6 +90,13 @@
 # identity or a self-hosted runner with only `verifying with issuer`, which names no field, so a
 # refusal of the attestation adds the signer workflow, source ref and runner of each attestation gh
 # finds for the digest with --repo alone, a read that decides nothing.
+# `pin-built <BUILD.bazel> <digest>` moves the row of a BUILD.bazel BAZEL_IMAGES registers the
+# same way, with no recipe label to read: each registered platform must be at the digest and
+# carry the revision and version labels BAZEL_ROW_FIELDS names, gh must accept the digest as
+# attested by the registered signer at its source ref, and the row's new tag is the signer's tag
+# for the commit that attestation names, which the package must hold at the digest. It writes
+# the row's `git_commit` (the revision's first 7 characters) and `version` beside its tag and
+# digest.
 # A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
 # dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
 set -euo pipefail
@@ -99,7 +107,7 @@ case "$#:${1:-}" in
   0:) ;;
   3:pin-built) ;;
   *)
-    echo "usage: .github/scripts/mirror-ci-images.sh [pin-built <registered Dockerfile> <sha256 digest>]" >&2
+    echo "usage: .github/scripts/mirror-ci-images.sh [pin-built <registered Dockerfile or BUILD.bazel> <sha256 digest>]" >&2
     exit 2
     ;;
 esac
@@ -123,8 +131,9 @@ from pathlib import Path
 import yaml
 
 from ci_images import (
-    BUILT, BUILT_IMAGES, BUILT_WORKFLOW, DIGEST, REPOSITORY, attestation_verify_args,
-    built_image, publisher_identity, recipe_sha256, row_kind, row_tag, split_reference,
+    BAZEL_IMAGES, BAZEL_ROW_FIELDS, BUILT, BUILT_IMAGES, BUILT_WORKFLOW, DIGEST, REPOSITORY,
+    attestation_verify_args, bazel_image, built_image, publisher_identity, recipe_sha256,
+    row_kind, row_tag, split_reference,
 )
 
 IMAGES = Path(".github/ci-images.yaml")
@@ -156,8 +165,12 @@ if run("git", "ls-files", "--unmerged"):
 dockerfile = Path(os.environ["DOCKERFILE"]).as_posix()
 digest = os.environ["DIGEST"]
 image = built_image(dockerfile)
-if image is None:
-    refuse(f"{dockerfile} is none of the Dockerfiles BUILT_IMAGES registers ({', '.join(BUILT_IMAGES)}).")
+bazel = bazel_image(dockerfile)
+if image is None and bazel is None:
+    refuse(
+        f"{dockerfile} is none of the Dockerfiles BUILT_IMAGES registers ({', '.join(BUILT_IMAGES)}) "
+        f"and none of the BUILD.bazel files BAZEL_IMAGES registers ({', '.join(BAZEL_IMAGES)})."
+    )
 if not DIGEST.fullmatch(digest):
     refuse(f"{digest} is not a sha256 manifest digest.")
 
@@ -182,8 +195,8 @@ if not isinstance(old_digest, str) or not isinstance(old_tag, str):
 
 # Every registered platform must be at the digest and carry this tree's recipe: a digest of
 # another image carries another label, and one of another recipe another hash.
-recipe = recipe_sha256(dockerfile, BUILT_WORKFLOW)
-for platform in image.platforms:
+recipe = recipe_sha256(dockerfile, BUILT_WORKFLOW) if image else ""
+for platform in image.platforms if image else ():
     reference = f"{registry}@{digest}"
     try:
         config = json.loads(run("crane", "config", "--platform", platform, reference))
@@ -211,6 +224,26 @@ for platform in image.platforms:
             f"{recipe}. {remedy}."
         )
     print(f"label  {reference} {platform} carries recipe {recipe}")
+
+fields = {}
+for platform in bazel.platforms if bazel else ():
+    reference = f"{registry}@{digest}"
+    try:
+        config = json.loads(run("crane", "config", "--platform", platform, reference))
+    except json.JSONDecodeError as error:
+        refuse(f"the {platform} config of {reference} is not JSON: {error}.")
+    actual = f"{config.get('os')}/{config.get('architecture')}"
+    if actual != platform:
+        refuse(f"{reference} has no {platform} image: `crane config --platform {platform}` answered {actual}.")
+    labels = (config.get("config") or {}).get("Labels") or {}
+    for field, (label, form) in BAZEL_ROW_FIELDS.items():
+        carried = labels.get(label)
+        if not isinstance(carried, str) or not form.fullmatch(carried):
+            refuse(f"{reference} on {platform} carries {label} {carried!r}, which is not the form of a row's {field}.")
+        value = carried[:7] if field == "git_commit" else carried
+        if fields.setdefault(field, value) != value:
+            refuse(f"{reference} on {platform} carries {label} {carried}, and another platform of it another.")
+    print(f"label  {reference} {platform} carries git_commit {fields['git_commit']} and version {fields['version']}")
 
 
 def signers(reference):
@@ -242,6 +275,8 @@ def signers(reference):
 
 
 args = attestation_verify_args(dockerfile, registry, digest, REPOSITORY)
+if bazel:
+    args += ("--format", "json")
 verified = subprocess.run(("gh", *args), capture_output=True, text=True, check=False)
 if verified.returncode:
     refuse(
@@ -253,8 +288,37 @@ print(
     f"{publisher_identity(dockerfile, REPOSITORY)} on a GitHub-hosted runner"
 )
 
-new_tag = row_tag(BUILT, dockerfile, digest)
-if (old_digest, old_tag) == (digest, new_tag):
+if bazel:
+    try:
+        records = json.loads(verified.stdout)
+    except json.JSONDecodeError as error:
+        refuse(f"`gh {' '.join(args)}` printed what is not JSON: {error}.")
+    commits = sorted({
+        (((record.get("verificationResult") or {}).get("signature") or {}).get("certificate") or {})
+        .get("sourceRepositoryDigest") or ""
+        for record in records if isinstance(record, dict)
+    })
+    tagged = [
+        commit for commit in commits
+        if re.fullmatch(r"[0-9a-f]{40}", commit) and subprocess.run(
+            ("crane", "digest", f"{registry}:{bazel.tag_prefix}{commit}"),
+            capture_output=True, text=True, check=False,
+        ).stdout.strip() == digest
+    ]
+    if not tagged:
+        refuse(
+            f"no tag {bazel.tag_prefix}<commit> of {registry} names {digest} for a commit its "
+            f"attestations name ({', '.join(commits) or 'none'}), and a row of {dockerfile} names "
+            f"the tag {bazel.signer} pushed."
+        )
+    new_tag = f"{bazel.tag_prefix}{tagged[0]}"
+    print(f"tag    {registry}:{new_tag} names {digest}")
+else:
+    new_tag = row_tag(BUILT, dockerfile, digest)
+new_fields = {"git_commit": json.dumps(fields["git_commit"]), "version": fields["version"]} if bazel else {}
+if (old_digest, old_tag) == (digest, new_tag) and all(
+    str(row.get(field)) == fields[field] for field in new_fields
+):
     print(f"pinned {dockerfile} already pins {registry}@{digest}; no file changed")
     raise SystemExit(0)
 
@@ -262,7 +326,7 @@ if (old_digest, old_tag) == (digest, new_tag):
 # names the same text keeps it.
 node = next(value for key, value in yaml.compose(original).value if key.value == "images")
 edits = []
-for key, new in (("tag", new_tag), ("digest", digest)):
+for key, new in (("tag", new_tag), ("digest", digest), *new_fields.items()):
     values = [value for name, value in node.value[selected[0]].value if name.value == key]
     if len(values) != 1:
         refuse(f"the row built from {dockerfile} holds {len(values)} `{key}:` keys.")

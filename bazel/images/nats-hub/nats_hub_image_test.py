@@ -1,5 +1,16 @@
+"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server fork's release the Go modules link.
+
+The test reads the image's OCI layout and the stock base's, with no Docker: it takes the file the
+image's entrypoint runs, /usr/local/bin/nats-server, from the image's layers, runs it on loopback,
+and holds the server's announced version and git commit to the release that
+packages/envoy/go.mod, packages/envoy/infra/go.mod and packages/daemon/go.mod replace nats-server
+with. The image keeps the base's entrypoint, command, user, environment and ports, so the hub's
+chart and the tests that start the stock image run it the same way.
+"""
+
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -10,6 +21,8 @@ import unittest
 import urllib.request
 
 SERVER_PATH = "usr/local/bin/nats-server"
+MODULE = "github.com/nats-io/nats-server/v2"
+GO_MODS = ["packages/envoy/go.mod", "packages/envoy/infra/go.mod", "packages/daemon/go.mod"]
 RUN_FIELDS = ["Entrypoint", "Cmd", "User", "WorkingDir", "Env", "ExposedPorts", "Volumes", "StopSignal"]
 
 
@@ -71,6 +84,28 @@ class Layout:
         return member
 
 
+def replaced_release() -> tuple[str, str]:
+    """The version every module requires and the commit every module's replace pins, which
+    must agree across the three go.mod files."""
+    versions, commits = set(), set()
+    for go_mod in GO_MODS:
+        with open(runfile_of_main(go_mod), encoding="utf-8") as f:
+            text = f.read()
+        require = re.findall(rf"^\s*(?:require\s+)?{re.escape(MODULE)}\s+(v\S+)\s*$", text, re.MULTILINE)
+        replace = re.findall(rf"^replace\s+{re.escape(MODULE)}\s+=>\s+\S+\s+v\S+-([0-9a-f]{{12}})\s*$", text, re.MULTILINE)
+        if len(require) != 1 or len(replace) != 1:
+            raise AssertionError(f"{go_mod}: want one require and one pseudo-version replace of {MODULE}, got {require} and {replace}")
+        versions.add(require[0].removeprefix("v"))
+        commits.add(replace[0])
+    if len(versions) != 1 or len(commits) != 1:
+        raise AssertionError(f"{', '.join(GO_MODS)} disagree: versions {sorted(versions)}, replace commits {sorted(commits)}")
+    return versions.pop(), commits.pop()
+
+
+def runfile_of_main(path: str) -> str:
+    return os.path.join(os.environ["TEST_SRCDIR"], "_main", path)
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -82,14 +117,12 @@ class NatsHubImageTest(unittest.TestCase):
     def setUpClass(cls):
         cls.image = Layout(runfile("NATS_HUB_IMAGE"))
         cls.base = Layout(runfile("NATS_HUB_BASE"))
-        cls.labels = cls.image.config["config"]["Labels"]
-        cls.version = cls.labels["org.opencontainers.image.version"]
-        cls.commit = cls.labels["org.opencontainers.image.revision"]
+        cls.version, cls.commit = replaced_release()
         cls.tmp = tempfile.mkdtemp(dir=os.environ.get("TEST_TMPDIR"))
         cls.server = os.path.join(cls.tmp, "nats-server")
         cls.entry = cls.image.extract(SERVER_PATH, cls.server)
 
-    def test_the_server_announces_the_pinned_fork_release(self):
+    def test_the_server_announces_the_release_the_modules_replace_nats_server_with(self):
         version = subprocess.run([self.server, "--version"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(version, f"nats-server: v{self.version}")
         port, monitor = free_port(), free_port()
@@ -118,7 +151,8 @@ class NatsHubImageTest(unittest.TestCase):
         self.assertEqual(
             varz.get("git_commit"),
             self.commit[:7],
-            f"/{SERVER_PATH} announces git commit {varz.get('git_commit')!r}; the image pins {self.commit}",
+            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; the go.mod files replace "
+            f"{MODULE} with the fork at {self.commit}",
         )
 
     def test_the_image_runs_as_the_stock_image_runs(self):
@@ -133,9 +167,10 @@ class NatsHubImageTest(unittest.TestCase):
         self.assertEqual(len(self.image.layers), len(self.base.layers) + 1, "the image is the base and one layer")
 
     def test_the_labels_name_the_fork_release(self):
-        self.assertEqual(self.labels.get("org.opencontainers.image.source"), "https://github.com/sjawhar/nats-server")
-        self.assertRegex(self.commit, r"\A[0-9a-f]{40}\Z")
-        self.assertRegex(self.version, r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
+        labels = self.image.config["config"].get("Labels") or {}
+        self.assertEqual(labels.get("org.opencontainers.image.source"), "https://github.com/sjawhar/nats-server")
+        self.assertTrue(labels.get("org.opencontainers.image.revision", "").startswith(self.commit), labels)
+        self.assertEqual(labels.get("org.opencontainers.image.version"), self.version)
 
 
 if __name__ == "__main__":

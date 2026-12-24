@@ -79,6 +79,18 @@ REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
 RUNNER_REGISTRY=ghcr.io:443/cybermonklabs/legion/ci
+# The row of an image a Bazel target builds: the BUILD.bazel ci_images.py's BAZEL_IMAGES
+# registers, the digest and tag its signer pushed, and the labels its image carries.
+HUB_BUILD=bazel/images/nats-hub/BUILD.bazel
+HUB=sha256:a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
+HUB_NEXT=sha256:b5c6d7e8f90a1b2cb5c6d7e8f90a1b2cb5c6d7e8f90a1b2cb5c6d7e8f90a1b2c
+HUB_COMMIT=0123456789abcdef0123456789abcdef01234567
+HUB_NEXT_COMMIT=89abcdef0123456789abcdef0123456789abcdef
+HUB_TAG=nats-hub-sha-$HUB_COMMIT
+HUB_REVISION=9e6ca93e0c1fda645ad6b505e5068b42be14bd2c
+REVISION_LABEL=org.opencontainers.image.revision
+VERSION_LABEL=org.opencontainers.image.version
+HUB_SIGNER=https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml
 
 # The stand-in for the package's reads: the package holds every digest but the ones MISSING
 # names, and the image at a digest LABELS pairs a sha256 with carries that sha256 in the label
@@ -88,7 +100,8 @@ RUNNER_REGISTRY=ghcr.io:443/cybermonklabs/legion/ci
 # label it does not name is answered with the status alone, which is an
 # answer for the manifest and not for a label, and which rule 10 refuses for a `built` row
 # rather than passing it over — so every case below whose package holds a built row names that
-# row's label.
+# row's label. TAGS is `<tag>=<digest>`, space separated: the digest the package's tag names,
+# which the check reads for a row of an image a Bazel target builds.
 head_script="$work/head.sh"
 cat > "$head_script" <<'SH'
 #!/usr/bin/env bash
@@ -102,6 +115,11 @@ for pair in ${LABELS:-}; do
     "$1:${2-}"=*) label=" ${pair#*=}" ;;
     "$1:${2-}:${3-}"=*) label=" ${pair#*=}" ;;
     "$1="*) if [ "${2-}" = legion.browser-image.source-sha256 ]; then label=" ${pair#*=}"; fi ;;
+  esac
+done
+for pair in ${TAGS:-}; do
+  case "$pair" in
+    "$1="*) label=" ${pair#*=}" ;;
   esac
 done
 echo "$status$label"
@@ -397,7 +415,7 @@ run_check() {
   local mode=$1 root=$2
   stage "$root"
   set +e
-  out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
+  out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" TAGS="${TAGS:-}" \
     CI_IMAGES_BASE_STATE="${BASE_STATE:-}" TEST_SRCDIR="$work" \
     "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
@@ -2081,6 +2099,231 @@ check "a file that is not YAML fails" "$(is "$status" 1)"
 check "names the file, without a traceback" "$(contains "$out" 'is not valid YAML')"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
+# hub_row <root> [tag]: appends the row of the nats-hub image, which a Bazel target builds and
+# release-envoy-infra.yaml publishes, and writes the BUILD.bazel it names.
+hub_row() {
+  mkdir -p "$1/bazel/images/nats-hub"
+  echo 'exports_files(["nats_hub_image_test.py"])' > "$1/$HUB_BUILD"
+  cat >> "$1/.github/ci-images.yaml" <<YAML
+  - built: $HUB_BUILD
+    tag: ${2:-$HUB_TAG}
+    digest: $HUB
+    version: 2.15.4
+    git_commit: "9e6ca93"
+YAML
+}
+
+# hub_job <root> <digest>: appends a job whose NATS service runs the image at that digest.
+hub_job() {
+  cat >> "$1/.github/workflows/ci.yaml" <<YAML
+  hub:
+    runs-on: ubuntu-24.04
+    services:
+      nats:
+        image: $RUNNER_REGISTRY@$2
+    steps:
+      - run: go test ./...
+YAML
+}
+
+HUB_LABELS="$HUB:$REVISION_LABEL=$HUB_REVISION $HUB:$VERSION_LABEL=2.15.4"
+
+echo "case: a row of an image a Bazel target builds, which a service runs"
+root=$(fixture bazel-row)
+hub_row "$root"
+hub_job "$root" "$HUB"
+run_check tree "$root"
+check "the tree mode passes it" "$(is "$status" 0)"
+LABELS="$HUB_LABELS" TAGS="$HUB_TAG=$HUB" run_check package "$root"
+check "the package mode passes it" "$(is "$status" 0)"
+check "and counts it where its labels and tag match the row" \
+  "$(contains "$out" '1 row(s) of an image a Bazel target builds whose labels and tag the package holds as the row records them')"
+check "holding it to no recipe label" "$(contains "$out" '0 built row(s) at the build recipe this tree holds')"
+
+echo "case: a Bazel-built row whose tag is not the one its signer pushed"
+root=$(fixture bazel-row-tag)
+hub_row "$root" nats-hub-a4b5c6d7
+hub_job "$root" "$HUB"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the tag the signer pushes" \
+  "$(contains "$out" "tag nats-hub-a4b5c6d7 is not nats-hub-sha- and 40 hex characters, the tag .github/workflows/release-envoy-infra.yaml pushes")"
+
+echo "case: a Bazel-built row that records no git_commit and a version that is not one"
+root=$(fixture bazel-row-fields)
+mkdir -p "$root/bazel/images/nats-hub"
+echo 'exports_files([])' > "$root/$HUB_BUILD"
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $HUB_BUILD
+    tag: $HUB_TAG
+    digest: $HUB
+    version: "2.15"
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "naming both fields" "$(contains "$out" "carries git_commit None, version 2.15. A row of an image .github/workflows/release-envoy-infra.yaml builds records")"
+
+echo "case: a Bazel-built row whose image's labels or tag say another image"
+root=$(fixture bazel-row-package)
+hub_row "$root"
+hub_job "$root" "$HUB"
+LABELS="$HUB:$REVISION_LABEL=1111111e0c1fda645ad6b505e5068b42be14bd2c $HUB:$VERSION_LABEL=2.15.4" TAGS="$HUB_TAG=$HUB" \
+  run_check package "$root"
+check "refuses a revision label that does not start with the row's git_commit" "$(is "$status" 1)"
+check "naming the label, the platform and the row's git_commit" \
+  "$(contains "$out" "its $REVISION_LABEL label for linux/amd64 is 1111111e0c1fda645ad6b505e5068b42be14bd2c, and the row's git_commit is 9e6ca93")"
+check "and the pin-built run that moves the row" \
+  "$(contains "$out" "mirror-ci-images.sh pin-built $HUB_BUILD <the digest that run printed>")"
+LABELS="$HUB:$REVISION_LABEL=$HUB_REVISION $HUB:$VERSION_LABEL=2.15.5" TAGS="$HUB_TAG=$HUB" run_check package "$root"
+check "refuses a version label that is not the row's version" "$(is "$status" 1)"
+check "naming the label and the row's version" \
+  "$(contains "$out" "its $VERSION_LABEL label for linux/amd64 is 2.15.5, and the row's version is 2.15.4")"
+LABELS="$HUB:$REVISION_LABEL:linux/amd64=$HUB_REVISION $HUB:$REVISION_LABEL:linux/arm64=2222222e0c1fda645ad6b505e5068b42be14bd2c $HUB:$VERSION_LABEL=2.15.4" \
+  TAGS="$HUB_TAG=$HUB" run_check package "$root"
+check "refuses an arm64 child of another commit when amd64 matches" "$(is "$status" 1)"
+check "naming linux/arm64" "$(contains "$out" "its $REVISION_LABEL label for linux/arm64 is 2222222")"
+LABELS="$HUB_LABELS" TAGS="$HUB_TAG=$HUB_NEXT" run_check package "$root"
+check "refuses a tag that names another digest" "$(is "$status" 1)"
+check "naming the digest the tag names" "$(contains "$out" "the package's tag $HUB_TAG names $HUB_NEXT, another image")"
+LABELS="$HUB_LABELS" run_check package "$root"
+check "refuses a tag read that answers no digest" "$(is "$status" 1)"
+check "saying so" "$(contains "$out" "a manifest HEAD of the tag $HUB_TAG answered 200 and no digest")"
+LABELS="" TAGS="$HUB_TAG=$HUB" run_check package "$root"
+check "refuses a stand-in that answers no label" "$(is "$status" 1)"
+check "naming the label it left out" "$(contains "$out" "printed 200 and no $REVISION_LABEL label after it for linux/amd64")"
+LABELS="$HUB_LABELS" TAGS="$HUB_TAG=$HUB" run_check package "$root"
+check "and passes once labels and tag say the row's image" "$(is "$status" 0)"
+
+echo "case: a service on the nats-hub image's digest with no row for it"
+root=$(fixture bazel-row-service-alone)
+hub_job "$root" "$HUB"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the service and the digest" \
+  "$(contains "$out" "the nats service's image names $HUB, which no row of .github/ci-images.yaml holds")"
+
+echo "case: a row built from a BUILD.bazel BAZEL_IMAGES does not register"
+root=$(fixture bazel-row-unregistered)
+mkdir -p "$root/bazel/images/other"
+echo 'exports_files([])' > "$root/bazel/images/other/BUILD.bazel"
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: bazel/images/other/BUILD.bazel
+    tag: other-sha-$HUB_COMMIT
+    digest: $HUB
+    version: 2.15.4
+    git_commit: "9e6ca93"
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the BUILD.bazel files BAZEL_IMAGES registers" \
+  "$(contains "$out" "A row of an image a Bazel target builds names a BUILD.bazel BAZEL_IMAGES registers ($HUB_BUILD)")"
+
+echo "case: the signer an attestation of a Bazel-built row's digest must name"
+policy=$(cd "$script_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import re
+import sys
+
+from ci_images import attestation_verify_args, publisher_identity
+
+pattern = publisher_identity(sys.argv[1], "cybermonklabs/legion")
+for identity in sys.argv[2:]:
+    print("match" if re.search(pattern, identity) else "refuse", identity)
+digest = "sha256:" + "a" * 64
+print("args", " ".join(attestation_verify_args(sys.argv[1], "ghcr.io/cybermonklabs/legion/ci", digest, "cybermonklabs/legion")))
+' "$HUB_BUILD" "$HUB_SIGNER@refs/heads/main" \
+  "https://github.com/cybermonklabs/legion/.github/workflows/ci-image-build.yaml@refs/heads/main" \
+  "$HUB_SIGNER@refs/heads/feature" \
+  "https://github.com/someone/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+  "$HUB_SIGNER.bak@refs/heads/main")
+check "accepts release-envoy-infra.yaml at main" "$(contains "$policy" "^match $HUB_SIGNER@refs/heads/main$")"
+check "refuses another workflow of this repository" "$(contains "$policy" "^refuse .*ci-image-build.yaml@refs/heads/main$")"
+check "refuses the signer at another ref" "$(contains "$policy" "^refuse $HUB_SIGNER@refs/heads/feature$")"
+check "refuses the signer of another repository" "$(contains "$policy" "^refuse https://github.com/someone/")"
+check "refuses a workflow whose name only starts the same" "$(contains "$policy" "^refuse $HUB_SIGNER.bak@")"
+check "and verifies at main, on a GitHub-hosted runner" \
+  "$(contains "$policy" "--deny-self-hosted-runners --source-ref refs/heads/main$")"
+
+echo "case: pin-built moves a Bazel-built row only onto a digest its signer attested at main"
+stubs="$work/pin-stubs"
+mkdir -p "$stubs"
+cat > "$stubs/crane" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  config)
+    platform=$3
+    printf '{"os":"%s","architecture":"%s","config":{"Labels":{"org.opencontainers.image.revision":"%s","org.opencontainers.image.version":"%s"}}}\n' \
+      "${platform%%/*}" "${platform#*/}" "$STUB_REVISION" "$STUB_VERSION"
+    ;;
+  digest)
+    if [ "$2" = "$STUB_TAGGED" ]; then
+      echo "$STUB_DIGEST"
+    else
+      echo "MANIFEST_UNKNOWN: $2" >&2
+      exit 1
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+SH
+cat > "$stubs/gh" <<'SH'
+#!/usr/bin/env bash
+regex=
+ref=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cert-identity-regex) regex=$2; shift ;;
+    --source-ref) ref=$2; shift ;;
+  esac
+  shift
+done
+if [ -n "$regex" ] && ! python3 -c 'import re, sys; sys.exit(0 if re.search(sys.argv[1], sys.argv[2]) else 1)' "$regex" "$STUB_IDENTITY"; then
+  echo 'verifying with issuer "sigstore.dev"' >&2
+  exit 1
+fi
+if [ -n "$ref" ] && [ "$ref" != "${STUB_IDENTITY##*@}" ]; then
+  echo "the attestation's source ref is not $ref" >&2
+  exit 1
+fi
+printf '[{"verificationResult":{"signature":{"certificate":{"subjectAlternativeName":"%s","sourceRepositoryRef":"%s","sourceRepositoryDigest":"%s","runnerEnvironment":"github-hosted"}}}}]\n' \
+  "$STUB_IDENTITY" "${STUB_IDENTITY##*@}" "$STUB_COMMIT"
+SH
+chmod +x "$stubs/crane" "$stubs/gh"
+
+# pin_run <root> <identity>: runs pin-built on the nats-hub row and HUB_NEXT, with an
+# attestation whose certificate names <identity>, setting `out` and `status`.
+pin_run() {
+  stage "$1"
+  set +e
+  out=$(cd "$1" && PATH="$stubs:$PATH" STUB_IDENTITY="$2" STUB_COMMIT="$HUB_NEXT_COMMIT" \
+    STUB_REVISION=abcdef0123456789abcdef0123456789abcdef01 STUB_VERSION=2.15.5 \
+    STUB_TAGGED="$REGISTRY:nats-hub-sha-$HUB_NEXT_COMMIT" STUB_DIGEST="$HUB_NEXT" \
+    .github/scripts/mirror-ci-images.sh pin-built "$HUB_BUILD" "$HUB_NEXT" 2>&1)
+  status=$?
+  set -e
+}
+root=$(fixture bazel-row-pin)
+ln -s "$script_dir/mirror-ci-images.sh" "$root/.github/scripts/mirror-ci-images.sh"
+hub_row "$root"
+echo "const HubImage = \"$REGISTRY@$HUB\"" >> "$root/packages/envoy/internal/testnats/nats.go"
+cp "$root/.github/ci-images.yaml" "$work/bazel-row-pin.before"
+pin_run "$root" "https://github.com/cybermonklabs/legion/.github/workflows/ci-image-build.yaml@refs/heads/main"
+check "refuses an attestation another workflow signed" "$(is "$status" 1)"
+check "naming gh's refusal" "$(contains "$out" "pin-built: .gh attestation verify oci://$REGISTRY@$HUB_NEXT .* exited 1")"
+check "and writes nothing" "$(cmp -s "$work/bazel-row-pin.before" "$root/.github/ci-images.yaml" && echo true || echo false)"
+pin_run "$root" "$HUB_SIGNER@refs/heads/feature"
+check "refuses the signer's attestation at another ref" "$(is "$status" 1)"
+check "and writes nothing then too" "$(cmp -s "$work/bazel-row-pin.before" "$root/.github/ci-images.yaml" && echo true || echo false)"
+pin_run "$root" "$HUB_SIGNER@refs/heads/main"
+check "moves the row once the signer attested it at main" "$(is "$status" 0)"
+check "onto the digest" "$(contains "$(cat "$root/.github/ci-images.yaml")" "digest: $HUB_NEXT")"
+check "and the tag the signer pushed for the attested commit" \
+  "$(contains "$(cat "$root/.github/ci-images.yaml")" "tag: nats-hub-sha-$HUB_NEXT_COMMIT")"
+check "and the git_commit and version the image's labels carry" \
+  "$(contains "$(cat "$root/.github/ci-images.yaml")" 'git_commit: "abcdef0"')"
+check "with its version" "$(contains "$(cat "$root/.github/ci-images.yaml")" "version: 2.15.5")"
+check "and moves the file that pinned the old digest" \
+  "$(contains "$(cat "$root/packages/envoy/internal/testnats/nats.go")" "const HubImage = \"$REGISTRY@$HUB_NEXT\"")"
+
 echo "case: a call that names no mode, and one that names both"
 set +e
 out=$("$check_script" 2>&1)
@@ -2112,24 +2355,35 @@ echo "case: the repository's own tree, in the package mode"
 # rule 10 holds each image's label to the recipe this tree holds. The rows are read out of
 # .github/ci-images.yaml rather than written here, so a row that moves takes this case with
 # it, and the label the stand-in answers with is the hash the build stamps into what it
-# pushes: each row passes here for the reason it passes in CI.
+# pushes: each row passes here for the reason it passes in CI. A row of an image a Bazel target
+# builds is answered with the labels and the tag its row records, which is what the package
+# holds for it.
 repository=$(cd "$script_dir/../.." && pwd)
-built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+own_rows=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
 from pathlib import Path
 
 import yaml
-from ci_images import BUILT, BUILT_WORKFLOW, built_image, recipe_sha256, row_kind
+from ci_images import BAZEL_ROW_FIELDS, BUILT, BUILT_WORKFLOW, bazel_image, built_image, recipe_sha256, row_kind
 
 for row in yaml.safe_load(Path(".github/ci-images.yaml").read_text())["images"]:
     kind, source = row_kind(row)
-    if kind == BUILT:
-        label = built_image(source).label
-        digest = row["digest"]
-        print(f"{digest}:{label}={recipe_sha256(source, BUILT_WORKFLOW)}")
+    if kind != BUILT:
+        continue
+    digest, tag = row["digest"], row["tag"]
+    if bazel_image(source):
+        for field, (label, _) in BAZEL_ROW_FIELDS.items():
+            print(f"label {digest}:{label}={row[field]}")
+        print(f"tag {tag}={digest}")
+    else:
+        print(f"built {digest}:{built_image(source).label}={recipe_sha256(source, BUILT_WORKFLOW)}")
 ')
+built_labels=$(sed -n 's/^built //p' <<<"$own_rows")
 built_count=$(wc -w <<<"$built_labels")
+bazel_count=$(grep -c '^tag ' <<<"$own_rows" || true)
 set +e
-out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$built_labels" \
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" \
+  LABELS="$built_labels $(sed -n 's/^label //p' <<<"$own_rows")" \
+  TAGS="$(sed -n 's/^tag //p' <<<"$own_rows")" \
   "$check_script" package 2>&1)
 status=$?
 set -e
@@ -2137,5 +2391,7 @@ check "the real tree passes the package mode, with every row held" "$(is "$statu
 check "says so" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 check "and compared every built row" \
   "$(contains "$out" "$built_count built row(s) at the build recipe this tree holds")"
+check "and every row of an image a Bazel target builds" \
+  "$(contains "$out" "$bazel_count row(s) of an image a Bazel target builds whose labels and tag")"
 
 summary "check-ci-images.sh"
