@@ -292,6 +292,9 @@ type testServerOptions struct {
 
 const testTakeoverWindow = 750 * time.Millisecond
 
+// testStartRaiseWait is a test server's Deps.StartRaiseWait where its options set none, so a zero
+// option here is not Deps' 2 s: the test's own wait, not a deployment's bound, ends a held start
+// raise.
 const testStartRaiseWait = 10 * time.Minute
 
 const takeOverWaitBound = 2 * time.Second
@@ -603,8 +606,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 
 func awaitStartRaise(t testing.TB, served *server) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	settled := testwait.Until(t, "the start raise of every project's visibility revision", func() (error, bool) {
-		err := served.revisions.Ready(context.Background())
+		err := served.revisions.Ready(ctx)
 		return err, !errors.Is(err, access.ErrRaisePending)
 	})
 	if settled != nil {

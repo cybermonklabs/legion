@@ -40,7 +40,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A project's visibility revision, kept with its closing mark in `access`'s table `project_visibility_states`, one row for each project, only rises, also across a restore of the database.
   The database's triggers raise it at every write of a visibility or a closing mark, whoever writes it; each process raises every project's at its start, before it answers any; and no process answers one below the highest it answered for that project before the request's read.
-  A request waits at most 2 seconds for that start raise, and a read at most as long for a project's owner lock to raise the project's row above that highest revision, and is then refused (503 `VISIBILITY_NOT_READY`), since the credential checked before the wait must not be served long past its end.
+  A request waits at most 2 seconds for that start raise, and a read at most as long for a project's owner lock and state row to raise the project's row above that highest revision, and is then refused (503 `VISIBILITY_NOT_READY`), since the credential checked before the wait must not be served long past its end.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
