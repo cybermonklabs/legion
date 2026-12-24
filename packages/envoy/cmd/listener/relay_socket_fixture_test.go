@@ -267,7 +267,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		server.Listener = config.held.listen(server.Listener)
 	}
 	server.Start()
-	t.Cleanup(server.Close)
+	t.Cleanup(func() { socketCleanupFixture(t); server.Close() })
 	t.Cleanup(sockets.stop)
 	return &relaySocketRig{
 		client: client, sockets: sockets, server: server,

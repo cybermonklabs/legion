@@ -800,13 +800,17 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			t.Cleanup(func() {
 				held.release()
 				_ = conn.Close()
+				socketCleanupReleased("raw584read")
+				socketCleanupJoin("raw584read")
 				joinWorker(t, "the stalled client's reader to stop", readerDone)
 			})
 			go func() {
 				defer close(readerDone)
+				defer socketCleanupWorker("raw584read")()
 				_, _, err := conn.ReadMessage()
 				ended <- err
 			}()
+			socketCleanupSentinel(t, "raw584read")
 			readErr := testwait.Receive(t, "the client's read to end, with the frame's write still held", ended)
 			if read := counted.read.Load() - subscribed; read != 0 {
 				t.Fatalf("the client read %d bytes before its read ended (%v), want none: the frame's write is held at the gate", read, readErr)
