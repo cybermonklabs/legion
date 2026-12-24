@@ -6,7 +6,6 @@
 
 ```sh
 bash scripts/e2e/role-profile-kind.sh   # -> "role profile kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=role-profile-kind
 ```
 
 It runs [`role-profile-tmux.sh`](./role-profile-tmux.md#role-profile-tmuxsh)'s driver on the Sandbox runtime, on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh), `legion-role-profile-<pid>`.
@@ -14,7 +13,7 @@ The five legs are `rebuilt`, `rebuilt-replace`, `rebuilt-overlay`, `rebuilt-no-r
 Every role runs Oh My Pi, so ordinary-session controls and negative-control mutations are `role-profile-tmux.sh`'s.
 The driver's bound is 300 minutes (`-test.timeout`).
 The whole daemon boots its own Sandbox runtime factory, image probe included, and every role runs in a pod of the worker image `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), read anonymously by digest; `LEGION_E2E_IMAGE` names another.
-The image is published for a branch's head alone, so the hosted row is `dispatch_only`, and e2e.yaml's `head-worker-image` job builds it before the proof starts.
+If the checkout's tag is absent, dispatch `worker-image.yaml` on a ref at that commit before running the proof.
 The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
 The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
 The driver provisions its own NATS through the same server's loopback address and port before starting the listener.
