@@ -9,8 +9,8 @@ private def child : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def parentKey : EscalationKey := ⟨0, 0⟩
 private def childKey : EscalationKey := ⟨1, 0⟩
 private def newParent : EscalationKey := ⟨2, 0⟩
-private def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0⟩
-private def newDuty : ParentDutyKey := { duty with parent := newParent }
+private def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0, 0⟩
+private def newDuty : ParentDutyKey := { duty with parent := newParent, linkGeneration := 1 }
 private def notice : ParentDuty := ⟨4, 8⟩
 private def parents : List Admission.Reservation :=
   [⟨8, parentKey, parent.row.basis, .alreadyWorking⟩, ⟨9, newParent, parent.row.basis, .alreadyWorking⟩]
@@ -49,7 +49,7 @@ private theorem engineStep {s : State} {engine : V7.State} {owner : Part} {actio
   simpa only [afterBaseEngine _ _ _ notReboot, next, withEngine] using actual
 
 private theorem current : duty.current fixture.fleet.engine.world :=
-  ⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by decide⟩
+  ⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by decide), rfl⟩
 private def queued := withEngine fixture { fixture.fleet.engine with
   pending := put fixture.fleet.engine.pending duty (some notice) }
 private def owing := withEngine queued { queued.fleet.engine with
@@ -70,10 +70,8 @@ private theorem setup (v : Audit.Variant) (d : ParentDecision) : Path v fixture 
   exact .next (.next (.next .initial (.native a)) (.native b)) (.native c)
 
 private def moved : State := withEngine (authored .replanChild) { (authored .replanChild).fleet.engine with
-  world := { fixture.fleet.engine.world with dispatch := { fixture.fleet.engine.world.dispatch with
-    parents := put fixture.fleet.engine.world.dispatch.parents 1 (some 2)
-    issues := put fixture.fleet.engine.world.dispatch.issues 1
-      (some { child with row := child.row.edit .todo false }) } } }
+  world := { fixture.fleet.engine.world with
+    dispatch := fixture.fleet.engine.world.dispatch.reparentIssue 1 2 child } }
 private def cancelledOnMove := withEngine moved { moved.fleet.engine with
   cancelledChoices := put moved.fleet.engine.cancelledChoices duty (some .childMoved) }
 private def newQueued := withEngine cancelledOnMove { cancelledOnMove.fleet.engine with
@@ -100,9 +98,9 @@ theorem reparentedChildDispositionControl :
   have stale : ¬ duty.current moved.fleet.engine.world := fun curr => notParent curr.1
   have nowCurrent : newDuty.current moved.fleet.engine.world :=
     ⟨rfl, parent, { child with row := child.row.edit .todo false }, rfl, rfl, rfl, rfl, Or.inl rfl,
-      fun _ => by decide⟩
+      (fun _ => by decide), rfl⟩
   have cancel : Step moved .dispatch (.base (.engine (.cancelParentChoice duty))) cancelledOnMove :=
-    engineStep (.cancelParentChoice _ duty .childMoved rfl stale notParent rfl rfl) trivial trivial trivial trivial
+    engineStep (.cancelParentChoice _ duty .childMoved rfl stale (Or.inl notParent) rfl rfl) trivial trivial trivial trivial
   have queue : Step cancelledOnMove .daemon (.base (.engine (.enqueue newDuty))) newQueued :=
     engineStep (.overdueChild _ newDuty 0 4 4 8 rfl nowCurrent rfl (by decide) (by decide) (Or.inl rfl) rfl)
       trivial trivial trivial trivial
@@ -162,7 +160,7 @@ theorem admittedChildStopControl :
       ¬ ParentCommitCurrent childAdmitted.fleet.engine (.stopForChild duty) stopped.fleet.engine := by
   have held : 1 ∈ childAdmitted.fleet.engine.world.daemon.slots := List.mem_cons_self ..
   have stale : ¬ duty.current childAdmitted.fleet.engine.world := by
-    rintro ⟨_, _, _, _, _, _, _, _, notHeld⟩
+    rintro ⟨_, _, _, _, _, _, _, _, notHeld, _⟩
     exact notHeld rfl held
   have cancel : Step childAdmitted .dispatch (.base (.engine (.cancelParentChoice duty))) cancelledOnAdmission :=
     engineStep (.cancelParentChoice _ duty .childAdmitted rfl stale ⟨rfl, held⟩ rfl rfl) trivial trivial trivial trivial

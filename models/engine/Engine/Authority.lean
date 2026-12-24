@@ -89,6 +89,7 @@ def DeadlockWatch.sample (w : DeadlockWatch) (blocked : Bool) : DeadlockWatch :=
 structure Dispatch where
   issues : Table IssueId Issue := fun _ => none
   parents : Table IssueId IssueId := fun _ => none
+  parentLinkGenerations : Table IssueId Nat := fun _ => none
   rank : Table IssueId Nat := fun _ => none
   recordedReports : Table Nat AuthoredReport := fun _ => none
   obligations : Table Nat OwedRecord := fun _ => none
@@ -110,6 +111,34 @@ def Dispatch.createIssue (s : Dispatch) (i : IssueId) (parent : Option IssueId) 
 
 def Dispatch.creationOrdinal (s : Dispatch) (i : IssueId) : Nat :=
   (s.creationOrdinals i).getD 0
+
+/-- Creation starts at generation zero. Only a change to the authoritative
+parent link allocates the child's next link incarnation. -/
+def Dispatch.parentLinkGeneration (s : Dispatch) (child : IssueId) : Nat :=
+  (s.parentLinkGenerations child).getD 0
+
+def Dispatch.reparentIssue (s : Dispatch) (child parent : IssueId) (row : Issue) : Dispatch :=
+  { s with
+    parents := put s.parents child (some parent)
+    parentLinkGenerations := if s.parents child = some parent then s.parentLinkGenerations
+      else put s.parentLinkGenerations child (some (s.parentLinkGeneration child + 1))
+    issues := put s.issues child (some { row with row := row.row.edit row.row.status false }) }
+
+theorem Dispatch.changedParentLinkAdvances (s : Dispatch) (child parent : IssueId) (row : Issue)
+    (changed : s.parents child ≠ some parent) :
+    (s.reparentIssue child parent row).parentLinkGeneration child = s.parentLinkGeneration child + 1 := by
+  simp [Dispatch.reparentIssue, Dispatch.parentLinkGeneration, changed, put]
+
+theorem Dispatch.sameParentLinkKeepsGeneration (s : Dispatch) (child parent : IssueId) (row : Issue)
+    (same : s.parents child = some parent) :
+    (s.reparentIssue child parent row).parentLinkGeneration child = s.parentLinkGeneration child := by
+  simp [Dispatch.reparentIssue, Dispatch.parentLinkGeneration, same]
+
+theorem Dispatch.reparentKeepsOtherParentLinkGeneration (s : Dispatch) (child parent other : IssueId)
+    (row : Issue) (different : other ≠ child) :
+    (s.reparentIssue child parent row).parentLinkGeneration other = s.parentLinkGeneration other := by
+  by_cases same : s.parents child = some parent <;>
+    simp [Dispatch.reparentIssue, Dispatch.parentLinkGeneration, same, put, different]
 
 structure Daemon where
   slots : List IssueId := []
@@ -402,10 +431,7 @@ inductive Move : World → Part → Event → World → Prop where
       (found : s.dispatch.issues child = some x)
       (destination : s.dispatch.issues parent = some newParent) (distinct : child ≠ parent)
       (authorized : actor = x.custody.person) :
-      Move s .dispatch (.reparented child) { s with dispatch := { s.dispatch with
-        parents := put s.dispatch.parents child (some parent)
-        issues := put s.dispatch.issues child (some { x with
-          row := x.row.edit x.row.status false }) } }
+      Move s .dispatch (.reparented child) { s with dispatch := s.dispatch.reparentIssue child parent x }
   | recordBasis (s : World) (i : IssueId) (x : Issue) (basis : CloseBasis)
       (existing : s.dispatch.issues i = some x) (current : basis.issueRevision = x.row.basis.revision) :
       Move s .dispatch (.basisRecorded i) { s with dispatch := { s.dispatch with
@@ -557,6 +583,20 @@ inductive Move : World → Part → Event → World → Prop where
       Move s .daemon (.wakePersonWait i) { s with daemon := { s.daemon with
         personWaits := put s.daemon.personWaits i none } }
   | reboot (s : World) : Move s .daemon .reboot s
+
+theorem Move.parentLinkGenerationUnchanged {s t : World} {p : Part} {e : Event}
+    (step : Move s p e t) (child : IssueId) (unchanged : e ≠ .reparented child) :
+    t.dispatch.parentLinkGeneration child = s.dispatch.parentLinkGeneration child := by
+  cases step <;> try rfl
+  case reparent =>
+    apply Dispatch.reparentKeepsOtherParentLinkGeneration
+    intro same
+    subst child
+    exact unchanged rfl
+
+#print axioms Dispatch.changedParentLinkAdvances
+#print axioms Dispatch.sameParentLinkKeepsGeneration
+#print axioms Move.parentLinkGenerationUnchanged
 
 theorem Move.readyDispatchesWorkerTurn {s t : World} {id : SessionId} {turn : WorkerTurn}
     (step : Move s .daemon (.receiveRunning id) t)

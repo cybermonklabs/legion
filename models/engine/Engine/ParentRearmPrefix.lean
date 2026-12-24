@@ -7,7 +7,7 @@ open Engine.V6 TimedFleet
 private abbrev enact (e : V6.Event) : TimedFleet.Event := .base (.engine (.engine e))
 private abbrev core (e : V7.Action) : TimedFleet.Event := .base (.engine e)
 private abbrev admit (e : Admission.Action) : TimedFleet.Event := .base (.admission e)
-private def pendingKey : ParentDutyKey := ⟨⟨0, 0⟩, ⟨1, 0⟩, .childOverdue, 0⟩
+private def pendingKey : ParentDutyKey := ⟨⟨0, 0⟩, ⟨1, 0⟩, .childOverdue, 0, 0⟩
 private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def working : Issue := { todo with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def limits : Limits := { admission := fun _ => 1, replace := fun _ => 2 }
@@ -305,7 +305,7 @@ private theorem tickStep (merge : OpaqueMerge.State) :
     (flatDrain rfl rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl))
 
 private theorem currentAtOverdue (merge : OpaqueMerge.State) : pendingKey.current (world (overdue merge)) :=
-  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ ([0] : List Nat); decide⟩
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ ([0] : List Nat); decide), rfl⟩
 
 private theorem enqueueStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (overdue merge) .daemon (.fleet (core (.enqueue pendingKey))) (parentQueued merge) := by
@@ -341,7 +341,7 @@ private theorem childReserveStep (merge : OpaqueMerge.State) :
         simp [put, parent, child] at published
 
 private theorem staleWhenHeld (merge : OpaqueMerge.State) : ¬ pendingKey.current (world (childHeld merge)) := by
-  rintro ⟨_, _, _, _, _, _, _, _, misses⟩
+  rintro ⟨_, _, _, _, _, _, _, _, misses, _⟩
   exact misses rfl (by change 1 ∈ ([1, 0] : List Nat); simp)
 
 private theorem staleReplyStep (merge : OpaqueMerge.State) :
