@@ -8,8 +8,8 @@ each stays readable as the fragment file that holds it, under `.changes/unreleas
 
 Run each from this directory.
 
-- `bun run test` prepares the Dispatch API outputs before testing. For one file, run
-  `bun run gen:api` first, then `bun test src/dispatch-tools.test.ts`.
+- `bun run test` prepares the Dispatch API outputs before testing. To run a test that reads
+  a document on its own, run `bun run gen:api` first, then `bun test src/dispatch-settings.test.ts`.
 
 - `bun run typecheck` and `bun run lint`.
 
@@ -51,13 +51,13 @@ Change the source and regenerate; never edit these by hand.
   Bazel builds the documents with the public Dispatch command, then renders the TypeScript
   using those declared files. `//packages/contracts:api_documents` supplies just the JSON;
   `//packages/contracts:api_generated` supplies the JSON and TypeScript at their workspace paths.
-  `//packages/contracts:typecheck` uses the overlay and runs only `tsc`.
+  `//packages/contracts:typecheck` uses those outputs and runs `bun x --no-install tsgo --noEmit`.
   `bun run typecheck` prepares the outputs first when run directly in this package.
 
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` contain the TypeScript
   types for their corresponding documents. The documents and both TypeScript modules are
   untracked build outputs. `build:dispatch`, test and typecheck scripts prepare the outputs they read;
-  if you run `tsc` directly or use an editor, run `bun run gen:api` after a pull or branch switch
+  if you run the type checker directly or use an editor, run `bun run gen:api` after a pull or branch switch
   that changes the route table.
 
 ## Legion worker events
@@ -194,27 +194,21 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### GitHub's body on the envelope
 
-With `ENVOY_GITHUB_BODIES=on`, the listener carries GitHub's own body on each envelope of a
-non-CI kind (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
-`issue_comment`, `issues`, `sub_issues`, `push`, `merge_group` and the four authority kinds),
-every mention copy among them, beside the capped `payload`:
+With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
+`pull_request_review` and `push` envelopes, including any mention copies:
 
-- `github_event`: the delivery's `X-GitHub-Event`;
-- `github_body`: GitHub's body as GitHub sent it, a JSON text, read whole, or, in its place,
-- `github_body_omitted`: the marker of a body the hub cannot take in one message (its envelope
-  within 8 KiB of the hub's max payload, or refused as too large), or of a body that holds an
-  object of another repository (a cross-repository sub-issue, an issue transferred out): why, the
-  body's `body_bytes`, the `event`, `action`, `delivery` and `repository`, and the delivery's
-  object, to read once from GitHub: `object_id` and `number` (a pull request, review, comment or
-  issue), `head_sha` (the head the object was made at), `object_name` (a push's ref, a merge
-  group's head ref), and
-  for a push its `before`, `pusher`, `sender` and `head_subject`. A marker keeps the capped
-  `payload`.
+- `github_event`: the delivery's `X-GitHub-Event`.
+- `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
+  reads, including the action and the fields used to check the repository and pull request
+  against the subject. Push commit entries stay intact because the decoder reads their raw JSON.
+- `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the
+  hub's limit or the hub refuses it as too large. The marker records the reason and `body_bytes`
+  (the incoming webhook size). It identifies the delivery and its object using the repository,
+  pull request number, review ID or push ref, as applicable.
 
-The CI kinds, a finished Actions job and a workflow run carry neither: their body is the CI
-copy's. Go readers take the body through `githubbody.Of` (packages/envoy/githubbody), which
-refuses a body of another repository or number than its subject's; an envelope with neither
-field comes from a listener with the bodies off, and its reader reads `payload`.
+The capped `payload` is unchanged. Other events and listeners with the setting off do not add
+these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+The separate CI copies do not use these fields.
 
 ### Subscription granularity
 

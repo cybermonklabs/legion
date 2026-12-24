@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 )
 
@@ -65,6 +64,9 @@ func tradeProofRefusal(proof, tokenURL string, key *ecdsa.PublicKey) string {
 	return why
 }
 
+// resultPlaceholder is a placeholder of the form the broker mints a result grant's in.
+const resultPlaceholder = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
+
 func c8Answer(held string) map[string]any {
 	return map[string]any{
 		"access_token": held, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
@@ -76,8 +78,7 @@ func c8Answer(held string) map[string]any {
 
 func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.T) {
 	t.Parallel()
-	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
-	broker, forms, proofs := placeholderBroker(t, http.StatusOK, c8Answer(held))
+	broker, forms, proofs := placeholderBroker(t, http.StatusOK, c8Answer(resultPlaceholder))
 	asked := time.Now()
 	client := placeholderClient(t, broker.URL)
 	grant, err := client.AirlockPlaceholder(t.Context())
@@ -94,8 +95,8 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 	if why := tradeProofRefusal((*proofs)[0], broker.URL+TokenPath, &client.Key().PublicKey); why != "" {
 		t.Fatalf("the trade's DPoP proof %q is not one the token endpoint takes: %s", (*proofs)[0], why)
 	}
-	if grant.Placeholder != held || grant.GrantID != "result:00000000-0000-4000-8000-000000000001" ||
-		grant.ExpiresAt.Before(asked.Add(899*time.Second)) || grant.Release.ProxyPassword != held ||
+	if grant.Placeholder != resultPlaceholder || grant.GrantID != "result:00000000-0000-4000-8000-000000000001" ||
+		grant.ExpiresAt.Before(asked.Add(899*time.Second)) || grant.Release.ProxyPassword != resultPlaceholder ||
 		grant.Release.Names[oauthwire.AirlockResultsName].Hosts[0] != "dispatch.example.test" {
 		t.Fatalf("the grant read = %+v; want the placeholder, its grant, an end 900 s on and the release", grant)
 	}
@@ -106,7 +107,7 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 		t.Fatalf("AirlockPlaceholder against a refusal = %v; want a RefusedError naming invalid_request", err)
 	}
 
-	token := c8Answer(held)
+	token := c8Answer(resultPlaceholder)
 	token["issued_token_type"], token["token_type"] = "urn:ietf:params:oauth:token-type:access_token", "DPoP"
 	minting, _, _ := placeholderBroker(t, http.StatusOK, token)
 	if grant, err := placeholderClient(t, minting.URL).AirlockPlaceholder(t.Context()); err == nil {
@@ -116,31 +117,27 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 
 func TestAirlockPlaceholderRefusesAPlaceholderOutsideTheResultGrantsForm(t *testing.T) {
 	t.Parallel()
-	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
-	results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
-	tail := held[len(results):]
-	changed := []byte(held)
+	results := cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
+	tail := resultPlaceholder[len(results):]
+	changed := []byte(resultPlaceholder)
 	changed[len(results)/2]++
 	for _, c := range []struct{ row, name, held string }{
 		{"R1", "the tail alone", tail},
 		{"R2", "a middle byte of the prefix changed", string(changed)},
-		{"R3", "a space before", " " + held},
-		{"R4", "one character too few", held[:len(held)-1]},
-		{"R5", "one character too many", held + "c"},
-		{"R6", "a line break in place of the last character", held[:len(held)-1] + "\n"},
-		{"R7", "a line break and a workflow command after it", held + "\n::warning::planted"},
-		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
-		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
+		{"R3", "a space before", " " + resultPlaceholder},
+		{"R4", "one character too few", resultPlaceholder[:len(resultPlaceholder)-1]},
+		{"R5", "one character too many", resultPlaceholder + "c"},
+		{"R6", "a line break in place of the last character", resultPlaceholder[:len(resultPlaceholder)-1] + "\n"},
+		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
+		{"R8", "a secret release's placeholder", cipheraddr.PlaceholderPrefix + tail},
+		{"R9", "the approve kind's placeholder", cipheraddr.MintedPlaceholderPrefix("approve") + tail},
 	} {
 		t.Run(c.row, func(t *testing.T) {
 			t.Parallel()
 			broker, _, _ := placeholderBroker(t, http.StatusOK, c8Answer(c.held))
 			grant, err := placeholderClient(t, broker.URL).AirlockPlaceholder(t.Context())
-			if grant != nil || !errors.Is(err, ErrPlaceholderForm) {
-				t.Fatalf("%s, %q: AirlockPlaceholder = %+v, %v; want no grant and ErrPlaceholderForm", c.name, c.held, grant, err)
-			}
-			if err.Error() != ErrPlaceholderForm.Error() {
-				t.Errorf("%s, %q: the refusal = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, err, ErrPlaceholderForm)
+			if grant != nil || err != ErrPlaceholderForm {
+				t.Fatalf("%s, %q: AirlockPlaceholder = %+v, %v; want no grant and exactly ErrPlaceholderForm, which quotes no part of the placeholder", c.name, c.held, grant, err)
 			}
 		})
 	}
@@ -148,9 +145,8 @@ func TestAirlockPlaceholderRefusesAPlaceholderOutsideTheResultGrantsForm(t *test
 
 func TestAirlockPlaceholderKeepsDistinctProxyPassword(t *testing.T) {
 	t.Parallel()
-	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	const password = "airlock-rs-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
-	answer := c8Answer(held)
+	answer := c8Answer(resultPlaceholder)
 	release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
 	release.ProxyPassword = password
 	answer[oauthwire.ExtraProxy] = release
@@ -159,7 +155,7 @@ func TestAirlockPlaceholderKeepsDistinctProxyPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AirlockPlaceholder: %v", err)
 	}
-	if grant.Placeholder != held || grant.Release.Names[oauthwire.AirlockResultsName].Value != held {
+	if grant.Placeholder != resultPlaceholder || grant.Release.Names[oauthwire.AirlockResultsName].Value != resultPlaceholder {
 		t.Error("the result grant did not preserve the application placeholder")
 	}
 	if grant.Release.ProxyPassword != password {
@@ -169,20 +165,19 @@ func TestAirlockPlaceholderKeepsDistinctProxyPassword(t *testing.T) {
 
 func TestAirlockPlaceholderRefusesInvalidResultGrant(t *testing.T) {
 	t.Parallel()
-	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	const password = "airlock-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
 	for _, c := range []struct {
 		name, proxyPassword, resultValue, reason string
 	}{
-		{"empty password", "", held, "proxy_password"},
-		{"short password", strings.Repeat("a", 21), held, "proxy_password"},
-		{"long password", strings.Repeat("a", 44), held, "proxy_password"},
-		{"non-ASCII password", password + "é", held, "proxy_password"},
-		{"workflow escape", password + "%0A", held, "proxy_password"},
+		{"empty password", "", resultPlaceholder, "proxy_password"},
+		{"short password", strings.Repeat("a", 21), resultPlaceholder, "proxy_password"},
+		{"long password", strings.Repeat("a", 44), resultPlaceholder, "proxy_password"},
+		{"non-ASCII password", password + "é", resultPlaceholder, "proxy_password"},
+		{"workflow escape", password + "%0A", resultPlaceholder, "proxy_password"},
 		{"mismatched result value", password, password, "no placeholder of a result grant"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			answer := c8Answer(held)
+			answer := c8Answer(resultPlaceholder)
 			release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
 			release.ProxyPassword = c.proxyPassword
 			name := release.Names[oauthwire.AirlockResultsName]

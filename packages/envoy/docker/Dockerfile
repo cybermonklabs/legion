@@ -42,6 +42,7 @@ RUN bun run --cwd packages/contracts gen:go
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 COPY packages/design/src/theme.css packages/design/src/theme.css
+COPY packages/design/src/ui packages/design/src/ui
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=

@@ -41,12 +41,6 @@ func TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode(t *testing.T) {
 	}
 }
 
-// TestACallerThatEndedIsNoDispatchFailure: a member-kind read that failed because its caller gave
-// up (context.Canceled, a client that closed its connection) is still refused 503 in the same
-// fixed words, but it writes no line and is counted cancelled, as every route counts a caller that
-// hung up (answer.Recorder.NoteCallerEnded): it says nothing of Dispatch. A failure to ask
-// Dispatch is logged at ERROR and counted failed, as before.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
