@@ -189,7 +189,7 @@ func (s *server) judgeAskState(ctx context.Context, q queryer, caller ruleCaller
 	case declineAskStateInput:
 		return s.judgeAskDecline(ctx, q, caller, step, ask, body)
 	}
-	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded its body as %T, which no state of an ask is", step.decoded.body)
+	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded a body of state %s, which no state of an ask is", step.decoded.members["state"])
 }
 
 func (s *server) judgeAskUnderOwner(ctx context.Context, q queryer, ask model.Ask) (model.Ask, error) {

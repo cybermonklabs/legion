@@ -227,9 +227,10 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	if sightLeavesToTheHandler(route, caller.human) || sightServesUnread(route, caller.viewer,
-		route.AdminsReach && adminReachesCaller(caller.viewer, caller.actor, caller.human, step.path.PathValue("key"), s.deps.Admins),
-		route.AccessAccountsReach && s.accessAccountActor(caller.actor)) {
+	if sightLeavesToTheHandler(route, caller.human) || route.PrivacyStoresReach && s.privacyStoreOfActor(caller.actor) != "" ||
+		sightServesUnread(route, caller.viewer,
+			route.AdminsReach && adminReachesCaller(caller.viewer, caller.actor, caller.human, step.path.PathValue("key"), s.deps.Admins),
+			route.AccessAccountsReach && s.accessAccountActor(caller.actor)) {
 		return layerJudgement{marked: ctx}, nil
 	}
 	refusal, err := sightRowRefusal(ctx, q, route, step.path, caller.viewer)

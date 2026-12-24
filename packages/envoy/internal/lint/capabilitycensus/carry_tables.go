@@ -35,7 +35,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.judgeStep", Form: "atCall != nil", Ordinal: 1}: {Reason: "a judge's at-call is the step's at-call RULE_AT_CALL with the rule's own code (atCallStep)", Code: "626fe5a1daec873f"},
 	{Function: "api.server.judgeSight", Form: "api.sightRowRefusal", Ordinal: 1}: {Reason: "the gate's not-found refusal of a row the caller does not see, " +
 		"or that no row holds, answers the step at-call TARGET_NOT_READABLE (layerJudgement.unreadable), as the call answers such a row before any rule " +
-		"of its route; the read's error is returned with it", Code: "bbfe88291e82286a"},
+		"of its route; the read's error is returned with it", Code: "d40a07851ba370b4"},
 	{Function: "api.missingTargetUnreadable", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}: {Reason: "a read's pgx.ErrNoRows is a target the call cannot " +
 		"find, which judgeStep answers at-call TARGET_NOT_READABLE, as readStepTargets answers one", Code: "dcd3f86658102fe5"},
 	{Function: "the function literal #1 in api.server.judgeIssueWrite", Form: "documents != nil", Ordinal: 1}: {Reason: "the " +
@@ -413,7 +413,7 @@ var carryTranslations = map[SiteKey]Translation{
 var carryResults = map[SiteKey]ResultCarry{
 	{Function: "api.server.closedOwnerRefusal", Form: "api.pooledOwnerRead", Ordinal: 1}:                  {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "89a71cae4104722b"},
 	{Function: "api.server.correctedComment", Form: "api.pooledOwnerRead", Ordinal: 1}:                    {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "cf660a55fac776cb"},
-	{Function: "api.server.judgeCommentState", Form: "api.pooledOwnerRead", Ordinal: 1}:                   {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "61acfc5bffaf29c4"},
+	{Function: "api.server.judgeCommentState", Form: "api.pooledOwnerRead", Ordinal: 1}:                   {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "a938d34add9213c8"},
 	{Function: "api.server.judgeDocumentRemoval", Form: "api.pooledOwnerRead", Ordinal: 1}:                {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "6e199200351bf282"},
 	{Function: "api.openOwnerRefusal", Form: "api.pooledOwnerRead", Ordinal: 1}:                           {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "5e2803868880a943"},
 	{Function: "api.server.projectScopeRefusal", Form: "api.server.resolverOf", Ordinal: 1}:               {Reason: "projectResolver is a func whose error is the read of the row's project; the function calls it and returns its error before any other use of the result", Code: "f4f4b59f834e96c2"},
