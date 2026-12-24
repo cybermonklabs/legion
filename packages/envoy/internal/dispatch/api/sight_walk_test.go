@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func (f *sightFixture) hiddenMarkers() []string {
@@ -243,12 +244,10 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
 
 var sightBlindExempt = map[string]string{
@@ -262,6 +261,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
+	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
@@ -361,9 +361,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 // its test hooks, through the server whole:
 //
 //   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
-//     values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among them: no field of an
-//     answer holds anything of HIDDEN (hiddenMarkers) beyond the values the request sent, but the
-//     fields sightKnownLeaks names; where a sightPath row refuses it, its answer is its answer at
+//     values, and every read at SEEN's, including its issue blocked by HIDDEN and its child of
+//     HIDDEN's issue: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the
+//     values the request sent and the fields sightKnownLeaks names. Where a sightPath row refuses it, its answer is its answer at
 //     the values of rows nobody holds (sightMissing), byte for byte once each value is a
 //     placeholder (sightNormalized), and where another class refuses it the answer is 403
 //     RESTRICTED_MEMBER;
@@ -387,7 +387,12 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	var seenChild string
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		seedHiddenReads(t, tour, f)
+		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
+	})
 	f.empty = seedEmptyProject(t, f.rig)
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
@@ -408,6 +413,8 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	}
 	waiting := f.seen
 	waiting.issue = f.seenWaiting
+	child := f.seen
+	child.issue = seenChild
 	for _, route := range f.rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
@@ -434,7 +441,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
-				case route.Sight == sightPath:
+				case route.Sight == sightProjectSettings && login == sightRestricted:
+					missing := f.serve(route, f.missingCall(route, call), login)
+					if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
+						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
+						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
+							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+					}
+				case route.Sight == sightPath || route.Sight == sightProjectSettings:
 					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
@@ -486,7 +500,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
 				name, route.Sight, sightControl)
 		}
-		for _, of := range []projectFixture{f.seen, waiting} {
+		for _, of := range []projectFixture{f.seen, waiting, child} {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
 					if route.Sight == sightUntilPrivate && login == sightOutsider {

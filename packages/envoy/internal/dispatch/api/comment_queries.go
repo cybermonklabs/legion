@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -115,6 +116,7 @@ type commentListBasis struct {
 	lastSeq   int64
 	createdAt time.Time
 	ownerHeld bool
+	sight     string
 }
 
 func (b commentListBasis) keeps() bool {
@@ -152,6 +154,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
+	if viewerHidesRows(ctx) {
+		basis.sight = listAnswerSight(ctx)
+	}
 	return basis, nil
 }
 
@@ -160,6 +165,9 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
 		basis.storage, basis.lastSeq)
+	if basis.sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
+	}
 	if page != nil {
 		before := ""
 		if page.before != nil {
@@ -346,7 +354,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	queueCommentThreadReplies(&first, id, &comments)
 	var blockRead *queuedCommentBlocks
 	if opts.includeBlocks {
-		blockRead = queueCommentBlocks(&first, who, id)
+		blockRead = queueCommentBlocks(ctx, &first, who, id)
 	}
 	var applySides func()
 	var applyCut func() map[string]bool
@@ -568,7 +576,21 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
 		return nil, err
 	}
+	projectStatusComments(ctx, comments)
 	return comments, nil
+}
+
+func projectStatusComments(ctx context.Context, comments []model.Comment) {
+	if !viewerHidesRows(ctx) {
+		return
+	}
+	sees := projectSeen(ctx)
+	for i := range comments {
+		comment := &comments[i]
+		if contracts.IsDispatchStatusCommentActor(comment.Author.Kind, comment.Author.ID) {
+			comment.Body, _ = contracts.RedactDispatchStatusComment(comment.Body, sees)
+		}
+	}
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(
@@ -668,16 +690,18 @@ func queueCommentSides(ctx context.Context, b *pgx.Batch, comments []model.Comme
 
 // queueCommentSideTables queues in b the reads hydrateCommentSideTables makes, the side tables'
 // statement (queueCommentSides) and the blocks the replies answer, and answers the apply that
-// stamps them onto comments once the stage has released its connection.
+// stamps them onto comments, and redacts status comments as hydrateCommentSideTables does, once
+// the stage has released its connection.
 func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, comments)
-	applyBlocks, err := queueCommentReplyBlocks(b, who, comments)
+	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
 	if err != nil {
 		return nil, err
 	}
 	return func() {
 		applyBlocks()
 		applySides()
+		projectStatusComments(ctx, comments)
 	}, nil
 }
 

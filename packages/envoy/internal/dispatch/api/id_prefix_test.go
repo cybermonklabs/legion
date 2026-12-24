@@ -969,6 +969,7 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"POST /api/v1/artifacts/{id}/versions":                   {body: map[string]any{"summary": "A named version"}},
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":     {body: map[string]any{"text_sha256": strings.Repeat("0", 64)}},
 	"PUT /api/v1/me/documents/{id}/read":                     {body: map[string]any{"version": 1}},
+	"POST /api/v1/artifacts/{id}/_test/delete-mark":          {body: map[string]any{"action": "mark"}},
 }
 
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
@@ -976,6 +977,9 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 	if !probe.bearer {
 		if probe.body != nil {
 			return dispatchRequest(t, handler, method, path, probe.body, "alice")
+		}
+		if fallback == "" {
+			return dispatchRequest(t, handler, method, path, nil, "alice")
 		}
 		return dispatchRequest(t, handler, method, path, json.RawMessage(fallback), "alice")
 	}

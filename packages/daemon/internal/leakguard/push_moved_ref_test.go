@@ -2,6 +2,9 @@ package leakguard
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,6 +124,46 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 			failed := setupFailure(t, err)
 			if want := "the source ref " + tc.ref + " could not be reread"; failed.Why != want || failed.Err == nil || !strings.HasPrefix(failed.Err.Error(), tc.cause) {
 				t.Errorf("got %v, want the setup failure %q caused by %q", err, want, tc.cause)
+			}
+		})
+	}
+}
+
+func TestPushRereadsASourceUnderThePushsOwnLocale(t *testing.T) {
+	t.Parallel()
+	const source = "HEAD^{/^checked}"
+	repo := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
+	checked := git.Run(repo, "git", "rev-parse", "HEAD")
+	for _, locale := range []string{"LC_ALL=C.UTF-8", "LC_ALL=C", "LC_CTYPE=C.UTF-8"} {
+		t.Run(locale, func(t *testing.T) {
+			t.Parallel()
+			bin, runs := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+			writeProgram(t, bin, "git", `printf '%s\t%s\n' "${LC_ALL+LC_ALL=$LC_ALL }${LC_CTYPE+LC_CTYPE=$LC_CTYPE }${LANG+LANG=$LANG}" "$*" >> `+
+				shQuote(runs)+"\nexec "+shQuote(realGit(t))+` "$@"`+"\n")
+			env := slices.DeleteFunc(fixtureenv.Isolated(t.TempDir()), func(entry string) bool {
+				return strings.HasPrefix(entry, "LC_") || strings.HasPrefix(entry, "LANG=")
+			})
+			guard := New(Options{Env: append(env, pathWith(bin), locale)})
+			if err := guard.RecheckPushRefs(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: source, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}}); err != nil {
+				t.Fatalf("the reread refused the unmoved source %s: %v", source, err)
+			}
+			recorded, err := os.ReadFile(runs)
+			if err != nil {
+				t.Fatalf("the reread ran no git: %v", err)
+			}
+			objectRead := false
+			for run := range strings.Lines(string(recorded)) {
+				got, args, _ := strings.Cut(strings.TrimSuffix(run, "\n"), "\t")
+				if got = strings.TrimSpace(got); got != locale {
+					t.Errorf("the reread ran git %s with the locale variables %q, want the push's own %q", args, got, locale)
+				}
+				objectRead = objectRead || strings.HasSuffix(args, " "+source)
+			}
+			if !objectRead {
+				t.Errorf("no git the reread ran from the guard's PATH read %s as an object name", source)
 			}
 		})
 	}

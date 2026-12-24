@@ -242,6 +242,61 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 	})
 }
 
+// A gap of the CI lane the watch records changes what an open head reads with no fact of the head:
+// a status the record holds from before the gap's end reads status_before_lane_gap, so its name
+// reads unread. So the watch marks owed every issue with an open head in the transaction that
+// stores the gap, and the settler reads those heads again; a check that records no gap, or only
+// closes a row, marks nothing.
+//
+// Mutant: the watch marks nothing (the issue is unmarked after the stall's gap; fails).
+func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	issue := seedHeadIssue(t, ctx, pool, 44)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 44, HeadSHA: strings.Repeat("cd", 20), HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/44", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#44: %v", err)
+	}
+	marks := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, lastSeq: 5, consumerCreated: 7, now: base, maxAge: time.Hour, quiet: true}
+	check := func(at time.Time, quiet bool) {
+		t.Helper()
+		reading.now, reading.quiet = at, quiet
+		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(base, true)
+	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatal(err)
+	}
+	check(base.Add(time.Minute), true)
+	if got := marks(); got != 0 {
+		t.Fatalf("a quiet check that recorded no gap left %s %d marks, want none", issue, got)
+	}
+	check(base.Add(2*time.Hour), false)
+	if got := marks(); got == 0 {
+		t.Errorf("the stall's gap left %s unmarked, want its open head marked owed", issue)
+	}
+}
+
+// A continuous stream of committed work does not become behind merely because
+// the intake never becomes quiet. Mutant: advance behind_since only when quiet.
 func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
 	counts := &heldCalls{}

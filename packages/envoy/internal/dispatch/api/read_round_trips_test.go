@@ -289,7 +289,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add("inboxRowsQuery", inboxRowsQuery(false))
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
-		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil); err != nil {
+		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		add("refs.ReplyBlocksStatement("+string(kind)+")", batch.QueuedQueries[batch.Len()-1].SQL)

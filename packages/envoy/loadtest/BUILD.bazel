@@ -41,9 +41,11 @@ go_library(
         "curvetrend.go",
         "dashboard.go",
         "delivery.go",
+        "durable_probe.go",
         "editors.go",
         "events.go",
         "guard.go",
+        "hold_check.go",
         "listener_census.go",
         "live.go",
         "lockprobe.go",
@@ -172,6 +174,20 @@ go_library(
     ],
 )
 
+# gazelle:exclude polls_mix_test.go
+# gazelle:exclude seed_polls_test.go
+# keep
+go_test(
+    name = "loadtest_poll_workload_test",
+    size = "medium",
+    srcs = [
+        "polls_mix_test.go",
+        "seed_polls_test.go",
+    ],
+    data = ["routes-polls.txt"],  # keep
+    embed = [":loadtest_lib"],
+)
+
 # gazelle:exclude main_test.go
 # gazelle:exclude sse_test.go
 # keep
@@ -181,6 +197,21 @@ go_test(
     srcs = [
         "main_test.go",
         "sse_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_test.go
+# gazelle:exclude schedule_test.go
+# keep
+go_test(
+    name = "loadtest_measurements_test",
+    size = "medium",
+    srcs = [
+        "mentions_test.go",
+        "metrics_test.go",
+        "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
 )
@@ -214,9 +245,11 @@ go_test(
     size = "small",
     srcs = [
         "cloudsqlcpu_test.go",
+        "durable_probe_test.go",
         "events_test.go",
         "fixture_json_test.go",
         "guard_test.go",
+        "hold_check_test.go",
         "listener_census_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -242,7 +275,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB),
+        anchored(DISPATCH_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
@@ -300,13 +333,27 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+    ],
+    env = {"LOADTEST_PG_TESTS": "required"},
+    services = ["postgres_commit_ts"],
 )
 
 # keep
@@ -326,6 +373,23 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# gazelle:exclude pgclock_test.go
+# gazelle:exclude pgwire_test.go
+# keep
+go_test(
+    name = "loadtest_pg_wire_test",
+    size = "medium",
+    srcs = [
+        "pgclock_test.go",
+        "pgwire_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
 
@@ -354,6 +418,28 @@ go_test_part(
     services = ["postgres"],
 )
 
+# gazelle:exclude ref_seed_cases_test.go
+# keep
+go_test(
+    name = "loadtest_ref_seed_test",
+    size = "medium",
+    srcs = ["ref_seed_cases_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude dashboard_test.go
+# keep
+go_test(
+    name = "loadtest_dashboard_stream_test",
+    size = "medium",
+    srcs = ["dashboard_test.go"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
+)
+
 # gazelle:exclude replay_anchor_test.go
 # gazelle:exclude replay_edit_test.go
 # keep
@@ -369,6 +455,22 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
     ],
+)
+
+# gazelle:exclude replay_bundle_test.go
+# gazelle:exclude replay_get_test.go
+# gazelle:exclude replay_pack_test.go
+# keep
+go_test(
+    name = "loadtest_replay_archive_test",
+    size = "medium",
+    srcs = [
+        "replay_bundle_test.go",
+        "replay_get_test.go",
+        "replay_pack_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_klauspost_compress//zstd"],
 )
 
 # keep
@@ -427,6 +529,15 @@ harness_test(
     ],
 )
 
+# gazelle:exclude copymeta_test.go
+# keep
+go_test(
+    name = "loadtest_copy_metadata_test",
+    size = "medium",
+    srcs = ["copymeta_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # gazelle:exclude marker_test.go
 # keep
 go_test(
@@ -460,6 +571,7 @@ tool_harness_test(
         ["cluster/**"],
         exclude = ["cluster/*.test.sh"],
     ) + [
+        "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
@@ -501,6 +613,15 @@ tool_harness_test(
     tools = ["tar"],
 )
 
+# gazelle:exclude pacing_test.go
+# keep
+go_test(
+    name = "loadtest_pacing_test",
+    size = "medium",
+    srcs = ["pacing_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # gazelle:exclude fence_cases_test.go
 # gazelle:exclude key_cases_test.go
 # keep
@@ -525,6 +646,8 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# gazelle:exclude cgroup_test.go
+# gazelle:exclude cgroup_report_cases_test.go
 # gazelle:exclude cgroup_fixture_test.go
 # gazelle:exclude curves_test.go
 # keep
@@ -533,8 +656,23 @@ go_test(
     size = "small",
     srcs = [
         "cgroup_fixture_test.go",
+        "cgroup_report_cases_test.go",
+        "cgroup_test.go",
         "curves_test.go",
         "fixture_json_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude restart_test.go
+# gazelle:exclude restartreport_test.go
+# keep
+go_test(
+    name = "loadtest_restart_test",
+    size = "medium",
+    srcs = [
+        "restart_test.go",
+        "restartreport_test.go",
     ],
     embed = [":loadtest_lib"],
 )

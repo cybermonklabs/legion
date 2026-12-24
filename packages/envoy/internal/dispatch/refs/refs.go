@@ -30,7 +30,7 @@ type Target struct {
 var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), string(ItemMessage))
 
 func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
-	if itemExcerpt(previous, origins) == itemExcerpt(body, origins) {
+	if ItemExcerpt(previous, origins) == ItemExcerpt(body, origins) {
 		return nil
 	}
 	kinds, ids := refTargets(found)

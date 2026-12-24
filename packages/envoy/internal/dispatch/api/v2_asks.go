@@ -57,6 +57,7 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
+	followerSessionTokenRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionNotToken, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
@@ -941,7 +942,7 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID, ok := followerPathSession(w, r)
+	sessionID, ok := followerPathSession(w, r, follow)
 	if !ok {
 		return false
 	}

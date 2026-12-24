@@ -293,7 +293,7 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	b.stage(call, "inboxsql.CommentSideTablesAtCut", inboxsql.CommentSideTablesAtCut, ids, (*time.Time)(nil))
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
-		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil); err != nil {
+		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil, nil); err != nil {
 			b.t.Fatal(err)
 		}
 		q := batch.QueuedQueries[batch.Len()-1]

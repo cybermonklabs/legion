@@ -339,9 +339,15 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/hold-verdicts": {target: "/api/v1/artifacts/$spec/_test/hold-verdicts",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/yjs-state": {target: "/api/v1/artifacts/$spec/_test/yjs-state",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/socket-pauses/before-token?wait=100ms",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/write-pauses/after-read?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	"GET /api/v1/github/_test/authority": {
@@ -353,6 +359,11 @@ var readRowDrives = map[string]rowDrive{
 }
 
 var getWriteDrives = map[string]rowDrive{
+	"GET /api/v1/agents/pods": {
+		target:    "/api/v1/agents/pods?id=" + driveSession,
+		statement: statementOf(`\binsert\s+into\s+podview_metric_cache\b`),
+		stored:    "select count(*) from podview_metric_cache where session_id = '" + driveSession + "'",
+	},
 	"GET /api/v1/delivery/timeline": {
 		target:   "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
 		stored:   "select count(*) from delivery_run_warnings where run_id = $timelineRun",
@@ -842,6 +853,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		if world == nil {
 			world = newDriveRig(t)
 			world.seedWrites(t)
+			world.rig.served.deps.PodView = agentPodDemandReader(t, world)
 			worlds[version] = world
 		}
 		writer := world.brokerSend("the writing token", world.writer)

@@ -72,10 +72,10 @@ func TestAnExcerptOfTheWindowIsTheExcerptOfTheWholeBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := mentions.HeadRefs(test.body, excerptRunes, "", text.Origins{})
-			if got := itemExcerpt(bounded, text.Origins{}); got != want {
+			if got := ItemExcerpt(bounded, text.Origins{}); got != want {
 				t.Errorf("excerpt of the database window = %q, excerpt of the whole body = %q", got, want)
 			}
-			if test.minimal && itemExcerpt(shorter, text.Origins{}) == want {
+			if test.minimal && ItemExcerpt(shorter, text.Origins{}) == want {
 				t.Error("this witness does not distinguish the whole body's excerpt from the excerpt of a 1,264-rune window")
 			}
 		})

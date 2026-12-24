@@ -195,8 +195,9 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned)
+		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
 		if err != nil {
 			return err
 		}
@@ -210,9 +211,18 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	return nil
 }
 
+// statusProjectSight is the test of a Dispatch status comment's projects for a viewer whose rows
+// are hidden from them, and nil for one who sees every project.
+func statusProjectSight(ctx context.Context) func(string) bool {
+	if viewerHidesRows(ctx) {
+		return projectSeen(ctx)
+	}
+	return nil
+}
+
 // queueCommentReplyBlocks sends both comment-thread item kinds in order, even when one
 // has no replies naming its blocks.
-func queueCommentReplyBlocks(b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
 	var ids [len(kinds)][]string
 	for index := range comments {
@@ -228,8 +238,9 @@ func queueCommentReplyBlocks(b *pgx.Batch, who model.Actor, comments []model.Com
 		}
 	}
 	var blocks [len(kinds)]map[string]*model.ReplyBlock
+	seesStatusProject := statusProjectSight(ctx)
 	for index, kind := range kinds {
-		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], &blocks[index]); err != nil {
+		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {
 			return nil, err
 		}
 	}
@@ -252,7 +263,7 @@ func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids)
+	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
 	if err != nil {
 		return err
 	}
