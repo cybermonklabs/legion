@@ -28,10 +28,6 @@ require() {
   done
 }
 
-# Every run of this repository that builds or tests uses the cache, with one credential: the one R2
-# key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets no secret,
-# and runs uncached. The cache needs all four R2 settings, and no other bucket stands in for R2:
-# R2 bills nothing for the bytes a runner downloads (.github/ci-notes/ci-caches.md#the-remote-cache).
 decide() {
   require GITHUB_OUTPUT REPOSITORY
   case "${BUILDS:-}" in
@@ -200,6 +196,13 @@ start() {
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
   # failed, Bazel rejects every later remote call of the command.
+  # Each Bazel command holds at most 100 calls to the cache at once: one connection
+  # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
+  # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
+  # default of 100 connections lets a command hold 10,000, and its input prefetcher
+  # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
+  # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
+  # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
@@ -213,6 +216,8 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
+    echo "common --remote_max_connections=1"
+    echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"
   trap - EXIT
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"

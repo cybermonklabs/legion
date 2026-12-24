@@ -1,17 +1,36 @@
 package main
 
+import (
+	"fmt"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+)
+
 type goingBootConfig struct {
-	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
-	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
-	// model configured, which the server says at boot rather than refusing to start.
-	Answerer answererConfig
+	GoingFrozenSearch *api.GoingFrozenSearch
+	Decision          decisionConfig
 }
 
-func resolveBootGoingFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
-	var err error
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
-	if err != nil {
-		return bootConfig{}, err
+func collectBootGoingTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH"))
+		} else if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
+			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err))
+		} else {
+			boot.GoingFrozenSearch = search
+		}
 	}
-	return boot, nil
+	return boot
+}
+
+func collectBootGoingFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.Decision = resolveDecisionModel(env, problems)
+	return boot
+}
+
+func fillGoingDepsInput(boot bootConfig, input *api.GoingDepsInput) {
+	input.GoingFrozenSearch = boot.GoingFrozenSearch
+	input.GoingRunEvents = api.NewGoingRunEventSignal()
 }

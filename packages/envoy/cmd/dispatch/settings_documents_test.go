@@ -25,21 +25,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("unset: CreateStaged true")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-		// Its reader, a process that takes the documents putting the elements its manifest stages
-		// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
-		// whose two process boots run beside the package's other tests.
 	},
 	"DISPATCH_SPEC_ROOTS": func(t *testing.T) {
-		// The issue keys of the roots of The Spec, trimmed, and empty when nothing names one.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_SPEC_ROOTS": " ACME-1 "}); boot.SpecRoots != "ACME-1" {
 			t.Errorf("SpecRoots = %q", boot.SpecRoots)
 		}
 		if boot := resolveWith(t, map[string]string{}); boot.SpecRoots != "" {
 			t.Errorf("unset: SpecRoots = %q, want no root named", boot.SpecRoots)
 		}
-		// Its readers: main builds the form of The Spec from it (api.NewSpecForm) before the boot's
-		// restoration, and each backfill command builds one for the service it writes through
-		// (gatedDocumentService), so a value that is no issue key refuses each of them.
 		documents := docs.New(docs.Deps{Events: events.NewBroker()})
 		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 		refused := map[string]string{"DISPATCH_SPEC_ROOTS": "acme-1"}

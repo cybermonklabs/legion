@@ -11,7 +11,6 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_DEV_EMBEDDER": func(t *testing.T) {
-		// Its reader: the embedder newEmbedder builds, which calls nothing and names itself.
 		boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
 		if err != nil {
 			t.Fatalf("DISPATCH_DEV_EMBEDDER=1 under dev sign-in: %v", err)
@@ -94,8 +93,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_EMBEDDER_OFF": func(t *testing.T) {
-		// Azure's own environment, the one shape that builds an embedder with no AWS SDK and
-		// no model service reachable, so the switch is what decides and not the credentials.
 		if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{
 			"DISPATCH_TEST_HOOKS":        "1",
 			"DISPATCH_TEST_EMBEDDER_OFF": "1",

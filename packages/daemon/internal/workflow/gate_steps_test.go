@@ -19,24 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The documents of the steps these tests gate. gateDoc is the root's primary document, which the
-// spec step binds to, and criteriaDoc is its Verification document. register_gate carries no step
-// of its own yet, so a registration writes the row the document it names already holds and
-// records the spec step for a document no row holds: a step other than spec is given its row once
-// with PutGate, to bind the document to the step, and every fact after that is the engine's own.
 const criteriaDoc = "artifact-criteria"
 
-// gatedRoot is the root whose tree these tests gate.
 const gatedRoot = "LEGION-208"
 
-// stepsEngine is the workflow engine of a deployment that gates steps, in the order it names
-// them. testEngine builds the two policies a configuration file can name today; a list of its own
-// is what every reader of the step set takes.
 func stepsEngine(steps []record.DesignStep, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: steps, Linger: time.Hour, ReviewAppLogin: testReviewApp,
@@ -44,37 +36,25 @@ func stepsEngine(steps []record.DesignStep, log *slog.Logger) *Engine {
 	}, log, testCore)
 }
 
-// twoSteps is the list these tests gate: the Verification document before the primary one, so the
-// step the work stands on is the first of the two that is closed.
 func twoSteps() []record.DesignStep {
 	return []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 }
 
-// bindStep records the row that binds document to step at version 1, unapproved: the registration
-// that follows finds the row by its document and so writes that step's row rather than the spec's.
-// Nothing is asserted of this row; the registration rewrites it at its own version.
 func bindStep(t *testing.T, pool *pgxpool.Pool, step record.DesignStep, document string) {
 	t.Helper()
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: step, ArtifactID: document, LatestVersion: 1})
 }
 
-// seedGatedTree records the root admitted in the one admission slot, carrying the legion label
-// that hands it to Legion, with its architect running a turn it has taken: a root without both
-// could not hand work to a person and wait on them (workflow's Unresumable and owed).
 func seedGatedTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 1})
 	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-	// The lifecycle, not the slot, is what says the tree runs: a slot counts one issue at work
-	// (record.TreeLive), so the waiting line reads nothing of this tree without it.
 	seedTreeLifecycle(t, pool, gatedRoot)
 	seedArchitectClaim(t, pool, gatedRoot)
 }
 
-// seedArchitectClaim records root's architect as a live session that owes nothing (workflow's
-// owed), so an admission pass may decide the root waits on a person.
 func seedArchitectClaim(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -92,13 +72,11 @@ func seedArchitectClaim(t *testing.T, pool *pgxpool.Pool, root string) {
 	}
 }
 
-// stepApproval is a person's approval of version of document, keyed by the issue that owns it.
 func stepApproval(key, document string, version int, mark record.EventMark) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: key, ArtifactID: document, Kind: intake.DispatchArtifactApproved, Version: version,
 		Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: mark}
 }
 
-// noticesOfKind is every notice of that kind the outbox holds for issue, in order.
 func noticesOfKind(t *testing.T, pool *pgxpool.Pool, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = 'notice' and issue = $1
@@ -125,16 +103,11 @@ func noticesOfKind(t *testing.T, pool *pgxpool.Pool, issue string, kind record.N
 	return notices
 }
 
-// controllerNoticesOn is the kind of every controller notice the outbox holds for issue, in the
-// order the outbox wrote them.
 func controllerNoticesOn(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	t.Helper()
 	return outboxStrings(t, pool, `select payload->>'kind' from outbox where kind = 'controller_notice' and issue = $1 order by id`, issue)
 }
 
-// reconcileAwaiting runs one admission pass of engine over the project's records as they stand,
-// and answers the roots that entered the wait, whose slots admission releases
-// (admit.operation.promoteHolds).
 func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 	t.Helper()
 	entered := []string{}
@@ -151,38 +124,14 @@ func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []strin
 	return entered
 }
 
-// admissionPass runs what admission's pass over a project's live records runs of the engine, in
-// its order (admit.operation.promoteHolds): the waiting line's first-phase starts. It holds no root
-// back.
 func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	admissionPassHolding(t, pool, engine, nil)
 }
 
-// admissionPassHolding is admissionPass with the pass's own held predicate, the one a boot gives
-// it for every root whose catch-up has not applied Dispatch's window yet: the pass stops at the
-// first candidate the predicate names, as the real cap loop does, and decides no tree whose root
-// it holds, so the pass after the catch-up's release decides that tree on the record as it
-// stands then. A nil predicate holds none.
-//
-// It is the engine's half of admit's promoteHolds, read through the statements that pass reads,
-// in its order: every issue that no longer needs its slot gives it back (releaseSlots, judged by
-// record.NeedsSlot); blockers.JudgeLine then judges what each started issue waits on, and every
-// one that waits gives its row back too (releaseSlotsForWaits, record.Store.ReleaseSlotForWait);
-// and the line judged again after both releases (record.Waiting) says which issues' first phase
-// starts, which Engine.StartFirstPhase starts — a root a shorter step list left at admitted
-// among them. It leaves out what the cap decides: it promotes every candidate it reaches,
-// grants no slot, starts no root's architect (a child's own architect is started by
-// Engine.StartFirstPhase, so the pass queues that start) and resumes no returning issue, so an
-// issue that gave its row back for a wait stands in the line (record.LineWaitingOnIssue) and is
-// started by nothing here. It leaves out these steps of the real pass too: ReconcileAwaiting (run
-// first there), adoptQueuedRoots, finishFencedStarts, releaseUnslotted, tellChildrenFirst, the
-// second loop of releaseSlots (which clears record.Issue.ReleasedForWaitAt) and the re-read
-// rounds, so it cannot prove what any of them does. internal/admit's own tests run the real pass
-// with its cap.
 func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held func(string) bool) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(scoped context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's admission pass", treelock.Exclusive(), func(scoped context.Context, tx pgx.Tx) error {
 		scoped = engine.OpenFact(scoped)
 		store := record.NewStore()
 		read := func() ([]record.Issue, []record.Slot, record.LineFacts) {
@@ -201,9 +150,6 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			return issues, slots, facts
 		}
 		issues, slots, facts := read()
-		// Every issue that no longer needs its slot gives it back before the line is read, as the
-		// real pass does (admit's releaseSlots): a root whose gate has opened holds the slot its
-		// architect wrote the design in, and the line offers a slot to no issue already holding one.
 		byKey := make(map[string]record.Issue, len(issues))
 		for _, issue := range issues {
 			byKey[issue.Key] = issue
@@ -225,9 +171,6 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			t.Fatalf("list the mirror: %v", err)
 		}
 		rows := blockers.Rows(mirrored)
-		// Every started issue that waits on another issue gives its row back, as the real pass does
-		// after its judgement (admit's releaseSlotsForWaits), and the line is judged again on the
-		// state that release leaves.
 		rows, facts, _, _, err = blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, rows, time.Now())
 		if err != nil {
 			t.Fatalf("judge the line: %v", err)
@@ -246,8 +189,6 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			t.Fatalf("judge the line again: %v", err)
 		}
 		for _, entry := range line {
-			// The real pass stops at the first candidate a hold holds, because the cap counts
-			// issues and everything behind it competes for the same slots.
 			if held != nil && held(entry.Issue.Key) {
 				break
 			}
@@ -267,13 +208,6 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 	}
 }
 
-// Under two gated steps every one of them holds the tree's work. With the Verification document
-// and the primary document both registered and only one approved, the root starts no phase and a
-// child released into its tree is recorded and left where it stands. The approval of that step
-// starts the child the gate held, and the root's own first phase then waits for that open child
-// (children-first), its row given back for the wait. Both approval orders are
-// driven, because the step the work stands on is the first of the configured list that is closed,
-// whichever a person approved first.
 func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 	t.Parallel()
 	orders := []struct {
@@ -313,11 +247,6 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 			}
 
 			apply("approve-the-closed-step", stepApproval(gatedRoot, tc.closedDoc, tc.closedVersion, record.EventMark{Seq: 8}))
-			// The opening starts no phase itself: admission's pass gives each issue whose first
-			// phase can start the slot it needs (record.Waiting's LineFirstPhase). The child
-			// starts. The root's own first phase waits for that open child (children-first,
-			// record.LineFacts.ChildWaits), so it stays at admitted and gives its row back for the
-			// wait (blockers.waitsOf): the gate's opening is what lets the wait take the row.
 			admissionPass(t, pool, engine)
 			if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 				t.Fatalf("the released child = %s once every step is approved, want planning", got)
@@ -326,11 +255,6 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 		})
 	}
 
-	// The step the root hands to a person is the first gated step that is closed, and it moves on
-	// as each step is approved: with one step approved and the other's approval request still with
-	// the person, the root enters the wait once, keeping the row it took at its admission, and
-	// the pass after it finds nothing more to do. The wait wakes no controller, at either pass. No
-	// member of this tree is in a phase, because a member that is keeps the root where it stands.
 	for _, tc := range orders {
 		t.Run(tc.name+", the wait on the person", func(t *testing.T) {
 			pool := migratedPool(t)
@@ -339,8 +263,6 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 			seedGatedTree(t, pool)
 			bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 
-			// Each registration reads an approval request of its own document open on the person's
-			// turn, so each hands that document to the person.
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2,
 				RequestAsk: "ask-criteria", Since: record.EventMark{Seq: 5}})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4,
@@ -369,46 +291,21 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 	}
 }
 
-// Under a deployment that gates [criteria, spec] the step a resume speaks of (stepInQuestion) need
-// not be the step whose document the act that answered the wait was of: an approval that opens the
-// last closed step leaves every step open, and the resume then speaks of the first required step
-// (criteria); a registration of the other step's document moves a gate wait to that document,
-// whose review answers it while the step in question stays closed; a wait on a question is
-// answered by a review of either document; and the step in question moves when a review of the
-// other document lands after the answer. The answer records the document it was of, the step
-// whose row held it and the version reviewed (record.AnsweredDocument), so the resume names that
-// document and asks the predicate of that step's gate whether the person's review is still their
-// word (SupersedingApproval): it never says an approval the predicate holds standing no longer
-// stands, and never says a changes request the predicate holds standing asks for no revision. What
-// it says of the gate of the step in question is what that gate holds. Both orders of the two
-// steps are driven for an approval. (INFRA-3136 R2, the doubt left by review round 16.) A document
-// registered on the step after the answer, in place of the one reviewed, is named as what that
-// step holds now, the step in question or not: no changes request cleared the approval it took the
-// place of, and the changes request of the document before it still stands (INFRA-3136 R29).
 func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// question says the root waits on a question of its architect's, ask-q: the registrations
-		// hand no approval request to the person, and the question is opened after before.
-		question bool
-		// before is applied after the two registrations and before the pass that starts the wait.
-		before []intake.Fact
-		// waitDoc is the document the wait the pass starts is on, "" for the question.
-		waitDoc string
-		answer  intake.Fact
-		// after is applied once the wait is answered, before the resume is rendered.
-		after []intake.Fact
-		by    record.Answer
-		// reviewed is the step whose document the answering act was of, at version reviewedAt (0
-		// for a newer version, which is no review).
+		name        string
+		question    bool
+		before      []intake.Fact
+		waitDoc     string
+		answer      intake.Fact
+		after       []intake.Fact
+		by          record.Answer
 		reviewed    record.DesignStep
 		reviewedDoc string
 		reviewedAt  int
-		// superseded says the predicate holds the person's answering review superseded: the step
-		// holds another document than the one approved.
-		superseded bool
-		want, not  []string
+		superseded  bool
+		want, not   []string
 	}{
 		{
 			name:    "the Verification document approved first, the primary document's approval opens the last closed step",
@@ -440,11 +337,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not:  []string{"no longer stands", "Verification document version 4", DesignApprovedWake},
 		},
 		{
-			// The criteria step is still closed, so it is the step in question, and the registration
-			// of another document on the spec step after the answer leaves no row holding the
-			// primary document approved. The answer records the spec step it was of
-			// (record.AnsweredDocument.Step), so the resume names the primary document and the
-			// document the spec step holds now, not the Verification document (INFRA-3136 R29).
 			name:    "a wait on the Verification document, answered by the primary document's approval, another primary document registered after it",
 			waitDoc: criteriaDoc,
 			answer: intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4,
@@ -466,10 +358,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not:  []string{"no longer stands", "primary document version 6", DesignApprovedWake},
 		},
 		{
-			// The Verification document's approval of version 5 stands below its version 6, so the
-			// step in question is criteria; the person's changes request of the primary document's
-			// version 4 is no review of that document, and an approval of version 5 of another
-			// document is nothing after it.
 			name: "a wait on the Verification document, answered by the primary document's changes request a registration carries",
 			before: []intake.Fact{stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 7}),
 				intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 6,
@@ -483,8 +371,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"asks for no revision now", "changes to your Verification document"},
 		},
 		{
-			// Both steps are closed, so the step in question is criteria; the person's approval of
-			// the primary document answers the question wait and stands.
 			name:     "a question wait, answered by the primary document's approval while the Verification document is closed",
 			question: true,
 			answer:   stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 10}),
@@ -493,8 +379,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not:  []string{"no longer stands", "Verification document version 4", DesignApprovedWake},
 		},
 		{
-			// The Verification document's approval of version 5 stands below its version 6, so the
-			// step in question is criteria, and the changes request is of the primary document.
 			name:     "a question wait, answered by the primary document's changes request below the Verification document's approval",
 			question: true,
 			before: []intake.Fact{stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 7}),
@@ -507,9 +391,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"asks for no revision now", "changes to your Verification document"},
 		},
 		{
-			// A newer version of the primary document answers the wait on it; the person's changes
-			// request of the Verification document after the answer closes the criteria step, which
-			// is then the step in question.
 			name:    "a wait on the primary document, answered by its newer version, the Verification document closed after it",
 			before:  []intake.Fact{stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 7})},
 			waitDoc: gateDoc,
@@ -523,10 +404,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"newer version of your Verification document", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R29: the architect registers another document on the spec step after the
-			// approval of the primary document answered the wait, which starts a fresh row with no
-			// approval (gateRegistered). No changes request cleared the approval: the step holds
-			// another document, and the resume names it.
 			name:    "a wait on the primary document, answered by its approval, another document registered on the step after it",
 			before:  []intake.Fact{stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 7})},
 			waitDoc: gateDoc,
@@ -538,9 +415,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"a later changes request", "a later approval", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R29: the same registration after the person's changes request of the
-			// primary document answered the wait. The review stands, and the resume says that the
-			// step holds another document now.
 			name:    "a wait on the primary document, answered by its changes request, another document registered on the step after it",
 			before:  []intake.Fact{stepApproval(gatedRoot, criteriaDoc, 5, record.EventMark{Seq: 7})},
 			waitDoc: gateDoc,
@@ -560,8 +434,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			apply := applyFacts(t, pool, engine)
 			seedGatedTree(t, pool)
 			bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
-			// A registration hands its document's approval request to the person, except where the
-			// root waits on a question, whose wait an approval request with the person would take.
 			request := func(ask string) string {
 				if tc.question {
 					return ""
@@ -610,9 +482,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 				task, err = ResumeAwaitedRootTask(t.Context(), tx, record.NewStore(), gatedRoot, *answered, twoSteps())
 				return err
 			})
-			// The predicate's answer for the person's answering review is the resume's to say: it
-			// may not say a review the predicate holds standing no longer stands, or the other way
-			// round.
 			if tc.by != record.AnsweredByVersion {
 				review := Decision{Kind: record.DecisionDesignApproved, Step: tc.reviewed, Artifact: tc.reviewedDoc, Version: tc.reviewedAt}
 				if tc.by == record.AnsweredByChanges {
@@ -636,9 +505,6 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 	}
 }
 
-// A person's changes request reaches the step whose document they reviewed and no other. With
-// both steps open, a changes request on the Verification document closes the criteria step,
-// leaves the spec step open, and tells the architect once with the reason the person gave.
 func TestGatedStepsAChangesRequestOnOneStepLeavesTheOtherOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -647,12 +513,9 @@ func TestGatedStepsAChangesRequestOnOneStepLeavesTheOtherOpen(t *testing.T) {
 	seedGatedTree(t, pool)
 	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 
-	// Each registration carries the approval its read of Dispatch found, so both steps open.
 	reviewer := dispatch.Actor{Kind: "user", ID: "alice"}
 	apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2, ApprovedVersion: 2, ReviewedBy: reviewer})
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: reviewer})
-	// The opening starts no phase itself: admission's pass gives each issue whose first phase
-	// can start the slot it needs (record.Waiting's LineFirstPhase).
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
 		t.Fatalf("the root = %s with both steps approved, want planning", got)
@@ -671,17 +534,12 @@ func TestGatedStepsAChangesRequestOnOneStepLeavesTheOtherOpen(t *testing.T) {
 		t.Fatalf("the spec step = approved %v at version %d, want it left open at 4: the person reviewed another document",
 			spec.ApprovedVersion, spec.LatestVersion)
 	}
-	// The notice carries the version and the reason of the review, which is what tells the
-	// criteria step's review from the spec step's: the two documents stand at versions of their
-	// own. Its reference is the issue's primary document whatever step was reviewed, so the
-	// version is the only part of it that names the document the person read.
 	told := noticesOfKind(t, pool, gatedRoot, "design-changes-requested")
 	if len(told) != 1 || told[0].Version != 2 || told[0].Reason != "tighten the criteria" {
 		t.Fatalf("design-changes-requested notices = %#v, want one of version 2 with the person's reason", told)
 	}
 }
 
-// gatesOf is every design gate issue holds, by step.
 func gatesOf(t *testing.T, pool *pgxpool.Pool, issue string) map[record.DesignStep]record.DesignGate {
 	t.Helper()
 	var gates map[record.DesignStep]record.DesignGate
@@ -693,11 +551,6 @@ func gatesOf(t *testing.T, pool *pgxpool.Pool, issue string) map[record.DesignSt
 	return gates
 }
 
-// A hand-over carries a copy of every step of its old root's gate, and each copy holds the new
-// root's work until it is open. The carry itself is admission's (internal/admit's test of this
-// name drives it); here the new root holds the two copies the carry left, its architect's
-// catch-up says the gate was carried and names both steps, and the approval of the old root's
-// Verification document opens the copy that was closed, which starts the new root's first phase.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -710,8 +563,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 		Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	seedTreeLifecycle(t, pool, "LEGION-209")
-	// The old root's own rows, and the copies the hand-over left on the new root: the Verification
-	// document took a new version while the old tree lingered, so that step's copy is closed.
 	for _, issue := range []string{gatedRoot, "LEGION-209"} {
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(1)})
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})
@@ -737,8 +588,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	}
 
 	apply("approve-the-old-document", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 9}))
-	// The opening starts no phase itself: admission's pass gives the carried root the slot its
-	// first phase needs (record.Waiting's LineFirstPhase).
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the carried root = %s once every carried step is open, want planning", got)
@@ -749,11 +598,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	}
 }
 
-// Every design decision a notice carries names the document the person reviewed, because a
-// decision nobody in its tree hears is kept and relayed under that reference, newest per
-// reference (the outbox's parkDecision, record.Store.AddParkedDecision): two steps of one root
-// that answered to one reference would replace each other's decision. The spec step keeps the
-// reference it has always had, so a one-step deployment's decisions are keyed as before.
 func TestGatedStepsNameEachStepsOwnDocumentOnItsDecision(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -778,11 +622,6 @@ func TestGatedStepsNameEachStepsOwnDocumentOnItsDecision(t *testing.T) {
 	}
 }
 
-// A step the deployment gates that nobody has registered holds the tree's work and asks nobody:
-// the root starts no phase and does not enter the wait on a person, because the record knows no
-// document to ask a person about. The same root with that step registered and closed does wait,
-// which is what tells the two apart, and it starts once that step is registered and approved.
-// Neither root tells the controller anything.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	t.Parallel()
 	steps := twoSteps()
@@ -792,8 +631,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
 
-		// The spec step alone is registered and approved, each through its own fact; the
-		// criteria step has no row at all.
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4,
 			RequestAsk: "ask-spec", Since: record.EventMark{Seq: 5}})
 		apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 6}))
@@ -847,12 +684,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	})
 }
 
-// A step nobody has registered holds the work, and that is all it does: the wait a registered
-// step after it raised still reaches the person. Under the criteria step and the spec, with the
-// criteria step unregistered and the spec registered, unapproved and its approval request with
-// the person, the root enters the wait on its primary document, and the controller is told
-// nothing of it. Reading the unregistered step as the step the person has would leave the root
-// with nothing to answer the wait that never began, while the person holds its request.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -876,13 +707,6 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	}
 }
 
-// The step list is read at every boot and nothing of it is stored for a tree, so a tree admitted
-// under one list is held by a step a longer list adds: the approval that would have started it
-// leaves its root and the child released into it where they stand. The boot that drops that step
-// starts the child, whose open run then holds the root's own first phase (children-first), and
-// nothing else could: no fact about a gate is coming, since an approval of a
-// document the deployment no longer gates is ignored. Both directions are driven from the one
-// stored tree.
 func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -893,7 +717,6 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 		t.Fatalf("the root = %s under the one step it holds unapproved, want it admitted", got)
 	}
 
-	// The next boot gates the criteria step as well, which this tree has never registered.
 	longer := stepsEngine(twoSteps(), nil)
 	applyMirrored(t, pool, longer, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
@@ -904,19 +727,12 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 		}
 	}
 
-	// A boot reads its list before the catch-up applies what Dispatch recorded while the daemon
-	// was down, so the pass decides no tree whose root the catch-up still holds: a spec version
-	// written during the outage would close the gate this pass reads as open, and nothing moves a
-	// phase back once it has started.
 	off := stepsEngine(config.DesignGateOff.Steps(), nil)
 	admissionPassHolding(t, pool, off, func(key string) bool { return key == gatedRoot })
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 		t.Fatalf("the root after a boot that gates no step while its catch-up holds it = %s, want it admitted", got)
 	}
 
-	// The pass after the catch-up's release decides the tree on the record as it stands: the spec
-	// row it holds is open, so it starts the child the added step held, and the root's own first
-	// phase waits for that open child (children-first), with its row given back for the wait.
 	admissionPass(t, pool, off)
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("LEGION-209 after a boot that gates no step = %s, want planning", got)
@@ -924,9 +740,6 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 	assertRootWaitsOnItsChild(t, pool, gatedRoot)
 }
 
-// assertRootWaitsOnItsChild is the state the release for a wait leaves a root in once its gate
-// is open and an open child under it holds its first phase: the root stays at admitted, holds no
-// slot row and carries the mark of that release (record.Issue.ReleasedForWaitAt).
 func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if got := phaseOf(t, pool, root); got != phase.Admitted {
@@ -944,10 +757,6 @@ func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	}
 }
 
-// `gates.design: root-issues` resolves to the one step spec and behaves as it did before a
-// deployment could name a list: the registration records that one step, an approval opens it and
-// is told once, a changes request is told once with the person's reason, and a carried copy opens
-// on an approval of the old root's document.
 func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
@@ -1006,9 +815,6 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 	})
 }
 
-// `gates.design: off` resolves to the empty list and behaves as it did before: the registration
-// records the spec step and opens it at once, with no person asked, and the root's first phase
-// starts at the admission pass after it.
 func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1028,14 +834,6 @@ func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 	}
 }
 
-// Under `root-issues` the spec is the one step every root must register, and a root that also
-// registers its Verification document as criteria is held on it too (record.TreeSteps). Nothing
-// binds that document to the step before: the registration writes the criteria row itself, and
-// writes it closed, since a person has still to approve the document. So one approval of both
-// documents, which Dispatch records as one artifact.approved for each, opens the tree only at
-// the second of them, whichever comes first; the child released into the tree waits with it. The
-// second approval starts the child, and the root's own first phase then waits for that open child
-// (children-first), its row given back for the wait.
 func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1087,15 +885,6 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 	}
 }
 
-// A new version of a registered Verification document closes the standing gate under the workers
-// already running, as a new spec version does: the merger and the root architect are told it
-// closed, and the predicate the merger's start hold reads (classify.StandingGate, which the
-// outbox's readGateSnapshot asks) holds the start of a merger that has not started until a person
-// approves that version. The merger here is at work, so it is told that its phase goes on and no
-// row stops it, and the architect is told that a merger that has not started waits. The approval
-// opens the gate, and they are told that too: each took the version before, so each is owed the
-// new one's news, and the task that carries it leads with the opening, its told row recording the
-// opening as owed in place of the opened message (openingDelivery).
 func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1132,9 +921,6 @@ func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t 
 	}
 }
 
-// A tree whose root registered no Verification document is gated on the spec alone, as every
-// gate registered before register_gate took criteria is: a version of that document reaches no
-// row, and the spec's approval opens the tree.
 func TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1155,11 +941,6 @@ func TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone(t *testing.T) {
 	}
 }
 
-// Under `gates.design: off` no step holds a tree, a criteria row among them. register_gate
-// records a Verification document as the spec step there (internal/api's
-// TestRegisterGateStepRefusals), and a criteria row a tree kept from a deployment that gated spec
-// holds nothing, closed as it stands: the spec's registration opens the tree at once, and a new
-// version of the kept document moves no row and tells nobody.
 func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1181,12 +962,6 @@ func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 	assertOutboxCount(t, pool, "role_message", 0)
 }
 
-// "Ever opened" is whether the tree's work was ever released, and a Verification document
-// registered as criteria reads right in both orders. Registered before the first opening, with
-// the spec approved first, it holds that release: the tree reads never opened and closed, so the
-// root still has its design to finish at admitted and waits on the person for that document.
-// Registered after the gate already opened, it joins a tree its gate released: the row is
-// written as ever opened, and the tree reads opened once and closed.
 func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T) {
 	t.Parallel()
 	t.Run("registered before the first opening", func(t *testing.T) {
@@ -1196,8 +971,6 @@ func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T)
 		seedGatedTree(t, pool)
 
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
-		// The registration reads an approval request of the Verification document open on the
-		// person's turn, so it hands that document to the person.
 		apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2,
 			RequestAsk: "ask-criteria", Since: record.EventMark{Seq: 6}})
 		apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))

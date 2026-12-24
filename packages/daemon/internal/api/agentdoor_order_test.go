@@ -16,15 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// agentDoor refuses every grant but the controller's 403 CONTROLLER_REQUIRED before the claim is
-// looked up, so nothing of any claim is read for it (agentDoor's comment), and a claim the body
-// names is judged by its form alone before that. The test serves the door from a daemon that
-// cannot read the record, where the lookup (workerToken) fails: an architect's grant is still
-// refused 403 at each of the six actions, with a claim named or not. The controller's grant is the
-// control: it passes the grant check, reaches the lookup on the same daemon and is refused 500
-// CLAIM_TOKEN_FAILED, so the architect's 403 comes from the order of the checks, not from a lookup
-// that happened to succeed.
 func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	grants := credential.New(nil)
 	server := func(withRecord bool) http.Handler {
@@ -60,6 +53,7 @@ func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
 }
 
 func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const issue = "LEGION-208"
 	role := claim.RoleImplementer
@@ -67,7 +61,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree: %v", err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -91,7 +85,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 	var suspensionDone chan struct{}
 	t.Cleanup(func() {
 		close(release)
-		testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
+		_ = testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
 		if suspensionDone != nil {
 			testwait.ReceiveWithin(t, bound(), "the suspension decision", "cleanup released the runtime", suspensionDone)
 		}

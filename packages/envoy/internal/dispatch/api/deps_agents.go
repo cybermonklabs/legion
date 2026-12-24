@@ -15,6 +15,9 @@ type agentsDeps struct {
 	// chain, as the access-log line times it (routeHandler), for the keyword fill's pause, which
 	// shares it (textversions); nil times none.
 	AnswersLatency *sessionanswers.Latency
+	// PodView reads the pods agents' sessions run in (cmd/dispatch: DISPATCH_POD_VIEW_PROJECT).
+	// A nil reader gives the pod routes an empty page.
+	PodView PodReader
 }
 
 type AgentsDepsInput struct {
@@ -23,4 +26,5 @@ type AgentsDepsInput struct {
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
+	PodView        PodReader
 }

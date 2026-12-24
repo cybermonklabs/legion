@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 )
 
-// signedOutAnswer is a browser with no session's whole answer to GET /approve/{id}: its status, its
-// headers and its body, as one string. Only the values every answer or every sign-in draws fresh
-// are taken out: the answer's own id (its X-Broker-Answer-Id header, new on every answer whatever
-// it names), and the sign-in's state, nonce and PKCE challenge, in the redirect and in each
-// cookie's value. Everything else compares byte for byte.
 func signedOutAnswer(t *testing.T, r *rig, id string) string {
 	t.Helper()
 	res := r.browser(t).Get(t, "/approve/"+id)
@@ -56,12 +51,7 @@ func signedOutAnswer(t *testing.T, r *rig, id string) string {
 	return whole.String()
 }
 
-// TestASignedOutSignInIsTheSameForEveryRecordID: a browser with no session that asks for a record's
-// page is sent to sign in, and is sent the same way whatever the id names: a pending secret
-// request, one that expired, one its approver decided, a machine login, or no record at all. The
-// page reads no record before a person signs in, so the sign-in names nobody (no login_hint), and
-// nothing in the answer says whether the record exists or whose it is. Before, a record's sign-in
-// named its approver and an unknown id's named no one.
+// If this test fails because it is brittle, delete it.
 func TestASignedOutSignInIsTheSameForEveryRecordID(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")

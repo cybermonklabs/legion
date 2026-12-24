@@ -5,23 +5,15 @@ import (
 	"math"
 )
 
-// countedMargin leaves room for changes in work without losing the floor that proves the
-// counters saw the input or the ceiling that catches expensive work at both sizes.
 const countedMargin = 4
 
-// countedBlockLimit refuses a 32-bit coverage counter halfway to wrapping. A larger input
-// could otherwise make the next count look smaller than the work it counted.
 const countedBlockLimit = 1 << 31
 
-// countedStatementRun holds a child's statement total before any baseline is subtracted.
 type countedStatementRun struct {
 	units      int
 	statements uint64
 }
 
-// countedStatementDifferences subtracts both baselines after checking that neither subtraction
-// can wrap. A nil none means the leaf only measures the operation. Otherwise withPreparation
-// includes the statements spent building the input, even if the difference is zero.
 func countedStatementDifferences(name string, size int, none *countedStatementRun, prepared, whole countedStatementRun) (operation, withPreparation uint64, err error) {
 	if none != nil {
 		if none.statements == 0 {
@@ -43,27 +35,6 @@ func countedStatementDifferences(name string, size int, none *countedStatementRu
 	return whole.statements - prepared.statements, withPreparation, nil
 }
 
-// countedReading records a floor from past and ceilings on statements and bytes per
-// added builder unit. The other ceilings use the larger count per unit across the
-// two sizes, except that nested directives use the full body's count per character
-// for statements. A zero stage reading records no work in that stage.
-//
-// Each target carries the floor from the counted row this leaf replaces: the smallest coefficient c
-// of added work c·n² that fails that row at that row's sizes. A leaf whose replaced row was timed,
-// or that replaces no row, uses u/2, where u is the number of body characters in one unit. This
-// models rereading or copying the rest of the input at each unit, at one statement or one byte per
-// character. Never raise a target.
-//
-// With n₁ and n₂ the two sizes in builder units, set:
-//
-//	pastMost = past · (1 + rs), where rs = min(0.9 · targetC · (n₁ + n₂) / past, 3)
-//	bytesPastMost = b · (1 + rb), where rb = min(0.8 · bytesTargetC · (n₁ + n₂) / b, 3)
-//
-// past measures operation-only statements per added unit. b is the median counted-build bytes
-// per added unit across clean runs. Only where the growth bound alone fails its target
-// can the ceiling leave less room than the formula gives. In that case, leave at least 10%
-// room for statements and five times the largest difference in bytes per added unit across
-// clean runs for bytes.
 type countedReading struct {
 	past, most              float64
 	searchedMost, scanMost  float64
@@ -71,15 +42,11 @@ type countedReading struct {
 	targetC, bytesTargetC   float64
 }
 
-// recordLine formats a reading so a run can supply the exact values to record for its leaf.
-// The ceilings per added unit are not measured readings, so it leaves them out.
 func (r countedReading) recordLine() string {
 	return fmt.Sprintf("reading to record: {past: %g, most: %g, searchedMost: %g, scanMost: %g}",
 		r.past, r.most, r.searchedMost, r.scanMost)
 }
 
-// countedLeaf names the builder unit and the bounds the leaf applies. A heavy body also measures
-// statements with preparation and allocation in the invoking build.
 type countedLeaf struct {
 	name, unit         string
 	reading            countedReading
@@ -87,10 +54,14 @@ type countedLeaf struct {
 	fixedSize          bool
 	ceilingAtFullBody  bool
 	perCharacterGrowth bool
+	nLogNGrowth        bool
 }
 
-// countedSample keeps the builder's size apart from the body's length and the two builds' counts
-// apart. Searched bytes sum ParseWork and RenderWork; scan bytes count ScanWork alone.
+// nLogNSlack is the headroom over n log n's growth: at growthStep's sizes from 2,048 units it
+// bounds the growth by 20.4, which work that grows with n log n (10.2) or linearly (8) stays under
+// and work that grows with the square of the units (64) passes.
+const nLogNSlack = 2
+
 type countedSample struct {
 	units, characters           int
 	operation, withPreparation  uint64
@@ -103,8 +74,6 @@ type countedSample struct {
 	walks                       *countedSample
 }
 
-// countedVerdict returns one diagnostic per broken bound and the readings. A fixed budget
-// measures only the cap. Growth leaves judge the two search stages separately.
 func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []string, readings string) {
 	small, large := samples[0], samples[1]
 	measured := samples[:]
@@ -142,17 +111,24 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		unit, slack = "body character", growthPerCharacter
 	}
 	growth := float64(units[1]) / float64(units[0])
-	limit := slack * growth
+	limit, model := slack*growth, "linear"
+	if leaf.nLogNGrowth {
+		if units[0] < 2 {
+			return []string{fmt.Sprintf("%s: n log n's growth from %d %ss has no bound, since log 1 is 0: the smaller size must be at least 2", leaf.name, units[0], unit)}, readings
+		}
+		limit = nLogNSlack * growth * math.Log(float64(units[1])) / math.Log(float64(units[0]))
+		model = "n log n"
+	}
 	checkGrowth := func(what string, before, after uint64, allowNone bool) {
 		if allowNone && before == 0 && after == 0 {
 			return
 		}
 		if before == 0 {
-			failures = append(failures, fmt.Sprintf("%s: counted no %s at %d %ss and %d at %d %ss: it is not linear in its %ss",
-				leaf.name, what, units[0], unit, after, units[1], unit, unit))
+			failures = append(failures, fmt.Sprintf("%s: counted no %s at %d %ss and %d at %d %ss: it is not %s in its %ss",
+				leaf.name, what, units[0], unit, after, units[1], unit, model, unit))
 		} else if ratio := float64(after) / float64(before); ratio > limit {
-			failures = append(failures, fmt.Sprintf("%s: %s grow from %d to %d, %.2f times over %.2f times the %ss, more than %.2f: it is not linear in its %ss",
-				leaf.name, what, before, after, ratio, growth, unit, limit, unit))
+			failures = append(failures, fmt.Sprintf("%s: %s grow from %d to %d, %.2f times over %.2f times the %ss, more than %.2f: it is not %s in its %ss",
+				leaf.name, what, before, after, ratio, growth, unit, limit, model, unit))
 		}
 	}
 	checkNondecreasing := func(what string, before, after uint64) {
@@ -170,7 +146,6 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		checkGrowth("invoking build bytes allocated", small.invokingBytes, large.invokingBytes, false)
 	}
 
-	// The floor and added-unit ceilings use builder units even when the other bounds use body characters.
 	addedUnits := float64(large.units - small.units)
 	costPerAddedUnit := func(before, after uint64) float64 {
 		if after < before {
@@ -291,10 +266,6 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	return failures, readings
 }
 
-// countedQuadraticSensitivity gives the coefficients above which added work c·n² breaks
-// a bound on statements or bytes, with n in builder units. A leaf held beside ygo's own Delete
-// and Insert (countedSample.walks) is also broken where the added work passes
-// alternatingStatementRatio times ygo's statements at either size.
 func countedQuadraticSensitivity(leaf countedLeaf, samples [2]countedSample, growthLimit float64, ceilingUnits [2]int) (statements, bytes float64) {
 	small, large := samples[0], samples[1]
 	n1, n2 := float64(small.units), float64(large.units)
@@ -345,8 +316,6 @@ func countedQuadraticSensitivity(leaf countedLeaf, samples [2]countedSample, gro
 	return statementC, byteC
 }
 
-// countedFixedBudget applies the shared heavy-body limits once, at the cap rather than at
-// two sizes. The recorded reading has no floor because the leaf does not measure growth.
 func countedFixedBudget(leaf countedLeaf, sample countedSample, readings string) ([]string, string) {
 	if sample.units <= 0 || sample.characters <= 0 {
 		return []string{fmt.Sprintf("%s: want positive builder size and body length, got %d and %d",
@@ -368,7 +337,6 @@ func countedFixedBudget(leaf countedLeaf, sample countedSample, readings string)
 	return failures, readings + record
 }
 
-// countedWrapFailure identifies a block whose counter ran halfway to wrapping.
 func countedWrapFailure(leaf countedLeaf, sample countedSample, what string) string {
 	if sample.busiest < countedBlockLimit {
 		return ""
@@ -377,10 +345,6 @@ func countedWrapFailure(leaf countedLeaf, sample countedSample, what string) str
 		leaf.name, sample.busiestBlock, sample.busiest, sample.units, leaf.unit, what)
 }
 
-// countedAlternatingBounds holds the write of every other block to the items alternatingAllowance
-// allows a block, and its statements to alternatingStatementRatio times those of ygo's own Delete
-// and Insert at each replaced index, which write the same paragraphs, so what the ratio leaves is
-// Update's own work.
 func countedAlternatingBounds(name string, sample countedSample) (failures []string, reading string) {
 	allowed := alternatingAllowance * uint64(sample.units)
 	perAllowed := float64(sample.operation) / float64(allowed)
@@ -419,8 +383,6 @@ type countedHeavyBodyBudget struct {
 	bytes      bool
 }
 
-// countedHeavyBodyBudgets uses builder units for the counted operation and body characters
-// for the counts that include preparation.
 func countedHeavyBodyBudgets(leaf countedLeaf, sample countedSample) [4]countedHeavyBodyBudget {
 	return [4]countedHeavyBodyBudget{
 		{"operation-only statements", leaf.unit, sample.operation, sample.units, statementsPerCharacter, false},
@@ -432,7 +394,6 @@ func countedHeavyBodyBudgets(leaf countedLeaf, sample countedSample) [4]countedH
 
 func countedHeavyBodyFailures(leaf countedLeaf, sample countedSample) (failures []string) {
 	for _, budget := range countedHeavyBodyBudgets(leaf, sample) {
-		// Divide the count rather than multiplying the limit, which could overflow.
 		if budget.count > 0 && (budget.count-1)/uint64(budget.units) >= budget.perUnit {
 			failures = append(failures, fmt.Sprintf("%s: %d %s at %d %ss exceed the fixed limit of %d a %s",
 				leaf.name, budget.count, budget.name, budget.units, budget.unit, budget.perUnit, budget.unit))

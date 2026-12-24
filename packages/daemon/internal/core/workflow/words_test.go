@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -8,8 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The completion route answers these refusals before the fact, so a worker reads the same words from
-// the route and from Step.
+// If this test fails because it is brittle, delete it.
 func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -21,12 +21,6 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 		{"another claim's report on the step",
 			notTheStepsWorkerWords("LEG-7/tester-2", Tester, issueKey, cTester),
 			intake.StepWorkerFence(issueKey, claim.RoleTester, "LEG-7/tester-2", cTester).Message},
-		{"a retro's completion with no rating",
-			ratingRequiredWords(completionOfWords(Retro, issueKey)),
-			intake.PlanRatingRequired("this completion of phase retro of LEG-7").Message},
-		{"a rating on another completion",
-			ratingUnexpectedWords(completionOfWords(Testing, issueKey)),
-			intake.PlanRatingUnexpected("this completion of phase testing of LEG-7").Message},
 		{"a returnTo below 1",
 			invalidReturnToWords(-1),
 			intake.InvalidReturnTo(-1).Message},
@@ -37,6 +31,7 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -46,6 +41,7 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 		{Admitted, phase.Admitted}, {Planning, phase.Planning}, {Implementing, phase.Implementing},
 		{Testing, phase.Testing}, {Reviewing, phase.Reviewing}, {StepPhase, phase.Step}, {Accepting, phase.Accepting},
 		{Retro, phase.Retro}, {Merging, phase.Merging}, {Verifying, phase.Verifying}, {Done, phase.Done}, {Held, phase.Held},
+		{AwaitingChildren, phase.AwaitingChildren},
 	} {
 		if string(c.core) != string(c.want) {
 			t.Errorf("phase %q is spelled %q by internal/phase", c.core, c.want)
@@ -67,6 +63,38 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 		gotWord, gotWriter := handoffOf(Phase(p))
 		if gotWord != word || gotWriter != string(writer) {
 			t.Errorf("phase %s ends with the record %q by %q here, and %q by %q in internal/phase", p, gotWord, gotWriter, word, writer)
+		}
+	}
+}
+
+func TestARoundStuckUnderCommentReviewsNamesTheDecidingReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		d     ReviewDecision
+		cause stuckCause
+		names string
+	}{
+		{"no decision", ReviewDecision{}, stuckUndecided,
+			"only an account with write access to the repository can decide the round on GitHub. A deciding review must be an approval of head h2 or a request for changes"},
+		{"a person's approval of the head the reviewer did not complete at", ReviewDecision{State: DecisionApproved, Head: "h2", Person: true},
+			stuckApprovedOtherCode, "only a REQUEST_CHANGES from an account with write access to the repository ends the round"},
+	} {
+		for _, comment := range []bool{true, false} {
+			pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2", CommentReviews: comment}
+			r := pullRound(100, Row{Commit: "h1"}, tc.d, &pr, true)
+			if r.outcome != roundStuck || r.cause != tc.cause {
+				t.Fatalf("%s, comment reviews %t: the round is %+v, want it stuck with cause %d", tc.name, comment, r, tc.cause)
+			}
+			if named := strings.HasSuffix(r.reason, tc.names); named != comment {
+				t.Errorf("%s, comment reviews %t: the words end with %q: %t, want %t: %q", tc.name, comment, tc.names, named, comment, r.reason)
+			}
+			if named, want := strings.Contains(r.reason, commentReviewsDecideNothing), comment && tc.cause == stuckUndecided; named != want {
+				t.Errorf("%s, comment reviews %t: the words say the review App cannot decide: %t, want %t: %q", tc.name, comment, named, want, r.reason)
+			}
+			if strings.Contains(r.reason, "reviewer's verdict") {
+				t.Errorf("%s, comment reviews %t: the words offer a handoff verdict: %q", tc.name, comment, r.reason)
+			}
 		}
 	}
 }

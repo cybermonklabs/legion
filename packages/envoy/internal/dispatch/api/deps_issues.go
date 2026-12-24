@@ -17,9 +17,14 @@ type issuesDeps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
-	// a parent's status out of line with its children's (R24) is refused 409
-	// PARENT_STATUS_CONFLICT. The zero value is off.
+	// OutageIssueProjects are the project keys whose proven Legion daemon may open its project's
+	// outage issue while IssueCreateScope is on (cmd/dispatch:
+	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
+	OutageIssueProjects []string
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects R24 holds in, where a
+	// write that would leave a closed issue with an open issue below it is refused 409
+	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
+	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
 }
 
@@ -30,7 +35,9 @@ type IssuesDepsInput struct {
 	NewIssueSession string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
+	OutageIssueProjects []string
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
 }
 
@@ -43,9 +50,10 @@ func newIssuesDeps(input IssuesDepsInput) (issuesDeps, error) {
 		return issuesDeps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
 	}
 	return issuesDeps{
-		NewIssueLabel:    newIssue.Label,
-		NewIssueSession:  newIssue.Session,
-		IssueCreateScope: input.IssueCreateScope,
-		ParentStatusRule: input.ParentStatusRule,
+		NewIssueLabel:       newIssue.Label,
+		NewIssueSession:     newIssue.Session,
+		IssueCreateScope:    input.IssueCreateScope,
+		OutageIssueProjects: input.OutageIssueProjects,
+		ParentStatusRule:    input.ParentStatusRule,
 	}, nil
 }

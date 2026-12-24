@@ -41,7 +41,7 @@ func TestSummarizeMentionsSplitsTheWindowAndTheMinuteAfterTheRestart(t *testing.
 	restart := time.Unix(2000, 0)
 	at := func(d time.Duration) int64 { return restart.Add(d).UnixNano() }
 	ok := func(sent time.Duration, ms int64, mentions int) writeRec {
-		return writeRec{Kind: kindComment, Mentions: mentions, InWindow: true, Sent: at(sent), Arrival: at(sent), Response: at(sent) + ms*msNs, Status: 201}
+		return writeRec{Kind: kindComment, Mentions: mentions, InWindow: true, Sent: at(sent), Arrival: at(sent), Response: at(sent) + ms*int64(time.Millisecond), Status: 201}
 	}
 	writes := []writeRec{
 		ok(-30*time.Second, 40, 0),
@@ -49,8 +49,8 @@ func TestSummarizeMentionsSplitsTheWindowAndTheMinuteAfterTheRestart(t *testing.
 		ok(10*time.Second, 700, 3),
 		ok(20*time.Second, 50, 0),
 		{Kind: kindReply, Mentions: 3, InWindow: true, Sent: at(time.Second), Arrival: at(time.Second), Response: at(6 * time.Second), TransportErr: "connection refused"},
-		ok(70*time.Second, 30, 0), // past the minute after the restart
-		{Kind: kindEdit, InWindow: true, Sent: at(5 * time.Second), Arrival: at(5 * time.Second), Response: at(6 * time.Second), Status: 201}, // not a comment
+		ok(70*time.Second, 30, 0),
+		{Kind: kindEdit, InWindow: true, Sent: at(5 * time.Second), Arrival: at(5 * time.Second), Response: at(6 * time.Second), Status: 201},
 		{Kind: kindAnchored, Mentions: 3, InWindow: false, Sent: at(-90 * time.Second), Arrival: at(-90 * time.Second), Response: at(-89 * time.Second), Status: 201},
 	}
 	got := summarizeMentions(writes, 0.2, 3, restart)

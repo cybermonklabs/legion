@@ -6,44 +6,40 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrateevents"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 type githubBootConfig struct {
-	GitHubAPIBase string
-	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id
-	// (DISPATCH_APP_CLIENT_ID), its OAuth client secret (DISPATCH_GITHUB_LINK_CLIENT_SECRET),
-	// the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one callback the App registers
-	// (DISPATCH_GITHUB_LINK_CALLBACK_URL), passed to the router (routes.AppContextOptions.GitHubLink).
-	GitHubLink routes.GitHubLink
-	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
-	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
-	// test hooks, sets it.
-	RateReadingBeforeReset time.Duration
+	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
+	GitHubLink               routes.GitHubLink
+	RateReadingBeforeReset   time.Duration
+	GitHubRatePublishPeriod  time.Duration
 }
 
-func resolveBootGitHubAPIBase(env settingValues, boot bootConfig) (bootConfig, error) {
+func collectBootGitHubAPIBase(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.GitHubAPIBase = strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))
 	if boot.GitHubAPIBase != "" {
-		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
-			return bootConfig{}, err
-		}
+		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}
-	return boot, nil
+	return boot
 }
 
-func resolveBootGitHubLink(env settingValues, boot bootConfig) (bootConfig, error) {
-	var err error
-	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
-		return bootConfig{}, err
-	}
-	return boot, nil
+func collectBootGitHubLink(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.GitHubLink = readGitHubLink(env, problems)
+	return boot
 }
 
-func resolveBootGitHubTestSettings(env settingValues, boot bootConfig) (bootConfig, error) {
+func collectBootGitHubTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.RateReadingBeforeReset > githubrate.LastMinute {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
+		problems.invalid("DISPATCH_TEST_RATE_READING_BEFORE_RESET", fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute))
 	}
-	return boot, nil
+	if boot.GitHubRatePublishPeriod > githubrateevents.Interval {
+		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
+		problems.invalid(name, fmt.Errorf("%s=%q (expected at most %s)", name, env.get(name), githubrateevents.Interval))
+	}
+	return boot
 }

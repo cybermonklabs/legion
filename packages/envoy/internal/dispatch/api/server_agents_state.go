@@ -3,8 +3,6 @@ package api
 import "github.com/sjawhar/envoy/internal/metrics"
 
 type serverAgentsState struct {
-	// agentFrameRelayLatency measures how long a session's published output took to reach the
-	// Dispatch live socket writer.
 	agentFrameRelayLatency *metrics.Histogram
 }
 

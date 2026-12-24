@@ -819,7 +819,7 @@
         "number": 642,
         "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
         "state": "open",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "reviewDecision": "approved"
       },
       "designGate": {
@@ -846,12 +846,12 @@
       },
       "mergeWait": {
         "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "stateReadAt": "2126-09-22T09:16:12Z",
         "headUpdatedAt": "2126-09-20T14:05:33Z",
         "checkRuns": 2,
         "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "toldState": "behind"
+        "toldState": "draft"
       },
       "phaseEntry": 2,
       "givenEntry": 2,
@@ -1013,11 +1013,11 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [
     {
-      "id": 3,
+      "id": 4,
       "kind": "supervise",
       "issue": "LEGION-208",
       "waitedSeconds": 150,
-      "waitsOn": 2
+      "waitsOn": 3
     }
   ],
   "strandedClaims": [
@@ -1295,6 +1295,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -1455,6 +1456,7 @@
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -1490,15 +1492,6 @@
           "implementer"
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
-      }
-    ],
-    "roles": [
-      {
-        "name": "checker",
-        "type": "testing",
-        "model": "checker-model",
-        "github_app": "review",
-        "prompt_file": "/etc/legion/roles/checker.md"
       }
     ],
     "review_round_cap": 3

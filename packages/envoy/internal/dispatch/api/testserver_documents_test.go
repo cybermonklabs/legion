@@ -8,8 +8,6 @@ import (
 )
 
 type documentsTestOptions struct {
-	// specRoots names the roots of The Spec (DISPATCH_SPEC_ROOTS), issue keys separated by commas;
-	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 }
 

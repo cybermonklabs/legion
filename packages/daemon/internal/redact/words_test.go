@@ -2,9 +2,6 @@ package redact
 
 import "testing"
 
-// Withheld replaces each word wherever it stands, the longest first, and withholds a text that still
-// holds a 10-character run of a word, compared without case, unless the word is Exact; a word
-// shorter than the run never withholds. The secret is made up.
 func TestWithheldReplacesEachWordAndWithholdsARunOfOne(t *testing.T) {
 	const secret = "madeUpWithheldSecret0123"
 	for _, tc := range []struct {
@@ -31,10 +28,6 @@ func TestWithheldReplacesEachWordAndWithholdsARunOfOne(t *testing.T) {
 	}
 }
 
-// TokenShaped finds a token's run in a name read in lower case, an upper-case token's included, an
-// access key id whose base32 suffix holds no digit among them, and none in a provider's variable,
-// a configuration key or a command's name. The tokens are made up; the access key ids are joined so
-// that no scanner of this file reads one in them.
 func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -59,10 +52,6 @@ func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
 	}
 }
 
-// TokenRunsShown replaces each run TokenShaped finds, wherever it stands in the text and in any
-// case, and keeps the rest: a hex run, a run of 10 letters and digits that holds a digit, and a run
-// of 16 letters inside a longer word are each replaced; a run of 10 letters with no digit is kept.
-// The tokens are made up; the access key id is joined so that no scanner of this file reads one.
 func TestTokenRunsShownReplacesEachRunTokenShapedFinds(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"error: key DEADBEEF01 not found", "error: key [run] not found"},

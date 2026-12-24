@@ -15,28 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The backfill writes nothing of a retired document (artifact_retirements, RetireDocument), none
-// of its document_blocks, block_refs, document_block_texts or refs rows: a retired document takes
-// no new version (retiredWriteRefusal) and keeps its versions and its blocks readable as they stood
-// when it was retired. The tests below hold the backfill's block batch, its block-reference batch
-// and its stale mark to that. The two batches are held where a retirement can reach them: between
-// the walk's selection, read before any lock, and the batch's read again under its documents'
-// owner locks (graphcensus' HeldBlockRowsStatement, HeldBlockRefRowsStatement), which
-// RetireDocument takes too, so that read is the one that decides.
-
-// A block batch that waited on a document's owner lock while the document was retired writes
-// nothing of it: no block node, no in_document tuple, no node named on its rows and no mark.
-//
-// The document's blocks stand as a release before the store wrote them, naming no node, so the
-// backfill's block walk selects them; it is the only document of the database. A transaction takes
-// the document's owner lock first, as RetireDocument does, and writes nothing, so it holds no
-// transaction id and the backfill's horizon does not wait for it. The backfill's first owner lock
-// is then the block batch's, for this document, which waits behind it: the wait is what says the
-// selection listed the document's rows. The transaction retires the document and commits, and the
-// batch, let through, reads its rows again under the lock and finds the document retired. Its
-// selection was read before the retirement, so it is the read under the lock alone that keeps the
-// batch off the document: with that read's retirement clause taken out, the batch names the
-// rows' nodes, writes the nodes and their tuples and marks the document.
 func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -74,18 +52,6 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 	}
 }
 
-// A block-reference batch that waited on a document's owner lock while the document was retired
-// writes nothing of it: no tuple of its references and no node named on their rows.
-//
-// The document's blocks name their nodes and the store holds those nodes live, its block index
-// row stands at its version and holds no mark, so neither the block walk nor the stale mark reads
-// it; only its block_refs rows stand as a release before the store wrote them, naming no node, so
-// the block-reference walk selects them and their blocks' nodes stand. The forced order is the
-// block batch's (TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument): the
-// backfill's first owner lock is the block-reference batch's, for this document, which waits while
-// a transaction that holds the lock retires the document and commits. With the retirement clause of
-// the batch's read under the lock taken out, the batch appends a tuple for each row and names its
-// node on it.
 func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -131,14 +97,6 @@ func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocum
 	}
 }
 
-// A backfill run after a document was retired leaves every row of it as it stood, and still reads
-// the block and block-reference kinds complete: their rows that name no node are the retired
-// document's, whose nodes the backfill leaves unnamed, so none of them is counted remaining.
-//
-// The document's block rows and block references stand as a release before the store wrote them,
-// naming no node, and the document is retired before the run. Each of its document_blocks,
-// block_refs, document_block_texts and refs rows is read with the transaction that last wrote it,
-// before the run and after, so a write that left a row's values as they were still shows.
 func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -165,14 +123,6 @@ func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *te
 	}
 }
 
-// The backfill's stale mark (graphcensus' StaleDocumentsStatement) leaves out a retired document
-// another release indexed after the store last stated it, and marks a live document of the same
-// shape.
-//
-// Each of the two documents' block index rows stands below its version and holds no mark: the
-// shape the stale mark marks, so the live twin's mark is what says the pass ran over that shape and
-// the retired document's want of one is the retirement's. The retired document is retired before
-// the run. With the selection's retirement clause taken out, the stale mark marks both.
 func TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -207,11 +157,6 @@ func TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked(t *testing.T) {
 	}
 }
 
-// preStoreDocument is a document of issue CORE-1, slug, whose blocks and block references stand as
-// a release before the store wrote them: service indexes its nested text (nestedSpec), and
-// takeTheStoreOff then takes every block node and tuple away and clears the rows' node columns. Its
-// block index row stands at its version and holds no mark, so the backfill's stale mark has
-// nothing of it to mark.
 func preStoreDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
@@ -221,24 +166,6 @@ func preStoreDocument(t *testing.T, database *store.Store, service *Service, slu
 	return document
 }
 
-// runAcrossARetirement runs run while a transaction that holds document's owner lock
-// (lockArtifactOwner, the lock RetireDocument takes) keeps run waiting at its first read under
-// that lock: a backfill's batch, or a rebuild's read of the document's text. Once that read waits,
-// it retires the document in that transaction and commits it, and it answers what run answers
-// once run returns. document is the only document of database, so run takes no other owner lock
-// before that one. pass names run in the failures, and waiter the read of it that waits ("the
-// backfill" and "the backfill's batch").
-//
-// run gets a store of one connection on database (storetest.SingleConnection), so every
-// statement it makes runs on that one backend, and the test watches that backend queue behind
-// the transaction (storetest.WaitForQueuedBehind) at the owner lock's statement (statementOf),
-// rather than count the sessions queued behind the lock, which background work could satisfy.
-// A run that answers before its backend queues never waited on the lock, and fails the test.
-//
-// The transaction takes no transaction id until the retirement writes: the backfill first records
-// a horizon of the event log, and waits for every transaction that holds an id and can write an
-// event (graphcensus' recordBackfillHorizon), so a transaction that had written before the run
-// started would hold the run there, short of its first batch.
 func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, pass, waiter string, run func(context.Context, *store.Store) (R, error)) (R, error) {
 	t.Helper()
 	ctx := t.Context()
@@ -251,8 +178,6 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
 	}
-	// Rolled back however the test ends, so a wait below that fails it leaves no read queued
-	// behind the lock. A rollback after the commit is a no-op.
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, _, err := lockArtifactOwner(ctx, holder, document); err != nil {
 		t.Fatalf("take the owner lock of %s: %v", document, err)
@@ -287,7 +212,6 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	return answer, err
 }
 
-// retireCommitted retires document (RetireDocument) in a transaction of its own and commits it.
 func retireCommitted(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	ctx := context.Background()
@@ -304,7 +228,6 @@ func retireCommitted(t *testing.T, database *store.Store, document string) {
 	}
 }
 
-// storeOwedAt is the document's store_owed_at, the backfill's mark, as text, or "none".
 func storeOwedAt(t *testing.T, database *store.Store, document string) string {
 	t.Helper()
 	var owed string
@@ -315,19 +238,13 @@ func storeOwedAt(t *testing.T, database *store.Store, document string) string {
 	return owed
 }
 
-// documentRows is the rows of one table that are a document's: the table, and the `where` clause
-// that picks them, with the document's id as $1.
 type documentRows struct{ table, where string }
 
-// documentBlockRefRows and documentRefRows are a document's block references and its references,
-// two of retiredDocumentRows.
 var (
 	documentBlockRefRows = documentRows{"block_refs", `artifact_id = $1::uuid`}
 	documentRefRows      = documentRows{"refs", `from_kind = 'artifact' and from_id = $1::text`}
 )
 
-// retiredDocumentRows is each table of a document's rows that a retired document keeps as they
-// stood when it was retired: its blocks, its block references, its block texts and its references.
 var retiredDocumentRows = []documentRows{
 	{"document_blocks", `artifact_id = $1::uuid`},
 	documentBlockRefRows,
@@ -335,8 +252,6 @@ var retiredDocumentRows = []documentRows{
 	documentRefRows,
 }
 
-// retiredDocumentFingerprints is document's rows of each table of retiredDocumentRows, in its
-// order, as documentRowsFingerprint reads them, each logged with how many rows it holds.
 func retiredDocumentFingerprints(t *testing.T, database *store.Store, document string) []string {
 	t.Helper()
 	fingerprints := make([]string, len(retiredDocumentRows))
@@ -347,9 +262,6 @@ func retiredDocumentFingerprints(t *testing.T, database *store.Store, document s
 	return fingerprints
 }
 
-// requireRetiredDocumentRowsStood fails the test for each table of retiredDocumentRows whose rows
-// of document no longer read as before, what retiredDocumentFingerprints read before pass ran,
-// naming pass as the writer of them.
 func requireRetiredDocumentRowsStood(t *testing.T, database *store.Store, document, pass string, before []string) {
 	t.Helper()
 	for index, rows := range retiredDocumentRows {
@@ -360,9 +272,6 @@ func requireRetiredDocumentRowsStood(t *testing.T, database *store.Store, docume
 	}
 }
 
-// documentRowsFingerprint is document's rows of one table (documentRows) as a reading any write of
-// one would change: how many there are, and each row's values with the transaction that last wrote
-// it (xmin), as tableFingerprint reads a whole table.
 func documentRowsFingerprint(t *testing.T, database *store.Store, rows documentRows, document string) string {
 	t.Helper()
 	var fingerprint string
@@ -374,7 +283,6 @@ func documentRowsFingerprint(t *testing.T, database *store.Store, rows documentR
 	return fingerprint
 }
 
-// rowsOfFingerprint is the row count a fingerprint starts with.
 func rowsOfFingerprint(fingerprint string) string {
 	count, _, _ := strings.Cut(fingerprint, "|")
 	return count

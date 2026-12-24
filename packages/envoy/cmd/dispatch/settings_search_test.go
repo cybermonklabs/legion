@@ -10,10 +10,6 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
-		// A positive Go duration below the bound on a search statement, whitespace at either
-		// end ignored, handed to the router, which passes it to the API's dependencies
-		// (routes.BuildAppContext). Unset or empty, it is 0, no hedge. Any other value refuses
-		// the boot, naming the variable and the value.
 		for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
 			if boot.SearchHedgeAfter != want {
@@ -40,8 +36,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s unset: SearchIndexBackground true", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader, a boot that leaves the search indexes to the background task, is
-		// TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes.
 	},
 	"DISPATCH_TEST_SEARCH_INDEX_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_INDEX_RETRY"

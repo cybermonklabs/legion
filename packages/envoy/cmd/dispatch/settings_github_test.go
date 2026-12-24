@@ -37,9 +37,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_APP_PEM_B64": func(t *testing.T) {
-		// The variable holds the App's PEM as GKE Secret Sync copies it from Secret Manager,
-		// or the base64 of that PEM; a key that does not parse is refused at load, naming the
-		// variable and the form it came in, and never quoting the value.
 		key, pkcs1 := githubtest.Key(t)
 		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(key)
 		if err != nil {
@@ -47,7 +44,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		pkcs8 := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8Bytes}))
 		encoded := base64.StdEncoding.EncodeToString([]byte(pkcs1))
-		var wrapped strings.Builder // base64 as the base64 command prints it: 76 columns a line
+		var wrapped strings.Builder
 		for rest := encoded; rest != ""; {
 			line := rest[:min(76, len(rest))]
 			rest = rest[len(line):]
@@ -65,8 +62,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		for _, tc := range []struct {
 			name, value string
-			want        string   // the PEM the App holds, when it loads
-			refusal     []string // what the error names, when it is refused
+			want        string
+			refusal     []string
 		}{
 			{name: "a plain PEM", value: pkcs1, want: pkcs1},
 			{name: "base64 of the PEM", value: encoded, want: pkcs1},
@@ -98,8 +95,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 						t.Errorf("err = %v, want it to name %q", err, want)
 					}
 				}
-				// No part of the value or of the key reaches the message: neither whole,
-				// nor any of their lines.
 				for _, text := range []string{tc.value, pkcs1, pkcs8, encoded} {
 					for _, part := range append([]string{text}, strings.Split(text, "\n")...) {
 						if part = strings.TrimSpace(part); part != "" && strings.Contains(err.Error(), part) {
@@ -118,8 +113,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_ID") {
 			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
 		}
-		// redeliver-webhooks runs apart from the server, often for another App than the server's
-		// own, so its App's limits are held and recorded under that App's own scope.
 		_, url := testnats.Start(t)
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
@@ -160,8 +153,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": " http://127.0.0.1:9022 "}); boot.GitHubAPIBase != "http://127.0.0.1:9022" {
 			t.Errorf("GitHubAPIBase = %q", boot.GitHubAPIBase)
 		}
-		// The origin the router's App calls go to: a sync of a project's architecture source
-		// first looks up the App's installation on the repository there.
 		t.Run("router", func(t *testing.T) {
 			database := storetest.Open(t)
 			if _, err := database.Pool.Exec(context.Background(), `
@@ -199,9 +190,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	// The link's settings reach the router through the boot (readGitHubLink, appContextOptions):
-	// values given are trimmed, unset is GitHub's own origin and no callback or client secret,
-	// and a URL of the wrong shape refuses the start naming the setting alone.
 	"DISPATCH_GITHUB_WEB_ORIGIN": func(t *testing.T) {
 		if link := appContextOptions(resolveWith(t, map[string]string{"DISPATCH_GITHUB_WEB_ORIGIN": " http://127.0.0.1:9023 "}), routes.AppContextOptions{}).GitHubLink; link.WebOrigin != "http://127.0.0.1:9023" {
 			t.Errorf("set: the router's GitHub web origin is %q, want http://127.0.0.1:9023", link.WebOrigin)
@@ -252,6 +240,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
 			name+`="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
+		if boot := resolveWith(t, nil); boot.GitHubRatePublishPeriod != 0 {
+			t.Fatalf("without %s: period = %s, want the production default", name, boot.GitHubRatePublishPeriod)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.GitHubRatePublishPeriod != time.Second {
+			t.Errorf("%s=1s: period = %s, want 1s", name, boot.GitHubRatePublishPeriod)
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
 	},
 })
 

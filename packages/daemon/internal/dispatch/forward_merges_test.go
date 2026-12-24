@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -44,7 +46,7 @@ func TestForwardMergesUsesCallLocalTimeoutAndDecodesAnswers(t *testing.T) {
 				Request:    r,
 			}, nil
 		}))
-		client := New("http://dispatch.example", transport)
+		client := New("http://dispatch.example", dispatchtest.Contract, transport)
 
 		if _, err := client.ForwardMerges(context.Background(), "acme/widgets", "main", fromSHA, toSHA); err != nil {
 			t.Fatalf("ForwardMerges: %v", err)
@@ -132,7 +134,7 @@ func TestForwardMergesUsesCallLocalTimeoutAndDecodesAnswers(t *testing.T) {
 				}))
 				defer server.Close()
 
-				got, err := New(server.URL, BearerTransport(dispatchToken, nil)).ForwardMerges(context.Background(), "acme/widgets", "main", fromSHA, toSHA)
+				got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ForwardMerges(context.Background(), "acme/widgets", "main", fromSHA, toSHA)
 				if tc.wantErr {
 					if err == nil {
 						t.Fatalf("ForwardMerges = %+v, nil; want error", got)

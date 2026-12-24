@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -12,106 +13,95 @@ import (
 )
 
 type deliveryBootConfig struct {
-	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
-	ClosePullRequests bool
-	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
-	// the intake records, the merge window reconcile reads and the window's evaluator judges
-	// (mergeWindowRepos); empty turns the window off.
-	MergeWindowRepos []string
-	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker shared by the
-	// merge window's evaluator and the forward-merge API read (mergeWindowWorkerURL); set whenever
-	// MergeWindowRepos names a repository.
-	MergeWindowWorkerURL string
-	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's configured queue
-	// cap: the most entries its merge queue holds before the window's evaluator frees no more pull
-	// requests (mergeWindowQueueCaps). A cap applies only while the recorded base-branch required
-	// checks include the exact name merge-window; otherwise the effective cap is 0.
-	// A repository it does not name has no cap.
-	MergeWindowQueueCaps mergewindow.QueueCaps
-	// MergeBotModes is DISPATCH_MERGE_BOT_MODES, each repository's merge bot mode (mergeBotModes);
-	// a repository it does not name is off.
-	MergeBotModes mergebot.Modes
-	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
-	MergeBotGroupSizes mergebot.GroupSizes
-	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
-	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
-	MergeBotStacks mergebot.Stacks
-	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
-	MergeBotRetryRecord string
-	// MergeBotBroker is DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE
-	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
-	// none.
-	MergeBotBroker brokertokens.Config
-	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
-	// in a repository whose rules require it, as the window's evaluator judges
-	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
-	MergeWindowApprovalCheck mergewindow.ApprovalCheck
-	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
-	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
-	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.
-	MergeGroupCancels []mergecancel.Entry
-	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
-	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
-	CancelApp *auth.AppConfig
-	// DeliveryReconcileInterval is how often the delivery reconcile pass runs, zero for
-	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
-	DeliveryReconcileInterval time.Duration
-	// ReconcileAtStart makes the delivery reconcile run one pass as it starts rather than only after
-	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
-	// it.
-	ReconcileAtStart bool
-	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
-	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
-	MergeBotFast bool
+	ClosePullRequests             bool
+	MergeWindowRepos              []string
+	MergeWindowWorkerURL          string
+	MergeWindowQueueCaps          mergewindow.QueueCaps
+	MergeWindowCIGate             []string
+	MergeBotModes                 mergebot.Modes
+	MergeBotGroupSizes            mergebot.GroupSizes
+	MergeBotStacks                mergebot.Stacks
+	MergeBotBroker                brokertokens.Config
+	MergeGroupCancels             []mergecancel.Entry
+	CancelApp                     *auth.AppConfig
+	MergeWindowApprovalCheck      mergewindow.ApprovalCheck
+	DeliveryShortHolds            bool
+	DeliveryStandbyReports        bool
+	DeliveryReconcileInterval     time.Duration
+	DeliveryReconcilePassDeadline clock.Deadline
+	ParentPullRequestReadEvery    time.Duration
+	ReconcileAtStart              bool
+	MergeBotFast                  bool
 }
 
-func resolveBootDeliveryFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
+func collectBootDeliveryTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.DeliveryReconcilePassDeadline))
+	return boot
+}
+
+func collectBootDeliveryIntakeHolds(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_DELIVERY_SHORT_HOLDS", testHookBool(env, "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", boot.TestHooksEnabled, &boot.DeliveryShortHolds))
+	problems.invalid("DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", testHookBool(env, "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", boot.TestHooksEnabled, &boot.DeliveryStandbyReports))
+	return boot
+}
+
+func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
-		return bootConfig{}, err
+	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
+	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
+	mergeWindowReposValid := err == nil
+	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
+	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
+	// A refused repository list withholds membership checks, not the settings' own syntax,
+	// values or uniqueness rules.
+	if mergeWindowReposValid {
+		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
-	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
+	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	if mergeWindowReposValid {
+		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotModesWithoutRepos(env)
 	}
-	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
+	problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
+	if mergeWindowReposValid {
+		// A refused modes setting yields no recording repositories to require a size for;
+		// explicit sizes are still checked against the valid repository list.
+		boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
+	} else {
+		err = mergeBotGroupSizesWithoutRepos(env)
 	}
-	if boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
+	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	if mergeWindowReposValid {
+		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotStacksWithoutRepos(env)
 	}
-	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
-		return bootConfig{}, err
+	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowCIGateWithoutRepos(env)
 	}
-	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
+	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
+	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
+	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
+	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
+	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
+	if mergeWindowReposValid {
+		boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowApprovalCheckWithoutRepos(env)
 	}
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
-	}
-	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
-		return bootConfig{}, err
-	}
+	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
-			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
+			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
+		} else {
+			boot.ClosePullRequests = true
 		}
-		boot.ClosePullRequests = true
 	}
-	return boot, nil
+	return boot
 }

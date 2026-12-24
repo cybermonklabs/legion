@@ -20,10 +20,10 @@ type searchDeps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
-	// its commit. Where it is false, as for every server a test builds, a search of the present
-	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
-	// write committed before it.
+	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
+	// search_items within about a second of its commit. Where it is false, as for every server a
+	// test builds, a search of the present drains search_items_queue before it reads
+	// (drainSearchItemsBeforeSearch), so it reads every write committed before it.
 	SearchItemsWorkerRuns bool
 }
 

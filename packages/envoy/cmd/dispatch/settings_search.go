@@ -19,10 +19,10 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 146,
+	Order: 149,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", Required: "no",
-			Description: "Set to `1` to have a test process's boot read `search_items` as larger than the size up to which it builds the search indexes before it serves, whatever the table's size, so it builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+			Description: "Set to `1` to have a test process's step-off boot and `envoy-dispatch migrate` read `search_items` as larger than the size up to which they build the search indexes, whatever the table's size, so they build none and the serving process builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_SEARCH_INDEX_RETRY", Default: "`1m0s`", Required: "no",
 			Description: "How long a test process's background build of the search indexes waits before it tries again after a try another session's advisory lock held off or that failed, in place of the minute a deployment waits; a positive Go duration of at most `1m0s`, so a test shortens the retry and never lengthens it. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},

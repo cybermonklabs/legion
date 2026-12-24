@@ -63,8 +63,6 @@ test("CopyRefButton with a primary copies it on click and the reference on a mod
       );
       await user.click(button);
       await waitFor(() => expect(writeText).toHaveBeenNthCalledWith(1, "LEGION-162"));
-      // A modifier click is the modifier held across the press: user-event's `click` takes no
-      // modifier of its own.
       await user.keyboard("{Control>}");
       await user.click(button);
       await user.keyboard("{/Control}");
@@ -97,8 +95,6 @@ test("CopyRefButton prints the value it tried to copy when neither clipboard pat
       );
       try {
         const button = view.getByRole("button", { name: /^Copy issue key LEGION-162 · / });
-        // A modifier click is the modifier held across the press: user-event's `click` takes no
-        // modifier of its own.
         await user.keyboard("{Control>}");
         await user.click(button);
         await user.keyboard("{/Control}");

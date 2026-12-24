@@ -9,7 +9,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 132,
+	Order: 130,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_CREATE_STAGED", Required: "no",
 			Description: "Set to `1` so a test process creates each element its manifest stages for the next version. Set only with `DISPATCH_TEST_HOOKS=1`."},

@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,7 +51,7 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 		answered, done := make(chan registered, 1), make(chan struct{})
 		go func() {
 			defer close(done)
-			registration, err := Register(caller, through.Pool, instance)
+			registration, err := Register(caller, through.Pool, instance, nil)
 			answered <- registered{registration, err}
 		}()
 		// Before the pools close (cleanups run last registered first): the restore lets a

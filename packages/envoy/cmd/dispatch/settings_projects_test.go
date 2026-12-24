@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -11,9 +13,113 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type subjectVerifier string
+
+func (subject subjectVerifier) VerifyClaims(context.Context, string, ...any) (string, oidc.Claims, error) {
+	return "", oidc.Claims{Subject: string(subject)}, nil
+}
+
+func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+	request.Header.Set("Authorization", "Bearer header.payload.signature")
+	response := httptest.NewRecorder()
+	routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), OIDC: subjectVerifier(subject)}).ServeHTTP(response, request)
+	return response
+}
+
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_ADMINS": func(t *testing.T) {
+		boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
+			"DISPATCH_ADMINS": " admin@example.com, ,admin@example.com,other@example.com ",
+		})))
+		if err != nil || !slices.Equal(boot.Admins, []string{"admin@example.com", "other@example.com"}) {
+			t.Errorf("Admins = %v, %v; want admin@example.com and other@example.com", boot.Admins, err)
+		}
+		if unset := resolveWith(t, nil); unset.Admins != nil {
+			t.Errorf("unset: Admins = %v, want nobody", unset.Admins)
+		}
+		for value, place := range map[string]string{"Carol@example.com": "entry 1", "admin@example.com,carol": "entry 2"} {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_ADMINS": value}))
+			if err == nil || !strings.Contains(err.Error(), "DISPATCH_ADMINS must be a comma-separated list of lowercase emails; "+place) ||
+				strings.Contains(strings.ToLower(err.Error()), "carol") {
+				t.Errorf("DISPATCH_ADMINS=%q: err = %v, want a refusal naming %s and no value", value, err, place)
+			}
+		}
+		handler := routerFor(t, boot, routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
+		for login, status := range map[string]int{"admin@example.com": http.StatusOK, "member@example.com": http.StatusForbidden} {
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/members", nil)
+			request.Header.Set("X-Dispatch-User", login)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != status {
+				t.Errorf("GET /api/v2/members as %s: %d %s, want %d", login, response.Code, response.Body.String(), status)
+			}
+		}
+	},
+	"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": " system:serviceaccount:secrets:broker ,, other "})
+		if !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
+			t.Errorf("AccessAccounts = %v, want each comma-separated subject, of no named issuer", boot.AccessAccounts)
+		}
+		if unset := resolveWith(t, nil); unset.AccessAccounts != nil {
+			t.Errorf("unset: AccessAccounts = %v, want none", unset.AccessAccounts)
+		}
+		const broker, named = "system:serviceaccount:secrets:broker", "cipher=https://first.example/id/CLUSTER,dispatch=https://second.example/id/CLUSTER"
+		withIssuers := func(accounts string) map[string]string {
+			return map[string]string{"DISPATCH_OIDC_ISSUER": named, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": accounts}
+		}
+		if boot := resolveWith(t, withIssuers(broker+"=cipher, other=dispatch")); !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Issuer: "cipher", Subject: broker}, {Issuer: "dispatch", Subject: "other"}}) {
+			t.Errorf("entries naming their issuers: AccessAccounts = %v, want each subject with its issuer", boot.AccessAccounts)
+		}
+		refusedWith(t, withIssuers(broker), `DISPATCH_ACCESS_ACCOUNTS gives the entry "`+broker+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
+		refusedWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": broker + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
+		if response := accessAccountsHeld(t, boot, broker); response.Code != http.StatusOK {
+			t.Errorf("the access answer to a named subject: %d %s, want 200", response.Code, response.Body.String())
+		}
+		if response := accessAccountsHeld(t, boot, "system:serviceaccount:legion:worker"); response.Code != http.StatusUnauthorized ||
+			!strings.Contains(response.Body.String(), "UNAUTHORIZED") {
+			t.Errorf("the access answer to another subject: %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
+		}
+	},
+	"DISPATCH_PRIVACY_STORES": func(t *testing.T) {
+		const subject = "system:serviceaccount:stores:archive"
+		first, second := oidctest.New(t), oidctest.New(t)
+		settings := map[string]string{
+			"DISPATCH_OIDC_ISSUER":    "first=" + first.URL() + ",second=" + second.URL(),
+			"DISPATCH_OIDC_AUDIENCE":  "dispatch",
+			"DISPATCH_PRIVACY_STORES": "archive/ " + subject + "=first",
+		}
+		database := storetest.Open(t)
+		for _, tc := range []struct {
+			issuer *oidctest.Issuer
+			status int
+			code   string
+		}{
+			{first, http.StatusNotFound, "PROJECT_NOT_FOUND"},
+			{second, http.StatusUnauthorized, "UNAUTHORIZED"},
+		} {
+			boot := resolveWith(t, settings)
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/projects/GONE/privacy-state", nil)
+			token := tc.issuer.Mint(t, tc.issuer.PublishKey(t, "archive"), tc.issuer.Claims(subject, "dispatch"))
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != tc.status || errorCode(response) != tc.code {
+				t.Errorf("privacy state from %s: %d %s, want %d %s", tc.issuer.URL(), response.Code, response.Body.String(), tc.status, tc.code)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_PRIVACY_STORES": subject}, "entry 1")
+		refusedWith(t, map[string]string{"DISPATCH_PRIVACY_STORES": "archive/" + subject + "=first"}, "one bare issuer URL")
+		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject
+		refusedWith(t, settings, "no issuer")
+		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
+		refusedWith(t, settings, "more than one store")
+	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 			t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)
@@ -24,9 +130,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"Operator@example.com", "operator", "operator@", "@example.com", "operator@example.com,carol@example.com", "op erator@example.com"} {
 			refusedWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": value}, "DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email")
 		}
-		// Its reader, the boot's owner check (store.EnsureProjectOwners), is
-		// TestTheOwnerFallbackGrantsAnOwnerAtBoot, whose two process boots run beside the
-		// package's other tests.
+	},
+	"DISPATCH_EXCLUSION_ROSTER_READERS": func(t *testing.T) {
+		const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
+		if got := resolveWith(t, map[string]string{setting: "ACME=roster-job OTHER=another-job"}).ExclusionRosterReaders; len(got) != 2 || got["ACME"] != "roster-job" || got["OTHER"] != "another-job" {
+			t.Errorf("wrong project-to-service grants: %v", got)
+		}
+		if got := resolveWith(t, nil).ExclusionRosterReaders; len(got) != 0 {
+			t.Errorf("unset setting admits a reader: %v", got)
+		}
+		for _, invalid := range []string{"*=roster-job", "ACME=", "ACME=*", "acme=roster-job", "ACME=roster-job ACME=other-job"} {
+			refusedWith(t, map[string]string{setting: invalid}, setting)
+		}
 	},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
 		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"
@@ -36,8 +151,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " "}); boot.ProjectRepositoryReaders != nil {
 			t.Errorf("a blank value: ProjectRepositoryReaders = %q, want none", boot.ProjectRepositoryReaders)
 		}
-		// Beside named issuers each entry names its issuer, and a token matches it only from that
-		// issuer (TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer).
 		const bare, named = "https://first.example/id/CLUSTER", "cipher=https://first.example/id/CLUSTER,dispatch=https://second.example/id/CLUSTER"
 		withIssuers := func(issuers, readers string) map[string]string {
 			return map[string]string{"DISPATCH_OIDC_ISSUER": issuers, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PROJECT_REPOSITORY_READERS": readers}
@@ -50,12 +163,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, withIssuers(named, "=cipher"), `DISPATCH_PROJECT_REPOSITORY_READERS gives the entry "=cipher" no subject`)
 		refusedWith(t, withIssuers(bare, reader+"=cipher"), `DISPATCH_PROJECT_REPOSITORY_READERS names the issuer of the entry "`+reader+`=cipher", but DISPATCH_OIDC_ISSUER is unset or one bare issuer URL`)
 		refusedWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": reader + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
-		// The route the router serves: the listed subject's verified service-account token is
-		// admitted and told the project is not held, and with the setting unset it is refused.
 		t.Run("router", func(t *testing.T) {
 			issuer := oidctest.New(t)
 			key := issuer.PublishKey(t, "service-token-key")
-			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch")
+			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t)))
 			token := issuer.Mint(t, key, issuer.Claims(reader, "dispatch"))
 			database := storetest.Open(t)
 			read := func(boot bootConfig) (int, string) {
@@ -72,5 +183,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("unset: the read answered %d %s, want 403 PROJECT_REPOSITORY_READER_REQUIRED", status, code)
 			}
 		})
+	},
+	"DISPATCH_SESSION_MOVE_CONSUMERS": func(t *testing.T) {
+		const watch = "system:serviceaccount:agent-sessions:agent-session-watch"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " " + watch + " "}); !slices.Equal(boot.SessionMoveConsumers, []api.ServiceSubject{{Subject: watch}}) {
+			t.Errorf("SessionMoveConsumers = %q, want the one subject, of no named issuer", boot.SessionMoveConsumers)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " "}); boot.SessionMoveConsumers != nil {
+			t.Errorf("a blank value: SessionMoveConsumers = %q, want none", boot.SessionMoveConsumers)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": watch + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
 	},
 })

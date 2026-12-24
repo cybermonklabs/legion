@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A second hold in one boot, as a repository's recovery makes after the boot's own, is released by
-// the same consumer position that released the first: the poll's fact names the hold it releases,
-// so it is applied again rather than taken for the first release's duplicate, and the hold ends.
-// The second hold is made while every read of the position waits (park), so the test sees the
-// hold before the poll can act on it; the position the poll then reads is the same one that
-// released the first hold.
 func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -70,5 +64,5 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	release()
 	testwait.Eventually(t, "the second hold released by the same position", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }

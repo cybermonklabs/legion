@@ -35,9 +35,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("redeliver-webhooks with DISPATCH_REDELIVERY_HOOK=%q: exit %d, %q; want 2 and the refusal naming the setting", value, code, out.String())
 			}
 		}
-		// Its readers: the server's sweep, and redeliver-webhooks, which decides only the
-		// deliveries of the hook it names. The bucket holds an open delivery of that hook and one
-		// of the App hook, each due, and GitHub lists neither.
 		_, url := testnats.Start(t)
 		client := connectSettingsBus(t, url)
 		database := storetest.Open(t)
@@ -51,8 +48,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil {
 			t.Fatalf("open the redelivery bucket: %v", err)
 		}
-		// A hook's records are keyed under it (redeliver's Sweeper.key): a change of that layout
-		// leaves guid-other unread and fails this case.
 		for key, guid := range map[string]string{"other-app.guid.guid-other": "guid-other", "guid.guid-app": "guid-app"} {
 			value, err := json.Marshal(map[string]any{"attempts": 0, "refusals": 0, "delivery": map[string]any{
 				"id": 7, "guid": guid, "delivered_at": time.Now().Add(-30 * time.Minute).UTC(), "redelivery": false,

@@ -9,9 +9,8 @@ go_test(
         "prefix_test.go",
         "report_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/bep/bep_test.tsv",
     data = [
-        # The captured artifacts (testdata/artifacts) and Bazel's captured outputs
-        # (testdata/bazel) the tests read through artifactDir and shapeDir.
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep

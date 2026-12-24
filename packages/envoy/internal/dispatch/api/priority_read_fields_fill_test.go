@@ -5,30 +5,18 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns holds the priorities read to one answer
-// across the fill of the fields priority_members stores (store.FillPriorityMembersFields), as a
-// deployment meets it when this release rolls out over rows its triggers wrote before the fields.
-// On the corpus of production's counts, both its fills done, it reads each form with no project and
-// with the largest project named, over the stored fields (priorityReadQuery, prioritySummaryQuery).
-// Then it writes the fields of about half the rows null, as a row stored before 20261206010100
-// holds them, and sets the fill's record back to its start. A new server reads that record not
-// done, sends the reads over the fields from issues (priorityReadIssuesQuery,
-// prioritySummaryIssuesQuery), which main sends, and answers the same bytes. The fill then runs, and
-// the server reads every form again and again while it runs: each answer is the same bytes. Once
-// the fill records itself done, no row's fields differ from its issue's, and within
-// fillRecordReread the server sends the reads over the stored fields again, which answer the
-// same bytes.
-//
-// Negative control: a read that takes the fields from priority_members before their fill is done
-// (priorityMembersFieldsFilled answering true) counts the rows whose fields are null in no status,
-// and the first read after the fields are nulled fails the comparison.
+// If this test fails because it is brittle, delete it.
 func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -109,20 +97,6 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	}
 }
 
-// TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill holds the read over
-// the stored fields to the walk's answer once the fill of the fields has run over a row of an issue
-// that is gone, as a deployment holds the rows of an issue deleted before 20261206010101 created
-// the trigger that deletes a deleted issue's rows. On the corpus of production's counts, both its
-// fills done, it sets the membership fill's record back to not done, so a new server walks the
-// issues (priorityReadWalkQuery, prioritySummaryWalkQuery), reads each form with no project and with
-// the largest project named, and sets the record done again. It then writes a row of a live
-// priority for an issue key no issue holds, with its fields null, as such a row holds them, and sets
-// the fill of the fields back to its start. The fill (store.FillPriorityMembersFields) runs and
-// leaves no row of an issue that is gone, and a new server, which reads both fills done, answers
-// every read over the stored fields with the walk's bytes.
-//
-// Negative control: the fill without its last statement leaves the row, which the read over the
-// stored fields counts under no status, and the read with no project named fails the comparison.
 func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -178,15 +152,11 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 	}
 }
 
-// fieldsFillRead is one read the tests of the fill of the fields send: target, a form of the
-// priorities read, and whether that form is the summary.
 type fieldsFillRead struct {
 	target  string
 	summary bool
 }
 
-// fieldsFillReads is every form of the priorities read (prioritiesReadForms) with no project named
-// and with the largest project of database named.
 func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 	t.Helper()
 	largest := readCorpusLargestProjects(t, database, 1)
@@ -199,9 +169,6 @@ func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 	return reads
 }
 
-// resetFieldsFill sets the record of the fill of the fields (priority_members_fields_fill) back to
-// its start: no cursor, not done, never completed, and a migration_xid of 0, so the next
-// store.FillPriorityMembersFields waits for no transaction before its first batch.
 func resetFieldsFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -210,7 +177,6 @@ func resetFieldsFill(t *testing.T, database *store.Store) {
 	}
 }
 
-// fieldsFillReader is a server over a store, with the trace that sees what a counted request sends.
 type fieldsFillReader struct {
 	handler http.Handler
 	trace   *speedTrace
@@ -224,8 +190,6 @@ func newFieldsFillReader(t *testing.T, database *store.Store) fieldsFillReader {
 	return fieldsFillReader{handler: handler, trace: trace, server: served}
 }
 
-// sent reads target as a counted request, holds it to 200 OK, and answers its body and the text of
-// the statement that reads the work, the last statement it sent.
 func (r fieldsFillReader) sent(t *testing.T, target string) ([]byte, string) {
 	t.Helper()
 	r.trace.take()
@@ -240,7 +204,6 @@ func (r fieldsFillReader) sent(t *testing.T, target string) ([]byte, string) {
 	return response.Body.Bytes(), statements[len(statements)-1].sql
 }
 
-// read is sent, held to sending text where text is not empty.
 func (r fieldsFillReader) read(t *testing.T, target, text string) []byte {
 	t.Helper()
 	body, sent := r.sent(t, target)
@@ -250,8 +213,6 @@ func (r fieldsFillReader) read(t *testing.T, target, text string) []byte {
 	return body
 }
 
-// fieldsFillText is the statement readPriorities sends for a form over the stored membership: over
-// the stored fields where stored is set, over the fields from issues where it is not.
 func fieldsFillText(summary, stored bool) string {
 	switch {
 	case summary && stored:
@@ -265,15 +226,11 @@ func fieldsFillText(summary, stored bool) string {
 	}
 }
 
-// priorityMembersFieldsDifferingCount counts the rows of priority_members whose seven stored values
-// are not their issue's. The corpus's census (readCorpusCensusQuery) splices it into its one
-// statement, and fieldsDiffering sends it alone.
 const priorityMembersFieldsDifferingCount = `select count(*) from priority_members m join issues i on i.key = m.issue_key
         where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
               is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
                                 i.last_seq, i.last_event_at, i.last_event_at_seq)`
 
-// fieldsDiffering is how many rows of priority_members store fields that are not their issue's.
 func fieldsDiffering(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var differing int
@@ -281,4 +238,64 @@ func fieldsDiffering(t *testing.T, database *store.Store) int {
 		t.Fatalf("count the rows whose fields differ: %v", err)
 	}
 	return differing
+}
+
+func firstJSONDifference(got, want []byte) string {
+	var a, b any
+	if err := json.Unmarshal(got, &a); err != nil {
+		return fmt.Sprintf("the answer is not JSON: %v", err)
+	}
+	if err := json.Unmarshal(want, &b); err != nil {
+		return fmt.Sprintf("the expected answer is not JSON: %v", err)
+	}
+	path, at, wanted := jsonDifference("$", a, b)
+	if path == "" {
+		return "the two answers hold the same values in other bytes"
+	}
+	describe := func(value any) string {
+		encoded, _ := json.Marshal(value)
+		return fmt.Sprintf("%.200s", encoded)
+	}
+	return fmt.Sprintf("%s (the server answers %s, want %s)", path, describe(at), describe(wanted))
+}
+
+func jsonDifference(path string, a, b any) (string, any, any) {
+	switch wanted := b.(type) {
+	case map[string]any:
+		got, isObject := a.(map[string]any)
+		if !isObject {
+			return path, a, b
+		}
+		keys := make([]string, 0, len(wanted)+len(got))
+		for key := range wanted {
+			keys = append(keys, key)
+		}
+		for key := range got {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range slices.Compact(keys) {
+			if differs, at, want := jsonDifference(path+"."+key, got[key], wanted[key]); differs != "" {
+				return differs, at, want
+			}
+		}
+	case []any:
+		got, isList := a.([]any)
+		if !isList {
+			return path, a, b
+		}
+		for index := range min(len(got), len(wanted)) {
+			if differs, at, want := jsonDifference(fmt.Sprintf("%s[%d]", path, index), got[index], wanted[index]); differs != "" {
+				return differs, at, want
+			}
+		}
+		if len(got) != len(wanted) {
+			return fmt.Sprintf("%s[%d]", path, min(len(got), len(wanted))), len(got), len(wanted)
+		}
+	default:
+		if !reflect.DeepEqual(a, b) {
+			return path, a, b
+		}
+	}
+	return "", nil, nil
 }

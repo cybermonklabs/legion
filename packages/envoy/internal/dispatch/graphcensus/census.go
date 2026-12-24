@@ -280,8 +280,8 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
+// the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -327,6 +327,9 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	// as a table's statistics count its rows.
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have
@@ -379,8 +382,8 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
-// census reads the store only over a database that records every migration this binary embeds
-// (store.UnappliedMigrations): the release before this one, or its parent's, may hold a store of
+// census reads the store only over a database that records every required migration this binary
+// embeds (store.UnappliedRequiredMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -392,7 +395,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
-	unapplied, err := store.UnappliedMigrations(ctx, tx)
+	unapplied, err := store.UnappliedRequiredMigrations(ctx, tx)
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}

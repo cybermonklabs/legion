@@ -1,0 +1,2 @@
+exit 1
+FAIL	ci.yaml:test-arm64	(needs.gate.outputs.check == 'check')	reads needs other than a job's result

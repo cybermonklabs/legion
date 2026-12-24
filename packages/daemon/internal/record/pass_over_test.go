@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The line and the held list read the pass's chain only over the very records it was built over
-// and the same records above them (passOver): a copy of the records, a part of them, facts with
-// other records above or none, and facts no pass read each get a chain of their own, built as the
-// pass builds one, so no walk reads a chain of records it was not handed.
 func TestTheLineReadsThePassChainOnlyOverItsOwnRecords(t *testing.T) {
+	t.Parallel()
 	root := chainIssue("LEGION-900", "LEGION-900", "", phase.Admitted, "in_progress")
 	child := chainIssue("LEGION-903", "LEGION-900", "LEGION-902", phase.Admitted, "todo")
 	doneParent := chainIssue("LEGION-902", "LEGION-900", "LEGION-900", phase.Done, "done")

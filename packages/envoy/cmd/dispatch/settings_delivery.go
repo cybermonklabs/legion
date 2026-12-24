@@ -13,7 +13,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 133,
+	Order: 131,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_RECONCILE_AT_START", Required: "no",
 			Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -21,17 +21,31 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 137,
+	Order: 136,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
-			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds, cancels a staging whose run has not started after 10 seconds and binds a CI send's run after 2 seconds, in place of a deployment's minute, 2 minutes, 10 minutes and 2 minutes, for an end-to-end test whose holds, verdicts, tree checks and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
+			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 140,
+	Order: 138,
+	Settings: []setting{
+		{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
+			Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process. The loss margin does not change. Requires `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",
+			Description: "Set to `1` to report each standby decision of a test process's delivery intake without changing its lease or timers. Requires `DISPATCH_TEST_HOOKS=1`."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 141,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
+			Description: "How long a test process's delivery reconcile leaves an open pull request of a fork's parent, which Dispatch learned from the fork's commit and no event reaches, after its last read before it reads it again, in place of the hour a deployment leaves it; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", Default: "the delivery reconcile's interval after each pass's start: `5m`, or `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL`", Required: "no",
+			Description: "When each delivery reconcile pass of a test process ends, instead of the interval after its start; the CI-results repair keeps a fifth of the interval measured from the pass's start. Accepts an RFC 3339 moment or `none` for no end. A test that waits for a complete pass sets its own give-up moment, so a short interval does not interrupt the pass. The interval stays the loop's period. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 	},
 })

@@ -1,11 +1,21 @@
 package api
 
 type projectsTestOptions struct {
-	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
-	// project repositories read.
+	admins                   []string
+	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	projectRepositoryReaders []ServiceSubject
+	sessionMoveConsumers     []ServiceSubject
+	exclusionRosterReaders   map[string]string
 }
 
 func projectsTestInput(options projectsTestOptions) ProjectsDepsInput {
-	return ProjectsDepsInput{ProjectRepositoryReaders: options.projectRepositoryReaders}
+	return ProjectsDepsInput{
+		Admins:                   options.admins,
+		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
+		ProjectRepositoryReaders: options.projectRepositoryReaders,
+		SessionMoveConsumers:     options.sessionMoveConsumers,
+		ExclusionRosterReaders:   options.exclusionRosterReaders,
+	}
 }

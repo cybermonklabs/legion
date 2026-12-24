@@ -1,13 +1,12 @@
 --- a/packages/envoy/cmd/dispatch/boot_config_issues.go
 +++ b/packages/envoy/cmd/dispatch/boot_config_issues.go
-@@ -41,9 +41,6 @@
- func resolveBootIssuesCreateScope(env settingValues, boot bootConfig) (bootConfig, error) {
--	var err error
+@@ -27,8 +27,7 @@
+ 	var err error
  	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
  	// leave a deployment that meant to refuse issue creation taking it.
--	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
--		return bootConfig{}, err
--	}
+-	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
+-	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 +	boot.IssueCreateScope, _ = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
- 	return boot, nil
- }
+ 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
+ 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
+ 	return boot

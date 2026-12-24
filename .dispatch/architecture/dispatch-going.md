@@ -1,16 +1,22 @@
 ---
 title: Dispatch Going answers
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-documents, dispatch-search]
+depends_on: {dispatch-issues: build, dispatch-documents: build, dispatch-search: build, dispatch-graph: build, dispatch-store: build, dispatch-lib: build}
 paths:
   - packages/envoy/going
+  - packages/envoy/internal/dispatch/goingplan
+  - packages/envoy/internal/dispatch/goingrun
+  - packages/envoy/internal/dispatch/goingtools
   - packages/envoy/internal/dispatch/toolspec
+  - packages/envoy/internal/dispatch/api/apicode/going_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/going_conditions.go
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go
   - packages/envoy/internal/dispatch/api/deps_going.go
   - packages/envoy/internal/dispatch/api/server_going_state.go
   - packages/envoy/internal/dispatch/api/testserver_going_test.go
   - packages/envoy/cmd/dispatch/boot_config_going.go
-  - packages/envoy/cmd/dispatch/settings_answerer.go
-  - packages/envoy/cmd/dispatch/settings_answerer_test.go
+  - packages/envoy/cmd/dispatch/settings_command_bar.go
+  - packages/envoy/cmd/dispatch/settings_decision.go
+  - packages/envoy/cmd/dispatch/settings_command_bar_test.go
 ---

@@ -8,42 +8,61 @@ import (
 )
 
 type telemetryBootConfig struct {
-	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
-	// for none, and otherwise the login its migrations run as.
 	ClickHouse telemetry.Config
 }
 
-func resolveBootTelemetryFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
-	var err error
-	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
-		return bootConfig{}, err
-	}
-	return boot, nil
+func collectBootTelemetryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.ClickHouse = clickHouseConfig(env, problems)
+	return boot
 }
 
 // clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
 // ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it, or the start is refused naming the setting that is missing or malformed. The
-// password is read once, here (fileSetting). A refusal names settings, never their values.
-func clickHouseConfig(env settingValues) (telemetry.Config, error) {
+// user beside it. Each setting that is missing or malformed is a problem of its own. The read
+// user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a URL
+// with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The passwords
+// and the read user are read once, here (fileSetting). A refusal names settings, never their
+// values.
+func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
+	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
+	if readerErr != nil {
+		problems.file(readerErr)
+	}
 	if raw == "" {
 		if user != "" {
-			return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+			problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
 		}
-		return telemetry.Config{}, nil
+		if reader != "" {
+			problems.invalid("DISPATCH_CLICKHOUSE_READ_USER", errors.New("DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
+		}
+		return telemetry.Config{}
 	}
-	base, err := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
-	if err != nil {
-		return telemetry.Config{}, err
-	}
+	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
+	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
+	var userErr error
 	if user == "" {
-		return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
-	password, err := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-	if err != nil {
-		return telemetry.Config{}, err
+	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	if passwordErr != nil {
+		problems.file(passwordErr)
 	}
-	return telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}, nil
+	var readPassword string
+	var readPasswordErr *settingFileError
+	if reader != "" {
+		if readPassword, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD"); readPasswordErr != nil {
+			problems.file(readPasswordErr)
+		}
+	}
+	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
+		return telemetry.Config{}
+	}
+	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
+	if reader != "" {
+		config.Read = telemetry.Login{User: reader, Password: readPassword}
+	}
+	return config
 }

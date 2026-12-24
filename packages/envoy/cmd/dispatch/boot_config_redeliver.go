@@ -3,20 +3,13 @@ package main
 import "time"
 
 type redeliverBootConfig struct {
-	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
-	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed
-	// keys, the state of whichever App's sweep ran with no hook before.
-	RedeliveryHook string
-	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
-	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
-	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
+	RedeliveryHook     string
 	RedeliveryInterval time.Duration
 }
 
-func resolveBootRedeliverFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
+func collectBootRedeliverFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {
-		return bootConfig{}, err
-	}
-	return boot, nil
+	boot.RedeliveryHook, err = redeliveryHook(env)
+	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
+	return boot
 }

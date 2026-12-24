@@ -10,7 +10,6 @@ import type {
 } from "./outcome.ts";
 import { Unreadable } from "./source.ts";
 
-/** One point of a distribution series: the values logged in `(start, end]`. */
 export interface MetricPoint {
   start: string;
   end: string;
@@ -18,7 +17,6 @@ export interface MetricPoint {
   count: number;
 }
 
-/** A Cloud Monitoring `timeSeries` list; it throws `Unreadable`, saying why, for a failed read. */
 export type MetricsGet = (
   project: string,
   filter: string,
@@ -29,7 +27,6 @@ export type MetricsGet = (
 const COST_METRIC = "ctx-agent-cost-usd";
 export const COST_LINE = "graph_items cost per acted-on item:";
 const EPOCH = new Date(0).toISOString();
-/** How many record histories are read at once. */
 const HISTORY_READS = 8;
 const METADATA_TOKEN_URL =
   "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
@@ -37,12 +34,6 @@ const METADATA_TIMEOUT_MS = 2_000;
 const GCLOUD_TIMEOUT_MS = 30_000;
 const MONITORING_TIMEOUT_MS = 60_000;
 
-/**
- * The outcomes, dated and with no date, of the records in `paths` that changed since `day` began.
- * An outcome is never shown after the version that records it, so a record with no version since
- * then has no outcome that day and needs no whole-history read. `until` reaches past the day,
- * because the graph records an act some time after it happened.
- */
 export async function dayOutcomes(
   paths: readonly string[],
   day: string,
@@ -65,11 +56,6 @@ export async function dayOutcomes(
   return found;
 }
 
-/**
- * The cost the ctx agents logged over the UTC day, each point's `mean × count`, or null when the
- * day has no point. A delta point holds what was logged in `(start, end]`, so a point ending at
- * midnight belongs to the day before.
- */
 export async function dayCost(
   get: MetricsGet,
   project: string,
@@ -94,12 +80,10 @@ function onDay(at: string, day: string): boolean {
   return new Date(at).toISOString().slice(0, 10) === day;
 }
 
-/** The distinct record paths with an outcome event dated that UTC day: the items acted on. */
 export function actedOn(events: readonly OutcomeEvent[], day: string): number {
   return new Set(events.filter((e) => onDay(e.at, day)).map((e) => e.path)).size;
 }
 
-/** The distinct records, none of them among `events`' that day, with an outcome that day with no date. */
 function undatedOn(
   undated: readonly UndatedOutcome[],
   events: readonly OutcomeEvent[],
@@ -110,11 +94,6 @@ function undatedOn(
     .size;
 }
 
-/**
- * The report's cost line. The items acted on are read only once the day's cost is known, since
- * reading them costs a history read per record. A record with an outcome that day that has no date
- * may be one more item acted on, so with one the count is a floor and the figure a ceiling.
- */
 export async function costLine(
   project: string,
   day: string,
@@ -151,10 +130,6 @@ export async function costLine(
   return `${COST_LINE} $${(cost / n).toFixed(2)} (${cost.toFixed(2)} over ${n} items, ${day})`;
 }
 
-/**
- * An access token for Cloud Monitoring: the metadata server's default account where it answers
- * (a pod's Workload Identity principal, a VM's account), else the active gcloud account.
- */
 export async function monitoringToken(
   fetcher: typeof fetch,
   capture: (cmd: string[], options: { timeoutMs: number }) => Promise<CommandResult>
@@ -190,7 +165,6 @@ function countOf(value: unknown): number | null {
   return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-/** A point of a distribution series; the JSON form leaves out a zero mean and a zero count. */
 function pointOf(raw: unknown, where: string): MetricPoint {
   const interval = field(raw, "interval");
   const distribution = asObject(field(field(raw, "value"), "distributionValue"));
@@ -205,7 +179,6 @@ function pointOf(raw: unknown, where: string): MetricPoint {
   return { start: stringField(interval, "startTime"), end, mean, count };
 }
 
-/** The Cloud Monitoring API's `projects/<project>/timeSeries` list, every page of it. */
 export function monitoringGet(token: () => Promise<string>, fetcher: typeof fetch): MetricsGet {
   return async (project, filter, start, end) => {
     const where = `projects/${project}/timeSeries`;

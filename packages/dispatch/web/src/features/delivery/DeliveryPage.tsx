@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
-import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
+import { deliveryTimelineQuery } from "../../api/queries";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
@@ -65,7 +65,6 @@ import {
   readWindow,
   type WindowChoice,
 } from "./lib/window";
-import { MeasuresPanel } from "./MeasuresPanel";
 import {
   COLUMN_FACETS,
   type ColumnFacet,
@@ -81,27 +80,18 @@ import { SourceFreshness } from "./SourceFreshness";
 import { Timeline, type TimelineSelection } from "./Timeline";
 import { WINDOW_TRIGGER_SELECTOR, WindowControl } from "./WindowControl";
 
-/** A facet the page's one filter panel holds in both views: the four that are no column of the
- *  list. */
 type PanelFacet = Exclude<FacetKey, ColumnFacet>;
 
-/** How long the search waits after the last keystroke before the server is asked again. */
 const SEARCH_DEBOUNCE_MS = 250;
 
 const COLOR_FACETS = COLOR_FACET_OPTIONS.map((option) => option.value);
 
-/** The colour-by facet the page uses when its URL names none, as the prototype does. */
 const DEFAULT_COLOR_BY: ColorFacet = "repo";
 
-/** No Parent agent value chosen: one array, so a render that chooses none hands the colour scale
- *  the same dependency. */
 const NO_AGENTS: readonly string[] = [];
 
 type Mode = "timeline" | "list";
 
-/** How the filtered PRs are shown: dots on the timeline or a sortable list, the facet the merges
- *  are coloured by, whether the timeline splits them into one column per value, and, coloured by
- *  Parent agent, the values chosen to have their own colour and lane (`agents`). */
 interface DeliveryView {
   colorBy: ColorFacet;
   lanes: boolean;
@@ -109,42 +99,25 @@ interface DeliveryView {
   agents: string[];
 }
 
-/** The repeatable URL parameter that names the Parent agent values given their own colour and
- *  lane, kept apart from the facet filters, which narrow the population. */
 const AGENTS_PARAM = ["agents"] as const;
 
-/** A sub-window of the read window a brush drag set (`ws`/`we`): it narrows what the chart, the
- *  list and the count show without a new read, so the facets keep counting the whole window. */
 export interface BrushWindow {
   start: string;
   end: string;
 }
 
 interface DeliveryUrlState {
-  /** The window the URL names: a rolling preset, whose end Dispatch keeps at the present, or a
-   *  custom range. The range a preset resolved to is the answer's `window`. */
   window: WindowChoice;
   filters: Filters;
-  /** What the list is ordered by, as the table holds it. */
   sorting: SortingState;
   view: DeliveryView;
   brush: BrushWindow | null;
 }
 
-/** The order the list opens in, newest merge first, which is left out of the address: `?sort=`
- *  is absent until the reader presses a header, and goes again when they come back to this. */
 const DEFAULT_SORT: SortingState = [{ id: "merged", desc: true }];
 
-/** `?sort=` as the shared grammar spells one: the sorted columns in order, `-` for descending
- *  (`lib/page-address.ts`'s `tableAddressGrammar`). This page writes it beside its own facet
- *  parameters rather than taking that whole grammar, which would rename them. */
 const SORT_PARAM = textParam();
 
-/** `?sort=`'s text as the sorted columns it names, leaving out every id that is no sortable
- *  column of the list (`SORTABLE_COLUMNS`), which the table could not draw a sort on; the page's
- *  opening order while it names none of them. Takes the text rather than the parameters so a
- *  caller can memoize on it: the object the router hands out is new on every write of the
- *  address, the text only on a new sort. */
 function readSorting(sorted: string): SortingState {
   const columns = sorted
     .split(",")
@@ -157,11 +130,6 @@ function sortingText(sorting: SortingState): string {
   return sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 }
 
-/** The delivery page's full state, read from and written to the address: its repeatable facet
- *  parameters, and the Parent agent values given their own lane (`agents`), through the shared
- *  `useRepeatableAddressParams`, and every write through one `update` (`useAddressUpdate`), one
- *  `replace`d write of the address. `window` and `filters` are memoized on the address's own
- *  identity, so a render with an unchanged address builds the same live view. */
 function useDeliveryUrlState(): [DeliveryUrlState, (next: DeliveryUrlState) => void] {
   const searchParams = useAddressParams();
   const update = useAddressUpdate();
@@ -189,8 +157,6 @@ function useDeliveryUrlState(): [DeliveryUrlState, (next: DeliveryUrlState) => v
   const ws = searchParams.get("ws");
   const we = searchParams.get("we");
   const brush = useMemo(() => readBrush(ws, we), [ws, we]);
-  // A pair that names no brush (`readBrush`) leaves the address as the malformed window does, so
-  // the page shows its whole window and a reload or a shared link does not carry the pair on.
   const malformedBrush = (ws !== null || we !== null) && brush === null;
   useEffect(() => {
     if (!malformedBrush) return;
@@ -200,17 +166,9 @@ function useDeliveryUrlState(): [DeliveryUrlState, (next: DeliveryUrlState) => v
       return params;
     });
   }, [malformedBrush, update]);
-  // On the `?sort=` text, not on the parameters: the search box writes `?q=` on every keystroke
-  // and hands out a new `URLSearchParams` each time, while TanStack compares its sorted row
-  // model's dependencies by reference and would re-sort the whole window per letter typed.
   const sortText = SORT_PARAM.read(searchParams, "sort");
   const sorting = useMemo(() => readSorting(sortText), [sortText]);
   const arrayParams = useRepeatableAddressParams(FACET_KEYS);
-  // Every facet keeps every value the address names, one that names no value of the facet
-  // included: Dispatch selects no row by it, so `?priority=P9` alone lists none and beside a known
-  // value lists what the known one does, and the page draws it as a chip the reader can take off.
-  // A priority reads as Dispatch reads it (`priorityValues`): `?priority=p1` and `?priority=1`
-  // select P1's rows there, so here they are P1 too, with P1's chip, row and count.
   const filters: Filters = useMemo(
     () => ({ ...arrayParams, priority: priorityValues(arrayParams.priority), search }),
     [arrayParams, search]
@@ -261,7 +219,6 @@ function useDeliveryUrlState(): [DeliveryUrlState, (next: DeliveryUrlState) => v
   return [{ window: windowChoice, filters, sorting, view, brush }, setState];
 }
 
-/** The Timeline | List segmented toggle. */
 function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }): ReactNode {
   const item = (value: Mode, label: string) => (
     <button
@@ -284,7 +241,6 @@ function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
   );
 }
 
-/** The Swimlanes switch. */
 function LanesSwitch({
   checked,
   onChange,
@@ -310,14 +266,6 @@ function LanesSwitch({
   );
 }
 
-/** Coloured by Parent agent: which values get their own colour and lane, busiest first. The rest
- *  share one Other colour and lane; with none chosen, the colours and lanes are the facet's usual.
- *  A value's count is of every pull request of the window, with no facet or search applied
- *  (`deliveryColorCounts` in Dispatch's `api/delivery.go`), so a facet or a search changes none.
- *  It is drawn only while `counted` holds, the page's word that the answer on screen is the one
- *  for the window the address names: while a new window's read is out the previous window's
- *  answer stays on screen, and its counts are that window's. A new facet's or search's read in
- *  the same window leaves them drawn, since its answer counts them the same. */
 function OwnColourPicker({
   counted,
   counts,
@@ -336,7 +284,6 @@ function OwnColourPicker({
     .filter((value) => !Object.hasOwn(PLACEHOLDER_LABELS, value))
     .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0));
   const state = selected.length === 0 ? "every value" : `${selected.length} chosen`;
-  // A chosen agent comes from the address, so the counts are read by their own keys alone.
   const countOf = (value: string) => ownEntry(counts, value) ?? 0;
   return (
     <MultiSelect
@@ -360,8 +307,6 @@ function OwnColourPicker({
   );
 }
 
-/** The four facets that are no column of the list, so the one trigger of the control row holds
- *  them in both views. */
 const PANEL_FACETS: { key: PanelFacet; label: string }[] = [
   { key: "repo", label: "Repository" },
   { key: "session", label: "Session" },
@@ -369,9 +314,6 @@ const PANEL_FACETS: { key: PanelFacet; label: string }[] = [
   { key: "component", label: "Component" },
 ];
 
-/** Every facet the page narrows by, in the order its panel lists them and its chips are drawn:
- *  the four above, then the five that are columns of the list (`PRList`'s `COLUMN_FACETS`),
- *  each named by its column's header. */
 const FACETS: { key: FacetKey; label: string }[] = [
   ...PANEL_FACETS,
   ...COLUMN_FACETS.map((key) => ({ key, label: columnHeader(key) })),
@@ -380,12 +322,6 @@ const FACETS: { key: FacetKey; label: string }[] = [
 const facetLabelClass = `mb-1 block text-xs tracking-wide uppercase ${textMutedOnCanvas}`;
 const facetTriggerClass = `flex w-full items-center justify-between rounded border text-left text-xs ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`;
 
-/** One facet's searchable checkbox list: "Any <facet>" until something is picked, each value
- *  with its count, the picked values first and then the rest in the order `values` gives. A
- *  facet with no values in the window and nothing picked is not shown. Until the answer for the
- *  address is in (`counts` undefined) a value is drawn with no count: nothing has counted it yet,
- *  a 0 there would say the window holds no such pull request, and the previous answer's count,
- *  kept on screen while the new read is out, would be the last filter's. */
 function Facet({
   label,
   values,
@@ -409,7 +345,6 @@ function Facet({
   const options = [...new Set([...selected, ...values])];
   const state =
     selected.length === 0 ? `Any ${label.toLowerCase()}` : `${selected.length} selected`;
-  // A selected value comes from the address, so the counts are read by their own keys alone.
   const countOf = (value: string) =>
     (counts === undefined ? undefined : ownEntry(counts, value)) ?? 0;
   return (
@@ -437,42 +372,6 @@ function Facet({
   );
 }
 
-/**
- * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
- * the search box, **Filter** over the facets, and a chip for every value that is on, which the
- * trigger's panel lists at its top too, so every facet can be set and taken off from this bar in
- * either view. The page has no **Clear filters**: each chip takes its own value off.
- *
- * The panel holds the four facets that are no column of the list. While the List view is chosen
- * (`columnsDrawn`) the other five belong to the headers of the columns they narrow, where
- * `ColumnFilter` draws them once the list is drawn; on the Timeline no header is there to hold
- * them, so the panel holds all nine. A chip is drawn for every facet that is on, whatever set it
- * (the panel, a column's header or a link), and the trigger counts them all. A chip's press
- * takes its value off the page's filters, which every column's filter state is read from, so it
- * comes off the header too.
- *
- * Each facet is counted by Dispatch with every other facet applied and its own ignored, so the
- * counts here are the answer's, never the page's. A value's count is drawn only while the answer
- * on screen is the one for the window, filters and search the address names (`counted`): while a
- * new read is out the previous answer stays on screen, and its counts would be the last filter's.
- * **Edit groups**, at the foot of this panel, opens the session-groups editor under the bar.
- * It lists the sessions of the answer on screen with how many pull requests of
- * the window each is first on, whatever the facets and the search (`sessionPRCounts` in
- * Dispatch's `api/delivery.go`). It draws each one's count under its window's gate
- * (`windowCounted`): where the address names another window, they are the previous window's,
- * and a new facet's or search's read in the same window changes none of them.
- *
- * The row is drawn from the address alone, before the first answer and after a first read that
- * failed (`data` undefined), so a link's narrowing has its chip, its count and its way off while
- * the page has nothing else to show. A value is named in the words the answer gives it - an
- * issue's title, a group's or a component's name - only once there is an answer; until then it
- * reads as the address spells it. The panel then draws no count beside a value, since nothing has
- * counted them, and no **Edit groups**, whose editor edits the groups the answer lists, and what
- * it offers depends on the view. On the Timeline it holds all nine facets, so it offers what is
- * picked and Rework's and Deployed's every verdict. In the List it holds only the four facets that
- * are no column; the five that are get their headers only once the list is drawn, with the
- * answer, so until then a value the address picks in one of those comes off by its chip alone.
- */
 function DeliveryControls({
   columnsDrawn,
   counted,
@@ -481,13 +380,8 @@ function DeliveryControls({
   onFilters,
   windowCounted,
 }: {
-  /** Whether the List view is chosen, whose list's headers hold the five facets that are its
-   *  columns. */
   columnsDrawn: boolean;
-  /** Whether `data` is the answer for the window, filters and search the address names, the
-   *  page's own gate on its count, and on the panel's. */
   counted: boolean;
-  /** The answer the panel counts and names values from; undefined until the first one. */
   data:
     | Pick<
         DeliveryTimelineWithMeasures,
@@ -501,26 +395,18 @@ function DeliveryControls({
     | undefined;
   filters: Filters;
   onFilters: (next: Filters) => void;
-  /** Whether `data` is the answer for the window the address names, whatever its filters and
-   *  search: the gate on the session-groups editor's counts, which no facet or search changes. */
   windowCounted: boolean;
 }): ReactNode {
   const [panelOpen, setPanelOpen] = useState(false);
   const facetPanel = useNestedPanels<FacetKey>(panelOpen);
   const [editingGroups, setEditingGroups] = useState(false);
   const countsOf = (key: FacetKey) => data?.facet_counts?.[FACET_PARAMS[key]] ?? {};
-  // Rework and Deployed offer every verdict in their own order, as their headers do; every other
-  // facet offers what the window counts, busiest first.
   const valuesOf = (key: FacetKey): readonly string[] => {
     const fixed = isColumnFacet(key) ? FIXED_FACET_VALUES[key] : undefined;
     if (fixed !== undefined) return fixed;
     const counts = countsOf(key);
     return Object.keys(counts).sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0));
   };
-  // How many sub-components each component has in the window's projects: selecting a parent
-  // selects them too (the server expands it), and the prototype lists components flat, so the
-  // option says so. One walk up from each component counts it under every ancestor, rather than
-  // one descendant walk per component as architecture-model.ts's descendantComponents would take.
   const subComponents = useMemo(() => {
     const counts = new Map<string, number>();
     for (const component of Object.values(data?.components ?? {})) {
@@ -533,8 +419,6 @@ function DeliveryControls({
     }
     return counts;
   }, [data?.components]);
-  // A column facet's value reads as its header's filter reads it. Before the first answer an
-  // issue has no title to read beside its key, so it reads as its key alone.
   const valueLabel = (key: FacetKey, value: string): string => {
     if (isColumnFacet(key)) {
       if (data === undefined && key === "issue")
@@ -600,14 +484,12 @@ function DeliveryControls({
             </>
           ),
           count: chosen.length,
-          label: "Filter",
           onOpenChange: setPanelOpen,
           open: panelOpen,
           stacked: true,
         }}
       />
-      {/* What Edit groups opens stands under the bar, outside it: a dialog at the window's
-          right edge, so it takes no room in the page's column. */}
+      {}
       {editingGroups && data !== undefined ? (
         <SessionGroupsEditor
           counted={windowCounted}
@@ -621,20 +503,12 @@ function DeliveryControls({
   );
 }
 
-/** `/delivery`: successful production deploys, pipeline failures, and merged PRs labelled by
- *  agent session, Dispatch issue, priority, and architectural component, as the prototype's
- *  timeline view shows them. Until the timeline's configuration is set, Dispatch refuses the
- *  page's live view with `DELIVERY_NOT_CONFIGURED` and the page shows the settings form in the
- *  timeline's place; once a save configures it, Dispatch answers the same subscription with the
- *  timeline. */
 export function DeliveryPage(): ReactNode {
   useDocumentTitle("Delivery · Dispatch");
   const [state, setState] = useDeliveryUrlState();
   const [selection, setSelection] = useState<TimelineSelection | null>(null);
   const search = useSettled(state.filters.search.trim(), SEARCH_DEBOUNCE_MS);
 
-  // Every active facet and the search, as the query string the GET route would take without its
-  // window: Dispatch applies them, so `query.data.prs` is already the filtered list.
   const liveQuery = useMemo(() => {
     const values: Record<string, string | string[]> = {};
     if (search !== "") values.q = search;
@@ -645,32 +519,9 @@ export function DeliveryPage(): ReactNode {
     deliveryTimelineQuery({ kind: "timeline", window: liveWindow(state.window), query: liveQuery })
   );
   const data = query.data;
-  // The measures follow a brush drag as the prototype's panel does (its App.tsx: computeDora over
-  // the brush window), so they read the brush where the timeline keeps reading the whole window.
-  // With no brush the timeline's own answer carries them (`measures`), so the page subscribes its
-  // population once; only a brush subscribes a measures view of its own, for its window.
-  const brushed = useQuery({
-    ...deliveryMeasuresQuery({
-      kind: "measures",
-      window:
-        state.brush === null
-          ? liveWindow(state.window)
-          : { from: state.brush.start, to: state.brush.end },
-      query: liveQuery,
-    }),
-    enabled: state.brush !== null,
-  });
-  const measures = state.brush === null ? data?.measures : brushed.data;
-  // When the answer on screen last changed (its snapshot or its latest delta). While a facet change
-  // waits for its snapshot, the previous answer stays on screen (`keepPreviousData`) and the new
-  // query reports `dataUpdatedAt` 0, so this keeps the last time an answer arrived instead of
-  // reading that as the epoch.
   const answeredAtRef = useRef(0);
   if (query.dataUpdatedAt > 0) answeredAtRef.current = query.dataUpdatedAt;
   const answeredAt = answeredAtRef.current;
-  // The window of the last answer that was its own view's (not `isPlaceholderData`), as the live
-  // view names it: while a new view's read is out that answer stays on screen, and this names the
-  // window it counts, which a facet pick or a search leaves as it was.
   const viewWindow = JSON.stringify(liveWindow(state.window));
   const answeredWindowRef = useRef<string | null>(null);
   if (data !== undefined && !query.isPlaceholderData) answeredWindowRef.current = viewWindow;
@@ -691,10 +542,6 @@ export function DeliveryPage(): ReactNode {
       return mergedMs >= startMs && mergedMs <= endMs;
     });
   }, [data, state.brush]);
-  // The waiting line's population, whatever the brush: the pull requests still waiting at the
-  // read window's start, and every tracked merge of the read window. The brush narrows the line's
-  // time range, never what it counts, so a merge before the brush that has not shipped holds the
-  // line up across it.
   const waitingMerges = useMemo(
     () => [
       ...(data?.waiting ?? []),
@@ -702,7 +549,6 @@ export function DeliveryPage(): ReactNode {
     ],
     [data]
   );
-  // Coloured by Parent agent, the chosen values take the palette and the rest share Other.
   const chosenAgents = state.view.colorBy === "parentAgent" ? state.view.agents : NO_AGENTS;
   const colorScale = useMemo(
     () =>
@@ -723,14 +569,6 @@ export function DeliveryPage(): ReactNode {
   const setView = (view: DeliveryView) => setState({ ...state, view });
   const setFilters = (filters: Filters) => setState({ ...state, filters });
 
-  // The five facets that are columns, as TanStack holds a column's filter, and back again: the
-  // adapter is the page's, so the header's filter writes the page's own parameter (`parentAgent`
-  // keeps its camelCase spelling, whatever the server's is) and the shared control reads no
-  // query of its own (decision 7).
-  // On what the five facets hold, written out as the address writes them, rather than on
-  // `state.filters`: that object is rebuilt on every write of the address - the search box
-  // writes `?q=` per keystroke - while TanStack compares its filtered row model's dependencies
-  // by reference and would re-filter the whole window per letter typed.
   const columnFilterKey = COLUMN_FACETS.map((key) => `${key}=${state.filters[key].join(",")}`).join(
     "&"
   );
@@ -756,65 +594,26 @@ export function DeliveryPage(): ReactNode {
   };
   const setSorting: OnChangeFn<SortingState> = (update) => {
     const next = typeof update === "function" ? update(state.sorting) : update;
-    // A third press on a header takes TanStack's sort off the column; this list has always
-    // cycled between the two directions instead, so a sort it removed goes back to the
-    // ascending one the column offers first.
     setState({
       ...state,
       sorting: next.length > 0 ? next : state.sorting.map(({ id }) => ({ id, desc: false })),
     });
   };
 
-  // Whether the page shows the setup form: the last settled timeline read's answer, held while a
-  // read is in flight. A refetch with nothing cached clears `query.error` the moment it starts
-  // (the window regaining focus or a live-socket gap refresh), so a body read live from the query
-  // would unmount the form, and the draft typed into it, on every tab switch. A read that settles
-  // on anything but `DELIVERY_NOT_CONFIGURED` shows that instead: the timeline a save brings, or a
-  // failure with Retry. Set during render (React's pattern for state derived from props), so the
-  // render that settles already shows the new body.
   const [notConfigured, setNotConfigured] = useState(false);
   if (query.fetchStatus === "idle" && isDeliveryNotConfigured(query.error) !== notConfigured) {
     setNotConfigured(!notConfigured);
   }
-  // The header's **clear brush window** goes with the brush it clears, and the focus it held goes
-  // to the control now at its place in the line it sits in, which holds no other, else to the
-  // Window list's trigger while any part of it is in the reader's sight, scrolled the least
-  // distance that shows it whole, else to the main content's own stop with no scroll
-  // (`useFocusPlace`). So a reader scrolled below the trigger is not pulled back up to it. The
-  // trigger is found in the header by its mark (`WINDOW_TRIGGER_SELECTOR`), since the shared list
-  // hands out no element of its own. The Window list itself stays mounted across a change of the
-  // window (`WindowControl`), so a pick keeps the focus where it was.
   const generatedLine = useRef<HTMLDivElement>(null);
   const noteFocus = useFocusPlace(
     (element) => (generatedLine.current?.contains(element) ? generatedLine.current : null),
     (line) => line.closest("header")?.querySelector<HTMLElement>(WINDOW_TRIGGER_SELECTOR) ?? null
   );
   const [colorListOpen, setColorListOpen] = useState(false);
-  // The list's own body is drawn once an answer is in; the control row is drawn before it
-  // (`DeliveryControls`), at the one place in the tree, so the answer arriving does not remount
-  // it and a link's narrowing has its chip and its way off while the page reads.
   const drawn = data !== undefined && activeWindow !== null;
-  // The count is the answer's for the filter and the window the address names, so it is drawn
-  // only while the answer on screen is that one (`counted`): not while a new filter's or a new
-  // window's read is out and the previous answer stays on screen (`isPlaceholderData`), nor while
-  // a search the reader is typing waits out its debounce before it is asked for. A value's count
-  // in the Filter panel and in a List column's header filter is drawn under the same gate. A count
-  // in the Own colour list and in the session-groups editor is of every pull request of the window,
-  // with no facet or search applied (`deliveryColorCounts` and `sessionPRCounts` in Dispatch's
-  // `api/delivery.go`), so it is drawn while the answer on screen is the one for the window the
-  // address names (`windowCounted`): not while a new window's read is out, and on through a new
-  // facet's or search's read, which answers it unchanged.
   const counted = !query.isPlaceholderData && search === state.filters.search.trim();
   const windowCounted = answeredWindowRef.current === viewWindow;
   return (
-    // From `xl` the page is the window's height and the chart takes what its header leaves, never
-    // less than its own `min-h-[28rem]`. Where the window is too short for both - 1280x800 and
-    // 1280x720 - the page scrolls inside this box, rather than spill past the shell, which made
-    // the document scroll on past it and took the shell's Navigation off the top of the screen.
-    // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which Chromium
-    // and WebKit do not: -1 takes that stop away. The header's controls, the chart's and the
-    // list's are the Tab stops that bring each part into view, and the arrow keys scroll the box
-    // from any of them.
     <section
       className="flex flex-col gap-3 xl:h-[calc(100dvh-3rem)] xl:overflow-y-auto"
       tabIndex={-1}
@@ -876,17 +675,9 @@ export function DeliveryPage(): ReactNode {
             <QueryError
               message={DELIVERY_TIMELINE_NOT_LOADED}
               onRetry={() => void query.refetch()}
+              retrying={query.isFetching}
             />
           ) : null}
-
-          {data === undefined ? null : state.brush !== null && brushed.isError ? (
-            <QueryError
-              message="Couldn't load the delivery measures."
-              onRetry={() => void brushed.refetch()}
-            />
-          ) : (
-            <MeasuresPanel data={measures} />
-          )}
 
           {drawn ? (
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -895,9 +686,7 @@ export function DeliveryPage(): ReactNode {
                 onChange={(mode) => setView({ ...state.view, mode })}
               />
               <div className={`flex items-center gap-2 ${textMutedOnCanvas}`}>
-                {/* The list is named for the field itself, so its words here are for the eye
-                    alone. A pick of the choice it shows writes nothing, as a select set to the
-                    value it holds fires nothing. */}
+                {}
                 <span aria-hidden="true">Color merges by</span>
                 <MultiSelect
                   emptyMessage="No choice matches that."
@@ -954,7 +743,7 @@ export function DeliveryPage(): ReactNode {
           />
 
           {drawn ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 xl:flex-row">
+            <div className="flex flex-1 flex-col gap-4 xl:flex-row">
               <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col xl:h-auto xl:flex-1">
                 {state.view.mode === "timeline" ? (
                   <Timeline

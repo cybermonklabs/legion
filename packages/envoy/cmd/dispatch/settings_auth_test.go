@@ -57,8 +57,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_SIGNING_KEY": "table-key"})); err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNING_KEY") {
 			t.Errorf("dev sign-in with a key: err = %v, want a refusal naming DISPATCH_SIGNING_KEY", err)
 		}
-		// The people store main builds (openPeople) seals under the keys main signs cookies with:
-		// with a new key put first, it still opens a refresh token sealed under the key before.
 		t.Run("people store", func(t *testing.T) {
 			database := storetest.Open(t)
 			if err := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed", ""); err != nil {
@@ -72,17 +70,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("the people store main builds read %#v, %v; want the token sealed under the earlier key", membership, err)
 			}
 		})
-		// The boot's refusal of an empty signing-key file, unset, is
-		// TestBootRefusesAnEmptySigningKeyFileWithoutPanicking, whose process boot runs beside
-		// the package's other tests.
 
-		// The key the router's sign-in seals the pool's refresh token under (main hands it to the
-		// people store): the row holds the sealed form, and past the hour the membership check
-		// opens it and renews the sign-in with the pool. A people store under another key, which
-		// is what a rotated key leaves the stored rows to, opens none, even with the membership
-		// confirmed minutes ago: the person is asked to sign in again without the pool being
-		// asked, and the sign-in that follows works as before. The cookie's own key is the same in
-		// both routers here, so the refusal is the refresh token's.
 		t.Run("router", func(t *testing.T) {
 			pool := signInPool(t, "dispatch-client", "client-secret")
 			boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL()})
@@ -120,7 +108,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if response := whoami(handler, member); response.Code != http.StatusOK || pool.Refreshes() != 1 {
 				t.Errorf("past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh with the opened token", response.Code, response.Body.String(), pool.Refreshes())
 			}
-			// The refresh just confirmed the membership; the rotated store opens none of it all the same.
 			rotated := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
 			if response := whoami(rotated, member); response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" || pool.Refreshes() != 1 {
 				t.Errorf("a refresh token sealed under another key: whoami answered %d %s after %d refreshes, want 401 NO_IDENTITY with the pool not asked", response.Code, response.Body.String(), pool.Refreshes())
@@ -136,7 +123,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_INSECURE_COOKIE": func(t *testing.T) {
-		// The flag as the router's cookies carry it: the state cookie GET /auth/start sets.
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		for value, insecure := range map[string]bool{"": false, "1": true, "false": true} {
 			response := startSignIn(t, signInRouter(t, resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_INSECURE_COOKIE": value}), peopleStore(t)))
@@ -156,8 +142,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("two named issuers: OIDCIssuers = %q, want cipher and dispatch, in order", boot.OIDCIssuers)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch"}, "DISPATCH_OIDC_ISSUER")
-		// Each refusal names the entry by its place and never a URL of the value, where a
-		// credential can be pasted.
 		for value, naming := range map[string]string{
 			first + ",dispatch=" + second:                    "DISPATCH_OIDC_ISSUER entry 1 gives its issuer no name beside other entries",
 			"cipher=" + first + ",,dispatch=" + second:       "DISPATCH_OIDC_ISSUER entry 2 must be <name>=<issuer URL>",
@@ -188,9 +172,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("AgentSecretsURL = %q", boot.AgentSecretsURL)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example/v1", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile}, "DISPATCH_AGENT_SECRETS_URL")
-		// The broker the router relays credential requests to, which it asks for alice's
-		// pending and expired requests; without one it has none, and the pending list answers
-		// null.
 		t.Run("router", func(t *testing.T) {
 			if got := brokerReceived(t, "account-token"); !strings.HasPrefix(got, "GET /v1/pending?approver=alice&state=pending&state=expired ") {
 				t.Errorf("the broker DISPATCH_AGENT_SECRETS_URL names received %q, want alice's pending and expired requests", got)
@@ -210,17 +191,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, broker); boot.AgentSecretsTokenFile != "/var/run/secrets/broker/token" {
 			t.Errorf("AgentSecretsTokenFile = %q, want the trimmed path", boot.AgentSecretsTokenFile)
 		}
-		// The path is never read at boot: the client reads it on each call, since the kubelet
-		// rewrites a projected token in place.
 		missing := filepath.Join(t.TempDir(), "missing")
 		if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != missing {
 			t.Errorf("AgentSecretsTokenFile = %q, want the path a boot does not read", boot.AgentSecretsTokenFile)
 		}
-		// Without a broker URL nothing is required and no client is built.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != "" {
 			t.Errorf("no broker: AgentSecretsTokenFile = %q", boot.AgentSecretsTokenFile)
 		}
-		// The bearer the broker receives on the router's relay: the file's trimmed contents.
 		t.Run("router", func(t *testing.T) {
 			if got := brokerReceived(t, " account-token\n"); !strings.HasSuffix(got, " Bearer account-token") {
 				t.Errorf("the broker received %q, want Authorization Bearer account-token", got)
@@ -237,13 +214,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + ",," + inCluster}, "DISPATCH_PROOF_ORIGINS entry 2 of 3 is empty")
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + "/"}, `DISPATCH_PROOF_ORIGINS entry 1 of 1 is "`+public+`/"`)
-		// What the verifier main builds takes from it is TestDispatchReadsItsProofOrigins'.
 	},
 })
 
-// brokerReceived is the call the secrets broker DISPATCH_AGENT_SECRETS_URL names receives, as
-// "<method> <request URI> <Authorization>", when a signed-in human lists the credential requests
-// awaiting them with the token DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names.
 func brokerReceived(t *testing.T, token string) string {
 	t.Helper()
 	received := make(chan string, 1)

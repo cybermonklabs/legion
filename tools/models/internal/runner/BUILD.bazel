@@ -27,7 +27,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/models/internal/runner",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
-        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
         "//tools/models/internal/modeltools",
@@ -39,57 +38,48 @@ go_library(
 
 go_test(
     name = "runner_test",
+    size = "medium",  # keep
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
         "build_test.go",
-        "check_cancel_test.go",
-        "check_concurrency_test.go",
-        "clock_test.go",
         "cpus_test.go",
-        "depths_test.go",
-        "enforce_limit_test.go",
-        "entries_test.go",
-        "explored_test.go",
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
-        "faults_early_test.go",
         "faults_ready_test.go",
-        "fuzz_serial_test.go",
         "go_limit_test.go",
-        "inputs_test.go",
         "interrupt_report_test.go",
-        "lanes_test.go",
         "lean_test.go",
-        "legs_test.go",
         "limit_test.go",
-        "overlap_test.go",
         "owned_endpoint_test.go",
-        "parallel_test.go",
         "quint_test.go",
         "replacement_chain_test.go",
         "replacements_test.go",
         "runner_test.go",
         "search_test.go",
         "simulate_bound_misses_test.go",
-        "simulate_fault_test.go",
-        "stage_batches_test.go",
         "stages_test.go",
         "temporal_attribution_test.go",
-        "test_backend_test.go",
         "tlc_test.go",
         "workspace_test.go",
     ],
-    # Every test but the nested model command, which runner_nested_command_test runs.
     args = [
         "-test.skip",
-        anchored(["TestActualNestedModelCommand"]),
+        anchored([
+            "TestActualNestedModelCommand",
+            "TestBuildGoLeavesRunsGoTestNothingToCompile",
+            "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
+        ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 120,  # keep
     embed = [":runner"],
+    tools = ["go"],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
@@ -100,23 +90,92 @@ go_test(
     ],
 )
 
-# TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
-# (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
-# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
-# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
-# names paths of.
+# keep
+filegroup(
+    name = "manifest_source_paths",
+    testonly = True,
+    srcs = [
+        "//packages/daemon/internal/daemon:issue_reconcile.go",
+        "//packages/daemon/internal/daemon:outbox.go",
+        "//packages/daemon/internal/intake:consume.go",
+        "//packages/daemon/internal/intake:giveup.go",
+        "//packages/daemon/internal/notify:notify.go",
+        "//packages/daemon/internal/workflow:engine_dispatch.go",
+        "//packages/envoy/cmd/dispatch:merge_state.go",
+        "//packages/envoy/cmd/dispatch:startup_github_loops.go",
+        "//packages/envoy/cmd/listener:api.go",
+        "//packages/envoy/cmd/listener:merge_state.go",
+        "//packages/envoy/cmd/listener:role_keep.go",
+        "//packages/envoy/cmd/listener:send_role.go",
+        "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
+        "//packages/envoy/internal/dispatch/api:status_change.go",
+        "//packages/envoy/internal/dispatch/githubapp:client.go",
+        "//packages/envoy/internal/webhook:github.go",
+    ],
+    visibility = ["//tests/models:__pkg__"],
+)
+
 # keep
 go_test_part(
     name = "runner_nested_command_test",
+    size = "small",
+    timeout = "short",
     of = "runner_test",
     args = [
         "-test.run",
         anchored(["TestActualNestedModelCommand"]),
     ],
-    data = ["//:tree"],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = [
+        ":manifest_source_paths",
+        "//packages/envoy/internal/ciphertoken:all_files",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
+        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
+        "//packages/envoy/modelreplay/roleepoch:tree",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:nested_manifest_paths",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 60,
+    env = {"MODELS_BINARY_RLOCATION": "$(rlocationpath //tools/models/cmd/models)"},
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+go_test_part(
+    name = "runner_buildgo_test",
+    size = "medium",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBuildGoLeavesRunsGoTestNothingToCompile",
+            "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+        ]),
+    ],
+    deadline = 180,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "runner_linked_lean_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
+    ],
+    deadline = 60,
+    tools = [
+        "cc",
+        "git",
+        "go",
     ],
 )

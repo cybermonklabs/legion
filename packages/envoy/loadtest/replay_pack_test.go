@@ -14,7 +14,6 @@ import (
 func TestPackUnpackRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	writeTestBundle(t, dir)
-	// A larger incompressible-ish file so the stream spans several parts.
 	big := make([]byte, 64<<10)
 	x := uint32(1)
 	for i := range big {
@@ -33,7 +32,7 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.TarZstSHA256 != b.TarZstSHA256 || a.Bytes != b.Bytes || len(a.Parts) < 2 {
+	if a.TarZstSHA256 != b.TarZstSHA256 || a.Bytes != b.Bytes || len(a.Parts) < 2 || len(a.Parts) != len(b.Parts) {
 		t.Fatalf("packs differ or did not split: %+v %+v", a, b)
 	}
 	var parts []string
@@ -64,7 +63,6 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 	}
 }
 
-// tarZst is a one-entry zstd tar.
 func tarZst(t *testing.T, hdr *tar.Header, body []byte) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -94,18 +92,25 @@ func tarZst(t *testing.T, hdr *tar.Header, body []byte) string {
 }
 
 func TestUnpackRefusesEscapes(t *testing.T) {
-	for _, name := range []string{"../x", "/abs/x", "docs/../../x"} {
-		root := t.TempDir()
-		out := filepath.Join(root, "out")
-		p := tarZst(t, &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644}, []byte("x"))
-		if err := unpackBundle(out, []string{p}); err == nil {
-			t.Errorf("%s: not refused", name)
-		}
-		if _, err := os.Stat(filepath.Join(root, "x")); err == nil {
-			t.Errorf("%s: wrote outside -out", name)
-		}
+	for _, name := range []string{"../x", "absolute", "docs/../../x"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			outside := filepath.Join(root, "x")
+			entry := name
+			if name == "absolute" {
+				entry = outside
+			}
+			out := filepath.Join(root, "out")
+			p := tarZst(t, &tar.Header{Typeflag: tar.TypeReg, Name: entry, Mode: 0o644}, []byte("x"))
+			if err := unpackBundle(out, []string{p}); err == nil {
+				t.Errorf("%s: not refused", name)
+			}
+			if _, err := os.Stat(outside); !os.IsNotExist(err) {
+				t.Errorf("%s: expected no output outside destination, got %v", name, err)
+			}
+		})
 	}
-	p := tarZst(t, &tar.Header{Typeflag: tar.TypeSymlink, Name: "link", Linkname: "/etc/passwd"}, nil)
+	p := tarZst(t, &tar.Header{Typeflag: tar.TypeSymlink, Name: "link", Linkname: "fixture-target"}, nil)
 	if err := unpackBundle(t.TempDir(), []string{p}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("symlink not refused: %v", err)
 	}

@@ -1,11 +1,4 @@
-// packages/envoy/internal/cipher/helper/signinkeep_unrecorded_test.go
 //go:build linux
-
-// A helper that finds no record of the boxes it enrolled under a person's sign-in cannot tell
-// which boxes stand under the sign-in on this box: the release before kept no such record, and a
-// lost one keeps none. A box a launcher enrolled there renews with its own key and tells the
-// helper nothing, and the broker refuses it its renewal an hour after the sign-in's last trade.
-// So the helper holds the sign-in on the box, and trades it until that sign-in leaves the box.
 
 package helper
 
@@ -17,12 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// recordedHolds is what file holds: the boxes, each with the thumbprint of the sign-in it stands
-// under, and the sign-ins held for want of a record.
 func recordedHolds(t *testing.T, file string) (boxes map[string]string, signIns []string) {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -39,8 +30,6 @@ func recordedHolds(t *testing.T, file string) (boxes map[string]string, signIns 
 	return kept.Boxes, kept.SignIns
 }
 
-// warnings are logged's WARN records about the record of the boxes (their file attribute names
-// it), each as its message and its person attribute where it has one.
 func warnings(logged *logtest.Recorder) (messages, people []string) {
 	for _, record := range logged.Records() {
 		if record.Level != slog.LevelWarn {
@@ -67,13 +56,6 @@ func warnings(logged *logtest.Recorder) (messages, people []string) {
 	return messages, people
 }
 
-// TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded. Rows: the first start after a
-// release that kept no record, with a person signed in, asks for their sign-in with nothing
-// enrolled, says so at WARN naming them, and saves the hold; it stops once the person signs in
-// again, which makes a key no box enrolled before stands under, and the record drops the hold. A
-// restart keeps the hold with no second WARN. A start with nobody signed in holds nothing and
-// starts an empty record, so a later sign-in is not held. A record that cannot be read is held
-// the same way, said at WARN, and written again.
 func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T) {
 	t.Parallel()
 	const ada = "ada@example.com"
