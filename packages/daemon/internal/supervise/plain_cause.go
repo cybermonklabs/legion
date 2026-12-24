@@ -30,7 +30,8 @@ const (
 
 const diskTask = "Keep large files under $TMPDIR, on the issue's volume."
 
-const diskLimitCounts = "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+const diskLimitCounts = "That limit counts each role's home, the container's logs and what is written in the container's own layer; " +
+	"a role's /tmp and /var/tmp are on the issue's volume, which it does not count."
 
 const testDatabaseCounts = "It also counts the pod's test database, which fills up with the databases test runs make and never drop. " +
 	"Drop each database a test run makes when the run ends."

@@ -325,7 +325,7 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
-		FixedRoot: filepath.Join(plan.Dir, "fixed"), Argv: append([]string{stageSelf}, reentry(t, "TestRoleGroupShimHelper")...),
+		FixedRoot: filepath.Join(plan.Dir, "fixed"), TempDir: filepath.Join(plan.Dir, "role-tmp"), Argv: append([]string{stageSelf}, reentry(t, "TestRoleGroupShimHelper")...),
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {
@@ -336,7 +336,7 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 			return err
 		}
 	}
-	tmp := filepath.Join(cfg.RolesDir, RoleHomesDir, role, "tmp")
+	tmp := filepath.Join(cfg.TempDir, role, "tmp")
 	process, err := newRoleProcess(cfg, append(os.Environ(), roleGroupShimEnv+"="+plan.Case), os.Stdout, os.Stderr)
 	if err != nil {
 		return err

@@ -1054,6 +1054,56 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
+func TestTheWorkerImagesBazelServerKeepsItsTemporaryFilesInTheTMPDIREveryRoleIsTold(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const systemRC, root = "/etc/bazel.bazelrc", "../../../../.."
+	dockerfile, err := os.ReadFile(filepath.Join(root, "packages/daemon/docker/worker.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for line := range strings.Lines(string(dockerfile)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "COPY" || fields[len(fields)-1] != systemRC {
+			continue
+		}
+		if slices.ContainsFunc(fields[1:len(fields)-2], func(flag string) bool { return strings.HasPrefix(flag, "--from=") }) {
+			t.Errorf("worker.Dockerfile copies %s from another stage (%q), want the checkout's file, which this test reads", systemRC, strings.TrimSpace(line))
+		}
+		sources = append(sources, fields[len(fields)-2])
+	}
+	if len(sources) != 1 {
+		t.Fatalf("worker.Dockerfile copies %v to %s, want one file: Bazel's server is a JVM, which ignores TMPDIR, and Bazel's client unsets JAVA_TOOL_OPTIONS before it starts the server, so a startup line of the system rc is what puts the JVM's temporary files in TMPDIR",
+			sources, systemRC)
+	}
+	rc, err := os.ReadFile(filepath.Join(root, sources[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tmpdirs []string
+	for line := range strings.Lines(string(rc)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		dir, ok := strings.CutPrefix(line, "startup --host_jvm_args=-Djava.io.tmpdir=")
+		if !ok {
+			t.Errorf("%s holds the line %q, want only the startup line that names the JVM's temporary directory", sources[0], line)
+			continue
+		}
+		tmpdirs = append(tmpdirs, dir)
+	}
+	for _, role := range r.launcherRoles() {
+		if told := envOf(workerOf(t, r, roleSpec(t, role)))["TMPDIR"]; !slices.Equal(tmpdirs, []string{told}) {
+			t.Errorf("%s names the JVM's temporary directories %v, want the one %s is told as TMPDIR, %q", sources[0], tmpdirs, role, told)
+		}
+	}
+}
+
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

@@ -118,7 +118,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	useRoleLayout(t, home, homeMounts, fixed)
+	useRoleLayout(t, home, homeMounts, fixed, filepath.Join(root, "role-tmp"))
 	f := newReadFixture(t, root, gitHome)
 	if clock := watchmanClock(t, f.ws); clock != "" {
 		t.Fatalf("control: the fixture's tree state holds the watchman clock %s before any watchman ran", clock)

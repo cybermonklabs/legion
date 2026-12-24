@@ -245,7 +245,7 @@ func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testi
 	t.Parallel()
 	cover := launcher.RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp",
 	}
 	for _, tc := range []struct {
 		name    string
@@ -279,7 +279,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 			written := launcher.RoleInitConfig{
 				RoleCover: launcher.RoleCover{
 					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp",
 				},
 				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
@@ -355,7 +355,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 	}
 	cover := launcher.RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp",
 	}
 	mergedHeads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
 	for _, mode := range []struct {
@@ -410,7 +410,7 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 	pack := launcher.PackRefsConfig{
 		RoleCover: launcher.RoleCover{
 			RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp",
 		},
 		ReviewsDir: "/legion/reviews",
 		Clone:      "/legion/repos/github.com/acme/widgets", StatusFD: 3,
@@ -454,7 +454,7 @@ func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
 	watchman := launcher.WatchmanConfig{
 		RoleCover: launcher.RoleCover{
 			RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp",
 		},
 		Workspace: "/legion/workspaces/acme/widgets/legion-208", StateDir: launcher.WatchmanDir,
 	}

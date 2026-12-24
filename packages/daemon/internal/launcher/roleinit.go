@@ -23,6 +23,7 @@ var (
 	roleHome       = Home
 	roleHomeMounts = HomeMountsDir
 	roleFixedRoot  = FixedRoot
+	roleTempDir    = VolumeRoot + "/.role-tmp"
 	roleSystemRoot = "/"
 )
 
@@ -33,6 +34,7 @@ type RoleCover struct {
 	Home       string `json:"home"`
 	HomeMounts string `json:"homeMounts"`
 	FixedRoot  string `json:"fixedRoot"`
+	TempDir    string `json:"tempDir"`
 	AdminDir   string `json:"adminDir"`
 }
 
@@ -65,6 +67,12 @@ var roleCoverFlags = []struct {
 		usage: "the root the role's own directories are bound back under",
 		def:   func() string { return roleFixedRoot },
 		at:    func(c *RoleCover) *string { return &c.FixedRoot },
+	},
+	{
+		flag: "temp-dir", what: "roles' temporary directory",
+		usage: "the directory on the pod's volume that holds each role's own /tmp and /var/tmp, as <dir>/<role>/tmp and <dir>/<role>/var-tmp, which every namespace built from the cover is given an empty filesystem over",
+		def:   func() string { return roleTempDir },
+		at:    func(c *RoleCover) *string { return &c.TempDir },
 	},
 	{
 		flag: "admin-dir", what: "vwsd admin directory",
@@ -108,7 +116,7 @@ func (c RoleCover) validate(command string) error {
 }
 
 func roleCoverFor(rolesDir string, virtualPod bool) RoleCover {
-	cover := RoleCover{RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot}
+	cover := RoleCover{RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot, TempDir: roleTempDir}
 	if virtualPod {
 		cover.AdminDir = vwsAdminDir
 	}
@@ -129,12 +137,12 @@ const (
 )
 
 type roleReplacement struct {
-	path     string
-	kind     roleReplacementKind
-	from     func(role, homes string) string
-	inHomes  bool
-	carried  bool
-	optional bool
+	path      string
+	kind      roleReplacementKind
+	from      func(role, homes string) string
+	temporary bool
+	carried   bool
+	optional  bool
 	// readOnly is a roleBound the role reads and never writes, which role-init binds read-only
 	// (bindReadOnly) whatever the volume under it allows: the role's gh directory, which a warm
 	// pod's container mounts writable for its launcher's writes at adoption.
@@ -154,8 +162,8 @@ func (c RoleCover) replaced() []roleReplacement {
 	}
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
-			path: systemPath(path), kind: roleBound, carried: true, inHomes: true,
-			from: func(_, homes string) string { return filepath.Join(homes, own) },
+			path: systemPath(path), kind: roleBound, carried: true, temporary: true,
+			from: func(role, _ string) string { return filepath.Join(c.TempDir, filepath.Base(role), own) },
 		}
 	}
 	memory := func(path string) roleReplacement {
@@ -175,6 +183,7 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: systemPath("dev/pts"), kind: roleTerminals, optional: true},
 		{path: systemPath("dev/mqueue"), kind: roleQueues, optional: true},
 		{path: c.RolesDir, kind: roleHidden},
+		{path: c.TempDir, kind: roleHidden, optional: true},
 		{path: c.HomeMounts, kind: roleHidden},
 	}
 	if c.AdminDir != "" {
@@ -313,11 +322,12 @@ func LayOutRole(dir, role string) (RoleCover, error) {
 	cover := RoleCover{
 		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
 		HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"),
+		TempDir: filepath.Join(dir, "role-tmp"),
 	}
 	dirs := append(cover.requiredUnder(dir), testPGDir(cover.RolesDir))
 	own, homes := filepath.Join(cover.RolesDir, role), filepath.Join(cover.RolesDir, RoleHomesDir, role)
 	for _, replaced := range cover.replaced() {
-		if replaced.kind == roleBound && !replaced.optional && !replaced.inHomes {
+		if replaced.kind == roleBound && !replaced.optional && !replaced.temporary {
 			dirs = append(dirs, replaced.from(own, homes))
 		}
 	}

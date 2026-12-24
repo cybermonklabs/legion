@@ -152,14 +152,18 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
 		dirs = []string{memory, stage}
 	}
-	for _, replaced := range cfg.replaced() {
-		if replaced.inHomes {
-			dirs = append(dirs, replaced.from(role, homes))
-		}
-	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("make the role's own %s directory: %w", filepath.Base(dir), err)
+		}
+	}
+	for _, replaced := range cfg.replaced() {
+		if !replaced.temporary {
+			continue
+		}
+		own := filepath.Base(replaced.from(role, homes))
+		if err := makeUnlinked(cfg.TempDir, cfg.Role, own); err != nil {
+			return fmt.Errorf("make the role's own %s directory: %w", own, err)
 		}
 	}
 	if layer.memory == "" {
@@ -237,6 +241,24 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		}
 		return nil
 	})
+}
+
+func makeUnlinked(root string, names ...string) error {
+	path := root
+	for _, name := range append([]string{""}, names...) {
+		path = filepath.Join(path, name)
+		if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is a %s, not a directory", path, rolefile.Kind(info.Mode()))
+		}
+	}
+	return nil
 }
 
 const homeLayerDir = "home-layer"

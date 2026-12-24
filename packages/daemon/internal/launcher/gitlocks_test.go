@@ -357,8 +357,8 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(dir, "roles"), Role: "tester", Generation: 1,
 		Home: filepath.Join(dir, "home"), HomeMounts: filepath.Join(dir, "home-mounts"),
-		FixedRoot: filepath.Join(dir, "fixed"),
-		Argv:      []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
+		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"),
+		Argv: []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {
@@ -369,7 +369,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 			t.Fatal(err)
 		}
 	}
-	useRoleLayout(t, cfg.Home, cfg.HomeMounts, cfg.FixedRoot)
+	useRoleLayout(t, cfg.Home, cfg.HomeMounts, cfg.FixedRoot, cfg.TempDir)
 	out := &lockedBuffer{}
 	process, err := newRoleProcess(cfg, os.Environ(), out, out)
 	if err != nil {
