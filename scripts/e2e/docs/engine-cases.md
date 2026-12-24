@@ -87,6 +87,7 @@ The evidence lives under `runs/merger-submits/`.
 
 Run `bash scripts/e2e/engine-cases.sh engine-delivery --source CHECKOUT` with the protected merge train inputs above.
 Use the composed source checkout that includes the two-task `architect-a2-e3` fixture, the independent-pass and close readers, and the A2 worker tools.
+The case sets two admission slots so the parent and child can both run while the parent's unrelated task merges.
 Run one case at a time under the shared single-node rig lock.
 Set `SINGLE_NODE_EVIDENCE_DIR` to a new directory for the four control runs and the unchanged run.
 Each control builds Dispatch with one Go source overlay and must show its targeted failure before the unchanged case runs.

@@ -64,6 +64,8 @@ tool_harness_test(
         "e2e/engine-cases/engine-delivery.jq",
         "e2e/engine-cases/engine-delivery.sh",
         "//scripts/e2e/lib:engine-delivery-case.sh",
+        "//scripts/e2e/lib:engine-delivery-pane.ts",
+        "//scripts/e2e/lib:rig-services.sh",
     ],
     tools = ["jq"],
 )

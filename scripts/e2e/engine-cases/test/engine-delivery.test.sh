@@ -16,6 +16,32 @@ check() {
   printf '%s\n' "$output"
 }
 
+(
+  root=$(cd "$root/../.." && pwd)
+  . "$root/scripts/e2e/lib/rig-services.sh"
+  . "$root/scripts/e2e/lib/engine-delivery-case.sh"
+  work=$work/config
+  mkdir "$work"
+  train_base=main project=RIG state=$work/state pin=fixture
+  port_daemon=50001 port_listener=50002 port_nats=50003 port_dispatch=50004
+  pg_url=postgres://fixture listener_host=127.0.0.1 nats_host=127.0.0.1
+  train_case_setup() { :; }
+  check_admission_cap() {
+    local wanted=$1 actual
+    actual=$(scratch_legion_config | jq -Rsc '
+      split("\n") | map(select(startswith("admission_cap: ")) | split(": ")[1] | tonumber)')
+    if [[ $actual != "[$wanted]" ]]; then
+      printf 'expected one admission_cap of %s, got %s\n' "$wanted" "$actual" >&2
+      return 1
+    fi
+  }
+  unset rig_admission_cap
+  check_admission_cap 1
+  engine_delivery_setup
+  check_admission_cap 2
+  printf 'PASS engine-delivery config: two admission slots; rig default: one\n'
+)
+
 jq -n '
   def repo: "example/train";
   def sha($c): $c * 40;

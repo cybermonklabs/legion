@@ -281,7 +281,11 @@ exports_files(
 )
 
 exports_files(
-    ["engine-delivery-case.sh"],
+    [
+        "engine-delivery-case.sh",
+        "engine-delivery-pane.ts",
+        "rig-services.sh",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
