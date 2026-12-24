@@ -13,7 +13,6 @@ const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
-	CoreObligationConfigNotice     NoticeKind = "core-obligation-config"
 )
 
 func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {

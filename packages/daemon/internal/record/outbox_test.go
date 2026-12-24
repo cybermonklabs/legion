@@ -1632,8 +1632,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
-		{Kind: CoreObligationConfigNotice, Reason: "The deployment no longer defines the implementer model.",
-			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 2}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},

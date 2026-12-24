@@ -227,7 +227,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
-	CoreObligationOwnerNotice, CoreObligationConfigNotice,
+	CoreObligationOwnerNotice,
 	OwnerStepNotice,
 }
 

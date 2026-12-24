@@ -29,11 +29,6 @@ A version does not say which release added a migration: one that landed late can
 The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
 
-Before you roll back to a release without the `core-obligation-config` notice, stop the project's daemon and run
-[`core_obligation_config_way_back.sql`](../../packages/daemon/internal/store/core_obligation_config_way_back.sql) with `<PROJECT>` set to that project's key.
-It deletes the undelivered `core-obligation-config` notices that the earlier daemon cannot decode.
-It leaves other projects and every other outbox row unchanged.
-
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:
 
