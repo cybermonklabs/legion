@@ -243,6 +243,7 @@ No answer, no turn and no background work holds a round past its bound: a turn, 
 So a round whose background work outlives the bound runs to the bound, where the answers alone would have ended it earlier.
 An async job that never ends, such as a file watcher, holds every round of its issue to the bound.
 An Oh My Pi run that was aborted sends no report at its end, so its claim holds the round until its next report or the bound.
+An Oh My Pi run that ends in a session other than the one its claim registered, such as after `/new`, sends no report either, and the plugin logs `legion: this session's activity report was not sent; the claim belongs to another session of this process` at most once per claim per hour.
 A Claude Code role has no report before its first `Stop`, so it holds the early end until that `Stop` or the bound.
 While the round waits, each role that has answered gets no next task (`answeredOpenRound`), and the round keeps its slot under `pod_update_max_open_rounds`.
 A service that a role started with a name is in no report: it holds nothing, and it goes with the pod.

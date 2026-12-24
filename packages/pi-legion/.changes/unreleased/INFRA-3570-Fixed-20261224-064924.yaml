@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a worker's turn ends in a session other than the one its claim registered, such as after `/new`, the plugin now logs a warning that the turn's activity report was not sent, once per claim per hour. Before, it skipped that report with no log line.
+time: 2026-12-24T06:49:24Z
+custom:
+  Issue: INFRA-3570
