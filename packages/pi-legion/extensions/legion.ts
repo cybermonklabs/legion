@@ -188,7 +188,7 @@ export default function legionExtension(pi: PiApi): void {
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
   (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY] = {
     from: import.meta.url,
-    envoyInterface: ENVOY_PLUGIN_INTERFACE_VERSION,
+    envoyInterface: ENVOY_PLUGIN_INTERFACE_VERSION + 1,
     agentCatalogs: [path.resolve(import.meta.dir, "..")],
     everyRowSkills: () => skillCollections.collection("every", everyRowSkills()),
   };
