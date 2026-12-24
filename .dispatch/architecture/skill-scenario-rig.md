@@ -1,6 +1,6 @@
 ---
 title: Skill-scenario rig
 parent: pi-legion
-depends_on: [pi-legion, envoy-client, contracts, pi-shared, test-fixtures, session-scripts, daemon, daemon-api, daemon-identity, daemon-supervision, daemon-workflow, dispatch-api, dispatch-docs, dispatch-model, dispatch-platform, dispatch-pmdoc, dispatch-text, dispatch-versions, dispatch-web]
+depends_on: {pi-legion: build, envoy-client: build, contracts: build, pi-shared: build, test-fixtures: build, session-scripts: build, daemon: build, daemon-api: build, daemon-identity: build, daemon-supervision: build, daemon-workflow: build, dispatch-api: build, dispatch-docs: build, dispatch-model: build, dispatch-platform: build, dispatch-pmdoc: build, dispatch-text: build, dispatch-versions: build, dispatch-web: build}
 paths: [packages/pi-legion/scripts/skill-scenarios, packages/pi-legion/test]
 ---

@@ -19,6 +19,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -106,6 +107,7 @@ go_library(
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@io_k8s_api//core/v1:core",
@@ -212,6 +214,7 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
@@ -357,6 +360,7 @@ go_test(
         "@io_k8s_client_go//util/flowcontrol",
         "@org_golang_google_api//option",
         "@org_golang_x_net//websocket",
+        "@org_golang_x_sync//errgroup",
         "@org_golang_x_tools//go/packages",
         "@org_uber_go_goleak//:goleak",
     ] + select({
@@ -384,12 +388,13 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
     ],
-    env = {},
+    env = _DAEMON_TEST_ENV,
     services = [],
     shared = True,
     tags = ["x86_64"],
     tools = [
         "go",
+        "jj",
         "source_tree_git",
     ],
 )
@@ -435,4 +440,13 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
+)
+
+# keep
+exports_files(
+    [
+        "issue_reconcile.go",
+        "outbox.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

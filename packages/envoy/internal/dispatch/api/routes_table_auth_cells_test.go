@@ -65,6 +65,10 @@ import (
 //     of the cookie is the router test's to show (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit):
 //     this walk's sign-in verifies no principal, and the one handler behind the rule refuses such a
 //     deployment with the rule's own code.
+//   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
+//     token and the person's tokens with its code.
+//   - callerProvenSession refuses the cookie, the shared token and the person's tokens with its
+//     code: none is a proven session's broker token.
 //   - callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
 //     callerExclusionRosterReader, callerSessionMoveConsumer and callerBoxSession refuse the cookie,
 //     the shared token and the person's tokens with their code: none is a listed service account's
@@ -230,6 +234,15 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, withP0)
 			case callerBrowser:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+				}
+			case callerBrowserSignIn:
+				expectAdmitted(t, route, cookie)
+				for _, caller := range []authProbe{bearer, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+				}
+			case callerProvenSession:
+				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,

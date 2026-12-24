@@ -140,8 +140,8 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			switch route.Caller.Kind {
-			case callerBrowser, callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
-				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession:
+			case callerBrowser, callerBrowserSignIn, callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
+				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession:
 				if admitted {
 					probeRoute.Caller = callerRule{Kind: callerSignedIn}
 				}

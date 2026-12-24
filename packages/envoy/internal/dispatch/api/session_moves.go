@@ -205,8 +205,7 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 }
 
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`, session)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`, session)
 }
 
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {

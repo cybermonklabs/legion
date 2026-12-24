@@ -258,6 +258,8 @@ func routeProbeBodyAs(route apiRoute, session string) string {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 		return `{"state":"approved"}`
+	case "POST /api/v2/issues/{key}/parent-approvals":
+		return `{"spec_version":1}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	case "POST /api/v1/asks/{id}/rewrites":

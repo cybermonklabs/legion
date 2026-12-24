@@ -799,7 +799,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
-		actor, ok := s.requireActingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -1702,6 +1702,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
+	boundIssueReadAtCut(ctx, first)
 	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
 	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
@@ -1800,6 +1801,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, err
 	}
 	return read, nil
+}
+
+const issueReadAtCutStatementTimeout = 140 * time.Second
+
+func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		b.Queue(store.StatementTimeoutSetting(issueReadAtCutStatementTimeout))
+	}
 }
 
 func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {

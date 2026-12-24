@@ -165,6 +165,12 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerBrowser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.human, false)
 	},
+	callerBrowserSignIn: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.human, false)
+	},
+	callerProvenSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
+	},
 	callerOwnSession: func(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
 		proved := call.proves()
 		switch {
@@ -201,7 +207,7 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	},
 	callerBoxSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		credential := call.credential()
-		box := call.actor.Kind == "session" && call.actor.Proven && call.actor.Owner != nil && call.actor.ID != "" &&
+		box := call.actor.Kind == "session" && call.actor.Proven && call.actor.Owner != nil && model.CanonicalLogin(*call.actor.Owner) != "" && call.actor.ID != "" &&
 			credential.Session == call.actor.ID && credential.BoxMachine != "" && !credential.Delegated && !credential.PersonPod &&
 			call.holds(model.ScopePerson)
 		return callerExpect(box, true)

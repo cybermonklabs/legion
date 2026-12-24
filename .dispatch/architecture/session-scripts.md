@@ -1,6 +1,6 @@
 ---
 title: Session scripts
 parent: legion
-depends_on: []
+depends_on: {}
 paths: [scripts/sessions]
 ---

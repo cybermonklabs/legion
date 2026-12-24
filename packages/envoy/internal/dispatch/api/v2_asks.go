@@ -156,7 +156,7 @@ type askV2Include struct {
 func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (askV2Include, bool) {
 	read := askV2Include{thread: slices.Contains(include, "thread")}
 	if slices.Contains(include, "mark") {
-		person, ok := s.requireActingPerson(w, r)
+		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return askV2Include{}, false
 		}
@@ -547,7 +547,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
-		person, ok := s.requireActingPerson(w, r)
+		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -696,7 +696,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
 		return
 	case input.AskedOf != nil:
-		actor, ok := s.requireActingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -724,7 +724,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	written := s.newWrittenAskV2(r)
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
-		actor, ok := s.requireActingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -779,7 +779,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case declineAskStateInput:
-		actor, ok := s.requireActingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}

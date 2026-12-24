@@ -187,7 +187,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 		}
 	}
 	switch route.Caller.Kind {
-	case callerBrowser, callerProjectRepositoryReader, callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
+	case callerBrowser, callerBrowserSignIn, callerProjectRepositoryReader, callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
 		return readWalkRuleRefusal
 	case callerServiceAlone:
 		if !token.servesCoveredRepositories {

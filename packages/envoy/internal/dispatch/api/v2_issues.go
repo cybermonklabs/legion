@@ -487,7 +487,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	login := ""
 	if filters.Pinned || filters.Unread {
-		actor, ok := s.requireActingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}

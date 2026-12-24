@@ -28,7 +28,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(s.socketGate(documentSocketPattern, caller))))
 	serve := s.paceRoomReads(s.trackBrokerSocketKept(s.timeAuth(decide)))
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger)
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 type documentSocketReaderKey struct{}
@@ -102,11 +102,7 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 			}
 			caller = resolvedCaller{actor: page.caller, human: page.human}
 		}
-		ctx := r.Context()
-		if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
-		}
-		next(w, r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller)))
+		next(w, admitCaller(r, caller))
 	}
 	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, admit)
 	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
@@ -138,11 +134,7 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 			page := pageCaller{caller: caller, human: human}
 			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: caller.Credential.ReadOnly}
 		} else {
-			noted := r
-			if caller.Owner == nil || *caller.Owner == "" {
-				noted = r.WithContext(accesslog.Detached(r.Context()))
-			}
-			recorded, err := bearerSessionActor(noted, caller, nil)
+			recorded, err := bearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

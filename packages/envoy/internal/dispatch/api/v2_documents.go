@@ -356,7 +356,7 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
 	if query.Slug == "" {
-		if _, ok := s.requireActingPerson(w, r); !ok {
+		if _, ok := s.actingPersonWithCredential(w, r); !ok {
 			return
 		}
 	}
