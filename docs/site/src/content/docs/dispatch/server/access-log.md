@@ -22,7 +22,7 @@ A result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{ke
 A merge bot gate read, which has no request, makes an id of its own where a request's read would write `log_id`.
 Where Dispatch reads results through the secrets broker, a request whose work takes a broker token for GitHub writes one too.
 
-`log_id` is on the request line, on the lines a results read writes through its own logger, and on the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines (`packages/envoy/cmd/dispatch/README.md`), and on no other line.
+`log_id` is on the request line, on the lines a results read writes through its own logger, and on the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines (below), and on no other line.
 A result's record writes its own lines through slog's default logger, so none of them carries it, except, where Dispatch reads results through the secrets broker, its broker-backed lines: those of its check that the repository holds the commit, before the write, and those of its read-through.
 A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held a repository token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, and `error`.
 Delivery's lines of the attributions a results read makes go through the read's logger too, the first three `read_id` lines below among them.
@@ -40,6 +40,14 @@ Delivery's `dispatch delivery: a read stamps a pull request head it could not co
 and the merge window reconcile's summary lines, `dispatch: merge window refresh` and `dispatch: merge window reconcile pass`, with their pass's id.
 The id is a results read's `log_id`, the id a merge bot gate read makes, a result's record's `log_id`, an intake's GitHub delivery id, or the id of a delivery reconcile pass, which its close step shares, or of a merge window refresh or reconcile pass.
 An `earlier_log_id` is one of these ids, so the lines that carry it as `log_id` or `read_id` are that earlier read's.
+
+Dispatch can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
+Architecture reads and the App's background jobs still use the configured App.
+
+For a broker-backed result read, the Dispatch access line, the `dispatch: broker-backed GitHub token used` line, and the `dispatch: broker-backed GitHub comparison answered` line share `log_id`.
+Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line.
+That line's `request` matches `request_id` on the broker's `broker: grant log` decision line.
+The comparison line names the repository and the compared `base` and `head`, but not the authorization header or the response body.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.

@@ -601,7 +601,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 type recordingQueryer struct {
-	inner      store.Queryer
+	inner      BatchQueryer
 	statements []string
 }
 
@@ -613,4 +613,11 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatch(ctx, batch)
 }

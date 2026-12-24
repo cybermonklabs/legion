@@ -140,6 +140,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
 	"DISPATCH_MAX_LIVE_ROOMS":                    {"invalid-secret", nil},
 	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
+	"DISPATCH_CONNECTION_PROCESSES":              {"invalid-secret", nil},
 	"XDG_CONFIG_HOME":                            {"invalid-path", nil},
 	"DISPATCH_SERVER_URL":                        {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SERVED_ORIGINS":                    {"https://example.com/invalid-secret", nil},

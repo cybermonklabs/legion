@@ -36,7 +36,7 @@ Each file's header says what it holds.
 - The model, optional.
   With neither `LEGION_E2E_MODEL_KEY_FILE` (a file that holds the key) nor `LEGION_E2E_MODEL_KEY_COMMAND` (an Oh My Pi `!command` that prints it) set, a proof that takes either model runs on the driver's stand-in, which needs no key and no base URL.
   With one set, it runs on the model gateway at `LEGION_E2E_MODEL_BASE_URL`, or at `ANTHROPIC_BASE_URL` where that is unset, and `LEGION_E2E_MODEL` names the model (`sessionsDefaultModel` when it is unset).
-  In an issue pod the key is `LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key` and the base URL is the pod's own `ANTHROPIC_BASE_URL`.
+  In an issue pod use `LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token` and the pod's own `ANTHROPIC_BASE_URL`.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
   Without it the run builds `nats_version` (`build_nats_server`) into a directory of its own.

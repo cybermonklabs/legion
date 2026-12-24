@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "accesslog.go",
         "metrics.go",
+        "shares.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -24,10 +25,12 @@ go_test(
         "accesslog_test.go",
         "github_calls_test.go",
         "metrics_test.go",
+        "shares_test.go",
     ],
     embed = [":accesslog"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",

@@ -40,9 +40,7 @@ var tradeKinds = map[string][]string{
 }
 
 type narrowingRow struct {
-	trade func(t *testing.T, f *signInFixture) narrowingTrade
-	// answer is the key of the golden answer the row's read token is held to, where it is not the
-	// kind's own: a kind whose narrowed token reads exactly as another kind's shares that answer.
+	trade  func(t *testing.T, f *signInFixture) narrowingTrade
 	answer string
 }
 
@@ -127,8 +125,6 @@ var narrowingRows = map[string]narrowingRow{
 	}},
 }
 
-// and pinnedMachine's fleet, whose entry names person and project. BROKER_PANE_REGISTRARS lists
-// daemonAccount, so its panes register and trade. adjust is applied to the configuration last.
 func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
 	return newSignInFixtureWith(t, func(c *oauth.Config) {

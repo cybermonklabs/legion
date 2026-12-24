@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const seededWriter = `{"kind":"user","id":"alice"}`
@@ -34,8 +35,12 @@ func copySeededRows(t testing.TB, database *store.Store, table string, columns [
 	if len(rows) == 0 {
 		return
 	}
-	landed, err := database.Pool.CopyFrom(context.Background(), pgx.Identifier{table}, columns, pgx.CopyFromRows(rows))
-	if err != nil {
+	var landed int64
+	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		var err error
+		landed, err = tx.CopyFrom(context.Background(), pgx.Identifier{table}, columns, pgx.CopyFromRows(rows))
+		return err
+	}); err != nil {
 		t.Fatalf("copy %d rows into %s: %v", len(rows), table, err)
 	}
 	if landed != int64(len(rows)) {

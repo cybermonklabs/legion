@@ -37,7 +37,6 @@ const servedWarning = "broker: Dispatch could not be asked whether a person is h
 
 var rigStart = time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 
-// line is one line a gate logged: its level, its message and each attribute as text.
 type line struct {
 	level   slog.Level
 	message string
@@ -603,15 +602,6 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	}
 }
 
-// TestACallerWithNoTimeToAskIsServedFromTheCache: a check whose caller has no more than the gate's
-// half-second reserve left asks Dispatch nothing, and is still answered from the answer the client
-// cached young (thirty seconds), as Dispatch's answer: with Dispatch answering, ada's check fills
-// the cache and the kept row, and a callout's check of her with 0.3 s left is served with no WARN
-// line and no broker_hold_unchecked_total count, and asks no second question.
-//
-// Control: the gate answering every such caller from the kept row alone, as it did; ada is served
-// with the WARN line and the count, as a person Dispatch could not be asked about, and the test
-// fails naming both.
 func TestACallerWithNoTimeToAskIsServedFromTheCache(t *testing.T) {
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	var mu sync.Mutex

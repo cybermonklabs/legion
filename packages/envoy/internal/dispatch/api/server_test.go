@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -276,6 +277,7 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
 	projectRepositoryReaders     []ServiceSubject
@@ -518,6 +520,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		QuestionMapETagKeys:      questionMapKeys,
 		DashboardAssets:          options.dashboardAssets,
 		Metrics:                  options.metrics,
+		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,

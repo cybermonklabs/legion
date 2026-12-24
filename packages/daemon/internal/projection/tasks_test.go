@@ -78,7 +78,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			}
 			branches[id] = branch
 		}
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
+		mustTaskWrite(t, recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
 		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
@@ -239,7 +239,7 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: role, Type: typ, AgentKey: "q", Agent: "builder"})
 		}
 		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
+		mustTaskWrite(t, recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
 		for task, agent := range map[string]claim.Agent{"d": "builder", "e": "tester", "g": "builder"} {
 			startStepRun(t, tx, records, key, 1, task, 1, token(agent), 1, now)
 		}

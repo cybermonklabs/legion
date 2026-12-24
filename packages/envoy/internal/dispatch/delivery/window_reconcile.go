@@ -1679,6 +1679,10 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
+func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
+}
+
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -1694,7 +1698,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo.full, numbers); err != nil {
+		if err := lockParkableLinkReadsOf(ctx, tx, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -1883,6 +1887,10 @@ const windowChecksVersionLock = `select version is not distinct from $4::bigint 
 
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
 
+func lockWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, windowFactsLock, repo, number)
+}
+
 const windowChecksCauses = `(coalesce(unread_causes, '{}'::jsonb)
 	- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
 	|| case when $5::text is null then '{}'::jsonb else jsonb_build_object($3::text, $5::text) end`
@@ -1926,7 +1934,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 			return err
 		}
 	} else {
-		if _, err := tx.Exec(ctx, windowFactsLock, repo.full, number); err != nil {
+		if err := lockWindowFacts(ctx, tx, repo.full, number); err != nil {
 			return err
 		}
 		var inserted bool
