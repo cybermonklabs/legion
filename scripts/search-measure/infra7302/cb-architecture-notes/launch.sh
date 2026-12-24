@@ -21,7 +21,7 @@ runner=${LEGION_REMOTE_TEST:?the pod names the remote runner in LEGION_REMOTE_TE
 printf 'runner %s sha256 %s\n' "$runner" "$(sha256sum "$runner" | cut -d' ' -f1)"
 exec bash "$runner" "${dry[@]}" \
   --ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
-  --class build --one-shot \
+  --class build-nosandbox --one-shot \
   --cpus 8 --mem 8Gi --work-disk 32Gi \
   --postgres-cpus 1 --postgres-mem 2Gi --postgres-data-disk 2Gi \
   --deadline 3600 --expect-secs 1800 \
