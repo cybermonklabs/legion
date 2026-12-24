@@ -819,7 +819,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		state, lastSeen := verdict.state(), target.UpdatedAt
 		if !hasEntry {
-			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
+			lastSeen = recordedLastSeen(target, known)
 		}
 		if repeat == nil && (request.ConnectedOnly || aliasTarget) && !verdict.connected() {
 			wake()

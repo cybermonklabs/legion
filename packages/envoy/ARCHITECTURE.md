@@ -123,7 +123,8 @@ The three share one module, which pins their dependency versions, and one image;
   The durable asks a failed probe again after another wait while the deferral cap has a slot for it, and otherwise decides the copy as one for a stopped session, so a failed probe loses no hand-off and no wake.
   A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
 
-- A send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the stream never holds both a copy and a hand-off of one key.
+- A send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so while every attempt of a key reaches a build that makes this lookup, the stream holds a copy or a hand-off of that key, never both.
+  Across the upgrade, only the hand-off path looks up an earlier build's id.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

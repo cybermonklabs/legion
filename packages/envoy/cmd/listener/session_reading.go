@@ -110,7 +110,7 @@ func probeUnread(w http.ResponseWriter, sessionID string, err error) int {
 	return http.StatusServiceUnavailable
 }
 
-func recordedSession(d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, known session.KnownSession, state string) (listenerwire.StoppedSessionInfo, error) {
+func recordedSession(hold *privateHold, sessionID string, entry session.SessionEntry, known session.KnownSession, state string) (listenerwire.StoppedSessionInfo, error) {
 	topics, err := hold.topics(sessionID, known.Topics)
 	if err != nil {
 		return listenerwire.StoppedSessionInfo{}, err
@@ -118,7 +118,7 @@ func recordedSession(d *listenerDeps, hold *privateHold, sessionID string, entry
 	return listenerwire.StoppedSessionInfo{
 		SessionID:    sessionID,
 		State:        state,
-		LastSeen:     stoppedLastSeen(d.sessions, sessionID, entry, known),
+		LastSeen:     recordedLastSeen(entry, known),
 		Title:        known.Title,
 		Capabilities: append([]string{}, known.Capabilities...),
 		Topics:       append([]string{}, topics...),
@@ -126,11 +126,11 @@ func recordedSession(d *listenerDeps, hold *privateHold, sessionID string, entry
 	}, nil
 }
 
-func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, known session.KnownSession) int64 {
+func recordedLastSeen(entry session.SessionEntry, known session.KnownSession) int64 {
 	if entry.UpdatedAt != 0 {
 		return entry.UpdatedAt
 	}
-	return max(sessions.LastSeen(sessionID), known.LastSeen)
+	return known.LastSeen
 }
 
 func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, known session.KnownSession, recorded, stopped bool) bool {
@@ -142,7 +142,7 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 	case verdict == sessionUnread:
 		probeUnread(w, sessionID, probeErr)
 	case verdict.runs() || stopped:
-		info, err := recordedSession(d, hold, sessionID, entry, known, verdict.viewState())
+		info, err := recordedSession(hold, sessionID, entry, known, verdict.viewState())
 		if err != nil {
 			writePrivateHoldError(w, err)
 			return true
@@ -219,7 +219,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 			continue
 		}
 		each := candidates[id]
-		info, err := recordedSession(d, hold, id, each.entry, each.record, verdict.viewState())
+		info, err := recordedSession(hold, id, each.entry, each.record, verdict.viewState())
 		if err != nil {
 			return nil, err
 		}

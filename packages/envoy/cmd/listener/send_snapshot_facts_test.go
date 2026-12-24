@@ -189,6 +189,107 @@ func TestRecordViewsAuthorizeTheSnapshotTheyExpose(t *testing.T) {
 	}
 }
 
+func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_last_seen"
+	send := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"when was this session last seen?"}`, target, privIntruder)
+	for _, view := range []struct {
+		name, method, path, body, state string
+		running                         bool
+	}{
+		{name: "list", method: http.MethodGet, path: "/v1/sessions?include=unresponsive&ids=" + target, state: string(session.Unresponsive), running: true},
+		{name: "registry_unresponsive", method: http.MethodGet, path: "/v1/registry/" + target + "?include=unresponsive", state: string(session.Unresponsive), running: true},
+		{name: "registry_stopped", method: http.MethodGet, path: "/v1/registry/" + target + "?include=stopped", state: sessionStateStopped},
+		{name: "send_unresponsive", method: http.MethodPost, path: sendRoute, body: send, state: sessionStateConnected, running: true},
+		{name: "send_stopped", method: http.MethodPost, path: sendRoute, body: send, state: sessionStateStopped},
+	} {
+		for _, interleaved := range []bool{true, false} {
+			order := "private_registration_stops_while_probed"
+			if !interleaved {
+				order = "unchanged_control"
+			}
+			t.Run(view.name+"/"+order, func(t *testing.T) {
+				t.Parallel()
+				rig := newPrivateRig(t)
+				token := rig.namedToken(privIntruder, "INFRA")
+				requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the sender's registration")
+				rig.makePrivate(t, "PRIV")
+				if view.running {
+					startSessionStandIn(t, rig.url, target, answerDone)
+				}
+				probing, answer := make(chan struct{}), make(chan struct{})
+				probed, release := sync.OnceFunc(func() { close(probing) }), sync.OnceFunc(func() { close(answer) })
+				t.Cleanup(release)
+				rig.deps.probeRequest = func(ctx context.Context, subject, reply string, header natsgo.Header) (*natsgo.Msg, error) {
+					probed()
+					select {
+					case <-answer:
+					case <-ctx.Done():
+					}
+					return rig.harness.client.RequestCore(ctx, subject, reply, header)
+				}
+				public := session.KnownSession{
+					SessionID: target, Title: "public snapshot", Capabilities: []string{"btw"},
+					Topics: []string{"notifications.team.snapshot"}, LastSeen: rig.harness.sessionClock.Now().Add(-10 * time.Minute).UnixMilli(),
+					Principal: "named:PUB:owner@example.com", PrincipalRecorded: true,
+					Scope: session.NewKnownScope("named:PUB:owner@example.com", []string{"PUB"}),
+				}
+				putSnapshotRecord(t, rig, public)
+				answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, view.method, view.path, token, view.body))
+				testwait.Receive(t, "the route to probe "+target+" once it authorized the public record", probing)
+				if interleaved {
+					privToken := rig.namedToken(target, "PRIV")
+					requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
+					entry, err := rig.deps.sessions.Get(target)
+					if err != nil {
+						t.Fatalf("read the registration of %s under PRIV: %v", target, err)
+					}
+					if entry.UpdatedAt <= public.LastSeen {
+						t.Fatalf("the registration under PRIV is dated %d, want it later than the public record's last_seen %d", entry.UpdatedAt, public.LastSeen)
+					}
+					requireStatus(t, rig.call(t, http.MethodDelete, privToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
+					testwait.Eventually(t, "the registry to keep the heartbeat of the stopped registration under PRIV", func() bool {
+						return rig.deps.sessions.LastSeen(target) == entry.UpdatedAt
+					})
+					testwait.Eventually(t, "the known-session copy to hold the scope the clean stop recorded", func() bool {
+						record, found := rig.deps.known.Get(target)
+						return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"})
+					})
+				}
+				release()
+				got := testwait.Receive(t, "the route to answer once its probe did", answers)
+				var lastSeen int64
+				var state string
+				switch view.method {
+				case http.MethodPost:
+					requireStatus(t, got, http.StatusOK, "the send to "+target)
+					sent := readSendAnswer(t, got)
+					lastSeen, state = sent.LastSeen, sent.State
+				default:
+					if view.name == "list" {
+						info, shown := listed(t, got)[target]
+						if !shown {
+							t.Fatalf("GET %s omitted %s, whose public record it authorized and whose plugin answered: %s", view.path, target, got.Body.String())
+						}
+						lastSeen, state = info.LastSeen, string(info.State)
+						break
+					}
+					requireStatus(t, got, http.StatusOK, "GET "+view.path)
+					var info listenerwire.StoppedSessionInfo
+					if err := json.Unmarshal(got.Body.Bytes(), &info); err != nil {
+						t.Fatal(err)
+					}
+					lastSeen, state = info.LastSeen, info.State
+				}
+				if state != view.state || lastSeen != public.LastSeen {
+					t.Errorf("%s %s answered state %q, last_seen %d; want state %q and the authorized public record's last_seen %d (private registration's heartbeat: %d): %s",
+						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeen(target), got.Body.String())
+				}
+			})
+		}
+	}
+}
+
 func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []bool{true, false} {

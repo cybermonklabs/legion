@@ -124,8 +124,11 @@ type TmuxPlace struct {
 // Two answers say more in Error than their status says. A request whose work on the message bus
 // got no answer, as in a NATS reconnect, is 503 with Retry-After: 1, and its Error begins with
 // "envoy: the message bus did not answer" (BUS_UNANSWERED_PREFIX in @legion/contracts,
-// contracts.BusUnansweredPrefix in the listener's module). A request body past the listener's
-// limit is 413, and its Error names that limit: "body too large: the limit is <n> bytes".
+// contracts.BusUnansweredPrefix in the listener's module), except a send whose lookup of its
+// idempotency_key's message id got no answer: it published nothing, so its Error begins with
+// MESSAGE_NOT_SENT_PREFIX (contracts.MessageNotSentPrefix) and it carries no CodeMaybeStored. A
+// request body past the listener's limit is 413, and its Error names that limit: "body too large:
+// the limit is <n> bytes".
 type APIError struct {
 	Code     string   `json:"code,omitempty"`
 	Error    string   `json:"error"`
@@ -291,17 +294,19 @@ type DispatchPost struct {
 }
 
 // SendResponse is the answer to a targeted send. Duplicate reports that JetStream already held
-// another request's copy of this message, so the stream stored nothing new; the publish still
-// reached the agent's subject. The envelope then comes from the copy the stream holds, read back
-// at the sequence its duplicate verdict named (the listener's publishHeld): that copy whole, for
-// its own sender, whose source and source_session are the request's, a token's session where the
-// request presents one; the key-taken answer, for a request that names ReadsKeyTaken
-// (ReadsHeader); and the envelope the listener built for this request, for any other, which no
-// stored message carries. A copy that names no session is whole only for its own request (the
-// same event_id). A verdict that names this request's own copy, which a resend after a lost
-// connection can, answers that copy with no Duplicate. A copy that cannot be read is the 503 with
-// Retry-After: 1 that the listener writes under its storedCopyUnreadablePrefix, never an envelope
-// the stream does not hold.
+// another request's copy of this message, so the stream stored nothing new. A send that names its
+// idempotency_key first asks the stream for that copy by its message id, where the deployed stream
+// captures the lookup's lane, and makes no publish when the stream names one; otherwise the
+// publish's duplicate verdict names the copy. The envelope then comes from the copy the stream
+// holds, read back at the sequence the lookup or the verdict named (the listener's readKeyedCopy,
+// or publishHeld for a send with no idempotency_key): that copy whole, for its own sender, whose
+// source and source_session are the request's, a token's session where the request presents one;
+// the key-taken answer, for a request that names ReadsKeyTaken (ReadsHeader); and the envelope the
+// listener built for this request, for any other, which no stored message carries. A copy that
+// names no session is whole only for its own request (the same event_id). A verdict that names
+// this request's own copy, which a resend after a lost connection can, answers that copy with no
+// Duplicate. A copy that cannot be read is the 503 with Retry-After: 1 that the listener writes
+// under its storedCopyUnreadablePrefix, never an envelope the stream does not hold.
 // What recognises that repeat, and for how long, is stated on DELIVERY_DUPLICATE_WINDOW_MS in
 // @legion/contracts (contracts.DeliveryDuplicateWindow in the listener's module). It can be true
 // for a send that names its idempotency_key, whatever the key's form, which the listener stores
