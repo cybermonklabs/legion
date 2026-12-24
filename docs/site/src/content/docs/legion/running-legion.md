@@ -1953,6 +1953,10 @@ A role whose plan block or repository file names a `model` uses that model inste
 
 ## Check and start the daemon
 
+Install `legion` and `legiond` from the same release beside each other.
+`legion start` and `legion config check` replace the CLI process with `legiond`; they do not
+leave a wrapper process running. If `legiond` is missing, the command names its expected path.
+
 Validate the file first. `legion config check` checks the configuration, environment and files
 without starting anything, running a key command or writing a file. It does not check the
 boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
@@ -1977,23 +1981,27 @@ dispatch and that names a model must resolve to it, with a key that works. A mod
 settings or an issue's plan names is not resolved at boot. Nothing restarts the daemon on its own,
 so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it, and
 `legion legions` lists the daemons registered on the machine.
+The daemon holds a lock on its state directory until it exits. Stop and restart check its identity
+through a local control socket; if it does not answer, the commands signal no process. To stop a
+daemon from the previous release, use its supervisor once.
 
-The `legion` binary the daemon runs and the worker image must come from the same commit. The
-image carries that binary, which embeds Legion's role prompts, at `/opt/legion/bin/legion` and
+The `legion` and `legiond` binaries the daemon runs and the worker image must come from the same
+commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, and
 Legion's two Oh My Pi plugins at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, so you can
-take all three from the image you pinned:
+take all four from the image you pinned:
 
 ```sh
 image=ghcr.io/cybermonklabs/legion-worker@sha256:<digest>
 id=$(docker create --platform linux/amd64 "$image")
 docker cp "$id:/opt/legion/bin/legion" ./legion
+docker cp "$id:/opt/legion/bin/legiond" ./legiond
 docker cp "$id:/opt/legion/pi-envoy" ./pi-envoy
 docker cp "$id:/opt/legion/pi-legion" ./pi-legion
 docker rm "$id"
 ```
 
-The binary is static and built for linux/amd64. Elsewhere, build `legion` from the same commit
-with Go.
+The binaries are static and built for linux/amd64. Elsewhere, build `legion` and `legiond` from the
+same commit with Go.
 
 ## Start the controller
 
@@ -2074,9 +2082,10 @@ The controller runs in your terminal as an interactive Oh My Pi session. It read
 its own, never `legion.yaml`; the repository's `deploy/kubernetes/daemon/controller.yaml.example` is
 the complete shape (rendered in the [configuration reference](/legion/legion/reference/config/)):
 
-1. Install Oh My Pi, then Legion's two plugins from the same image as the daemon
-   (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`, copied out as above). Set
-   `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
+   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from the
+   same image as the daemon (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`,
+   copied out as above). Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller
@@ -2101,7 +2110,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 ## Upgrade
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
-   `legion` binary and both plugins from it.
+   `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
+   `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
+   beside `legion`.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
    `legion config check --config legion.yaml`.
 
@@ -2152,10 +2163,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    repository's `docs/kubernetes/cutting-over-to-the-pod-owned-disk.md` ("Cutting over to the pod-owned disk") has the procedure, the
    audit that finds any claim left behind, and what rolling the image back needs.
 
-3. **Restart the daemon** with the new binary: stop it through your supervisor (or
-   `legion stop --config legion.yaml`) and start it again. `legion restart <PROJECT>` does both in
-   the shell it runs in, from the configuration the stopped daemon recorded. The new daemon probes
-   the new image before it serves.
+3. **Restart the daemon** with the new binary. If the running daemon predates the control socket,
+   stop it through its supervisor once, then start it again. Otherwise, stop it through the
+   supervisor or `legion stop --config legion.yaml` and start it again. `legion restart <PROJECT>`
+   does both in the shell it runs in, from the configuration the stopped daemon recorded. The new
+   daemon probes the new image before it serves.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more

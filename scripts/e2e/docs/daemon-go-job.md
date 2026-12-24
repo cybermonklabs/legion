@@ -26,6 +26,8 @@ The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`,
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
 It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
+It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name.
 It refuses a name absent from all the packages.
