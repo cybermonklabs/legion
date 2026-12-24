@@ -245,7 +245,7 @@ async function pressSquares(page: Page): Promise<void> {
   );
   expect(await designFindings(page, ROOT, "presses")).toEqual([]);
   const reaching = `<style>
-  .reach::after { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
+  .reach::before { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
 </style>`;
   const covered = await read(
     page,
