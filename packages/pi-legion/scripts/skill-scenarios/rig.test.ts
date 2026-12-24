@@ -2137,7 +2137,7 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   writeFileSync(
     entry,
     '#!/usr/bin/env bash\n[ "$1" = launch ] || exit 1\nrm -f -- "$3"\n' +
-      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []}' "$2" >"$3"\n`,
+      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: [], start: "Start as the label daemon says."}' "$2" >"$3"\n`,
     { mode: 0o755 }
   );
   mkdirSync(path.join(work, "profile/home"), { recursive: true });
@@ -2196,6 +2196,8 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   expect(read("pane.env")).toContain("DISPATCH_URL=http://127.0.0.1:2\n");
   expect(read("pane.env")).toContain(`DISPATCH_TOKEN_FILE=${work}/services/dispatch-token\n`);
   expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
+  expect(read("pane.env")).toContain(`ENVOY_CARD_WAKE_RECORD_FILE=${R}/card-wake.jsonl\n`);
+  expect(read("start.txt")).toBe("Start as the label daemon says.");
 });
 
 describe("role_pane", () => {

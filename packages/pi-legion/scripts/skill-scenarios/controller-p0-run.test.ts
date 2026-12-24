@@ -293,10 +293,17 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
-const T36_STARTUP_TURN_CAP_MS = "3000";
+interface RpcLine {
+  ms: number;
+  sent?: { type?: string; message?: string };
+  got?: { type?: string; message?: { details?: Record<string, unknown> } };
+}
+
+const WAKE_FOR_ONE_CARD =
+  "1 Envoy message above arrived with no turn to read it: read it and act on it.";
 
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
+  "controller-p0 T36: the label's controller holds its kept tick until the daemon's start, runs the start turn and the tick's wake turn, and exits idle",
   () => {
     if (process.env.TEST_SRCDIR) {
       for (const [name, value] of Object.entries(prebuilt)) {
@@ -311,9 +318,7 @@ test.skipIf(skip)(
     const work = path.join(workRoot, "kept-tick");
     try {
       runShell(work, [rig, "profile", "tick", root]);
-      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
-      });
+      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
@@ -330,8 +335,7 @@ test.skipIf(skip)(
       });
       expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
       expect(existsSync(path.join(run, "held.txt"))).toBe(false);
-      const rpc = readJsonLines<{ sent?: { type?: string } }>(path.join(run, "rpc.jsonl"));
-      expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
+      const rpc = readJsonLines<RpcLine>(path.join(run, "rpc.jsonl"));
 
       const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
       const summary = `tick on ${project}`;
@@ -349,7 +353,7 @@ test.skipIf(skip)(
         `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
       );
       expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
-      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T36_STARTUP_TURN_CAP_MS}\n`);
+      expect(paneEnv).not.toContain("ENVOY_STARTUP_TURN_CAP_MS=");
       expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
       const controllerRoot = path.join(
         root,
@@ -367,7 +371,7 @@ test.skipIf(skip)(
       ).toBe(false);
       expect(read("envoy-sent.jsonl")).toBe("");
 
-      const daemon = readJsonLines<{ path: string; status: number }>(
+      const daemon = readJsonLines<{ at: string; path: string; status: number }>(
         path.join(runEvidenceDir(run), "daemon.log")
       );
       expect(daemon).toContainEqual(
@@ -377,6 +381,22 @@ test.skipIf(skip)(
         expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
       );
       expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
+      const ready = daemon.find(({ path, status }) => path === "/legion/v1/claims/ready" && status === 204);
+      const held = rpc.find(
+        ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
+      );
+      const prompts = rpc.filter(({ sent }) => sent?.type === "prompt");
+      expect(prompts.map(({ sent }) => sent?.message)).toEqual([launch.start]);
+      const [start] = prompts;
+      if (ready === undefined || held === undefined || start === undefined)
+        throw new Error("the run lacks the ready's 204, the held card or the start");
+      expect(start.ms).toBeGreaterThanOrEqual(Date.parse(ready.at));
+      expect(start.ms).toBeGreaterThanOrEqual(held.ms);
+      expect(
+        readJsonLines<Record<string, unknown>>(path.join(run, "card-wake.jsonl")).filter(
+          (step) => "woke" in step
+        )
+      ).toEqual([{ woke: 1 }]);
       const sessions = path.join(run, "sessions");
       const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter(
         (file) => file.endsWith(".jsonl")
@@ -395,11 +415,19 @@ test.skipIf(skip)(
         type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
       );
       expect(card).toBeGreaterThanOrEqual(0);
-      const [reply] = assistants;
-      if (reply === undefined || assistants.length !== 1)
-        throw new Error(`expected one controller reply, got ${assistants.length}`);
-      expect(reply.i).toBeGreaterThan(card);
-      expect(JSON.stringify(reply.content)).toContain(MODEL_STANDIN_MESSAGE);
+      const wake = entries.findIndex(
+        ({ type, customType, content }) =>
+          type === "custom_message" && customType === "envoy-message" && content === WAKE_FOR_ONE_CARD
+      );
+      if (assistants.length !== 2)
+        throw new Error(`expected two controller replies, got ${assistants.length}`);
+      const [startReply, tickReply] = assistants;
+      expect(startReply?.i).toBeGreaterThan(card);
+      expect(wake).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
+      expect(tickReply?.i).toBeGreaterThan(wake);
+      for (const { content } of assistants) {
+        expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
+      }
     } finally {
       dropRunDatabases(work);
     }

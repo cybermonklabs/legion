@@ -87,10 +87,23 @@ notice() {
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
 }
+wake_turn() {
+  printf '{"woke":1}\n' >>"$ENVOY_CARD_WAKE_RECORD_FILE"
+  : >"$run/fake-omp.streaming"
+  echo '{"type":"agent_start"}'
+  echo '{"type":"message_end","message":{"role":"custom","customType":"envoy-message","content":"1 Envoy message above arrived with no turn to read it: read it and act on it.","details":{"localNotice":true}}}'
+  sleep 0.2
+  rm -f "$run/fake-omp.streaming"
+  echo '{"type":"agent_end"}'
+}
 (sleep 0.5 &&
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
   printf . >>"$run/rpc.wake" &&
+  if jq -e '.controller.card' "$plan" >/dev/null; then
+    sleep 0.3
+    echo '{"type":"message_end","message":{"role":"custom","customType":"envoy-message","details":{"envoyCard":"kept-tick","handOver":"startup","wake":"startup"}}}'
+  fi &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
 turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
@@ -105,7 +118,7 @@ while IFS= read -r line; do
         jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
       else
         jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
-        turn &
+        if jq -e .controller "$plan" >/dev/null; then { turn && wake_turn; } & else turn & fi
       fi
     fi
     ;;
@@ -128,6 +141,7 @@ interface FakeOmpPlan {
   turnBeforePromptReply?: boolean;
   reminders?: number;
   notice?: { acts?: number; ends: number; held?: boolean };
+  controller?: { card: boolean };
 }
 
 let fakeOmpRelease: FakeRelease | undefined;
@@ -147,6 +161,7 @@ function rpcRun(
     sessions,
     notice,
     env = {},
+    start,
   }: {
     thens?: string[];
     check?: string;
@@ -155,6 +170,7 @@ function rpcRun(
     sessions?: string;
     notice?: string;
     env?: Record<string, string>;
+    start?: string;
   } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
@@ -177,9 +193,11 @@ function rpcRun(
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
       `FAKE_OMP_EVIDENCE=${evidence}`,
       ...(pane.lines ?? []),
+      ...(start === undefined ? [] : [`ENVOY_CARD_WAKE_RECORD_FILE=${R}/card-wake.jsonl`]),
       "",
     ].join("\n")
   );
+  if (start !== undefined) writeFileSync(path.join(R, "start.txt"), start);
   const files = (kind: string, texts: string[]) =>
     texts.map((text, i) => {
       const file = path.join(R, `${kind}-${i + 1}.txt`);
@@ -196,6 +214,9 @@ function rpcRun(
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
     ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
     ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
+    ...(start === undefined
+      ? []
+      : ["rpc_reports_activity=0 rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl"]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -505,6 +526,70 @@ describe("launch_rpc", () => {
     if (end === undefined || look === undefined)
       throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
     expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
+  });
+
+  const CONTROLLER_START = "Legion controller start: the daemon's own words, from the label.";
+  type Frame = {
+    ms: number;
+    sent?: { type?: string; message?: string };
+    got?: { type?: string; message?: { details?: Record<string, unknown> } };
+  };
+  const framesOf = (file: string) =>
+    readFileSync(file, "utf8")
+      .trimEnd()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Frame);
+
+  test("a controller's run sends the label's start once its claim is ready and its kept card is held, and ends on the turn the card wake opens", () => {
+    const run = rpcRun(
+      "rpc-controller-start",
+      { controller: { card: true } },
+      [],
+      {},
+      { start: CONTROLLER_START }
+    );
+    expect({ code: run.code, stderr: run.stderr, out: run.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    const frames = framesOf(path.join(run.R, "rpc.jsonl"));
+    const prompts = frames.filter(({ sent }) => sent?.type === "prompt");
+    expect(prompts.map(({ sent }) => sent?.message)).toEqual([CONTROLLER_START]);
+    const card = frames.find(
+      ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
+    );
+    const wake = frames.find(
+      ({ got }) => got?.type === "message_end" && got.message?.details?.localNotice === true
+    );
+    const ends = frames.filter(({ got }) => got?.type === "agent_end");
+    if (card === undefined || wake === undefined || prompts[0] === undefined)
+      throw new Error(`no held card, start or wake message in ${path.join(run.R, "rpc.jsonl")}`);
+    expect(prompts[0].ms).toBeGreaterThanOrEqual(card.ms);
+    expect(ends.at(-1)?.ms ?? 0).toBeGreaterThanOrEqual(wake.ms);
+    expect(readFileSync(path.join(run.R, "card-wake.jsonl"), "utf8")).toBe('{"woke":1}\n');
+  });
+
+  test("a controller's run whose kept card is never held sends no start and fails naming the card", () => {
+    const run = rpcRun(
+      "rpc-controller-no-card",
+      { controller: { card: false } },
+      [],
+      {},
+      { start: CONTROLLER_START, bound: 2 }
+    );
+    expect({
+      code: run.code,
+      refusal: run.stderr.trimEnd().split("\n").at(-1),
+      prompts: framesOf(path.join(run.R, "rpc-sent.jsonl")).filter(
+        ({ sent }) => sent?.type === "prompt"
+      ),
+    }).toEqual({
+      code: 1,
+      refusal: `skill-scenarios: the kept tick's card was not held by the run's deadline: ${path.join(run.R, "rpc-events.jsonl")} holds no message_end of a card with handOver "startup", so the controller's start was not sent`,
+      prompts: [],
+    });
   });
 
   test("launch_rpc waits on the claim's ready, each answer and Oh My Pi's exit, and polls for none", () => {

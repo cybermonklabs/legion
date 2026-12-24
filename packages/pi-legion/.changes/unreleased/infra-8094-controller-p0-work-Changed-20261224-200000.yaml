@@ -11,6 +11,10 @@ body: |-
     label-texts.sh call of that process takes that key. `launch_rpc` waits on facts in place of
     polls: the claim's ready on a byte the daemon stand-in writes (`--wake`), each RPC answer on
     its frame, a look that missed on the session's settling, and Oh My Pi's exit on the process.
+    A controller-p0 run now sends the controller the daemon's start, the label launch answer's
+    `start`, once the claim is ready and the kept tick's card is held, as the daemon's shim does,
+    and ends on the card wake's turn (`ENVOY_CARD_WAKE_RECORD_FILE`); the card no longer waits out
+    a startup cap, and `SKILL_SCENARIOS_STARTUP_TURN_CAP_MS` is gone.
 time: 2026-12-24T20:00:00Z
 custom:
     Issue: infra-8094-controller-p0-work

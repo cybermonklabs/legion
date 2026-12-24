@@ -438,15 +438,6 @@
 #                                 bound (run_deadline)
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
-#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
-#                                 `batch-scored`: a whole number from 1 to 30000, the
-#                                 controller's ENVOY_STARTUP_TURN_CAP_MS (controller_launch):
-#                                 pi-envoy's cap on its sent start-turn mark, which holds the kept
-#                                 tick's card until it passes, since the daemon stand-in sends no
-#                                 start; unset, the pane names none and the plugin waits its default,
-#                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
-#                                 Production never sets this; controller-p0-run.test.ts's T36 sets
-#                                 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -601,9 +592,12 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt. A run settles when the turn ends
-# before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set, and
-# RPC confirms the session is idle. A controller sends no activity report.
+# controller's role topic before launch. The rig stands in for the daemon's shim: once the claim
+# is ready and the kept tick's card is held, it sends the launch answer's start, the daemon's own
+# words (rpc_start_controller). The start turn ends, the card wake (ENVOY_CARD_WAKE_RECORD_FILE)
+# records {"woke":1} and opens the tick's turn, and the run settles when that turn's agent_end has
+# neither willContinue nor awaitingAsyncWork set and RPC confirms the session is idle. A controller
+# sends no activity report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
 # Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
@@ -2679,8 +2673,9 @@ controller_launch() {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ] ||
-    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
+  echo "ENVOY_CARD_WAKE_RECORD_FILE=$R/card-wake.jsonl" >>"$R/pane.env"
+  jq -ej '.start' "$R/texts/launch-answer.json" >"$R/start.txt" ||
+    fail "the label's launch answer $R/texts/launch-answer.json holds no start, the daemon's start message for its controller"
 }
 
 pod_standins() {
@@ -2787,6 +2782,7 @@ controller_plugin_inventory() {
 
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
+  local rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
@@ -4117,10 +4113,6 @@ cmd_batch_scored() {
     fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
-  if ! [[ ${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1} =~ ^[1-9][0-9]{0,4}$ ]] ||
-    [ "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1}" -gt 30000 ]; then
-    fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS '${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS}' is not a whole number from 1 to 30000"
-  fi
   case=$("$case_reader") || exit 1
   shift 2
   for label in "$@"; do

@@ -207,6 +207,9 @@ func TestRigLaunch(t *testing.T) {
 		if string(got.Published[0].Notice) != publishes[0].Payload {
 			t.Errorf("the answer's notice = %s, want the payload the listener received, %s", got.Published[0].Notice, publishes[0].Payload)
 		}
+		if got.Start != ControllerStartMessage {
+			t.Errorf("the answer's start = %q, want the daemon's start message %q", got.Start, ControllerStartMessage)
+		}
 	})
 
 	t.Run("an owner's launch with planGuidanceFile holds the guidance", func(t *testing.T) {
@@ -367,6 +370,7 @@ type rigLaunchAnswer struct {
 	SystemPromptFile string             `json:"systemPromptFile"`
 	Env              map[string]string  `json:"env"`
 	Published        []rigLaunchPublish `json:"published"`
+	Start            string             `json:"start,omitempty"`
 }
 
 type rigLaunchPublish struct {
@@ -526,6 +530,9 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	for _, variable := range variables {
 		name, value, _ := strings.Cut(variable, "=")
 		answer.Env[name] = value
+	}
+	if role == claim.RoleController {
+		answer.Start = ControllerStartMessage
 	}
 
 	if len(req.Notices) > 0 && role != claim.RoleArchitect && role != claim.RoleController {

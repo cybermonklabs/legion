@@ -10,6 +10,8 @@ rpc_notice_publish=()
 rpc_notice_pid=''
 rpc_wake=''
 rpc_answered=''
+rpc_controller_start=''
+rpc_card_wakes=''
 
 rpc_now() {
   local t=$EPOCHREALTIME
@@ -75,6 +77,7 @@ rpc_settled() {
   read -r state ended started continuation < <(rpc_turn "$1")
   [ "$state" = ended ] || return 1
   [ -z "${2:-}" ] || [ "$ended" -lt "$2" ] || return 1
+  [ -z "$rpc_controller_start" ] || { rpc_woke && rpc_wake_turn_ended; } || return 1
   [ "$(rpc_state)" = false ] || return 1
   if [ "$rpc_reports_activity" = 0 ]; then
     [ -z "$continuation" ]
@@ -82,6 +85,41 @@ rpc_settled() {
   fi
   activity=$(rpc_activity "$started")
   [[ $activity == "false null"* ]]
+}
+
+rpc_card_held() {
+  jq -e -s 'any(.[]; (.got | type) == "object" and .got.type == "message_end"
+    and (try .got.message.details.handOver catch null) == "startup")' "$R/rpc-events.jsonl" >/dev/null
+}
+
+rpc_woke() {
+  [ -f "$rpc_card_wakes" ] && jq -e -s 'any(.[]; .woke == 1)' "$rpc_card_wakes" >/dev/null 2>&1
+}
+
+rpc_wake_turn_ended() {
+  jq -e -s '[.[] | select((.got | type) == "object")] as $frames
+    | ([$frames[] | select(.got.type == "message_end"
+        and (try .got.message.details.localNotice catch null) == true)] | last) as $wake
+    | $wake != null and any($frames[]; .got.type == "agent_end" and .ms >= $wake.ms)' "$R/rpc-events.jsonl" >/dev/null
+}
+
+# rpc_start_controller <start file> <deadline, epoch ms>: the rig stands in for the daemon's shim,
+# which writes the daemon's start to the controller's stdin as it answers claims/ready; the rig
+# writes it once the kept tick's card is held as well, so the card is read in a turn of its own.
+rpc_start_controller() {
+  local now left id
+  until rpc_card_held; do
+    kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the kept tick's card was held; see $R/omp-stderr.txt"
+    now=$(rpc_now)
+    left=$(($2 - ${now#* }))
+    [ "$left" -gt 0 ] ||
+      fail "the kept tick's card was not held by the run's deadline: $R/rpc-events.jsonl holds no message_end of a card with handOver \"startup\", so the controller's start was not sent"
+    read -r -t "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")" -N 1 -u "$rpc_wake" _ || :
+  done
+  id=prompt-${EPOCHREALTIME/./}
+  rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')"
+  [ "$(rpc_answer "$id" success)" = true ] ||
+    fail "Oh My Pi did not take the controller's start within 30 s; see $R/rpc-events.jsonl"
 }
 
 rpc_ready() {
@@ -208,6 +246,10 @@ rpc_bound() {
     reason="the turn ended at or after the deadline"
   elif [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
     reason="a turn running"
+  elif [ -n "$rpc_controller_start" ] && ! rpc_woke; then
+    reason="the card wake wrote no {\"woke\":1} line to $rpc_card_wakes"
+  elif [ -n "$rpc_controller_start" ] && ! rpc_wake_turn_ended; then
+    reason="no turn that opened on the card wake's message ended"
   elif [ "$running" = true ]; then
     reason="background work running: ${kinds:-of no kind it names}"
   elif [ -n "${at:-}" ] && [ "$at" != null ]; then
@@ -284,11 +326,12 @@ for var in "\${vars[@]}"; do export "\$var"; done
       t=\$EPOCHREALTIME s=\${t%.*} u=\${t#*.}
       case \$frame in '{'*) ;; *) frame=\$(jq -Rn --arg f "\$frame" '\$f') ;; esac
       printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "\$s" "\$u" "\$s\${u:0:3}" "\$frame"
-      # Once its line is in the file, a turn's end or the session's settling wakes the rig's look
-      # at the run (rpc_rest), and an answer the wait for it (rpc_answer); the output's end, at
-      # Oh My Pi's exit, wakes both.
+      # Once its line is in the file, a turn's end, the session's settling or the kept card's hold
+      # wakes the rig's look at the run (rpc_rest, rpc_start_controller), and an answer the wait for
+      # it (rpc_answer); the output's end, at Oh My Pi's exit, wakes both.
       case \$frame in
       *'"type":"agent_end"'* | *'"type":"session_settled"'*) printf . >&3 ;;
+      *'"type":"message_end"'*'"handOver":"startup"'*) printf . >&3 ;;
       *'"type":"response"'*) printf . >&4 ;;
       esac
     done
@@ -313,6 +356,7 @@ EOF
       local ready_at epoch_deadline
       ready_at=$(rpc_now)
       epoch_deadline=$((${ready_at#* } + bound * 1000))
+      [ -z "$rpc_controller_start" ] || rpc_start_controller "$rpc_controller_start" "$epoch_deadline"
       if ! rpc_wait "$launched" "$epoch_deadline" epoch-ms; then
         rpc_bound "$bound" "$launched" "$epoch_deadline"
         return 0

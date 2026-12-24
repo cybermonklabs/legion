@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    `TestRigLaunch`'s answer for a controller holds `start`, the daemon's own `ControllerStartMessage`,
+    which the skill-scenario rig sends its controller as the daemon's shim does once the claim is
+    ready.
+time: 2026-12-24T20:02:00Z
+custom:
+    Issue: infra-8094-controller-p0-work
