@@ -23,9 +23,9 @@ go_test(
     ],
     tools = ["quint"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
