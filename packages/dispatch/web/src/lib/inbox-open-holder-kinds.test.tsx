@@ -10,7 +10,7 @@ import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { statesOf } from "../__tests__/registry-states";
 import { test } from "../__tests__/unmounting-test";
 import { api } from "../api/client";
-import { agentMessagesQuery, issueQuery } from "../api/queries";
+import { agentMessagesQuery, issueDocumentAsksQuery, issueQuery } from "../api/queries";
 import type {
   Agent,
   Artifact,
@@ -677,6 +677,7 @@ test("a comment thread alone in its early stage, then moved by its document unde
   const queries = threadReads("Agreed, raise it.");
   queries.setQueryData(["artifact", "artifact-1", "blocks"], []);
   queries.setQueryData(["asks", "CORE-1"], []);
+  queries.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, []);
   const documents = fakeDocumentRuntime();
   const threadIn = (stage: string) => (result: HTMLElement) => {
     expect(result.querySelector(`${stage} [data-inbox-thread="comment-1"]`)?.textContent).toContain(

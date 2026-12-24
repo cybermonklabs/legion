@@ -15,7 +15,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentMessagesQuery, issueDocumentAsksQuery } from "../../api/queries";
 import type {
   Agent,
   Artifact,
@@ -192,6 +192,7 @@ function seedSpec(queries: QueryClient, closed = false): void {
   queries.setQueryData(["artifact", SPEC.id, "blocks"], []);
   queries.setQueryData(["artifact", SPEC.id, "asks"], []);
   queries.setQueryData(["asks", "CORE-1"], []);
+  queries.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, []);
   spies.push(
     spyOn(api, "getIssue").mockResolvedValue({
       closed_at: closed ? "2026-10-05T00:00:00Z" : null,

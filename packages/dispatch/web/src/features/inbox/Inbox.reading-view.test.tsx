@@ -1087,7 +1087,9 @@ test("at 390 px the column keeps the strip's band as its scroll padding after th
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
   const padded = (scroller: HTMLElement) =>
-    scroller.closest('[class*="[&_[data-testid=inbox-pane-scroller]]:scroll-pt-11"]') !== null;
+    scroller.closest(
+      '[class*="[&_[data-testid=inbox-pane-scroller]]:scroll-pt-(--phone-strip)"]'
+    ) !== null;
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(shortRow("ask-b"));
