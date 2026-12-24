@@ -136,6 +136,9 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 	})
 
+	// The session's direct replies are written as rows: the shared agent token replyTo sends acts
+	// as no person and proves no session, so while VAULT is private the sight gate holds
+	// POST /messages/{id}/reply to a conversation with s1 (access.PartyClause over its parties).
 	roots := map[string]string{}
 	for _, login := range []string{"alice", "bob"} {
 		response := postAgentMessage(t, handler, "s1", map[string]any{"body": "Please check the server.", "delivery": "btw"}, login)
@@ -144,9 +147,10 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 		root := decodeBody[model.Message](t, response)
 		roots[login] = root.ID
-		if response := replyTo(t, handler, root.ID, "The server is ready."); response.Code != http.StatusCreated {
-			t.Fatalf("reply to %s: %d %s", login, response.Code, response.Body.String())
-		}
+		seedExec(t, deps.Store, "the session's reply to "+login, `
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select direct_session_id, id, id, '{"kind":"session","id":"s1"}'::jsonb, $2::text from comments where id = $1`,
+			root.ID, "The server is ready.")
 	}
 
 	t.Run("with direct replies", func(t *testing.T) {
