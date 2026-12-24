@@ -22,6 +22,7 @@ go_library(
     name = "topology",
     srcs = [
         "apply.go",
+        "captures.go",
         "check.go",
         "create.go",
         "filestore.go",
@@ -43,6 +44,8 @@ go_test(
     srcs = [
         "create_test.go",
         "export_test.go",
+        "first_creation_test.go",
+        "hold_test.go",
         "isolation_test.go",
         "provision_test.go",
         "show_internal_test.go",

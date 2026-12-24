@@ -39,14 +39,14 @@ func messageTTLFaults(stores []topology.Store) (declared, faults []string) {
 func TestTheSessionConsumersRowTakesAThirtyDayKeyTTL(t *testing.T) {
 	t.Parallel()
 	rows := func() []topology.Store {
-		return append(topology.Declared(), topology.SessionConsumersInput(), topology.MailboxFixedSettings(), topology.TransfersFixedSettings())
+		return append(topology.Declared(), topology.SessionConsumersInput(), topology.TransfersFixedSettings())
 	}
 	declared, faults := messageTTLFaults(rows())
 	if len(faults) > 0 {
 		t.Fatalf("per-message TTL declarations break the rule: %v", faults)
 	}
 	sessions := "KV_" + topology.SessionConsumersBucket
-	if want := []string{"KV_" + topology.FanoutStateBucket, sessions, topology.MailboxStream}; !slices.Equal(declared, want) {
+	if want := []string{topology.MailboxStream, "KV_" + topology.FanoutStateBucket, sessions}; !slices.Equal(declared, want) {
 		t.Fatalf("the rows that take a per-message TTL are %v, want %v", declared, want)
 	}
 	keyTTL := bus.KnownSessionBucketMaxAge

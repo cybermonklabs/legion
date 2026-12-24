@@ -45,11 +45,12 @@ var (
 	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
-// TestMain runs every test, and each envoy-infra it starts, under the pod input with which apply
-// applies every row with the pre-cut grant, as on a stack with no callout under
-// ENVOY_TOPOLOGY_HOLD=off.
+// TestMain runs every test, and each envoy-infra it starts, under the pod input of a stack with no
+// callout before its cut, under the hold, the production default: apply expects the pre-cut grant
+// and makes ENVOY_NOTIFICATIONS only past the deny read, which the release's empty family table
+// refuses.
 func TestMain(m *testing.M) {
-	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "off"}} {
+	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "reserved"}} {
 		if err := os.Setenv(setting[0], setting[1]); err != nil {
 			fmt.Fprintf(os.Stderr, "set %s: %v\n", setting[0], err)
 			os.Exit(1)
@@ -806,10 +807,69 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 	require.Positive(t, owed, "the table's unresolved row and held settings print as owed")
 }
 
+// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures.
+var notificationFamilies = []string{
+	"private.*.notifications.legion.*.wake",
+	"notifications.envoy.agentinput.cut",
+	"notifications.envoy.context.>",
+	"notifications.envoy.retire.*",
+	"notifications.envoy.fanout.owner.>",
+	"notifications.envoy.authority.>",
+	"notifications.envoy.deadletter.*.*",
+	"notifications.envoy.deadletter.r.*.*",
+	"notifications.envoy.catchup.visibility",
+	"notifications.envoy.catchup.witness",
+	"notifications.envoy.hold.barrier",
+	"notifications.envoy.mark.owner.>",
+	"notifications.envoy.ownerwake.>",
+}
+
+func deniedReason() string {
+	refused := make([]string, len(notificationFamilies))
+	for i, family := range notificationFamilies {
+		refused[i] = family + ": the release's family table is empty, so it judges no family's writers"
+	}
+	return "the deny read refuses the captures of " + topology.Stream + ": " + strings.Join(refused, " | ")
+}
+
+// wantDenied reads an apply on a hub that lacks ENVOY_NOTIFICATIONS: the release's empty family
+// table refuses the protected families its create captures, so apply makes nothing of it, prints
+// it and its declared consumer owed beside lines, names the refusal, and exits 1.
+func (got result) wantDenied(t *testing.T, lines ...string) {
+	t.Helper()
+	got.wantBesideOwed(t, 1, append(slices.Clone(lines), "left consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream+
+		" unmade: its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream")...)
+	require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+" unmade: "+deniedReason())
+	require.Contains(t, got.stderr, "envoy-infra topology apply: makes nothing of stream "+topology.Stream+": "+deniedReason()+"\n")
+}
+
+// heldLines are an apply's lines of ENVOY_NOTIFICATIONS once the stack's operator made it.
+func heldLines() []string {
+	return []string{"held stream " + topology.Stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it to its stack's Envoy operator, who makes and changes it by held provisioning"}
+}
+
+// makeReserved makes ENVOY_NOTIFICATIONS with its complete row but its keyed lanes and a stream
+// identity, as the stack's Envoy operator's held provisioning does, outside the topology Job.
+func (h *hub) makeReserved(t *testing.T) {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.Stream {
+			continue
+		}
+		config := row.CreateConfig()
+		config.Metadata[topology.StreamIDMetadataKey] = "0123456789abcdef0123456789abcdef"
+		var made nats.StreamInfo
+		h.open(t, user("admin")).api(t, jsAPI+"STREAM.CREATE."+topology.Stream, config, &made)
+		require.Equal(t, topology.Stream, made.Config.Name)
+		return
+	}
+	t.Fatalf("the table holds no row %s", topology.Stream)
+}
+
 func madeLines() []string {
 	var made []string
 	for _, store := range topology.Declared() {
-		if store.Unresolved() || store.Copied {
+		if store.Unresolved() || store.Copied || store.Reserved {
 			continue
 		}
 		made = append(made, "made stream "+store.Name())

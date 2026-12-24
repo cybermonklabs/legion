@@ -153,12 +153,29 @@ type fanoutTerm struct {
 	perPartition *Number
 }
 
-func fanoutPartitions(perPartition Number) *Number {
-	each := perPartition.Value + " (" + perPartition.Source + ")"
-	if perPartition.Value == "" {
-		each = "a count owed by " + perPartition.Owed
+const (
+	fanoutMaxPartitions   = 256
+	fanoutPartitionsBound = "FANOUT_MAX_PARTITIONS, the partition count's upper bound (INFRA-8633's architect, Envoy 2026-12-24: 249b7547; dispatch://INFRA-8633/spec@v96, R2): INFRA-8632 declares 256, and fan-out refuses a count above 256 at its start"
+)
+
+func partitionsTimes(perPartition Number, partitions int, bound string) *Number {
+	n, err := strconv.Atoi(perPartition.Value)
+	if err != nil {
+		panic(fmt.Sprintf("topology: the count on one partition %q is no integer", perPartition.Value))
 	}
-	return &Number{Owed: "INFRA-8633: the partition count its review selects, times " + each + " on each partition"}
+	return &Number{
+		Value:       strconv.Itoa(n * partitions),
+		Source:      fmt.Sprintf("P = %d%s, × %d on each partition (%s)", partitions, bound, n, perPartition.Source),
+		Query:       perPartition.Query,
+		EvaluatedAt: perPartition.EvaluatedAt,
+	}
+}
+
+func fanoutPartitions(perPartition Number) *Number {
+	if perPartition.Value == "" {
+		return &Number{Owed: fmt.Sprintf("%s; on each of P = %d partitions (%s)", perPartition.Owed, fanoutMaxPartitions, fanoutPartitionsBound)}
+	}
+	return partitionsTimes(perPartition, fanoutMaxPartitions, " ("+fanoutPartitionsBound+")")
 }
 
 func partitioned(stream string, term Term, perPartition Number) fanoutTerm {
@@ -167,18 +184,22 @@ func partitioned(stream string, term Term, perPartition Number) fanoutTerm {
 }
 
 const (
-	owedQueries      = "packages/envoy/docs/queries/ at legion/INFRA-8286's bbff7b91b0905f120b388960ed3dbe06fca76966"
-	owedInputsRule   = "dispatch://INFRA-8633/comment/b478bbd3-12e8-48cd-b4fc-6d417d4a230b; this issue's architect, Envoy 2026-12-23T14:22Z"
-	owedMeasuredDay  = "over the measured day, the one day every input reads: INFRA-7049's own day, a complete UTC day among its seven that its flags do not exclude, with the 72 hours before it covered and no native session running in it or in those 72 hours; each kept-copy dead letter of a sender notice is taken out (" + owedInputsRule + ")"
-	owedAbsent       = "INFRA-8286: A, the absent population, the sessions absent within the 72-hour absence bound (protocol.AbsenceLimit), from R10's registration and relay-socket records over the measured day and the 72 hours before it: a session is present at a minute where it has an accepted registration within SessionLiveWindow (300 s) before that minute, or an open relay socket, and where those records leave a span unproven, a read of the session registry repeated over that span stands in, with updated_at as the last registration (" + owedInputsRule + ")"
-	owedPerSession   = "INFRA-7049: c, the contexts of each session, its traffic reading's row T15, which it sets from dispatch://INFRA-8632/artifact/context-cap-reading-md@v1, whose connections per live session (p50 1, p99 1, at most 3) bound the contexts of each session from above"
-	owedContexts     = owedAbsent + "; " + owedPerSession + "; and the live sessions at ten times, the profile's live-sessions axis (dispatch://INFRA-8500/spec#b-h-profiles). The count is 10 × c × (the live sessions + A)"
-	owedCopies       = "INFRA-8286: the largest session-recipient count of a source in κ_f, the subject-family histogram of session recipients, a part still to be added to recipients.sql in " + owedQueries + ", read " + owedMeasuredDay + "; that count times " + fanoutContextCapSource + ", is C, the most copies of one source. A partition holds at most Batch decided sources above its committed checkpoint (decision 30), Batch = 256, the run record's ENVOY_FANOUT_BATCH (scan.DefaultBatch at " + fanoutLeadCommit + "), so its live nonce keys are at most Batch × C"
-	owedMarkers      = "INFRA-8633: M, the largest number of checkpoint commits a partition makes in one second, which the deciding run's report measures at each tested count; and C, owed by " + owedCopies + ". Each purge leaves a marker that lives nonceMarkerTTL, 1 second, so a partition's markers are at most M × Batch × C"
-	owedFamilyCopies = "INFRA-8286: κ_f, each subject family's copies to session recipients a second, recipients.sql's answer in " + owedQueries + " for session recipients only, " + owedMeasuredDay
-	owedFamilyBytes  = "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second, weighted by session recipient, fanout_bytes.sql's answer in " + owedQueries + " over the same day, the same dead letters taken out (" + owedInputsRule + ")"
-	owedTermsN       = "n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, read in production with its query: T, a partition's owner terms, is at most 2 × 2 × n + 1"
-	owedFenceStores  = "and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"
+	owedQueries        = "packages/envoy/docs/queries/ at legion/INFRA-8286's bbff7b91b0905f120b388960ed3dbe06fca76966"
+	owedInputsRule     = "dispatch://INFRA-8633/comment/b478bbd3-12e8-48cd-b4fc-6d417d4a230b; this issue's architect, Envoy 2026-12-23T14:22Z"
+	owedMeasuredDay    = "over the measured day, the one day every input reads: INFRA-7049's own day, a complete UTC day among its seven that its flags do not exclude, with the 72 hours before it covered and no native session running in it or in those 72 hours; each kept-copy dead letter of a sender notice is taken out (" + owedInputsRule + ")"
+	owedAbsent         = "INFRA-8286: A, the absent population, the sessions absent within the 72-hour absence bound (protocol.AbsenceLimit), from R10's registration and relay-socket records over the measured day and the 72 hours before it: a session is present at a minute where it has an accepted registration within SessionLiveWindow (300 s) before that minute, or an open relay socket, and where those records leave a span unproven, a read of the session registry repeated over that span stands in, with updated_at as the last registration (" + owedInputsRule + ")"
+	owedPerSession     = "INFRA-7049: c, the contexts of each session, its traffic reading's row T15, which it sets from dispatch://INFRA-8632/artifact/context-cap-reading-md@v1, whose connections per live session (p50 1, p99 1, at most 3) bound the contexts of each session from above"
+	owedContexts       = owedAbsent + "; " + owedPerSession + "; and the live sessions at ten times, the profile's live-sessions axis (dispatch://INFRA-8500/spec#b-h-profiles). The count is 10 × c × (the live sessions + A)"
+	owedCopies         = "INFRA-8286: the largest session-recipient count of a source in κ_f, the subject-family histogram of session recipients, a part still to be added to recipients.sql in " + owedQueries + ", read " + owedMeasuredDay + "; that count times " + fanoutContextCapSource + ", is C, the most copies of one source. A partition holds at most Batch decided sources above its committed checkpoint (decision 30), Batch = 256, the run record's ENVOY_FANOUT_BATCH (scan.DefaultBatch at " + fanoutLeadCommit + "), so its live nonce keys are at most Batch × C"
+	owedMarkers        = "INFRA-8633: M × Batch × C, a partition's markers, since each purge leaves a marker that lives nonceMarkerTTL, 1 second: " + fanoutCommitsBound + "; and C, owed by " + owedCopies + ", so the count stays owed through C"
+	owedFamilyCopies   = "INFRA-8286: κ_f, each subject family's copies to session recipients a second, recipients.sql's answer in " + owedQueries + " for session recipients only, " + owedMeasuredDay
+	owedFamilyBytes    = "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second, weighted by session recipient, fanout_bytes.sql's answer in " + owedQueries + " over the same day, the same dead letters taken out (" + owedInputsRule + ")"
+	owedTermsN         = "n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, read in production with its query: T, a partition's owner terms, is at most 2 × 2 × n + 1"
+	owedFenceStores    = "and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"
+	fanoutBounds       = "INFRA-8633's architect, Envoy 2026-12-24: 513d39db; fan-out's code at 1c65ef18, internal/fanout/"
+	fanoutCommitsBound = "M ≤ 7 checkpoint commits a partition makes in one second, while S ≤ 1,024 a second with no batch split (" + fanoutBounds + ")"
+	fanoutRestores     = "at most 3 recovery events in 72 hours across ENVOY_NOTIFICATIONS and the context-record bucket together, storage's assumption (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9)"
+	owedMarkerParts    = "INFRA-8633: 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap), the markers stored over 72 hours, each kept 72 hours (native.FanoutCopyTTL), as topology.FanoutPersistedKinds names each count at " + fanoutLeadCommit + ". With " + fanoutRestores + ", R_ctx ≤ 3 × 8 × mailboxes, R_rebuild ≤ 3 × mailboxes and R_gap's restore part ≤ 3 × mailboxes; R_term ≤ (T + 3) × mailboxes, with T ≤ 2 × 2 × n + 1 (" + fanoutBounds + "). Still owed, so the count stays owed: mailboxes, c × (the live sessions + A), waiting for A: " + owedAbsent + "; R_reg, and R_gap's retention and repository_withheld parts, which INFRA-8633 owes; and " + owedTermsN
 )
 
 func fanoutTerms() []fanoutTerm {
@@ -353,7 +374,7 @@ func fanoutTerms() []fanoutTerm {
 				Query:       "go -C packages/envoy test -count=1 -tags natslive -v -run '^TestEveryPersistedFanoutKindHasACapacityTerm$' ./topology/",
 				EvaluatedAt: fanoutSizesReadAt,
 			},
-			Count: &Number{Owed: "INFRA-8633: 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap), the markers stored over 72 hours, each kept 72 hours (native.FanoutCopyTTL), as topology.FanoutPersistedKinds names each count at " + fanoutLeadCommit},
+			Count: &Number{Owed: owedMarkerParts},
 		}},
 	}
 }
@@ -371,23 +392,14 @@ func fanoutRowTerms(stream string) []Term {
 // FanoutTermsAt is each term of INFRA-8633's rows, and of fan-out's parts of ENVOY_CONTROL,
 // ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, by stream, with the count of each term that grows with
 // the partition count evaluated at partitions: that many times its count on one partition, or owed
-// still where that is. The rows' own counts of such terms stay owed until INFRA-8633's review
-// selects the count, and this states them at each count its search can select.
+// still where that is. The rows' own counts of such terms are at the bound of 256 partitions, and
+// this states them at each count fan-out can run.
 func FanoutTermsAt(partitions int) map[string][]Term {
 	terms := map[string][]Term{}
 	for _, f := range fanoutTerms() {
 		term := f.term
 		if each := f.perPartition; each != nil && each.Value != "" {
-			n, err := strconv.Atoi(each.Value)
-			if err != nil {
-				panic(fmt.Sprintf("topology: the count on one partition of %s is %q, no integer", term.What, each.Value))
-			}
-			term.Count = &Number{
-				Value:       strconv.Itoa(n * partitions),
-				Source:      fmt.Sprintf("P = %d, × %d on each partition (%s)", partitions, n, each.Source),
-				Query:       each.Query,
-				EvaluatedAt: each.EvaluatedAt,
-			}
+			term.Count = partitionsTimes(*each, partitions, "")
 		}
 		terms[f.stream] = append(terms[f.stream], term)
 	}

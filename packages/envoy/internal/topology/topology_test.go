@@ -246,8 +246,9 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
 	h.seedCopied(t, stores)
+	seeded := h.seedReserved(t, stores)
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{})
-	return slices.DeleteFunc(changes, func(c reconcile.Change) bool { return c.Owed != "" }), err
+	return slices.DeleteFunc(append(seeded, changes...), func(c reconcile.Change) bool { return c.Owed != "" }), err
 }
 
 // seedCopied makes each bucket a listener copies among stores that the hub lacks, with its row's
@@ -263,6 +264,28 @@ func (h *hub) seedCopied(t *testing.T, stores []topology.Store) {
 			t.Fatalf("make the copied bucket %s: %v", store.Name(), err)
 		}
 	}
+}
+
+// seedReserved makes each reserved stream among stores that the hub lacks by its first creation,
+// as the topology Job does under the hold before its stack's cut: an apply without the hold makes
+// none.
+func (h *hub) seedReserved(t *testing.T, stores []topology.Store) []reconcile.Change {
+	t.Helper()
+	var seeded []reconcile.Change
+	for _, store := range stores {
+		if !store.Reserved {
+			continue
+		}
+		if _, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+			continue
+		}
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{store}, reconcile.Options{Hold: true, BeforeCut: true})
+		if err != nil {
+			t.Fatalf("make the reserved stream %s by its first creation: %v", store.Name(), err)
+		}
+		seeded = append(seeded, changes...)
+	}
+	return seeded
 }
 
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {

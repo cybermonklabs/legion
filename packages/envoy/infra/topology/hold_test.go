@@ -74,37 +74,42 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 	return read
 }
 
-// Under ENVOY_TOPOLOGY_HOLD unset or reserved, apply sends no create or update of a reserved row's
-// stream, prints a held line for it, refuses the stream and its declared consumer while the hub
-// lacks them, makes every other row, and exits 0, its record reading refused. Once the operator
-// has made the stream, the held apply makes the declared consumer it lacks, sends nothing for the
-// stream, owes its keyed lanes and fast batches, and refuses a raise it would make without the
-// hold, still exiting 0. Under off it makes the raise. The breaks it catches are a reserved stream
-// made or changed under the hold, a missing declared consumer left unmade, and a non-zero exit for
-// the skip.
+// Under ENVOY_TOPOLOGY_HOLD unset or reserved, on a stack that has not cut, apply makes a reserved
+// row's missing stream only past the deny read: under the release's own family table, empty until
+// natsgrant exports its rows, it makes nothing of the stream, prints it and its declared consumer
+// owed, makes every other row, and exits 1, its record reading refused with the owed reasons deny
+// read and topology job. Once the operator has made the stream, the held apply makes the declared
+// consumer it lacks, sends nothing for the stream, owes its keyed lanes and fast batches, and
+// refuses a raise it would make without the hold, exiting 0. Under off it makes the raise. The
+// breaks it catches are a reserved stream made past a refused deny read or changed under the
+// hold, a missing declared consumer left unmade, and a non-zero exit for the hold's skip.
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyHoldsTheReservedRows(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false)
+	h.delete(t, topology.Stream)
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
 	unsetenv(t, "ENVOY_TOPOLOGY_HOLD")
 	row := rowOf(t, topology.Stream)
 	record := &command.FakeRecord{}
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
-	require.True(t, heldLine(stdout.String(), topology.Stream), stdout.String())
+	require.Equal(t, 1, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
+	require.False(t, heldLine(stdout.String(), topology.Stream), stdout.String())
 	_, there := h.streamOf(t, topology.Stream)
-	require.False(t, there, "the held apply made the reserved stream")
+	require.False(t, there, "the held apply made the reserved stream past a refused deny read")
 	_, there = h.streamOf(t, topology.MeasureStream)
 	require.True(t, there, "the held apply left another row unmade")
-	require.Contains(t, stderr.String(), "stream ENVOY_NOTIFICATIONS is missing: the row is reserved")
-	require.Contains(t, stderr.String(), "consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS is missing: the row is reserved")
+	require.Contains(t, stdout.String(), "left stream ENVOY_NOTIFICATIONS unmade: the deny read refuses the captures of ENVOY_NOTIFICATIONS: ")
+	require.Contains(t, stdout.String(), "left consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS unmade: ")
+	require.Contains(t, stderr.String(), "makes nothing of stream ENVOY_NOTIFICATIONS: the deny read refuses")
+	require.Contains(t, stderr.String(), "the release's family table is empty")
 	read := readRecordOf(t, record)
 	require.Equal(t, "refused", read.result)
+	require.Equal(t, []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}, read.refused)
 	require.Equal(t, []map[string]string{
-		{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"},
-		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "field": "", "hub": "absent", "row": "declared"},
-	}, read.refused)
+		{"store": "ENVOY_NOTIFICATIONS", "reason": "deny read"},
+		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
+	}, slices.DeleteFunc(read.owed, func(owed map[string]string) bool { return owed["store"] != topology.Stream }))
 
 	made := row.CreateConfig().StreamConfig
 	made.Metadata[topology.StreamIDMetadataKey] = "0123456789abcdef0123456789abcdef"

@@ -27,6 +27,8 @@ type Difference struct {
 	Field              string
 	Declared, Deployed string
 	Owed               string
+	// Owing is which kind of step Owed leaves the difference to; it is set exactly where Owed is.
+	Owing Owing
 }
 
 func (d Difference) String() string {
@@ -69,13 +71,13 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
-			owed := ""
+			owed, owing := "", Owing(0)
 			if store.Unresolved() {
-				owed = unresolvedReason(store)
+				owed, owing = unresolvedReason(store), OwedUnresolved
 			}
-			differences = append(differences, Difference{Stream: name, Owed: owed})
+			differences = append(differences, Difference{Stream: name, Owed: owed, Owing: owing})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed})
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed, Owing: owing})
 			}
 			continue
 		}
@@ -153,18 +155,38 @@ const (
 )
 
 func heldSubjectDifference(stream, subject string) Difference {
-	return Difference{Stream: stream, Field: "subjects", Declared: show(subject), Deployed: "absent", Owed: heldSubjectOwed}
+	return Difference{Stream: stream, Field: "subjects", Declared: show(subject), Deployed: "absent", Owed: heldSubjectOwed, Owing: OwedLane}
 }
 
 func createdOwed(store topology.Store) []Difference {
 	var owed []Difference
 	if store.AllowBatched {
-		owed = append(owed, Difference{Stream: store.Name(), Field: "allow_batched", Declared: "true", Deployed: "absent", Owed: batchedOwed})
+		owed = append(owed, Difference{Stream: store.Name(), Field: "allow_batched", Declared: "true", Deployed: "absent", Owed: batchedOwed, Owing: OwedHeldUpdate})
 	}
 	for _, subject := range store.HeldSubjects {
 		owed = append(owed, heldSubjectDifference(store.Name(), subject))
 	}
 	return owed
+}
+
+// declaredSubjects are the subjects an update of store's existing stream, which holds deployed,
+// sets: its row's, without each keyed lane and each create-only capture the stream lacks, which it
+// returns apart.
+func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes, createOnly []string) {
+	subjects = store.Config().Subjects
+	for _, subject := range store.HeldSubjects {
+		if !slices.Contains(deployed, subject) {
+			subjects = slices.DeleteFunc(subjects, func(s string) bool { return s == subject })
+			lanes = append(lanes, subject)
+		}
+	}
+	for _, subject := range store.CreateOnlySubjects {
+		if !slices.Contains(deployed, subject) {
+			subjects = slices.DeleteFunc(subjects, func(s string) bool { return s == subject })
+			createOnly = append(createOnly, subject)
+		}
+	}
+	return subjects, lanes, createOnly
 }
 
 func unresolvedReason(store topology.Store) string {
@@ -189,18 +211,10 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 		declared.MaxBytes = deployed.MaxBytes
 	}
 	var owed []Difference
-	for _, subject := range store.HeldSubjects {
-		if !slices.Contains(deployed.Subjects, subject) {
-			declared.Subjects = slices.DeleteFunc(declared.Subjects, func(s string) bool { return s == subject })
-			owed = append(owed, heldSubjectDifference(store.Name(), subject))
-		}
-	}
-	var createOnly []string
-	for _, subject := range store.CreateOnlySubjects {
-		if !slices.Contains(deployed.Subjects, subject) {
-			declared.Subjects = slices.DeleteFunc(declared.Subjects, func(s string) bool { return s == subject })
-			createOnly = append(createOnly, subject)
-		}
+	subjects, lanes, createOnly := declaredSubjects(store, deployed.Subjects)
+	declared.Subjects = subjects
+	for _, subject := range lanes {
+		owed = append(owed, heldSubjectDifference(store.Name(), subject))
 	}
 	rules := streamRules
 	if store.AllowAtomic || store.AllowBatched {
@@ -363,8 +377,14 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if deployed.Mirror != nil {
 		f.add("mirror", none{}, deployed.Mirror.Name, "", func(c *nats.StreamConfig) { c.Mirror = nil })
 	}
-	if deployed.RePublish != nil {
-		f.add("republish", none{}, deployed.RePublish.Source+" to "+deployed.RePublish.Destination, "", func(c *nats.StreamConfig) { c.RePublish = nil })
+	if !sameRepublish(declared.RePublish, deployed.RePublish) {
+		f.add("republish", republishShown(declared.RePublish), republishShown(deployed.RePublish), "", func(c *nats.StreamConfig) {
+			c.RePublish = nil
+			if declared.RePublish != nil {
+				republish := *declared.RePublish
+				c.RePublish = &republish
+			}
+		})
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
@@ -398,6 +418,24 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 		}
 	}
 	return config
+}
+
+func sameRepublish(declared, deployed *nats.RePublish) bool {
+	if declared == nil || deployed == nil {
+		return declared == deployed
+	}
+	return *declared == *deployed
+}
+
+func republishShown(republish *nats.RePublish) any {
+	if republish == nil {
+		return none{}
+	}
+	shown := republish.Source + " to " + republish.Destination
+	if republish.HeadersOnly {
+		shown += ", headers only"
+	}
+	return shown
 }
 
 func refusedIf(refuse bool, reason string) string {
@@ -661,7 +699,11 @@ type keyDifference struct {
 }
 
 func (k keyDifference) difference(stream, consumer string) Difference {
-	return Difference{Stream: stream, Consumer: consumer, Field: k.key, Declared: k.declared, Deployed: k.deployed, Owed: k.owed}
+	difference := Difference{Stream: stream, Consumer: consumer, Field: k.key, Declared: k.declared, Deployed: k.deployed, Owed: k.owed}
+	if k.owed != "" {
+		difference.Owing = OwedHeldUpdate
+	}
+	return difference
 }
 
 const metadataPrefix = "metadata."

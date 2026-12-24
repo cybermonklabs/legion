@@ -70,7 +70,7 @@ const (
 	ControlStream = "ENVOY_CONTROL"
 	// ControlSubjects is ControlStream's one subject, which Stream does not capture.
 	ControlSubjects = "notifications.envoy.control.>"
-	// MailboxStream is the mailbox stream, which MailboxFixedSettings declares outside the table.
+	// MailboxStream is the stream of native mailbox copies and fences, a reserved row of the table.
 	MailboxStream = "ENVOY_MAILBOXES"
 
 	// InterestBucket holds each session's interests (internal/store).

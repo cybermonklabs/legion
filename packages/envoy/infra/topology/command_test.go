@@ -108,8 +108,11 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 		seedFile:        writeFile(t, t.TempDir(), "topology.seed", seed),
 		postCutSeedFile: writeFile(t, t.TempDir(), "post-cut.seed", postCutSeed)}
 	for _, store := range topology.Declared() {
-		if store.Copied {
+		switch {
+		case store.Copied:
 			h.makeCopied(t, store)
+		case store.Reserved:
+			h.makeReserved(t, store)
 		}
 	}
 	if prepare {
@@ -129,6 +132,15 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 func (h *commandHub) makeCopied(t *testing.T, store topology.Store) {
 	t.Helper()
 	_, _, err := reconcile.CreateOnly(testwait.Context(t), h.adminConn, store)
+	require.NoError(t, err)
+}
+
+// makeReserved makes the reserved stream of store as its first creation does once the deny read
+// passes it, before the stack's cut: under off, which these tests apply under, the topology Job
+// makes no reserved stream.
+func (h *commandHub) makeReserved(t *testing.T, store topology.Store) {
+	t.Helper()
+	_, err := reconcile.Apply(testwait.Context(t), h.adminConn, []topology.Store{store}, reconcile.Options{Hold: true, BeforeCut: true})
 	require.NoError(t, err)
 }
 
@@ -181,6 +193,8 @@ func appliedLines() []string {
 		case store.Unresolved():
 			applied = append(applied, "left stream "+store.Name()+" unmade: "+owedReason(store))
 			continue
+		case store.Reserved:
+			continue
 		}
 		applied = append(applied, "made stream "+store.Name())
 		for _, consumer := range store.Consumers {
@@ -191,6 +205,9 @@ func appliedLines() []string {
 }
 
 var owedFieldLine = regexp.MustCompile(`^left stream (\S+): (\S+) is (.*), declared (.*): owed, `)
+
+// owedDifferenceLine is check's line of a field only a held step sets, on a stream the hub holds.
+var owedDifferenceLine = regexp.MustCompile(`^stream (\S+): (\S+) is (.*), declared (.*): owed, `)
 
 // storeLines are apply's lines but those of the fields it leaves owed (owedFields).
 func storeLines(stdout string) []string {
@@ -237,7 +254,7 @@ func madeCount() int {
 func missingLines() []string {
 	var missing []string
 	for _, store := range topology.Declared() {
-		if store.Copied {
+		if store.Copied || store.Reserved && !store.Unresolved() {
 			continue
 		}
 		owed := ""
@@ -313,7 +330,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	require.Equal(t, missingLines(), lines(stdout.String()))
+	require.Equal(t, missingLines(), slices.DeleteFunc(lines(stdout.String()), owedDifferenceLine.MatchString))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()

@@ -26,6 +26,7 @@ import (
 
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--fixture-capacity <stream>=<bytes>]...
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+       envoy-infra topology deny-check --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings without deleting anything or lowering a limit. While every failure of a run is a
@@ -41,22 +42,48 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Neither reads, reports or changes a stream the table does not declare. Each store apply makes or
-    updates carries the table's version and the digest of its inputs in its metadata. The one
-    input is the session bucket's age, which both read from ENVOY_SESSION_MAX_AGE, a positive Go
-    duration, or the table's own 2h0m0s where it is unset or blank.
+  deny-check reads the declared stores without changing anything, as apply under the same pod
+    input finds them, and judges by the deny read each protected family a capture the run would
+    add covers, on a stream it would make or one whose subjects it would set: one line for each
+    family, passed or not judged on stdout and refused on stderr. A run that adds no such capture,
+    one whose pod input makes apply exit without acting included, passes.
+  None of them reads, reports or changes a stream the table does not declare. Each store apply
+    makes or updates carries the table's version and the digest of its inputs in its metadata.
+    The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
+    positive Go duration, or the table's own 2h0m0s where it is unset or blank.
   A store whose byte limit waits for inputs its owners owe is unresolved: apply makes none of it
     and prints a line that names it and what it waits for, check prints a missing one, and a
     setting only the held streams update makes, as owed, and neither exits 1 for it alone. apply
     prints a line for each such owed setting too, and for a keyed lane a stream lacks.
   A bucket a listener copies is never made: apply updates one the hub holds, names a missing one
     with its repair, applies every other store and exits 1.
-  apply reads its pod input from the environment, and a malformed value exits 2:
+  apply and deny-check read their pod input from the environment, and a malformed value exits 2:
     ENVOY_TOPOLOGY_HOLD unset or reserved holds the reserved rows, ENVOY_NOTIFICATIONS' and
-      ENVOY_MAILBOXES': apply prints a held line for each, sends no create or update of its
-      stream or consumers, makes each declared consumer its existing stream lacks, and refuses
-      every other difference; under the hold a refusal, an update the hub has no file-store room
-      for included, exits 0. off holds nothing, and a refusal exits 1.
+      ENVOY_MAILBOXES'. For a reserved stream the hub holds, apply prints a held line, sends no
+      create or update of the stream or its consumers, makes each declared consumer it lacks, and
+      refuses every other difference. A reserved stream the hub lacks it makes only on a stack that
+      has not cut, which the pre-cut grant the run expects shows, and only once the deny read
+      passes it: its first creation, one create of the complete row but its keyed lanes, which
+      the hub refuses where the stream exists, a read back compared with the row, then its
+      declared consumers. After the cut it refuses the missing stream. Under the hold a refusal,
+      an update the hub has no file-store room for included, exits 0. off holds nothing, makes no
+      missing reserved stream and refuses it, and a refusal exits 1.
+    The deny read judges each protected family, a capture production does not hold such as
+      notifications.envoy.mailbox.> or notifications.envoy.control.>, before apply makes a stream
+      whose create captures it. A family passes only where a row of the release's family table
+      covers it, the auth service denies that row's capture, and no builder of the release and no
+      static user of the hub that the row does not name a writer can publish on the family; and
+      the layout gate passes. It reads:
+      ENVOY_TOPOLOGY_DENIED_FAMILIES, the families the auth service denies, sorted and
+        comma-separated, empty for none, or wait while the render cannot read them yet;
+      ENVOY_TOPOLOGY_AUTH_CONF, <namespace>/<name> of the ConfigMap whose key auth.conf holds the
+        hub's static users, read through the pod's Kubernetes API access;
+      ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
+        lowercase hex digits of the applied block, which the key layout of the ConfigMap
+        envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name.
+      Under wait apply makes nothing of that stream, prints it owed and exits 0, and deny-check
+      prints the family not judged and exits 0. Any other refusal, an empty family table, an unset
+      input and a failed read among them, makes nothing of the stream, prints it owed, and exits 1.
     ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
       plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
     ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
@@ -75,8 +102,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
-    holds a static topology user's nkey seed. apply also takes --google-audience for a Google
-    service identity token from the metadata server. Choose exactly one credential.
+    holds a static topology user's nkey seed. apply and deny-check also take --google-audience
+    for a Google service identity token from the metadata server. Choose exactly one credential.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --placement-wait bounds apply's wait on those answers, from its first such answer; past it
@@ -88,9 +115,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   --fixture-capacity gives an unresolved stream a byte limit for a fixture hub, never for
     production; apply alone takes it, once for each such stream, and refuses it for a stream the
     table does not declare or whose byte limit it states.
-  Exit codes: 0 applied, or no difference but owed ones, or under the hold refusals alone; 1 a
-    difference, a refusal outside the hold, a missing copied bucket, a failed request or record
-    write, or a run that exits without acting; 2 usage or a malformed pod input.
+  Exit codes: 0 applied, or no difference but owed ones, or under the hold refusals alone, or no
+    family deny-check refuses; 1 a difference, a refusal outside the hold, a missing copied
+    bucket, a deny read's refusal, a failed request or record write, or a run that exits without
+    acting; 2 usage or a malformed pod input.
 `
 
 const admissionInterval = 10 * time.Second
@@ -98,12 +126,13 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap})
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap, families: releasedFamilies()})
 }
 
 type surroundings struct {
 	clock     waitClock
 	configMap func(configMapName) configMaps
+	families  familyTable
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, around surroundings) int {
@@ -118,9 +147,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		return 0
 	case "list":
 		return list(args[1:], stdout, stderr)
-	case "apply", "check":
+	case "apply", "check", "deny-check":
 	default:
-		stderrf(stderr, "envoy-infra topology: the subcommand is apply, check or list\n")
+		stderrf(stderr, "envoy-infra topology: the subcommand is apply, check, deny-check or list\n")
 		stderrf(stderr, "%s", usageText)
 		return 2
 	}
@@ -131,7 +160,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
 	var googleAudience string
-	if word == "apply" {
+	if word != "check" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
@@ -163,7 +192,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		}
 	}
 	if credentials != 1 {
-		if word == "apply" {
+		if word != "check" {
 			return usage("exactly one of --token-file, --seed-file and --google-audience is required")
 		}
 		return usage("exactly one of --token-file and --seed-file is required, not both or neither")
@@ -185,7 +214,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if err != nil {
 		return usage(err.Error())
 	}
-	if word == "check" {
+	if word != "apply" {
 		set := false
 		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
 		if set {
@@ -193,14 +222,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		}
 	}
 	var pod podInput
-	if word == "apply" {
+	if word != "check" {
 		if pod, err = readPodInput(os.LookupEnv); err != nil {
 			return usage(err.Error())
 		}
-		if pod.expect == 0 {
-			stderrf(stderr, "%s: exits without acting: %s\n", program, pod.refusal)
-			return 1
-		}
+	}
+	switch {
+	case word == "apply" && pod.expect == 0:
+		stderrf(stderr, "%s: exits without acting: %s\n", program, pod.refusal)
+		return 1
+	case word == "deny-check" && pod.expect == 0:
+		stderrf(stdout, "the topology Job exits without acting, so the run adds no capture: %s\n", pod.refusal)
+		return 0
 	}
 
 	work, cancel := context.WithCancelCause(ctx)
@@ -228,10 +261,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		return 1
 	}
 	defer conn.Close()
-	if word == "apply" {
+	switch word {
+	case "apply":
 		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
-			stores: stores, pod: pod, configMap: around.configMap}
+			stores: stores, pod: pod, configMap: around.configMap, families: around.families}
 		return applying.run(work, conn, probed)
+	case "deny-check":
+		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
+			configMap: around.configMap, families: around.families}.run(work, conn)
 	}
 	differences, err := reconcile.Check(work, conn, stores)
 	var printErr error

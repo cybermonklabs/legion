@@ -348,8 +348,8 @@ func TestEveryStoreHasAByteLimitOrNamesTheInputsItWaitsFor(t *testing.T) {
 			unresolved = append(unresolved, store.Name())
 		}
 	}
-	if !slices.Equal(unresolved, []string{topology.ControlStream}) {
-		t.Errorf("the unresolved rows are %v, want ENVOY_CONTROL's alone", unresolved)
+	if !slices.Equal(unresolved, []string{topology.MailboxStream, topology.ControlStream}) {
+		t.Errorf("the unresolved rows are %v, want ENVOY_MAILBOXES' and ENVOY_CONTROL's", unresolved)
 	}
 	faulted := topology.Declared()
 	i := rowIndex(t, faulted, "KV_"+topology.InterestBucket)
@@ -466,8 +466,8 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 
 func declaredExceptions(t *testing.T) map[string]string {
 	t.Helper()
-	exceptions := map[string]string{topology.MailboxStream: topology.MailboxFixedSettings().Stream.Subjects[0]}
-	for _, name := range []string{topology.CIEventsStream, topology.ControlStream} {
+	exceptions := map[string]string{}
+	for _, name := range []string{topology.CIEventsStream, topology.ControlStream, topology.MailboxStream} {
 		subjects := rowNamed(t, name).Stream.Subjects
 		if len(subjects) != 1 {
 			t.Fatalf("%s's declared row holds %v, want one subject", name, subjects)
@@ -617,7 +617,7 @@ func overlaps(stores []topology.Store) []string {
 
 func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
 	t.Parallel()
-	stores := append(topology.Declared(), topology.MailboxFixedSettings(), topology.TransfersFixedSettings())
+	stores := append(topology.Declared(), topology.TransfersFixedSettings())
 	if found := overlaps(stores); len(found) > 0 {
 		t.Fatalf("declared subjects overlap: %v", found)
 	}
@@ -1262,7 +1262,7 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 	t.Parallel()
 	reserved := func(store topology.Store) bool { return store.Reserved }
 	want := []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS"}
-	rows := func() []topology.Store { return append(topology.Declared(), topology.MailboxFixedSettings()) }
+	rows := topology.Declared
 	if got := markedRows(rows(), reserved); !slices.Equal(got, want) {
 		t.Fatalf("the rows marked Reserved are %v, want %v", got, want)
 	}
@@ -1278,6 +1278,29 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 		if got := markedRows(changed, reserved); slices.Equal(got, want) {
 			t.Errorf("control: %s still reads as the reserved rows, %v", control.name, got)
 		}
+	}
+}
+
+// ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES each count the barrier messages of the writer holds of
+// 72 hours: two for each of the 147 holds the backup schedule and R7's lossy recoveries can run,
+// each a put of the 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject and 127 B on
+// ENVOY_MAILBOXES', whose put carries Nats-TTL 72h. ENVOY_MAILBOXES also owes the role service's
+// retained copies to INFRA-8538. The break it catches is a reserved row that leaves the barriers
+// out of its input.
+func TestTheReservedRowsCountTheHoldBarriers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ stream, size string }{{topology.Stream, "84"}, {topology.MailboxStream, "127"}} {
+		store := rowNamed(t, row.stream)
+		if !slices.ContainsFunc(store.Sizing.Terms, func(term topology.Term) bool {
+			return strings.HasPrefix(term.What, "the hold barriers ") && term.Size.Value == row.size && term.Count != nil && term.Count.Value == "294"
+		}) {
+			t.Errorf("%s's input holds no term of 294 hold barriers of %s B", row.stream, row.size)
+		}
+	}
+	if !slices.ContainsFunc(rowNamed(t, topology.MailboxStream).Owed(), func(owed string) bool {
+		return strings.Contains(owed, "INFRA-8538: the role service's retained copies")
+	}) {
+		t.Error("ENVOY_MAILBOXES owes no input of the role service's retained copies to INFRA-8538")
 	}
 }
 

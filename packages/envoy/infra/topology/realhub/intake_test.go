@@ -125,10 +125,10 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			}
 		})
 	}
-	apply(writerToken).wantBesideOwed(t, 0, madeLines()...)
+	apply(writerToken).wantDenied(t, madeLines()...)
 	h.settle(t)
 	require.Len(t, takeWrites(t), len(madeLines()), "watch must see the first apply's writes")
-	apply(writerToken).wantBesideOwed(t, 0)
+	apply(writerToken).wantDenied(t)
 	noWrites(t)
 
 	applied, err := js.StreamInfo(bodyStream)
@@ -148,7 +148,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	delete(appliedConfig.Metadata, topology.InputsMetadataKey)
 	require.Equal(t, clientMade.Config, appliedConfig)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	apply(writerToken).wantBesideOwed(t, 0, "made stream "+bodyStream)
+	apply(writerToken).wantDenied(t, "made stream "+bodyStream)
 	testnats.AwaitSettledStream(t, js, bodyStream)
 
 	t.Run("receiver sees clean topology and stores a large body", func(t *testing.T) {

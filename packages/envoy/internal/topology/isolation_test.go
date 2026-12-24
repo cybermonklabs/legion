@@ -153,9 +153,10 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service creates every declared store and durable but the buckets a
-// listener copies, which the operator makes before it and the grant holds no create of. Removing
-// only clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
+// Applying as the topology service, under the hold before its stack's cut as the topology Job does,
+// creates every declared store and durable but the buckets a listener copies, which the operator
+// makes before it and the grant holds no create of. Removing only clickhouse-ci's create permission
+// from a copy of the grant makes Apply fail at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -177,7 +178,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{Hold: true, BeforeCut: true})
 	require.NoError(t, err)
 	var made []reconcile.Change
 	var unresolved, owed []string

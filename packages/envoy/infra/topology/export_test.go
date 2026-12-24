@@ -2,6 +2,7 @@ package topology
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var ApplyWhileMomentary = applyWhileMomentary
@@ -64,6 +66,45 @@ func CommandWithRecord(ctx context.Context, args []string, stdout, stderr io.Wri
 		return record
 	}})
 }
+
+// FixtureFamily is a row of a family table in the form natsgrant's ProtectedFamily takes.
+type FixtureFamily struct {
+	Capture string
+	Writers []string
+}
+
+// Fixture is what a test runs the command with in place of the release's family table and the
+// cluster's API: the table's rows and builders, and each ConfigMap by <namespace>/<name>, the
+// record among them. A ConfigMap it does not hold reads as the API's not found.
+type Fixture struct {
+	Families   []FixtureFamily
+	Builders   map[string]natsgrant.Permissions
+	ConfigMaps map[string]*FakeRecord
+}
+
+func (f Fixture) Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), families: tableOf(f.Families, f.Builders),
+		configMap: func(name configMapName) configMaps {
+			held, ok := f.ConfigMaps[name.String()]
+			if !ok {
+				return absentConfigMap{name}
+			}
+			held.Named = name.String()
+			return held
+		}})
+}
+
+type absentConfigMap struct{ name configMapName }
+
+func (a absentConfigMap) read(context.Context) (recordObject, error) {
+	return recordObject{}, errors.New("read the ConfigMap " + a.name.String() + ": status 404: not found")
+}
+
+func (a absentConfigMap) write(context.Context, recordObject) error {
+	return errors.New("update the ConfigMap " + a.name.String() + ": status 404: not found")
+}
+
+var GatedFamilies = gatedFamilies
 
 func ShortenProbeWait(t *testing.T, wait time.Duration) {
 	t.Helper()

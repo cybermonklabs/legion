@@ -22,6 +22,7 @@ type applyRun struct {
 	stores         []topology.Store
 	pod            podInput
 	configMap      func(configMapName) configMaps
+	families       familyTable
 }
 
 func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error) int {
@@ -57,8 +58,10 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 			return 1
 		}
 	}
+	read := &denyRead{table: a.families, pod: a.pod, configMap: a.configMap}
+	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut, Admit: read.admit}
 	changes, err := applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-		return reconcile.Apply(ctx, conn, a.stores, reconcile.Options{Hold: a.pod.hold})
+		return reconcile.Apply(ctx, conn, a.stores, options)
 	})
 	var printErr error
 	for _, change := range changes {
@@ -67,6 +70,11 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 		}
 	}
 	printOutputError(a.stderr, a.program, "the changes it made", printErr)
+	for _, change := range changes {
+		if change.Owing == reconcile.OwedAdmissionRefused {
+			stderrf(a.stderr, "%s: makes nothing of stream %s: %s\n", a.program, change.Stream, change.Owed)
+		}
+	}
 	err = requestError(ctx, err)
 	a.printFindings(err)
 	ended := outcomeOf(changes, err)
@@ -75,7 +83,7 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 		ended.failure = append(ended.failure, noGenerations)
 	}
 	code := 0
-	if len(ended.failure) > 0 || len(ended.missing) > 0 || len(ended.refused) > 0 && !a.pod.hold {
+	if len(ended.failure) > 0 || len(ended.missing) > 0 || ended.denied || len(ended.refused) > 0 && !a.pod.hold {
 		code = 1
 	}
 	if record != nil {

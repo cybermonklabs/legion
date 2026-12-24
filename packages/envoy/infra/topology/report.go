@@ -40,10 +40,31 @@ const (
 )
 
 const (
-	owedLaneKey    = "lane key"
-	owedUnresolved = "unresolved"
-	owedHeldUpdate = "held update"
+	owedTopologyJob = "topology job"
+	owedLaneKey     = "lane key"
+	owedUnresolved  = "unresolved"
+	owedHeldUpdate  = "held update"
+	owedWaiting     = "waiting for the auth service"
+	owedDenyRead    = "deny read"
 )
+
+func owedReason(owing reconcile.Owing) string {
+	switch owing {
+	case reconcile.OwedUnresolved:
+		return owedUnresolved
+	case reconcile.OwedLane:
+		return owedLaneKey
+	case reconcile.OwedHeldUpdate:
+		return owedHeldUpdate
+	case reconcile.OwedAdmissionWaits:
+		return owedWaiting
+	case reconcile.OwedAdmissionRefused:
+		return owedDenyRead
+	case reconcile.OwedStoreUnmade:
+		return owedTopologyJob
+	}
+	return ""
+}
 
 var errConflict = errors.New("the ConfigMap changed since the run read it")
 
@@ -88,6 +109,7 @@ type outcome struct {
 	missing []*reconcile.MissingBucket
 	owed    []owedEntry
 	failure []error
+	denied  bool
 }
 
 func outcomeOf(changes []reconcile.Change, err error) outcome {
@@ -96,13 +118,12 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 		if change.Owed == "" {
 			continue
 		}
-		reason := owedHeldUpdate
-		switch change.Field {
-		case "":
-			reason = owedUnresolved
-		case "subjects":
-			reason = owedLaneKey
+		reason := owedReason(change.Owing)
+		if reason == "" {
+			o.failure = append(o.failure, fmt.Errorf("%s holds an owed kind (%d) the record names no reason of", change, change.Owing))
+			continue
 		}
+		o.denied = o.denied || change.Owing == reconcile.OwedAdmissionRefused
 		o.owed = append(o.owed, owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Reason: reason})
 	}
 	var walk func(error)
@@ -145,7 +166,7 @@ func (o outcome) result() string {
 	switch {
 	case len(o.failure) > 0:
 		return resultFailed
-	case len(o.refused) > 0 || len(o.missing) > 0:
+	case len(o.refused) > 0 || len(o.missing) > 0 || o.denied:
 		return resultRefused
 	}
 	return resultPassed

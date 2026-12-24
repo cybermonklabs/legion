@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  `envoy-infra topology deny-check` judges, without a write, each protected family a capture of the
+  topology Job's next run would add, a family production does not capture such as
+  `notifications.envoy.mailbox.>` or `notifications.envoy.control.>`: it passes only where the
+  release's family table covers the family, `ENVOY_TOPOLOGY_DENIED_FAMILIES` lists it, no builder or
+  static user of `ENVOY_TOPOLOGY_AUTH_CONF`'s `auth.conf` that is not its writer can publish on it,
+  and the layout gate passes (`ENVOY_TOPOLOGY_ACCOUNTS_BLOCK`, `none` or the applied block's digest,
+  which the key `layout` of `envoy-deny-proofs` must name). It exits 1 naming each refused family,
+  and 0 naming each family not judged under `wait`. `topology apply` runs the same read before it
+  makes any stream whose create captures a protected family, and under the hold, before the stack's
+  cut, makes a missing reserved stream by its first creation: one create of the complete row but
+  its keyed lanes, a read back and its declared consumers. A refused read makes nothing of the
+  stream, owes it as `deny read` and exits 1; `wait` owes it to the auth service and exits 0; either
+  records the absent stream as refused. After the cut, or under `off`, apply refuses a missing
+  reserved stream. The record's owed reasons are `unresolved`, `lane key`, `held update`,
+  `waiting for the auth service`, `deny read` and `topology job`. The release's family table is
+  empty until `natsgrant` exports its rows, so every protected family is refused until then.
+  `ENVOY_MAILBOXES` is now a reserved row of the table with its republish, unresolved while its
+  owners' counts are owed, so no apply makes it yet; `check` compares a declared republish, and
+  `apply` sets it. Both reserved rows count the writer holds' barriers, fan-out's partitioned
+  counts are at its bound of 256 partitions, and its marker counts state their sourced bounds
+  (M ≤ 7, at most 3 restores in 72 hours, R_term ≤ (T + 3) × mailboxes) and stay owed through
+  the counts still owed.
+time: 2026-12-24T11:25:11Z
+custom:
+  Issue: INFRA-7052

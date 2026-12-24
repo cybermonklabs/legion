@@ -15,9 +15,9 @@ var fanoutStreams = []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "ENV
 
 var fanoutRows = fanoutStreams[:2]
 
-const searchedPartitions = 32
+const searchedPartitions = 256
 
-const partitionOwed = "INFRA-8633: the partition count its review selects"
+const partitionBound = "P = 256 (FANOUT_MAX_PARTITIONS"
 
 func fanoutTermBytes(term topology.Term) (*big.Rat, []string) {
 	return sizingBytes(&topology.Sizing{Terms: []topology.Term{term}})
@@ -73,7 +73,10 @@ func TestTheFanoutTermsAtEachSearchedPartitionCountAreTheRowsOwn(t *testing.T) {
 		resolved.Terms = make([]topology.Term, len(terms))
 		for i, term := range row.Sizing.Terms {
 			resolved.Terms[i] = term
-			if term.Count != nil && strings.HasPrefix(term.Count.Owed, partitionOwed) {
+			if term.Count != nil && strings.HasPrefix(term.Count.Source, partitionBound) {
+				if terms[i].Count == nil || term.Count.Value != terms[i].Count.Value {
+					t.Errorf("the row %s counts %s at the bound as %+v, FanoutTermsAt at %d partitions as %+v", name, term.What, term.Count, searchedPartitions, terms[i].Count)
+				}
 				resolved.Terms[i].Count = terms[i].Count
 			}
 			if !reflect.DeepEqual(resolved.Terms[i], terms[i]) {
@@ -179,5 +182,49 @@ func TestTheFanoutTermsAtEachSearchedPartitionCountAreTheRowsOwn(t *testing.T) {
 			}
 		}
 		t.Log("| " + strings.Join(cells, " | ") + " |")
+	}
+}
+
+// The counts of fan-out's markers carry their sourced bounds beside the counts still owed, and stay
+// owed through those: a partition's purge markers M ≤ 7 commits a second, and the mailbox markers
+// R_ctx, R_rebuild and R_gap's restore part under at most 3 restores in 72 hours, and R_term
+// under T ≤ 2 × 2 × n + 1, with mailboxes, R_reg, R_gap's other parts and n owed. The breaks it
+// catches are a bound left out or unsourced, and a count read as resolved while a part is owed.
+func TestTheFanoutMarkerCountsStateTheirSourcedBoundsAndStayOwed(t *testing.T) {
+	t.Parallel()
+	const bounds = "INFRA-8633's architect, Envoy 2026-12-24: 513d39db; fan-out's code at 1c65ef18, internal/fanout/"
+	const restores = "dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9"
+	for _, row := range []struct {
+		stream, term string
+		want         []string
+	}{
+		{"KV_envoy_fanout", "purge markers of settled nonce keys", []string{
+			"M ≤ 7 checkpoint commits a partition makes in one second, while S ≤ 1,024 a second with no batch split (" + bounds + ")",
+			"INFRA-8286: the largest session-recipient count of a source",
+		}},
+		{"ENVOY_MAILBOXES", "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`", []string{
+			"at most 3 recovery events in 72 hours across ENVOY_NOTIFICATIONS and the context-record bucket together, storage's assumption (" + restores + ")",
+			"R_ctx ≤ 3 × 8 × mailboxes, R_rebuild ≤ 3 × mailboxes and R_gap's restore part ≤ 3 × mailboxes",
+			"R_term ≤ (T + 3) × mailboxes, with T ≤ 2 × 2 × n + 1 (" + bounds + ")",
+			"mailboxes, c × (the live sessions + A), waiting for A: INFRA-8286: A, the absent population",
+			"R_reg, and R_gap's retention and repository_withheld parts",
+			"n, the envoy-listener Deployment's pod starts",
+		}},
+	} {
+		var count *topology.Number
+		for _, term := range rowNamed(t, row.stream).Sizing.Terms {
+			if term.What == row.term {
+				count = term.Count
+			}
+		}
+		if count == nil || count.Value != "" {
+			t.Errorf("%s's %s count is %+v, want it owed", row.stream, row.term, count)
+			continue
+		}
+		for _, part := range row.want {
+			if !strings.Contains(count.Owed, part) {
+				t.Errorf("%s's %s count owes %q, which lacks %q", row.stream, row.term, count.Owed, part)
+			}
+		}
 	}
 }

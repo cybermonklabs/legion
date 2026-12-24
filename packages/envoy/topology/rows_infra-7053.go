@@ -10,36 +10,6 @@ import (
 
 const knownSessionRetention = 30 * 24 * time.Hour
 
-// MailboxFixedSettings declares ENVOY_MAILBOXES without capacity. It is not a row of Declared or
-// DeclaredFor: its owner supplies capacity before adding a row derived from it, fan-out's part of
-// its input among it (FanoutTermsAt). Each call returns independently mutable settings.
-func MailboxFixedSettings() Store {
-	return Store{
-		Stream: &nats.StreamConfig{
-			Name:        MailboxStream,
-			Subjects:    []string{"notifications.envoy.mailbox.>"},
-			Retention:   nats.LimitsPolicy,
-			Discard:     nats.DiscardNew,
-			Storage:     nats.FileStorage,
-			Replicas:    Replicas,
-			Duplicates:  72 * time.Hour,
-			AllowMsgTTL: true,
-			DenyPurge:   true,
-			RePublish: &nats.RePublish{
-				Source:      "notifications.envoy.mailbox.session.>",
-				Destination: "envoy.live.session.>",
-			},
-		},
-		AllowAtomic: true,
-		Reserved:    true,
-		Owner:       "INFRA-7053",
-		Writer:      "native fan-out and role-mail services",
-		WriteRule:   "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
-		BackedUp:    true,
-		Source:      "dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); dispatch://INFRA-7052/artifact/plan-md@v129 Decision 76; duplicate window, direct reads, purge and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; allow_atomic from dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\"",
-	}
-}
-
 // TransfersFixedSettings declares envoy_transfers without byte or value-size capacity. It stays
 // outside Declared and DeclaredFor until its owner supplies capacity in a row derived from it.
 // Each call returns independently mutable settings.

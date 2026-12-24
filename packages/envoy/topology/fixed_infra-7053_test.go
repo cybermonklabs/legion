@@ -21,10 +21,25 @@ func requireNativeFixedMetadata(t *testing.T, store topology.Store) {
 	}
 }
 
-func TestMailboxFixedSettingsContract(t *testing.T) {
+func mailboxRow(t *testing.T) topology.Store {
+	t.Helper()
+	for _, store := range topology.Declared() {
+		if store.Name() == topology.MailboxStream {
+			return store
+		}
+	}
+	t.Fatalf("the table holds no row %s", topology.MailboxStream)
+	return topology.Store{}
+}
+
+// ENVOY_MAILBOXES' row keeps the native fixed settings, is reserved, takes atomic batch publishes,
+// and declares no byte limit while a count of fan-out's part of its input is owed.
+func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
-	store := topology.MailboxFixedSettings()
-	requireNativeFixedMetadata(t, store)
+	store := mailboxRow(t)
+	if store.Owner != "INFRA-7052" || store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || !store.Reserved || len(store.Consumers) != 0 {
+		t.Fatalf("incomplete mailbox row: %+v", store)
+	}
 	want := nats.StreamConfig{
 		Name:        "ENVOY_MAILBOXES",
 		Subjects:    []string{"notifications.envoy.mailbox.>"},
@@ -41,11 +56,15 @@ func TestMailboxFixedSettingsContract(t *testing.T) {
 		},
 	}
 	if store.Stream == nil || !reflect.DeepEqual(*store.Stream, want) {
-		t.Fatalf("mailbox fixed settings = %+v, want %+v", store.Stream, want)
+		t.Fatalf("mailbox row settings = %+v, want %+v", store.Stream, want)
 	}
+	want.Metadata = map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: topology.InputsDigest(topology.DefaultInputs())}
 	wire := topology.WireConfig{StreamConfig: want, AllowAtomicPublish: true}
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, wire) {
 		t.Fatalf("mailbox create = %+v, want %+v", got, wire)
+	}
+	if !store.Unresolved() || len(store.Owed()) == 0 || store.Sizing == nil {
+		t.Fatalf("the mailbox row reads resolved (%t) owing %v, want it unresolved while fan-out's counts are owed", !store.Unresolved(), store.Owed())
 	}
 }
 
@@ -86,7 +105,7 @@ func TestNativeFixedSettingsAreIndependentlyMutable(t *testing.T) {
 		newStore func() topology.Store
 		edit     func(topology.Store)
 	}{
-		{"mailbox", topology.MailboxFixedSettings, func(store topology.Store) {
+		{"mailbox", func() topology.Store { return mailboxRow(t) }, func(store topology.Store) {
 			store.Stream.Name = "CHANGED"
 			store.Stream.Subjects[0] = "changed.>"
 			store.Stream.RePublish.Source = "changed.>"
@@ -141,7 +160,7 @@ func TestNativeFixedSettingsStayOutsideDeclaredTable(t *testing.T) {
 				t.Fatal("the active table is empty")
 			}
 			for _, store := range table.stores {
-				if name := store.Name(); name == "ENVOY_MAILBOXES" || name == "KV_envoy_transfers" || name == "KV_envoy_session_consumers" {
+				if name := store.Name(); name == "KV_envoy_transfers" || name == "KV_envoy_session_consumers" {
 					t.Errorf("%s became provisionable before its owner supplied capacity", name)
 				}
 			}

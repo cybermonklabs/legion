@@ -52,8 +52,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology")).wantBesideOwed(t, 0, madeLines()...)
-			h.settle(t)
+			h.initialApplyAs(t, user("topology"))
 			h.topology(t, "check", user("topology")).wantBesideOwed(t, 0)
 		}) {
 			t.Fatal("seeded apply failed")
@@ -94,11 +93,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				waited := time.Since(answered)
 				if !strings.Contains(applied.stderr, "error code 10005)") {
 					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
-					applied.wantBesideOwed(t, 0, madeLines()...)
+					applied.wantDenied(t, madeLines()...)
 					return
 				}
 				took = true
-				applied.wantBesideOwed(t, 0, madeLines()...)
+				applied.wantDenied(t, madeLines()...)
 				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
 				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
 			})
@@ -128,7 +127,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 func stepApplyCheck(t *testing.T, h *hub) {
 	h.initialApply(t)
 	h.topology(t, "check", service("topology")).wantBesideOwed(t, 0)
-	h.topology(t, "apply", service("topology")).wantBesideOwed(t, 0)
+	h.topology(t, "apply", service("topology")).wantBesideOwed(t, 0, heldLines()...)
 }
 
 func stepDeclaredSettings(t *testing.T, h *hub) {
@@ -206,6 +205,9 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	js, err := admin.conn.JetStream()
 	require.NoError(t, err)
 	for _, row := range topology.Declared() {
+		if row.Reserved {
+			continue
+		}
 		t.Run(row.Name(), func(t *testing.T) {
 			if row.Unresolved() {
 				_, err := js.StreamInfo(row.Name())
@@ -292,13 +294,13 @@ func stepDrift(t *testing.T, h *hub) {
 	})
 	h.topology(t, "check", service("topology")).wantBesideOwed(t, 1,
 		lowered, `stream ENVOY_MEASURE: sources is ["KV_legion_tasks"], declared none`)
-	h.topology(t, "apply", service("topology")).wantBesideOwed(t, 0,
+	h.topology(t, "apply", service("topology")).wantBesideOwed(t, 0, append(heldLines(),
 		"stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576",
-		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`)
+		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`)...)
 	h.topology(t, "check", service("topology")).wantBesideOwed(t, 0)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 })
 	refused := h.topology(t, "apply", service("topology"))
-	refused.wantBesideOwed(t, 1)
+	refused.wantBesideOwed(t, 0, heldLines()...)
 	require.Contains(t, refused.stderr, raised)
 	h.topology(t, "check", service("topology")).wantBesideOwed(t, 1, raised)
 	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
@@ -482,6 +484,7 @@ func controlAdminDelete(t *testing.T, bin binaries) {
 func controlSeedWithoutCreate(t *testing.T, bin binaries) {
 	h := newHub(t, bin, true)
 	h.startCallout(t, false)
+	h.makeReserved(t)
 	got := h.topology(t, "apply", user("topology"))
 	require.Equal(t, 1, got.exit)
 	require.Contains(t, got.stderr, `Permissions Violation for Publish to "`+jsAPI+"CONSUMER.CREATE."+topology.Stream+"."+topology.ClickHouseNotificationsDurable+`"`)
@@ -497,7 +500,18 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology")).wantBesideOwed(t, 0, madeLines()...)
+	h.initialApplyAs(t, service("topology"))
+}
+
+// initialApplyAs applies the table to a fresh hub as id: the deny read refuses ENVOY_NOTIFICATIONS
+// and apply makes every other row; then the stack's operator makes the stream, and a second
+// apply holds it and makes its declared consumer.
+func (h *hub) initialApplyAs(t *testing.T, id identity) {
+	t.Helper()
+	h.topology(t, "apply", id).wantDenied(t, madeLines()...)
+	h.makeReserved(t)
+	h.topology(t, "apply", id).wantBesideOwed(t, 0, append(heldLines(),
+		"made consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream)...)
 	h.settle(t)
 }
 
@@ -569,7 +583,7 @@ func (h *hub) settle(t *testing.T) {
 	js, err := h.open(t, user("admin")).conn.JetStream()
 	require.NoError(t, err)
 	for _, row := range topology.Declared() {
-		if row.Unresolved() {
+		if row.Unresolved() || row.Reserved {
 			continue
 		}
 		testnats.AwaitSettledStream(t, js, row.Name())

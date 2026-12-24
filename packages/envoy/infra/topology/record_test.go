@@ -68,9 +68,14 @@ func TestTheRunExpectsTheGrantItsPodInputNames(t *testing.T) {
 		{"ENVOY_TOPOLOGY_HOLD": "on"},
 		{"ENVOY_COPIED_BUCKET_REPAIR": "recreate"},
 		{"ENVOY_TOPOLOGY_REPORT": "envoy-topology-report"},
-		{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker"},
-		{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker=0"},
 		{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker=1,envoy/envoy-broker=2"},
+		{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "notifications.envoy.mailbox.>,notifications.envoy.control.>"},
+		{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "notifications.envoy.control.>,notifications.envoy.control.>"},
+		{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "notifications.envoy.control.>, notifications.envoy.mailbox.>"},
+		{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "notifications.envoy.control.>,"},
+		{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+		{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "aaaa"},
+		{"ENVOY_TOPOLOGY_AUTH_CONF": "envoy-nats-config"},
 	} {
 		_, err := command.ExpectedGrantOf(malformed)
 		require.Error(t, err, "%v", malformed)
@@ -80,7 +85,7 @@ func TestTheRunExpectsTheGrantItsPodInputNames(t *testing.T) {
 var (
 	runIDForm   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	digestForm  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	owedReasons = []string{"owed to topology Job", "lane key", "waiting for the containment cut", "unresolved", "held update"}
+	owedReasons = []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service", "deny read"}
 )
 
 type readRecord struct {
@@ -187,9 +192,9 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	digest := hex.EncodeToString(pin[:])
 	runID := command.NewRunID()
 	owed := []reconcile.Change{
-		{Stream: topology.ControlStream, Owed: "its byte limit waits"},
-		{Stream: topology.Stream, Field: "allow_batched", From: "absent", To: "true", Owed: "the held update"},
-		{Stream: topology.Stream, Field: "subjects", From: "absent", To: `"notifications.envoy.notice.>"`, Owed: "the lane key"},
+		{Stream: topology.ControlStream, Owed: "its byte limit waits", Owing: reconcile.OwedUnresolved},
+		{Stream: topology.Stream, Field: "allow_batched", From: "absent", To: "true", Owed: "the held update", Owing: reconcile.OwedHeldUpdate},
+		{Stream: topology.Stream, Field: "subjects", From: "absent", To: `"notifications.envoy.notice.>"`, Owed: "the lane key", Owing: reconcile.OwedLane},
 		{Stream: topology.MeasureStream},
 	}
 	refusals := errors.Join(
@@ -233,6 +238,27 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	require.Len(t, passed.owed, 1)
 	require.True(t, liftable(passed, digest), "a record that owes an entry and refuses nothing holds the lift")
 	require.False(t, liftable(passed, hex.EncodeToString(make([]byte, 32))), "a record of another table lifts")
+
+	unmade := []reconcile.Change{
+		{Stream: topology.Stream, Owed: "the deny read refuses it", Owing: reconcile.OwedAdmissionRefused},
+		{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable, Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+	}
+	absent := &reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream}, Reason: "the row is reserved"}
+	denied, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, unmade, absent))
+	require.NoError(t, err)
+	require.Equal(t, "refused", denied.result)
+	require.Equal(t, []map[string]string{
+		{"store": "ENVOY_NOTIFICATIONS", "reason": "deny read"},
+		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
+	}, denied.owed)
+	require.False(t, liftable(denied, digest), "a record whose deny read refused a stream holds no lift")
+	unmade[0].Owing = reconcile.OwedAdmissionWaits
+	waiting, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, unmade, absent))
+	require.NoError(t, err)
+	require.Equal(t, "refused", waiting.result)
+	require.Equal(t, []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}, waiting.refused)
+	require.Equal(t, "waiting for the auth service", waiting.owed[0]["reason"])
+	require.False(t, liftable(waiting, digest), "a record that leaves a reserved stream unmade for the auth service holds the lift")
 
 	t.Run("control: a digest with its algorithm's prefix", func(t *testing.T) {
 		prefixed := maps.Clone(passedData)
