@@ -86,8 +86,11 @@ func init() {
 	copyRead("/_test/artifacts/schema-rechecks", "/artifacts/_test/schema-rechecks", "/_test/artifacts/schema-rechecks")
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
+	copyRead("/_test/artifacts/{id}/hold-verdicts", "/artifacts/{id}/_test/hold-verdicts", "/_test/artifacts/$spec/hold-verdicts")
 	copyRead("/_test/artifacts/{id}/yjs-state", "/artifacts/{id}/_test/yjs-state", "/_test/artifacts/$spec/yjs-state")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
+	copyRead("/_test/artifacts/{id}/socket-pauses/{point}", "/artifacts/{id}/_test/socket-pauses/{point}", "/_test/artifacts/$spec/socket-pauses/before-token?wait=100ms")
+	copyRead("/_test/artifacts/{id}/write-pauses/{point}", "/artifacts/{id}/_test/write-pauses/{point}", "/_test/artifacts/$spec/write-pauses/after-read?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
 	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
@@ -135,7 +138,7 @@ func init() {
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
 		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
-		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`},
+		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
@@ -145,7 +148,7 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
-	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
+	for _, pattern := range []string{"/agents/pods", "/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]
 		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
 		getWriteDrives["GET /api/v2"+pattern] = drive

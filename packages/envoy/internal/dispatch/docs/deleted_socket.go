@@ -1,13 +1,17 @@
 package docs
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
@@ -16,8 +20,37 @@ const deleteCountParameter = "delete_count"
 
 const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedCloseCode
 
-func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room string) (refused bool) {
-	query := r.URL.Query()
+const earlierPageRefusal = "EARLIER_PAGE_REFUSED: " + EarlierPageRefusedMessage
+
+func (s *Service) refuseEarlierPage(w http.ResponseWriter, r *http.Request, room string) (deletes int64, refused bool) {
+	deletes, _, err := readDeletes(r.Context(), s.queryFrom(r.Context()), room)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, false
+	case err != nil:
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return 0, true
+	case deletes > 0 && s.safeDeleteHooks.CapabilityCheckOn():
+		s.log().Info("dispatch: refuse an earlier page's document socket to a document deleted since; the page stays offline with its editor",
+			"room", room, "deletes", deletes)
+		http.Error(w, earlierPageRefusal, http.StatusConflict)
+		return 0, true
+	}
+	return deletes, false
+}
+
+func readDeletes(ctx context.Context, q store.Queryer, artifactID string) (deletes int64, marked bool, err error) {
+	if err := q.QueryRow(ctx, `
+		select coalesce(d.delete_count, 0), d.deleted_at is not null
+		from artifacts a left join artifact_deletions d on d.artifact_id = a.id
+		where a.id = $1 and a.kind = 'doc'
+	`, artifactID).Scan(&deletes, &marked); err != nil {
+		return 0, false, fmt.Errorf("read the document's count of deletes: %w", err)
+	}
+	return deletes, marked, nil
+}
+
+func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query url.Values, room string, earlier bool, earlierDeletes int64) (deletes int64, refused bool) {
 	carried := query.Has(deleteCountParameter)
 	var count int64
 	if carried {
@@ -25,29 +58,31 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 		count, err = strconv.ParseInt(query.Get(deleteCountParameter), 10, 64)
 		if err != nil || count < 0 {
 			http.Error(w, deleteCountParameter+" is the document's count of deletes, a whole number from 0", http.StatusBadRequest)
-			return true
+			return 0, true
 		}
 	}
-	if !carried && s.srv.GetDoc(room) == nil {
-		return false
+	deletes = earlierDeletes
+	if !earlier {
+		var err error
+		deletes, err = readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			http.Error(w, "document not found", http.StatusNotFound)
+			return 0, true
+		case err != nil:
+			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			return 0, true
+		}
 	}
-	deletes, err := readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		http.Error(w, "document not found", http.StatusNotFound)
-		return true
-	case err != nil:
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
-		return true
-	case carried && count < deletes:
+	if (carried || !earlier) && count < deletes && s.safeDeleteHooks.DeleteCountFenceOn() {
 		s.refuseDeletedSinceOpened(w, r, room, count, deletes)
-		return true
+		return 0, true
 	}
 	if _, stale := s.roomOrStale(room, deletes); stale {
 		s.refuseStaleRoom(w, r, room, deletes)
-		return true
+		return 0, true
 	}
-	return false
+	return deletes, false
 }
 
 func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
@@ -60,4 +95,39 @@ func (s *Service) refuseStaleRoom(w http.ResponseWriter, r *http.Request, room s
 	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or holds an update the store never will; the page connects again to a room loaded from the store",
 		"room", room, "deletes", deletes)
 	closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
+}
+
+type deleteClose struct {
+	code   int
+	reason string
+	why    string
+}
+
+func (c deleteClose) Error() string { return "close the document socket: " + c.why }
+
+func (c deleteClose) CloseCode() (int, string) { return c.code, c.reason }
+
+func earlierPageClose(earlierPage, fourTen bool, why string) deleteClose {
+	if earlierPage && !fourTen {
+		return deleteClose{code: documentAdmissionRevokedCloseCode, reason: contracts.DocumentAdmissionRevokedCloseReason, why: why}
+	}
+	return deleteClose{code: documentDeletedCloseCode, reason: contracts.DocumentDeletedCloseReason, why: why}
+}
+
+func (a *schemaAdmission) countClose(deletes int64, err error) error {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return earlierPageClose(a.earlierPage, false, "the document has been deleted since the socket's admission")
+	case err != nil:
+		return deleteClose{code: documentAdmissionRevokedCloseCode, reason: contracts.DocumentAdmissionRevokedCloseReason, why: err.Error()}
+	case deletes != a.deletes:
+		return earlierPageClose(a.earlierPage, false, fmt.Sprintf("the document's count of deletes is %d, and the socket was admitted at %d", deletes, a.deletes))
+	}
+	return nil
+}
+
+func (a *schemaAdmission) closeFor(cause error) {
+	if a.cancel != nil {
+		a.cancel(cause)
+	}
 }

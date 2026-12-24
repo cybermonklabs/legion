@@ -39,6 +39,7 @@ type issueStream struct {
 	arguments              []any
 	routeStatus            string
 	roster                 routeRoster
+	now                    time.Time
 	blockSize              int
 	issues                 []displaymodel.IssueSummary
 	row                    issueSummaryRow
@@ -64,6 +65,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
 		roster:    s.routeRosterOrUnknown(r.Context()),
+		now:       s.clock().Now(),
 		blockSize: cmp.Or(s.issueStreamBlockSize, defaultIssueStreamBlockSize),
 	}
 	stream.issues = make([]displaymodel.IssueSummary, 0, stream.blockSize)
@@ -121,6 +123,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
+		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
+			return accesslog.StreamEndDatabase, err
+		}
 		if stream.began && fetched > 0 {
 			stream.line.RowsAfterFirstWrite()
 		}
@@ -161,9 +166,7 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 		if err != nil {
 			return nil, 0, err
 		}
-		if issue.Route != nil {
-			issue.IssueRouteReach = stream.roster.reach(issue.Route)
-		}
+		stream.roster.judge(&issue, stream.now)
 		if stream.routeStatus != "" && (issue.RouteStatus == nil || *issue.RouteStatus != stream.routeStatus) {
 			continue
 		}

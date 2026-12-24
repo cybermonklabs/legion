@@ -219,7 +219,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select claimed_by->>'id' from issues where claimed_by->>'kind' = 'session' order by key limit 1`).Scan(&claimant); err != nil {
 		t.Fatalf("read a session that claims an issue of AccessTree: %v", err)
 	}
-	roster := startV1Roster(t, []string{claimant, "unclaiming-a", "unclaiming-b"})
+	roster := startV1Roster(t, nil, []string{claimant})
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"ENVOY_URL": roster.server.URL}})
 	t.Cleanup(func() {
 		if t.Failed() {

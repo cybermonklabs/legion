@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -327,6 +328,16 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 		liveness.TakeableAt = &judged.takeableAt
 	}
 	return liveness
+}
+
+// judge sets on a listed issue what the roster says of it: its route's reach and, where a session
+// holds its claim, that claim's liveness.
+func (r routeRoster) judge(issue *displaymodel.IssueSummary, now time.Time) {
+	issue.IssueRouteReach = r.reach(issue.Route)
+	if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+		liveness := r.claimLiveness(claim, now)
+		issue.ClaimLiveness = &liveness
+	}
 }
 
 func parseRouteStatusFilter(raw string) (string, error) {

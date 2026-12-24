@@ -69,6 +69,9 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	met := metrics.New()
 	rig := newEdgeRigServing(t, nil, func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		outcomes := newDeliveryOutcomes(met)
+		relays.delivery.outcomes = outcomes
+		outcomes.follow(relays)
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}

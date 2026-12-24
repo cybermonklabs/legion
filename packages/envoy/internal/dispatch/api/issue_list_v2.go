@@ -1257,7 +1257,9 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 }
 
 func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
-	if !slices.ContainsFunc(items, func(item issueListItemV2) bool { return item.Route != nil }) {
+	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
+		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
+	}) {
 		return items, true
 	}
 	var roster routeRoster
@@ -1269,8 +1271,9 @@ func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items
 			return nil, false
 		}
 	}
+	now := s.clock().Now()
 	for i := range items {
-		items[i].IssueRouteReach = roster.reach(items[i].Route)
+		roster.judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }
@@ -1429,8 +1432,9 @@ func (s *server) readRouteStatusPage(
 		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
+	now := s.clock().Now()
 	for i := range items {
-		items[i].IssueRouteReach = roster.reach(items[i].Route)
+		roster.judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }
@@ -1605,8 +1609,9 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if read.listed != nil {
+		now := s.clock().Now()
 		for i := range items {
-			items[i].IssueRouteReach = read.listed.reach(items[i].Route)
+			read.listed.judge(&items[i].IssueSummary, now)
 		}
 	} else {
 		var ok bool

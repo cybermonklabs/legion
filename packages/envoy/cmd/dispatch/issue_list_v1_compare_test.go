@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -192,6 +194,21 @@ func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	return sessions
 }
 
+func v1ClaimSessions(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select distinct claimed_by->>'id' from issues where claimed_by->>'kind' = 'session' order by 1
+	`)
+	if err != nil {
+		t.Fatalf("read the sessions that claim an issue: %v", err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the sessions that claim an issue: %v", err)
+	}
+	return sessions
+}
+
 func v1NearestProject(projects []issuelistseed.ProjectSize, size int) issuelistseed.ProjectSize {
 	distance := func(p issuelistseed.ProjectSize) int { return max(p.Issues-size, size-p.Issues) }
 	var nearest issuelistseed.ProjectSize
@@ -338,7 +355,11 @@ type v1Roster struct {
 	down     atomic.Bool
 }
 
-func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
+// startV1Roster serves the listener's session list: an implementer, the first third of
+// sessionRoutes live and the second unresponsive, and each of claimants not among them live. A
+// holder the list leaves out is gone, and a gone holder's claim is takeable from the moment of the
+// read (claim_liveness), so two servers' reads of one claim would answer two moments.
+func startV1Roster(t *testing.T, sessionRoutes, claimants []string) *v1Roster {
 	t.Helper()
 	type session struct {
 		SessionID    string   `json:"session_id"`
@@ -355,6 +376,11 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 			state = "unresponsive"
 		}
 		sessions = append(sessions, session{SessionID: id, Title: "Session " + id, Roles: []string{}, Capabilities: []string{}, State: state})
+	}
+	for _, id := range claimants {
+		if !slices.ContainsFunc(sessions, func(s session) bool { return s.SessionID == id }) {
+			sessions = append(sessions, session{SessionID: id, Title: "Session " + id, Roles: []string{}, Capabilities: []string{}, State: "live"})
+		}
 	}
 	encoded, err := json.Marshal(sessions)
 	if err != nil {
@@ -654,7 +680,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 		t.Fatalf("analyze: %v", err)
 	}
 	f := readV1Fixture(t, database, corpus)
-	roster := startV1Roster(t, f.sessionRoutes)
+	roster := startV1Roster(t, f.sessionRoutes, v1ClaimSessions(t, database))
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 	f.priorityAfter = v1PriorityCursor(t, pair.reader, pair.head, corpus.Priorities[0].ID)
 	if baseAfter := v1PriorityCursor(t, pair.reader, pair.base, corpus.Priorities[0].ID); baseAfter != f.priorityAfter {
@@ -942,7 +968,7 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
+	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database), v1ClaimSessions(t, database)), corpus.PinnedBy)
 	var tally v1Tally
 	pair.compareAll(t, []v1CompareCase{
 		{name: profile.String() + ": every issue", query: ""},

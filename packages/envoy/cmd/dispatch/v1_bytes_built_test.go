@@ -121,7 +121,7 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		t.Fatalf("give %s components of mode none: %v", none, err)
 	}
 
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, nil), corpus.Owner)
+	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, nil, v1ClaimSessions(t, database)), corpus.Owner)
 	ask := func(issue, question string) string {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"question": question})

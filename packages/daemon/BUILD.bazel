@@ -12,11 +12,6 @@ all_files()
 workspace_sources(name = "tree")
 
 workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
-
-workspace_sources(
     name = "go_tree",
     kind = "go",
 )
@@ -79,6 +74,7 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
+        "e2e,legion_move_fixture,legion_prepush_fixture,legion_stagefault",
         "e2e,legion_move_fixture,legion_prepush_fixture",
     ]},
 )
