@@ -606,6 +606,9 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 }
 
 func rejoinedRow(row Row, p Phase) Row {
+	if row.MainFailureRecorded {
+		return row
+	}
 	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
 	if p == Accepting {

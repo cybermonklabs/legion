@@ -235,7 +235,7 @@ export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 export const CheckResultEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
-    issue: z.string(),
+    issue: z.string().optional(),
     check_issue: z.string(),
     check_artifact_id: z.string(),
     check_block_id: z.string(),
@@ -252,7 +252,7 @@ export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSch
 export const CheckResultRetractedEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
-    issue: z.string(),
+    issue: z.string().optional(),
     check_issue: z.string(),
     check_block_id: z.string(),
     commit_sha: z.string(),
