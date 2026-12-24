@@ -11,6 +11,7 @@ The design page is INFRA-3570's "How Legion carries out an architect's plan"; ea
 | `task_graph.qnt` | The model. `RULES` is the set of rules in force; `MAX_FAULTS` bounds the faults of one behaviour. |
 | `task_graph_checks.qnt` | `task_graph_all` (every rule) and `task_graph_no_<rule>` (one rule left out each), with three faults. |
 | `task_graph_test.qnt` | Scripted runs: for each rule whose break needs one particular interleaving, the run with the rule left out, and the same runs with every rule in force. |
+| `task_take.qnt`, `task_take_checks.qnt`, `task_take_test.qnt` | The task-take model, separate from the graph: see "Task-take model" at the end. |
 
 ## The plans
 
@@ -77,7 +78,7 @@ Run from this directory with Quint 0.35.0 (Rust evaluator) and `--seed=0x3570`. 
 | P1, P2, P4, P5, P6, P7 hold, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=pN --max-samples=10000 --max-steps=60` | `[ok] No violation found` for each |
 | P3 holds, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=p3 --max-samples=300 --max-steps=60` | `[ok] No violation found` (each state evaluates a 70-step run, so fewer samples) |
 | The model merges | the P1 command with `--invariant=mergedWitness` | `[violation]`: a merge is reached |
-| P1 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p1 --max-samples=5000 --max-steps=4` | Y started unsaved, daemon crash, boot, Y started again: two live agents for (Y, 0) |
+| P1 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p1 --max-samples=5000 --max-steps=4` | a task started unsaved, daemon crash, boot, the task started again: two live agents for one (task, round) |
 | P3 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p3 --max-samples=3000 --max-steps=2` | Y started unsaved, Y's process dies; nothing starts it again |
 | P3 fails without R5 | `quint run task_graph_checks.qnt --main=task_graph_no_r5 --invariant=p3 --max-samples=3000 --max-steps=1` | the version in which M still needs the removed R is accepted |
 | P5 and P3 fail without TOLD | `quint run task_graph_checks.qnt --main=task_graph_no_told --invariant=p5 --max-samples=3000 --max-steps=1` (and `--invariant=p3`); `quint test task_graph_test.qnt --main=task_graph_test_no_told` | X's plan drops Y; A still waits for Y and no architect is told |
@@ -89,11 +90,11 @@ Run from this directory with Quint 0.35.0 (Rust evaluator) and `--seed=0x3570`. 
 | P2 fails without R6 | `quint test task_graph_test.qnt --main=task_graph_test_no_r6` | R fails A; A and J run again and R passes; M merges on T's and U's stale passes |
 | P4 fails without R1 | `quint test task_graph_test.qnt --main=task_graph_test_no_r1` | T's round-1 pass is replaced in Dispatch by a late copy of its round-0 pass before the daemon reads it |
 | P7 fails without CIOPEN | `quint test task_graph_test.qnt --main=task_graph_test_no_ciopen` | CI fails A's attempt 0 while T and R run; A's CI fix starts and finishes before T and R report |
-| P7 fails without CIFOLD | `quint test task_graph_test.qnt --main=task_graph_test_no_cifold` | CI fails A's attempt 0; T fails A and R passes during the fix; the CI fix's set closes and reopens A a second time (round 2) |
+| P7 fails without CIFOLD | `quint test task_graph_test.qnt --main=task_graph_test_no_cifold`; also `quint run task_graph_checks.qnt --main=task_graph_no_cifold --invariant=p7 --max-samples=10000 --max-steps=60` (`[violation]`) | CI fails A's attempt 0; T fails A and R passes during the fix; the CI fix's set closes and reopens A a second time (round 2) |
 | P7 fails without CISHARE | `quint test task_graph_test.qnt --main=task_graph_test_no_cishare` | T fails A (set {T, R}); CI fails A (set {C, R}, merged into {T, R, C}); R fails A and B; the merged set reopens A a second time instead of sharing the running fix |
 | Every rule stops those runs, and the owner's cases hold | `quint test task_graph_test.qnt --main=task_graph_test_all` | 12 passing, among them: R exits without a report while T has failed, R2 starts it again and A reopens (P3, P6); T names A and R names B, both reopen once with both reports; T and U fail while R runs, then R fails A and B, and A and B each reopen once with all three reports; the three CI runs above keep A at round 1 with every finding in its fix |
 
-Random simulation (10,000 samples of 60 steps) did not break P2 without R6 or MC, P4 without R1, or P6 without R3 or MERGE; each of those breaks needs faults late in a run and then one particular interleaving, so the scripted runs show them. The holds are therefore weaker evidence for P2, P4 and P6 than for the other properties.
+Random simulation (10,000 samples of 60 steps) did not break P2 without R6 or MC, P4 without R1, P6 without R3 or MERGE, or P7 without CIOPEN or CISHARE; each of those breaks needs faults late in a run and then one particular interleaving, so the scripted runs show them. The holds are therefore weaker evidence for P2, P4, P6 and P7 than for the other properties.
 
 `quint verify` (Apalache) runs on this model but is slow: on an earlier version, `task_graph_no_r3` reached depth 5 of 15 in ten minutes.
 The model is not listed in `tests/models/manifest.json`: its mutants are rule flags, not the fault patches the model runner applies.
@@ -113,3 +114,89 @@ The model is not listed in `tests/models/manifest.json`: its mutants are rule fl
 5. Brief rule 2: a failure from a check that attests several tasks and names none is an incomplete report. The model has no unnamed failure.
 6. R8: nothing on the page or in the fault list produces a defect after the merge, so R8 is not modelled.
 7. P4's "eventually" is checked as an invariant (readable or applied), not as a temporal property.
+
+# Task-take model
+
+`task_take.qnt` states the take rule of `engine-design-md` version 5 and rules 4 and 8 of `tasks-replace-steps-brief-md` version 6, with the INFRA-3570 owner's answers of 19:25Z and 19:31Z. It needs none of the graph rules.
+One task X in issue I, two daemons D1 and D2 (one team each), and two checks K1 and K2 of X's work. Dispatch holds X's holder, attempt, result and plan version, the input W's attempt, the grants by request id, the checks and the waiting set of a failed round. Messages to and from Dispatch wait in queues while it is down.
+
+## Rules
+
+| Rule | Text | Reading in the model | Without it |
+| --- | --- | --- | --- |
+| R-take | Page: "it takes the task in Dispatch, which gives each task to one team only." | Dispatch grants a take only if nobody holds X (compare and set). | A second take is granted while X is held. |
+| R-attempt | Brief rule 8: "A take by a team starts a new attempt; a reopening under rule 4 or 5 also starts one, and the team keeps the task." | Each new grant, and each reopening, starts a new attempt; the holder keeps X on a reopening. | A take keeps the attempt number. |
+| R-old | Page: "A report says which attempt of the task it is for. A report for an old attempt changes nothing." | A report counts only if its attempt is X's attempt. | Every report counts. |
+| R-idem | Brief rule 8: "A repeated take returns the grant it made"; owner (3): the daemon acts on Dispatch's record of who holds X. | A repeated take by the holder returns its grant; a daemon whose answer was lost adopts the attempt Dispatch records for it. | The daemon acts only on answers. |
+| R-record | Page: "It records the start, then launches the agent." | The start is recorded when the yes arrives, before the launch. | The daemon launches first and records later. |
+| R-exist | Page: "After a crash it checks whether that agent exists, and launches it only if it does not." Owner (4): a launch is keyed by (task, attempt). | `R-exist-check`: no launch while an agent of that attempt is live. `R-exist-key`: a second launch of a key starts no second agent. | Both off, or each alone. |
+| R-seen | Owner (4): "If the agent ends without a report, the same daemon launches again under the same attempt, but only after it has seen that the earlier launch ended." | The daemon launches again only after `seeEnd`. | It launches again without having seen the end. |
+| R-stop | Page: "When a team stops, its tasks are open again once its agents have ended." | A stopped team releases X only when it has no live or launching agent, also after its own crash. | It releases X at once. |
+| R-plan | Brief rule 8: the take names "the plan version, and the attempts of the inputs that the daemon read"; Dispatch "refuses the take if the plan version or an input's attempt has changed". | Dispatch compares the take's plan version and W's attempt with its own. | Dispatch grants without comparing (`task_take_no_plan` drops R-ready too). |
+| R-ready | Proposed (see "Open cases"). | Dispatch also checks at the take that X is in the plan and ready. | Not on the page. |
+| R-down | Owner: no launch without Dispatch's yes. | A daemon launches only on a recorded grant. | A daemon launches on its own reading that X is open. |
+| DSET | Brief rule 4: "In the same transaction that accepts the first failure, it fixes the set of checks to wait for ... From then on it refuses a take of a new check on those attempts, also when the daemon is down and has not seen the failure." | Dispatch fixes the set when it accepts a check's failure, refuses a take of a new check on that attempt, and opens one new attempt of X (the team keeps X) when the set has reported. | X's daemon fixes the set when it learns of the failure. |
+| RID | Brief rule 8: "A repeated take returns the grant it made, or says that the attempt is over; it never brings back a released task." | The take carries a request id the daemon saves first; Dispatch stores the grant under it; a repeated take of a released grant is refused. | The repeated take brings back the old grant and holder. |
+| RESTART | Owner (6i): a crashed daemon comes back. | `restart` is a move. | A daemon may never come back. |
+| PERSON | Owner (6ii): "If the daemon does not come back, a person may release its tasks, after the old agents have ended." | `personRelease` (X) and `personReleaseCheck` (a check) when the holder's daemon is down; `PERSON-check`: only once its agents have ended. | No one releases; or (PERSON-check off) the person releases while an agent runs. |
+
+## Faults
+
+| Case | Action |
+| --- | --- |
+| (a) both daemons take X in the same step | `takeBoth` |
+| (b1, b2) a daemon crashes after Dispatch's yes and before the launch, or after the launch and before it learns the launch worked | `crash` |
+| (c) Dispatch's answer to a take is lost | `loseAnswer` |
+| (d) the holding team stops while its agent runs; the other team wants X; the old agent reports later | `stopTeam`, with reports waiting in Dispatch's queue |
+| (e) between a daemon's read and its take, X is removed, or W reopens, or W's pass stops counting | `changePlan` |
+| (f) Dispatch is down | `dispatchDown` |
+| a failed round reopens X (owner 1) | `reopen` |
+| X's agent ends without a report (owner 4) | `agentDies` |
+| a check fails, or its agent ends without a report | `checkFail`, `checkDies` |
+
+## Properties
+
+| Property | Definition |
+| --- | --- |
+| P1 `p1` | No two live agents of X at once, across teams and attempts; no check has two live agents. |
+| P1a `p1a` | No attempt of X has two live agents. |
+| P2 `p2` | From the state, the fixed fault-free schedule `MOVE_LIST` (Dispatch up, crashed daemons restarting when RESTART is on, a person's releases when PERSON is on) reaches X done, X open, or X held by a team with a live agent, within 30 steps. |
+| P3 `p3` | A report of an earlier grant changes nothing in Dispatch's result or holder. |
+| P4 `p4` | Every take Dispatch grants is of a task in the current plan and ready at that moment. |
+| P5 `p5` | Once Dispatch has accepted a failure on an attempt of X, no new check is taken on it. |
+
+## Results
+
+Run from this directory with Quint 0.35.0. Each scripted run is `quint test task_take_test.qnt --main=<module>`; each prints `ok <run>Test passed`.
+
+| Rule removed | Module | What the run shows |
+| --- | --- | --- |
+| R-take | `task_take_test_no_take` | D1 holds X with a live agent; D2's take is granted too, and D2 launches: two live agents (P1 fails, P1a holds: attempts 1 and 2). When both takes arrive in one step, both are answered from the same state with the same attempt; the launch key then starts only one agent (P1 and P1a hold). |
+| R-attempt | `task_take_test_no_attempt` | D1's agent reports; D1's team stops and releases X; D2 takes X under the same attempt number; D1's late report counts (P3 fails). |
+| R-old | `task_take_test_no_old` | The same, with new attempts: the old attempt's report counts anyway (P3 fails). |
+| R-idem | `task_take_test_no_idem` | D1's take is granted and the answer is lost: X is held by D1 with no agent, for good (P2 fails). |
+| R-record | `task_take_test_no_record` | The daemon launches, crashes before recording, comes back and adopts; P1 and P2 hold. No property depends on R-record: Dispatch's record of the holder and attempt, with R-exist, covers it. |
+| R-exist (check and key) | `task_take_test_no_exist` | D1's agent is live; D1 crashes and comes back and launches again: two live agents of attempt 1 (P1 and P1a fail). |
+| R-exist key only | `task_take_test_no_exist_key` | D1 launches (in flight), crashes, comes back; the check sees no live agent while the launch is in flight, so it launches again; both start (P1 and P1a fail). The check cannot see an in-flight launch; the key is what keeps P1. |
+| R-exist check only | `task_take_test_no_exist_check` | The same relaunch after a crash: the key starts no second agent (P1 and P1a hold). |
+| R-seen | `task_take_test_no_seen` | D1 relaunches without having seen the first launch end: the key keeps one agent (P1 holds). |
+| R-seen and the key | `task_take_test_no_seen_key` | The relaunch starts a second agent (P1 and P1a fail). |
+| R-stop | `task_take_test_no_stop` | D1's team stops and releases X while its agent runs; D2 takes X and launches (P1 fails, P1a holds). |
+| R-down | `task_take_test_no_down` | D1 launches on its own reading that X is open; D2 takes X properly and its launch is skipped because an agent of that attempt exists; D1's ungranted agent reports and counts (P3 fails). |
+| R-plan (and R-ready) | `task_take_test_no_plan` | D1 reads; X is removed; D1's take is granted (P4 fails). |
+| DSET | `task_take_test_no_dset` | X's attempt is done; K1 runs; D1 crashes; K1 fails X; K2 is taken by D2 on the failed attempt (P5 fails). |
+| RID | `task_take_test_no_rid` | D1's take is granted and the answer lost; D1 crashes; a person releases X; D2 takes X and launches; D1 comes back and repeats its take: Dispatch brings back the old grant, and D1 launches (P1 fails). |
+| RESTART | `task_take_test_no_restart` | D1's take is granted; D1 crashes and never comes back: X is held with no agent for good (P2 fails). A check K1 of a failed round whose daemon is gone, after its agent ended without a report: the round cannot close and nothing can start K1 again. |
+| PERSON-check | `task_take_test_person_nocheck` | D1 crashes while its agent runs; a person releases X; D2 takes X and launches (P1 fails). The same for a check: a person releases K1 while its agent runs; D2 takes K1 (P1 fails). |
+
+With every rule (`task_take_test_all`, 12 passing; `task_take_test_person_restart`, 1 passing): the second take is refused; of two takes in one step only D1's is granted; the old report is ignored; a lost answer is adopted; no relaunch while the agent lives; an in-flight relaunch starts one agent; a stopped team's release waits for its agent; a take of a removed task is refused; a take after W's pass stopped counting is refused (with R-ready); a reopening keeps D1 as holder and starts attempt 2; after X's agent dies, D1 relaunches attempt 1 once it has seen the end; no new check is taken on a failed attempt while X's daemon is down; a repeated take after a person's release is refused.
+With the page's rules only (`task_take_test_page`): a take after X was removed, or after W reopened, is refused; a take after W's pass stopped counting is granted (P4 fails; see "Open cases").
+Without RESTART, with a person's release (`task_take_test_person`, 4 passing): the person releases X of a daemon that never came back, and P2 holds; the person cannot release while the old agent runs; the failed round whose check K1 lost its daemon finishes only after a person releases K1, D2 takes K1 and K1 reports (X then has attempt 2, still held by D1).
+
+## Open cases
+
+1. **The comparison in rule 8 does not give P4.** A test's or review's pass can stop counting without a new plan version and without a new attempt of the input. Trace (`task_take_test_page`, `voidedInputPassesComparisonTest`): D1 reads X (plan version 1, W attempt 0); W's pass stops counting, so X is no longer ready; D1's take names version 1 and W attempt 0, both unchanged, and is granted. Proposed rule (R-ready): Dispatch also checks at the take that the task is in the plan and ready; or a pass that stops counting changes something the take names.
+2. **R-record adds nothing here.** With Dispatch recording the holder and attempt at the take, and the daemon acting on that record (R-idem) and the launch key (R-exist), a daemon that launches before recording breaks no property.
+3. **The launch key is what keeps one agent per attempt.** The existence check cannot see a launch still in flight; without the key, a daemon that crashed with a launch in flight starts a second agent. With the key, the check, R-seen and the same-step take each matter to nothing in P1; they still save work.
+4. **Two takes in one step without compare-and-set** are answered with the same attempt, and the key starts only one agent, so both daemons believe they run X. The model shows no property failing; which daemon's agent runs is decided by the process layer, not by Dispatch.
+5. **A daemon that never comes back** keeps its tasks for good (`task_take_test_no_restart`). Owner (6): a person may release them after the old agents have ended; a release while an agent runs breaks P1, so the person must first check that the old agents have ended.
