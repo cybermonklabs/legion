@@ -267,6 +267,7 @@ func (reach *holdTypes) captures(info *types.Info, literal *node) bool {
 type statementTables struct {
 	name                  string
 	at                    place
+	text                  string
 	writes, reads         []string
 	unwritten, unreadable string
 }
@@ -289,7 +290,7 @@ func (w *writesWalk) statementTables(statement writeStatement, at reading) []sta
 	var tables []statementTables
 	for _, text := range texts {
 		text = uncommented(text)
-		each := statementTables{name: at.fn.name, at: at.at}
+		each := statementTables{name: at.fn.name, at: at.at, text: text}
 		read, relations := w.readSQL(text), w.relations(text)
 		switch {
 		case read.unread != "":
@@ -377,13 +378,14 @@ func (r *run) tablesOf(windowed *node, from, to token.Pos, nodes ...*node) []sta
 	return tables
 }
 
-func (r *run) tablesMeet(between, reads []statementTables) []string {
-	where := func(statement statementTables) string {
-		if statement.at.at.IsValid() {
-			return statement.name + " at " + r.c.place(statement.at.at)
-		}
-		return statement.name + " at " + statement.at.site.Path + ":" + strconv.Itoa(statement.at.site.Line)
+func (r *run) where(statement statementTables) string {
+	if statement.at.at.IsValid() {
+		return statement.name + " at " + r.c.place(statement.at.at)
 	}
+	return statement.name + " at " + statement.at.site.Path + ":" + strconv.Itoa(statement.at.site.Line)
+}
+
+func (r *run) tablesMeet(between, reads []statementTables) []string {
 	var unreadable *statementTables
 	readers := map[string]statementTables{}
 	for _, each := range reads {
@@ -397,20 +399,20 @@ func (r *run) tablesMeet(between, reads []statementTables) []string {
 		}
 	}
 	var found []string
-	reading := where(reads[0]) + " reads " + strings.Join(reads[0].reads, ", ")
+	reading := r.where(reads[0]) + " reads " + strings.Join(reads[0].reads, ", ")
 	if unreadable != nil {
-		reading = where(*unreadable) + " " + unreadable.unreadable
+		reading = r.where(*unreadable) + " " + unreadable.unreadable
 	}
 	for _, each := range between {
 		if each.unwritten != "" {
-			found = append(found, fmt.Sprintf("%s %s, and %s", where(each), each.unwritten, reading))
+			found = append(found, fmt.Sprintf("%s %s, and %s", r.where(each), each.unwritten, reading))
 			continue
 		}
 		for _, table := range each.writes {
 			if reader, met := readers[table]; met {
-				found = append(found, fmt.Sprintf("%s writes %s, which %s reads", where(each), table, where(reader)))
+				found = append(found, fmt.Sprintf("%s writes %s, which %s reads", r.where(each), table, r.where(reader)))
 			} else if unreadable != nil {
-				found = append(found, fmt.Sprintf("%s writes %s, and %s %s", where(each), table, where(*unreadable), unreadable.unreadable))
+				found = append(found, fmt.Sprintf("%s writes %s, and %s %s", r.where(each), table, r.where(*unreadable), unreadable.unreadable))
 			}
 		}
 	}

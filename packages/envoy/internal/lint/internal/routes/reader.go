@@ -384,7 +384,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		r.unreadable(call.Pos(), "a declaration whose literal does not name each of its fields; "+declaredForm)
 		return
 	}
-	read := &Declared{Declaration: &Declaration{Site: r.site(call.Pos()), Row: row}, Call: call, File: file, Fields: fields}
+	read := &Declared{Declaration: &Declaration{Site: r.site(call.Pos()), Row: row}, Call: call, File: file, Fields: fields, Alternatives: r.alternatives(fields)}
 	declaration := read.Declaration
 	unread := func(field string, at ast.Node, why string) {
 		pos := call.Pos()
@@ -621,6 +621,77 @@ func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	}
 	literal, ok := expression.(*ast.CompositeLit)
 	return literal, ok
+}
+
+// Alternatives is what a declaration's OAuthAlternative and its Authorities' Alternative fields
+// name: the value of each the reader read, in the order of the fields, each package-level variable
+// it took a literal of them from, and why it could read no further, "" where it read them all.
+type Alternatives struct {
+	Values  []constant.Value
+	Through []*types.Var
+	Unread  string
+}
+
+func (r *reader) alternatives(fields map[string]ast.Expr) Alternatives {
+	var read Alternatives
+	named := func(value ast.Expr, whose string) bool {
+		held := r.pass.TypesInfo.Types[value].Value
+		if held == nil {
+			read.Unread = whose + " names an alternative that is no constant"
+			return false
+		}
+		read.Values = append(read.Values, held)
+		return true
+	}
+	if value, ok := fields["OAuthAlternative"]; ok && !named(value, "its OAuthAlternative") {
+		return read
+	}
+	value, ok := fields["Authorities"]
+	if !ok {
+		return read
+	}
+	list, why := r.heldLiteral(value, &read.Through)
+	if why != "" {
+		read.Unread = "its Authorities " + why
+		return read
+	}
+	for _, element := range list.Elts {
+		authority, why := r.heldLiteral(element, &read.Through)
+		if why != "" {
+			read.Unread = "an authority of it " + why
+			return read
+		}
+		keys, ok := keyed(authority)
+		if !ok {
+			read.Unread = "an authority of it names its fields by no key"
+			return read
+		}
+		if value, ok := keys["Alternative"]; ok && !named(value, "an authority of it") {
+			return read
+		}
+	}
+	return read
+}
+
+func (r *reader) heldLiteral(expression ast.Expr, through *[]*types.Var) (*ast.CompositeLit, string) {
+	seen := map[*types.Var]bool{}
+	for {
+		switch x := ast.Unparen(expression).(type) {
+		case *ast.CompositeLit:
+			return x, ""
+		case *ast.Ident:
+			variable, _ := r.pass.TypesInfo.Uses[x].(*types.Var)
+			if value, declared := r.values[variable]; declared && !seen[variable] {
+				seen[variable] = true
+				if !slices.Contains(*through, variable) {
+					*through = append(*through, variable)
+				}
+				expression = value
+				continue
+			}
+		}
+		return nil, "is no composite literal, nor a package-level variable that holds one"
+	}
 }
 
 func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
