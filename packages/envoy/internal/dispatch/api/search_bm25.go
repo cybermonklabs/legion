@@ -559,7 +559,8 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
+     and ` + searchNamedKeyMeets(searchNamedKeyProbe)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -609,6 +610,13 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
      -- A second check of the one in the read (searchBM25OwnerFilter), at no cost on the message row this arm joined.
      and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
+}
+
+const searchNamedKeyProbe = `exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`
+
+func searchNamedKeyMeets(matches string) string {
+	return `(not (position('"' in $1) > 0 or position('!' in q.tsq::text) > 0 or position(' | ' in q.tsq::text) > 0)
+          or ` + matches + `)`
 }
 
 var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
