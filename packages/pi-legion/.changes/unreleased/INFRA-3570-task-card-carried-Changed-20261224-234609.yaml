@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  pi-legion now names, in its turn-outcome report, the task card a turn read: a run that read a
+  Legion task card and ended before its first model request reports that card's key as `carried`,
+  so the daemon keeps the task and sends it again instead of retiring it.
+time: 2026-12-24T23:46:09.500539160Z
+custom:
+    Issue: INFRA-3570

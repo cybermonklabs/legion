@@ -62,7 +62,8 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 
 Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
 
-- no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim;
+- no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim.
+  The older client can read state for that claim, but the daemon sends no new task to a plugin below the Envoy task contract;
 
 - no Oh My Pi and no Claude Code process runs: each host's tool and reminder run in the script's own bun process, one call at a time, and the driver plays the session, reading the settlement off the tester's role topic and handing its key to the host's reminder as the host hands a delivery it injected.
 

@@ -117,6 +117,8 @@ const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
+const LEGION_TASK_KEY = /^(?:envoy\.role\.forward\.)?legion-task:(.+)$/;
+
 const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
 process.once("exit", () => skillCollections.dispose());
 
@@ -740,15 +742,8 @@ export default function legionExtension(pi: PiApi): void {
           ? details.dedupe_key
           : undefined;
       await phaseReminder.news(key);
-      if (
-        key !== undefined &&
-        typeof details === "object" &&
-        details !== null &&
-        "source" in details &&
-        details.source === "legion-task"
-      ) {
-        phaseReminder.cardTaken(key);
-      }
+      const taskKey = key === undefined ? undefined : LEGION_TASK_KEY.exec(key)?.[1];
+      if (taskKey !== undefined) phaseReminder.cardTaken(taskKey);
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
     else {
       const own = reminderCardText(message);

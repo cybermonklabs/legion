@@ -6,16 +6,7 @@ Part two uses real Oh My Pi panes and a real model to prove how agents tell and 
 
 ## Run it
 
-Run part one without model credentials:
-
-```sh
-bazel test --test_output=all //scripts:approved_version_news_test
-```
-
-Bazel starts its own PostgreSQL and broker and supplies the compiled daemon test and Dispatch server.
-The target runs `--part one`, requires all 53 assertions, and keeps the logs in the test's undeclared outputs.
-
-To run part one directly or plant its fault, use a Linux checkout with Go, Git, Jujutsu (`jj` 0.38 or later), Bash, tar, awk, Python 3, and libpq.
+Part one needs no model credentials. Run it, or plant its fault, on a Linux checkout with Go, Git, Jujutsu (`jj` 0.38 or later), Bash, tar, awk, Python 3, and libpq.
 Set `pg_dsn` to a connection string for a loopback PostgreSQL server with pgvector and a role that can create and drop databases.
 
 ```sh
@@ -73,7 +64,7 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 ## Part one
 
 Nothing of the approval path is stood in for.
-The driver runs the real `packages/envoy` Dispatch server on a database of its own, built by Bazel for the sealed test and built from the checkout for a direct run.
+The driver runs the real `packages/envoy` Dispatch server on a database of its own, built from the checkout.
 Its events go to the run's `nats-server` (`NATS_URLS`), and it takes the trusted identity header and the agent token the daemon presents.
 This is the form `startScratchDispatchWithNATS` starts.
 The driver starts it through the options that helper wraps, so that Dispatch runs in the checkout the script names and writes `dispatch.log` beside the daemon's log.

@@ -71,7 +71,6 @@
 ["TestBlockerMergeWaitConfigurationDefaultsOff"]	300
 ["TestBothReadersAcceptTheLiveSpendAttributes"]	300
 ["TestBothReadersRefuseWhatTheDetectorWouldThrowOn"]	300
-["TestClaimFirstTurnBoundGolden"]	300
 ["TestConfigCheckAndTheBootLoadRefuseAWriterAudienceWithoutTheAccountOrOfAnotherForm"]	300
 ["TestConfigCheckTakesAWriterAudienceThatNoRoleReadableTokenCarries"]	300
 ["TestControllerP0IsOffUnlessTheFileTurnsItOn"]	300

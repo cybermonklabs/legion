@@ -1,15 +1,10 @@
 ["TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence"]	300
-["TestAChunkedAgentEndEndsTheTurnForTheDedupe"]	300
-["TestAChunkedAnswerDoesNotEndTheTurnForTheDedupe"]	300
-["TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd"]	300
-["TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain"]	300
 ["TestAHelloWithoutAgentSecretsIsAPlainHello2"]	300
 ["TestALineThatIsNotAFrameGoesOnWhileASequenceIsHeld"]	300
 ["TestAMalformedWorkspaceWorkFrameReachesNoAgent"]	300
 ["TestAProvidersDispatchTokenIsRefusedUnderTheBroker"]	300
 ["TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus"]	300
 ["TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP"]	300
-["TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally"]	300
 ["TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak"]	300
 ["TestATokenRequestIsAnsweredWithTheTokenTheMountHoldsNow"]	300
 ["TestATokenRequestOnAPaneWithoutAgentSecretsIsRefused"]	300

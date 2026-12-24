@@ -459,7 +459,6 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "the role is claimed after ready and its waiting message starts the pane's first turn",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
     const worker = await startWorker({});
     const first = await worker.firstModelRequest();
     expect(worker.bootOrder()).toEqual(["ready", "claim", "turn"]);
@@ -468,8 +467,7 @@ test.skipIf(skip)(
     await worker.handedOver("the pane to acknowledge the role message");
     first.reply("Read the message.");
     await worker.firstRunEnded();
-  },
-  300_000
+  }
 );
 
 // If this test fails because it is brittle, delete it.

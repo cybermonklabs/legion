@@ -3373,6 +3373,42 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(carried()).toEqual(["outbox:42"]);
     });
 
+    test.each([
+      ["envoy.role.forward.legion-task:outbox:42", "outbox:42"],
+      ["legion-task:outbox:42.a1b2c3d4e5f60718", "outbox:42.a1b2c3d4e5f60718"],
+      ["agent:ses_peer:7f3c2a", undefined],
+    ] as const)(
+      "a run that read the task card stamped %s and ended before its first request names %s as carried",
+      async (dedupeKey, carried) => {
+        const worker = await bootStalling({});
+        await worker.arrives({
+          message: {
+            role: "custom",
+            customType: "envoy-message",
+            content: "Write the retro of REPO-43.",
+            display: true,
+            timestamp: Date.now(),
+            details: { event_id: "evt-task-1", dedupe_key: dedupeKey, envoyCard: "evt-task-1", handOver: "idle" },
+          },
+        });
+        const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+        await worker.starts();
+        await hook(worker.handlers, "session_stop")(
+          { ...settlingOn(""), last_assistant_message: undefined },
+          worker.context
+        );
+        await worker.ends({ messages: [reply, { role: "user" }] });
+        const [outcome] = turnOutcomes(worker);
+        expect(outcome).toMatchObject({
+          outcome: "refused",
+          message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+          unprompted: true,
+        });
+        if (carried === undefined) expect(outcome).not.toHaveProperty("carried");
+        else expect(outcome).toMatchObject({ carried });
+      }
+    );
+
     test.each(["legion-workspace-recreated", "other-context-note"])(
       "an idle context-only %s message preserves the owed resume reminder",
       async (customType) => {
