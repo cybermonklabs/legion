@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -41,12 +40,12 @@ type patchOp struct {
 	hunks  []hunk
 }
 
-// hunk is one change of an update: the line to find before it (after @@), its old lines (context
-// and removed) and its new lines (context and added), and whether it ends at the file's end.
+// A hunk keeps the context/removal pattern and the original ordered rows.
 type hunk struct {
-	anchor   string
-	old, new []string
-	atEOF    bool
+	anchor string
+	old    []string
+	rows   []hunkLine
+	atEOF  bool
 }
 
 func parsePatch(text string) ([]patchOp, error) {
@@ -139,156 +138,130 @@ func parseHunks(lines []string, i int) ([]hunk, int, error) {
 				mark, rest = line[0], line[1:]
 			}
 			switch mark {
-			case ' ':
-				h.old, h.new = append(h.old, rest), append(h.new, rest)
-			case '-':
+			case ' ', '-':
 				h.old = append(h.old, rest)
 			case '+':
-				h.new = append(h.new, rest)
 			default:
 				return nil, i, fmt.Errorf("line %d: a hunk line starts with a space, - or +", i+2)
 			}
+			h.rows = append(h.rows, hunkLine{mark, rest})
 		}
 	}
 	return hunks, i, nil
 }
 
-// applyPatch works out every file section's result before it writes any file, each section of a
-// path after the one before it, so a section that does not apply writes nothing. A section that
-// adds or deletes a path an earlier section changed is refused. A write that fails part way, such
-// as on a full disk, leaves the files written before it.
-func applyPatch(text string, out io.Writer) error {
+type plannedFile struct {
+	fileChange
+	touched bool
+}
+
+// Resolve each section against either the input file or a prior section's
+// staged result. No file is published until every section and write is ready.
+func (rev revisions) applyPatch(text string, out io.Writer) error {
 	ops, err := parsePatch(text)
 	if err != nil {
 		return err
 	}
-	writes := map[string]string{}
-	gone := map[string]bool{}
-	var removes []string
-	var report []string
-	touched := func(path string) bool { _, written := writes[path]; return written || gone[path] }
+	paths := make(map[string]bool)
 	for _, op := range ops {
+		paths[op.path] = paths[op.path] || op.kind == 'A'
+		if op.moveTo != "" {
+			paths[op.moveTo] = true
+		}
+	}
+	targets, unlock, err := lockTargets(paths)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	files := make(map[string]*plannedFile)
+	load := func(path string, wantText bool) (*plannedFile, error) {
+		t := targets[path]
+		if already := files[t.name]; already != nil {
+			return already, nil
+		}
+		state, data, err := snapshot(t, wantText)
+		if err != nil {
+			return nil, err
+		}
+		f := &plannedFile{fileChange: fileChange{target: t, before: state, mode: state, text: data}}
+		files[t.name] = f
+		return f, nil
+	}
+	var report []string
+	for _, op := range ops {
+		f, err := load(op.path, op.kind == 'U')
+		if err != nil {
+			return fmt.Errorf("%q: %w", op.path, err)
+		}
+		if f.touched && (op.kind != 'U' || f.remove) {
+			return fmt.Errorf("%q: an earlier section already changes or removes this path", op.path)
+		}
+		if !f.touched {
+			if op.kind == 'A' && f.before.info != nil {
+				return fmt.Errorf("add %q: the file exists", op.path)
+			}
+			if err := rev.check(f.target, f.before, false); err != nil {
+				return err
+			}
+			if op.kind != 'A' && f.before.info == nil {
+				return fmt.Errorf("%q does not exist", op.path)
+			}
+		}
+		f.touched = true
 		switch op.kind {
 		case 'A':
-			if touched(op.path) {
-				return fmt.Errorf("add %s: an earlier section of the patch already changes it", op.path)
+			if len(op.added) > 0 {
+				f.text = strings.Join(op.added, "\n") + "\n"
 			}
-			if _, err := os.Stat(op.path); err == nil {
-				return fmt.Errorf("add %s: the file exists", op.path)
-			}
-			writes[op.path] = strings.Join(op.added, "\n") + "\n"
 			report = append(report, "A "+op.path)
 		case 'D':
-			if touched(op.path) {
-				return fmt.Errorf("delete %s: an earlier section of the patch already changes it", op.path)
-			}
-			if _, err := os.Stat(op.path); err != nil {
-				return fmt.Errorf("delete %s: %w", op.path, err)
-			}
-			gone[op.path] = true
-			removes = append(removes, op.path)
+			f.remove = true
 			report = append(report, "D "+op.path)
 		case 'U':
-			if gone[op.path] {
-				return fmt.Errorf("update %s: an earlier section of the patch deletes or moves it", op.path)
-			}
-			text, pending := writes[op.path]
-			if !pending {
-				data, err := os.ReadFile(op.path)
-				if err != nil {
-					return fmt.Errorf("update %s: %w", op.path, err)
-				}
-				text = string(data)
-			}
-			changed, err := applyHunks(text, op.hunks)
+			f.text, err = applyHunks(f.text, op.hunks)
 			if err != nil {
-				return fmt.Errorf("update %s: %w", op.path, err)
+				return fmt.Errorf("update %q: %w", op.path, err)
 			}
-			dest := op.path
-			if op.moveTo != "" {
-				if touched(op.moveTo) {
-					return fmt.Errorf("move %s to %s: an earlier section of the patch already changes it", op.path, op.moveTo)
+			if op.moveTo == "" || targets[op.moveTo].name == f.name {
+				if len(op.hunks) == 0 {
+					return fmt.Errorf("the update of %q changes nothing", op.path)
 				}
-				dest = op.moveTo
-				delete(writes, op.path)
-				gone[op.path] = true
-				removes = append(removes, op.path)
-				report = append(report, "R "+op.path+" -> "+dest)
-			} else {
 				report = append(report, "M "+op.path)
+				continue
 			}
-			writes[dest] = changed
+			dest, err := load(op.moveTo, false)
+			if err != nil {
+				return fmt.Errorf("move to %q: %w", op.moveTo, err)
+			}
+			if dest.touched || dest.before.info != nil {
+				return fmt.Errorf("move to %q: destination already exists or is changed by this patch", op.moveTo)
+			}
+			if err := rev.check(dest.target, dest.before, false); err != nil {
+				return err
+			}
+			dest.text, dest.mode, dest.touched = f.text, f.mode, true
+			f.remove = true
+			report = append(report, "R "+op.path+" -> "+op.moveTo)
 		}
 	}
-	for _, path := range sortedKeys(writes) {
-		if err := writeFile(path, []byte(writes[path])); err != nil {
-			return err
+	order := sortedKeys(files)
+	changes := make([]fileChange, 0, len(files))
+	for _, path := range order {
+		if f := files[path]; f.touched && !f.remove {
+			changes = append(changes, f.fileChange)
 		}
 	}
-	for _, path := range removes {
-		if err := os.Remove(path); err != nil {
-			return err
+	// Publish destinations before removing sources. A failed destination
+	// write hence cannot lose the only copy of a moved file.
+	for _, path := range order {
+		if f := files[path]; f.remove && f.before.info != nil {
+			changes = append(changes, f.fileChange)
 		}
+	}
+	if err := publishChanges(changes); err != nil {
+		return err
 	}
 	_, err = io.WriteString(out, strings.Join(report, "\n")+"\n")
 	return err
-}
-
-// applyHunks applies each hunk in order, each found at or after where the one before it ended:
-// first its anchor line, then its old lines, matched exactly, then ignoring trailing spaces, then
-// ignoring spaces at both ends.
-func applyHunks(text string, hunks []hunk) (string, error) {
-	trailing := strings.HasSuffix(text, "\n")
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	if text == "" {
-		lines = nil
-	}
-	cursor := 0
-	for n, h := range hunks {
-		if h.anchor != "" {
-			at := find(lines, []string{h.anchor}, cursor, false)
-			if at < 0 {
-				return "", fmt.Errorf("hunk %d: no line %q", n+1, h.anchor)
-			}
-			cursor = at + 1
-		}
-		at := len(lines)
-		if len(h.old) > 0 {
-			if at = find(lines, h.old, cursor, h.atEOF); at < 0 {
-				return "", fmt.Errorf("hunk %d: its lines are not in the file:\n%s", n+1, strings.Join(h.old, "\n"))
-			}
-		} else if h.anchor != "" {
-			at = cursor
-		}
-		lines = append(lines[:at], append(append([]string{}, h.new...), lines[at+len(h.old):]...)...)
-		cursor = at + len(h.new)
-	}
-	result := strings.Join(lines, "\n")
-	if trailing || text == "" {
-		result += "\n"
-	}
-	return result, nil
-}
-
-func find(lines, want []string, from int, atEOF bool) int {
-	for _, same := range []func(a, b string) bool{
-		func(a, b string) bool { return a == b },
-		func(a, b string) bool { return strings.TrimRight(a, " \t") == strings.TrimRight(b, " \t") },
-		func(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) },
-	} {
-		start := from
-		if atEOF {
-			start = max(len(lines)-len(want), from)
-		}
-	search:
-		for i := start; i+len(want) <= len(lines); i++ {
-			for j, w := range want {
-				if !same(lines[i+j], w) {
-					continue search
-				}
-			}
-			return i
-		}
-	}
-	return -1
 }

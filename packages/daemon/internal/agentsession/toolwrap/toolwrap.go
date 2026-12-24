@@ -178,7 +178,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	defer ready.Close()
 	mode, argv := ModeExec, spec.Argv
 	if spec.File != "" {
-		mode, argv = ModeFile, []string{spec.File}
+		mode, argv = ModeFile, []string{spec.File, spec.Session.String()}
 	}
 	args := make([]string, 1, 3+len(argv))
 	args[0] = mode

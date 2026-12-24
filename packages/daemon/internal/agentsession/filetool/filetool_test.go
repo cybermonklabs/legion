@@ -14,31 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 )
 
-func args(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-func run(t *testing.T, name string, a any) (string, int) {
-	t.Helper()
-	var out bytes.Buffer
-	code := filetool.Main(name, bytes.NewReader(args(t, a)), &out)
-	return out.String(), code
-}
-
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func TestWritesRespectWorkspaceModes(t *testing.T) {
 	// Not parallel: syscall.Umask changes permissions for the whole process.
 	previous := syscall.Umask(0o077)
@@ -65,6 +40,7 @@ func TestWritesRespectWorkspaceModes(t *testing.T) {
 	if err := os.Chmod(path, 0o750); err != nil {
 		t.Fatal(err)
 	}
+	observe(t, path)
 	write("replacement")
 	checkMode(0o750)
 	if got := readFile(t, path); got != "replacement" {
@@ -97,6 +73,7 @@ func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 		t.Errorf("after the edit: %q", got)
 	}
 	before := readFile(t, at("pkg/a.go"))
+	observe(t, at("pkg/a.go"))
 	for _, bad := range []map[string]any{
 		{"path": at("pkg/a.go"), "old_string": "\n", "new_string": "\r\n"},
 		{"path": at("pkg/a.go"), "old_string": "absent", "new_string": "x"},
@@ -113,11 +90,13 @@ func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 	if err := os.WriteFile(at("pkg/a.go"), []byte(before), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	observe(t, at("pkg/a.go"))
 
 	for name, content := range map[string]string{"old.txt": "moved\n", "gone.txt": "bye\n"} {
 		if err := os.WriteFile(at(name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		observe(t, at(name))
 	}
 	patch := strings.Join([]string{
 		"*** Begin Patch",
@@ -151,6 +130,7 @@ func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 			t.Errorf("%s still there after the patch: %v", gone, err)
 		}
 	}
+	observe(t, at("pkg/a.go"))
 
 	failing := strings.Join([]string{
 		"*** Begin Patch",
@@ -187,6 +167,7 @@ func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 	if got := readFile(t, at("pkg/a.go")); !strings.Contains(got, "package b") || !strings.Contains(got, "\treturn 4") {
 		t.Errorf("after two sections of one file: %q; want both changes", got)
 	}
+	observe(t, at("pkg/a.go"))
 	for _, deletedAs := range []string{at("pkg/a.go"), dir + "/pkg/./a.go"} {
 		conflict := strings.Join([]string{
 			"*** Begin Patch",
@@ -228,7 +209,7 @@ func TestFileToolsShareArgumentErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, problem := registry.Plan("call", tools.Write, json.RawMessage(tc.args), []string{tools.Write})
 			var out bytes.Buffer
-			code := filetool.Main(filetool.Write, strings.NewReader(tc.args), &out)
+			code := filetool.Main(filetool.Write, t.Name(), strings.NewReader(tc.args), &out)
 			if problem == nil || code != 1 {
 				t.Fatalf("both file tool entry points must refuse %s: plan %v, exit %d: %s", tc.args, problem, code, out.String())
 			}

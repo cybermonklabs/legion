@@ -16,7 +16,7 @@ import (
 
 // RunHeld runs the held child's mode named by args (os.Args[1:]), using file for built-in tools.
 // If no held mode matches, ok is false and the caller runs the supervisor.
-func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
+func RunHeld(args []string, file func(name, session string, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
 	if len(args) == 0 {
 		return 0, false
 	}
@@ -28,7 +28,7 @@ func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Wr
 	if mode != ModeExec && mode != ModeFile {
 		return 0, false
 	}
-	if len(rest) < 2 {
+	if len(rest) < 2 || (mode == ModeFile && len(rest) != 3) {
 		return 125, true
 	}
 	dir := rest[0]
@@ -47,7 +47,7 @@ func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Wr
 	switch {
 	case mode == ModeExec:
 		return ExecHeld(unprivileged, rest), true
-	case mode == ModeFile && len(rest) == 1:
+	case mode == ModeFile:
 		if err := Gate(); err != nil {
 			return 125, true
 		}
@@ -57,7 +57,7 @@ func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Wr
 				return 126, true
 			}
 		}
-		return file(rest[0], os.Stdin, os.Stdout), true
+		return file(rest[0], rest[1], os.Stdin, os.Stdout), true
 	}
 	return 0, false
 }

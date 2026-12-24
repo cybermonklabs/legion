@@ -4,7 +4,7 @@ package filetool
 
 import (
 	"bufio"
-	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
@@ -108,36 +107,33 @@ func (a patchArgs) Missing() string {
 
 // Main reads the call's arguments on stdin inside the held child. It returns 0 for a
 // completed call or 1 for a refusal whose reason it wrote to stdout.
-func Main(name string, stdin io.Reader, stdout io.Writer) int {
+func Main(name, session string, stdin io.Reader, stdout io.Writer) int {
 	args, err := io.ReadAll(stdin)
 	if err != nil {
 		fmt.Fprintf(stdout, "%s: read the arguments: %v\n", name, err)
 		return 1
 	}
-	out := bufio.NewWriter(stdout)
-	defer out.Flush()
-	if err := Run(name, args, out); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", name, err)
+	if err := revisions(session).run(name, args, stdout); err != nil {
+		fmt.Fprintf(stdout, "%s: %v\n", name, err)
 		return 1
 	}
 	return 0
 }
 
-// Run executes a file tool and writes the model-visible text to out.
-func Run(name string, args json.RawMessage, out io.Writer) error {
+func (rev revisions) run(name string, args json.RawMessage, out io.Writer) error {
 	switch name {
 	case Read:
 		a, err := toolargs.Decode[readArgs](args)
 		if err != nil {
 			return err
 		}
-		return read(a, out)
+		return rev.read(a, out)
 	case Write:
 		a, err := toolargs.Decode[writeArgs](args)
 		if err != nil {
 			return err
 		}
-		if err := writeFile(a.Path, []byte(*a.Content)); err != nil {
+		if err := rev.write(a); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "wrote %d bytes to %s\n", len(*a.Content), a.Path)
@@ -147,13 +143,13 @@ func Run(name string, args json.RawMessage, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return edit(a, out)
+		return rev.edit(a, out)
 	case ApplyPatch:
 		a, err := toolargs.Decode[patchArgs](args)
 		if err != nil {
 			return err
 		}
-		return applyPatch(a.Input, out)
+		return rev.applyPatch(a.Input, out)
 	}
 	return fmt.Errorf("no file tool %q", name)
 }
@@ -163,13 +159,31 @@ const (
 	readLineLimit = 2000
 )
 
-func read(a readArgs, out io.Writer) error {
-	info, err := os.Stat(a.Path)
+func (rev revisions) read(a readArgs, out io.Writer) error {
+	path, err := filepath.EvalSymlinks(a.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// A read that confirms removal clears the stale record. It still
+			// returns not-found to the model.
+			if targets, unlock, lockErr := lockTargets(map[string]bool{a.Path: false}); lockErr == nil {
+				defer unlock()
+				t := targets[a.Path]
+				if _, statErr := os.Lstat(t.path()); errors.Is(statErr, os.ErrNotExist) {
+					if clearErr := rev.forget(t.name); clearErr != nil {
+						return clearErr
+					}
+				}
+			}
+		}
+		return err
+	}
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
+	w := bufio.NewWriter(out)
 	if info.IsDir() {
-		entries, err := os.ReadDir(a.Path)
+		entries, err := os.ReadDir(path)
 		if err != nil {
 			return err
 		}
@@ -178,61 +192,81 @@ func read(a readArgs, out io.Writer) error {
 			if e.IsDir() {
 				name += "/"
 			}
-			fmt.Fprintln(out, name)
+			fmt.Fprintln(w, name)
 		}
-		return nil
+		return w.Flush()
 	}
-	f, err := os.Open(a.Path)
+	targets, unlock, err := lockTargets(map[string]bool{path: false})
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	t := targets[path]
+	f, _, err := openRegular(t, os.O_RDONLY, false)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	hash := sha256.New()
+	stream := io.TeeReader(f, hash)
+	r := bufio.NewReader(stream)
 	first, limit := max(a.Offset, 1), a.Limit
 	if limit <= 0 {
 		limit = readLimit
 	}
-	r := bufio.NewReader(f)
+	full := first == 1
 	for n := 1; ; n++ {
 		line, err := r.ReadString('\n')
-		if line == "" && err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
+		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
-		if n >= first+limit {
-			fmt.Fprintf(out, "[more lines follow line %d; read on with offset %d]\n", n-1, n)
-			return nil
+		if line == "" && err == io.EOF {
+			break
+		}
+		if n-first >= limit {
+			fmt.Fprintf(w, "[more lines follow line %d; read on with offset %d]\n", n-1, n)
+			full = false
+			if _, err := io.Copy(io.Discard, stream); err != nil {
+				return err
+			}
+			break
 		}
 		if n >= first {
 			line = strings.TrimSuffix(line, "\n")
 			if len(line) > readLineLimit {
+				full = false
 				line = line[:readLineLimit] + fmt.Sprintf(" [line cut at %d of %d bytes]", readLineLimit, len(line))
 			}
-			fmt.Fprintf(out, "%6d\t%s\n", n, line)
+			fmt.Fprintf(w, "%6d\t%s\n", n, line)
 		}
-		if err != nil {
-			return nil
+		if err == io.EOF {
+			break
 		}
 	}
-}
-
-// writeFile replaces path's content, keeping an existing file's mode, and makes its directories.
-func writeFile(path string, content []byte) error {
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		return fmt.Errorf("%s is a directory", path)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := w.Flush(); err != nil {
 		return err
 	}
-	return programfile.Write(path, os.O_TRUNC, 0o644, bytes.NewReader(content), programfile.RespectUmask)
+	return rev.remember(t.name, hash.Sum(nil), full)
 }
 
-func edit(a editArgs, out io.Writer) error {
-	data, err := os.ReadFile(a.Path)
+func (rev revisions) write(a writeArgs) error {
+	targets, unlock, err := lockTargets(map[string]bool{a.Path: true})
 	if err != nil {
 		return err
 	}
+	defer unlock()
+	t := targets[a.Path]
+	state, _, err := snapshot(t, false)
+	if err != nil {
+		return err
+	}
+	if err := rev.check(t, state, true); err != nil {
+		return err
+	}
+	return publishChanges([]fileChange{{target: t, before: state, mode: state, text: *a.Content}})
+}
+
+func (rev revisions) edit(a editArgs, out io.Writer) error {
 	old, repl := *a.OldString, *a.NewString
 	if old == "" {
 		return errors.New("old_string is empty")
@@ -240,7 +274,22 @@ func edit(a editArgs, out io.Writer) error {
 	if old == repl {
 		return errors.New("old_string and new_string are the same")
 	}
-	text := string(data)
+	targets, unlock, err := lockTargets(map[string]bool{a.Path: false})
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	t := targets[a.Path]
+	state, text, err := snapshot(t, true)
+	if err != nil {
+		return err
+	}
+	if err := rev.check(t, state, false); err != nil {
+		return err
+	}
+	if state.info == nil {
+		return fmt.Errorf("%q does not exist", t.name)
+	}
 	n := strings.Count(text, old)
 	switch {
 	case n == 0:
@@ -248,7 +297,8 @@ func edit(a editArgs, out io.Writer) error {
 	case n > 1 && !a.ReplaceAll:
 		return fmt.Errorf("old_string occurs %d times in %s: give more of its context, or set replace_all", n, a.Path)
 	}
-	if err := writeFile(a.Path, []byte(strings.ReplaceAll(text, old, repl))); err != nil {
+	change := fileChange{target: t, before: state, mode: state, text: strings.ReplaceAll(text, old, repl)}
+	if err := publishChanges([]fileChange{change}); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "replaced %d occurrence%s in %s\n", n, plural(n), a.Path)

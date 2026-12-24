@@ -130,7 +130,7 @@ func TestToolIdentity(t *testing.T) {
 			json string
 		}{
 			{toolwrap.ModeExec, []string{"sh", "-c", "touch ran"}, ""},
-			{toolwrap.ModeFile, []string{"write"}, `{"path":"ran","content":"x"}`},
+			{toolwrap.ModeFile, []string{"write", "b35d365e-8dd1-4a0a-9632-7dada9b68b9c"}, `{"path":"ran","content":"x"}`},
 		} {
 			t.Run(tc.mode, func(t *testing.T) {
 				gate, goLine, err := os.Pipe()
@@ -139,9 +139,16 @@ func TestToolIdentity(t *testing.T) {
 				}
 				defer gate.Close()
 				defer goLine.Close()
-				cmd := exec.CommandContext(testwait.Context(t), toolwrapBin, append([]string{tc.mode, toolwrap.FlagUnprivileged}, tc.args...)...)
-				cmd.Dir = t.TempDir()
-				cmd.ExtraFiles = []*os.File{gate}
+				ready, report, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ready.Close()
+				defer report.Close()
+				dir := t.TempDir()
+				cmd := exec.CommandContext(testwait.Context(t), toolwrapBin, append([]string{tc.mode, toolwrap.FlagUnprivileged, dir}, tc.args...)...)
+				cmd.Dir = dir
+				cmd.ExtraFiles = []*os.File{gate, report}
 				cmd.Stdin = strings.NewReader(tc.json)
 				var stderr bytes.Buffer
 				cmd.Stderr = &stderr

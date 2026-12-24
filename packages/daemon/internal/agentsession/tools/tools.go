@@ -60,11 +60,11 @@ var builtin = []Tool{
 			`"offset":{"type":"integer","minimum":1,"description":"The first line to read; 1 when omitted."},`+
 			`"limit":{"type":"integer","minimum":1,"description":"The most lines to read; 2000 when omitted."}}`, "path")},
 	{Name: Write, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
-		Description: "Writes a whole file, making its directories, and replaces what the file held.",
+		Description: "Writes a whole file, making its directories. Use read on an existing file before overwriting it. If it changed since the read, read it again.",
 		Schema: schema(`{"path":{"type":"string","description":"The file, absolute or relative to the workspace."},`+
 			`"content":{"type":"string","description":"The file's whole new content."}}`, "path", "content")},
 	{Name: Edit, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
-		Description: "Replaces text in a file: old_string must occur exactly once, or every occurrence is replaced when replace_all is true.",
+		Description: "After read, replaces exact text in a file. old_string must occur once, unless replace_all is true. Re-read after another change.",
 		Schema: schema(`{"path":{"type":"string","description":"The file, absolute or relative to the workspace."},`+
 			`"old_string":{"type":"string","description":"The exact text to replace."},`+
 			`"new_string":{"type":"string","description":"The text to put in its place."},`+
@@ -72,7 +72,8 @@ var builtin = []Tool{
 	{Name: ApplyPatch, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
 		Description: "Applies a patch in the apply_patch format: *** Begin Patch, then *** Add File, *** Delete File or *** Update File " +
 			"(with an optional *** Move to) sections, each update's hunks starting with @@ and holding context ( ), removed (-) and added (+) lines, " +
-			"then *** End Patch. Every section is checked before any file is written, so a patch with a section that does not apply changes nothing.",
+			"then *** End Patch. Read existing files before changing them. Add enough context to make each hunk unique. " +
+			"Every section is checked before any file is changed. If a later write fails, the result names any files already changed.",
 		Schema: schema(`{"input":{"type":"string","description":"The whole patch."}}`, "input")},
 	{Name: Task, Placement: event.PlacementDriver,
 		Description: "Starts a subagent: a session of its own that works on the task and ends with a final message, which wakes this session. " +
