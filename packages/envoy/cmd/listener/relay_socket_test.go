@@ -1158,9 +1158,8 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it requires each socket's close frame within 5 s (closeCode(5 * time.Second)) of the close its case starts.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		close func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, client *relaySocketClient, token string)
