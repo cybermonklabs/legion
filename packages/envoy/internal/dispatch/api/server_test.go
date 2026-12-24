@@ -180,6 +180,7 @@ type testServerOptions struct {
 	agentStream              agentstream.Source
 	agentPublisher           AgentPublisher
 	noAgentPublisher         bool
+	podView                  PodReader
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
@@ -439,6 +440,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
 		Files:                    options.files,
+		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,

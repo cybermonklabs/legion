@@ -69,6 +69,9 @@ type Evaluator struct {
 	WantsJudgement func(repo string) bool
 	OnPass         func(ctx context.Context, repo string)
 	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
 	Events         *events.Broker
 	leaseMu        sync.Mutex
 
@@ -80,6 +83,7 @@ type Evaluator struct {
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
 	botInputs        map[string]string
+	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
 }
@@ -174,6 +178,8 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
+	labels := e.newLabelBudget()
+	e.removeOwnLabels(ctx, lease, &labels)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -200,7 +206,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	for _, group := range groups {
 		var planned []*publication
 		for _, m := range group.members {
-			p, due := e.judge(lease, m, &reads)
+			p, due := e.judge(lease, m, &reads, &labels)
 			if p == nil {
 				next = sooner(next, due)
 				continue
@@ -209,6 +215,11 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 		e.publish(planned)
 		publications = append(publications, planned...)
+	}
+	for _, m := range members {
+		if !m.labelsSet && (m.class == classCurrent || m.class == classHeld) {
+			e.setRecordedLabels(m.ctx, lease, m, &labels)
+		}
 	}
 	e.patch(publications)
 	for _, p := range publications {
@@ -295,6 +306,7 @@ type member struct {
 	mintGiveWaySince time.Time
 	undecided        []int64
 	fill             bool
+	labelsSet        bool
 }
 
 func (m *member) logPass() {
@@ -504,7 +516,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.state = state
 }
 
-func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
+func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
@@ -548,9 +560,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
+	decisions := decisionsOf(s, evaluation)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, e.clock().Now()); err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
 	}
+	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
+	m.labelsSet = true
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
 		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
@@ -630,6 +645,7 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string

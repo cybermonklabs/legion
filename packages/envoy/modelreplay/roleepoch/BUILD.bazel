@@ -38,10 +38,7 @@ go_test(
 go_srcs(
     name = "formal_model_go_srcs",
     testonly = True,
-    visibility = [
-        "//tests/models:__pkg__",
-        "//tools/models/internal/runner:__pkg__",
-    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
     deps = [":roleepoch_test"],
 )
 
@@ -57,10 +54,20 @@ with_tools_test(
         "role-epoch",
     ],
     data = [
+        ":roleepoch_test_inner",
+        "//bazel/go:test2json",
         "//tests/models:role_epoch_model_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env = {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :roleepoch_test_inner)",
+        "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
+        "model": "role-epoch",
+        "module": "packages/envoy",
+        "package": "./modelreplay/roleepoch",
+        "test2json": "$(rlocationpath //bazel/go:test2json)",
+    })},
     tags = [
         "block-network",
         "cpu:16",
@@ -68,7 +75,7 @@ with_tools_test(
     test = "//bazel/sh:checkout.sh",
     tools = [
         "git",
-        "go",
+        "go_sdk",
         "jq",
         "quint",
         "source_tree",
