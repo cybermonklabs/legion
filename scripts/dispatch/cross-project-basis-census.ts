@@ -382,7 +382,8 @@ function crossProjectAsks(events: readonly LogEvent[], lookups: CensusLookups): 
 
 function openingOf(event: LogEvent): GateOpening | undefined {
   const { body, id } = event.payload;
-  if (event.type !== "message.created" || event.issue_key === null) return undefined;
+  if (event.type !== "comment.created" && event.type !== "message.created") return undefined;
+  if (event.issue_key === null) return undefined;
   if (typeof body !== "string" || id === undefined) return undefined;
   const lines = body.split("\n");
   if (lines[0] !== OPENED_LINE) return undefined;

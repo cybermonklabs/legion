@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
-	"strings"
+	"strconv"
 	"sync"
 	"unique"
 	"weak"
@@ -33,8 +33,10 @@ type knownRowPrincipal struct {
 }
 
 type knownRowExtra struct {
-	scope  *KnownScope
-	layout kvchunk.Layout
+	scope         *KnownScope
+	layout        kvchunk.Layout
+	keyThumbprint string
+	proofHash     string
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -46,8 +48,8 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked():
-		extra := knownRowExtra{layout: layout}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "":
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash}
 		if record.Scope != nil {
 			extra.scope = sharedScopeExtra(record.Scope).scope
 		}
@@ -69,6 +71,7 @@ func (r knownRow) session() KnownSession {
 	}
 	if r.extra != nil {
 		record.Scope = r.extra.scope
+		record.KeyThumbprint, record.ProofHash = r.extra.keyThumbprint, r.extra.proofHash
 	}
 	return record
 }
@@ -82,12 +85,21 @@ func (r knownRow) stored() kvchunk.Layout {
 
 type knownScopeKey struct {
 	principal, projects string
+	listed              bool
+}
+
+func scopeKey(scope *KnownScope) knownScopeKey {
+	var projects []byte
+	for _, project := range scope.projects {
+		projects = strconv.AppendQuote(projects, project)
+	}
+	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
 }
 
 var sharedExtras sync.Map
 
 func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
-	key := knownScopeKey{principal: scope.principal, projects: strings.Join(scope.projects, "\x00")}
+	key := scopeKey(scope)
 	if held, ok := sharedExtras.Load(key); ok {
 		if extra := held.(weak.Pointer[knownRowExtra]).Value(); extra != nil {
 			return extra

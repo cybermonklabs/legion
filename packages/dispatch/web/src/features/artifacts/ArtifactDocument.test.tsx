@@ -254,7 +254,9 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
 
   try {
     await waitFor(() => expect(route()).toBe(`/issues/CORE-1/spec?comment=${WHOLE_COMMENT}`));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_COMMENT}`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_COMMENT}`, {
+      view: "node",
+    });
     expect(getReferences).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(screen.getByLabelText("Selected margin item").textContent).toBe(WHOLE_COMMENT)
@@ -288,7 +290,7 @@ test("a project document's `?ask=` written short reads the ask under its whole i
 
   try {
     await waitFor(() => expect(route()).toBe(`/projects/CORE/documents/plan-md?ask=${WHOLE_ASK}`));
-    expect(getReferences).toHaveBeenCalledWith(reference);
+    expect(getReferences).toHaveBeenCalledWith(reference, { view: "node" });
     await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toEqual([WHOLE_ASK]));
   } finally {
     view.unmount();
