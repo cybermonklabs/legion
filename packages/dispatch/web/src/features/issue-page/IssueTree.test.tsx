@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
+import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
   EditorState,
@@ -10155,9 +10156,28 @@ test("under a view whose slot is filled, an item's address beside the view's dra
   }
 });
 
+function answerNoChildPage(): void {
+  answerRequests(
+    http.get("/api/v2/issues/:key/tree", () =>
+      Response.json({
+        comments_before: null,
+        converted: false,
+        cursor: null,
+        document_nodes: [],
+        documents: null,
+        issue: KEY,
+        nodes: [],
+        remaining: null,
+        tuples: [],
+      } satisfies IssueTreeRead)
+    )
+  );
+}
+
 test("a block or the children an address names that the tree holds none of draw a line saying so, with the focus on it", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  answerNoChildPage();
   try {
     for (const [path, heading, line] of [
       [
@@ -10194,6 +10214,7 @@ test("a block or the children an address names that the tree holds none of draw 
 test("the line that the issue has no children stays drawn, with the focus on it, while a document added to the issue has its blocks read", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  answerNoChildPage();
   const blocksOut = Promise.withResolvers<never[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(blocksOut.promise as never);
   try {
