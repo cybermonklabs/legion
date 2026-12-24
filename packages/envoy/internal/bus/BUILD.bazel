@@ -377,6 +377,7 @@ go_test(
         "subject_messages_live_test.go",
         "subject_messages_since_live_test.go",
         "subject_not_deployed_test.go",
+        "subject_project_coverage_test.go",
         "superseded_report_test.go",
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
@@ -392,7 +393,10 @@ go_test(
         "testdata/acks/*.json",
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
-    ]) + ["testdata/private-stream-subjects.json"],  # keep
+    ]) + [
+        "testdata/private-stream-subjects.json",
+        "//packages/contracts:files_fixtures_role_notices_any",
+    ],  # keep
     deadline = 60,  # keep
     embed = [":bus"],
     race = "on",  # keep
@@ -417,7 +421,6 @@ go_test(
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",

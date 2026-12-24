@@ -49,7 +49,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
         "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
-        "//packages/contracts:fixtures/github-ci-follow.json",  # keep
+        "//packages/contracts:fixtures/github-named-only-follow.json",  # keep
     ],
     deadline = 600,  # keep
     embed = [":protocol"],

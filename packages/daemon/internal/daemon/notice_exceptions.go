@@ -13,11 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -38,16 +40,6 @@ const (
 var noticeReholdDelays = [...]time.Duration{30 * time.Second, pluginHeartbeat, max(listenerSessionTTL, listenerClaimStale) + time.Minute}
 
 var errNoticeException = errors.New("malformed role-lane exception")
-
-type roleLaneException struct {
-	OriginalTopic    string `json:"original_topic"`
-	EventID          string `json:"event_id"`
-	Reason           string `json:"reason"`
-	RecipientSession string `json:"recipient_session"`
-	PayloadSummary   string `json:"payload_summary"`
-	Payload          string `json:"payload"`
-	DedupeKey        string `json:"dedupe_key"`
-}
 
 func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
 	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
@@ -72,7 +64,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	if envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
 		return fmt.Errorf("%w: envelope %q from source %q", errNoticeException, envelope.EventID, envelope.Source)
 	}
-	var exception roleLaneException
+	var exception listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil {
 		return fmt.Errorf("%w: decode exception %s: %w", errNoticeException, envelope.EventID, err)
 	}
@@ -92,7 +84,8 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	switch exception.Reason {
 	case "delivery_failed", "no_holder", "receipt_timeout":
 	default:
-		return fmt.Errorf("%w: exception %s names reason %q", errNoticeException, envelope.EventID, exception.Reason)
+		r.unfamiliarReason(ctx, exception, "event_id", envelope.EventID)
+		return nil
 	}
 	if err := r.reholdNotice(ctx, reported, exception.Reason, exception.RecipientSession); err != nil {
 		return fmt.Errorf("re-hold the notice of exception %s: %w", envelope.EventID, err)
@@ -323,18 +316,22 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
-			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
-				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+			readState := reported.readState
+			onceCommitted(ctx, func() {
+				const line = "outbox notice not re-held: its architect stopped with its finished tree"
+				if readState == nil {
+					r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
+						"stopping", held.Stopping)
+					return
+				}
+				r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
+					"stopping", held.Stopping, "read_state", *readState)
+			})
 			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
 		}
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
-		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
-			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-			return r.spentKept(ctx, issue, reported.claims, key)
-		}
-		return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark,
+		return r.endNotice(ctx, reported, reason, "outbox notice not re-held again: it was queued again the most times a notice is",
 			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])
@@ -363,9 +360,14 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if err != nil || !fresh {
 			return false, err
 		}
+		readState := reported.readState
 		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
-				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
+			const line = "outbox notice re-held: the listener could not forward it to its architect's session"
+			if readState == nil {
+				r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
+				return
+			}
+			r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "read_state", *readState)
 		})
 		return true, nil
 	}
@@ -406,14 +408,45 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
-			"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
+		readState := reported.readState
+		onceCommitted(ctx, func() {
+			const line = "outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over"
+			if readState == nil {
+				r.log.Info(line, "issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
+					"reason", reason)
+				return
+			}
+			r.log.Info(line, "issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
+				"reason", reason, "read_state", *readState)
+		})
 	}
 	return nil
 }
 
+func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, reason, line, outcome string) error {
+	key := record.OutboxKey(reported.row)
+	issue, notice := reported.issue, reported.notice
+	topic, readState := notify.RoleTopicPrefix+string(reported.architect), reported.readState
+	onceCommitted(ctx, func() {
+		if readState == nil {
+			r.log.Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+			return
+		}
+		r.log.Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends,
+			"read_state", *readState)
+	})
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		return r.spentKept(ctx, issue, reported.claims, key)
+	}
+	return r.noReaderRecordEnded(ctx, issue, cmp.Or(notice.ResendOf, reported.row), notice, store.NoReaderArchitect, reholdMark(key, notice.Resends), outcome)
+}
+
 func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
-	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if pg.CommitScoped(ctx) {
+		options = pgx.TxOptions{}
+	}
+	err = store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
@@ -449,9 +482,10 @@ type reportedNotice struct {
 	createdAt time.Time
 	architect claim.Token
 	claims    int64
+	readState *string
 }
 
-func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
+func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.RoleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false, nil
@@ -484,7 +518,98 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 			return reportedNotice{}, false, err
 		}
 	}
-	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true, nil
+	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect, readState: exception.ReadState}, true, nil
+}
+
+func onceCommitted(ctx context.Context, fn func()) {
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, fn)
+		return
+	}
+	fn()
+}
+
+func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.RoleLaneException, idKey, id string) {
+	onceCommitted(ctx, func() {
+		const line = "outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends"
+		if exception.ReadState == nil {
+			r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, idKey, id)
+			return
+		}
+		r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic,
+			"read_state", *exception.ReadState, idKey, id)
+	})
+}
+
+const (
+	storedLost             = "lost"
+	storedExpired          = "expired"
+	storedRecipientRefused = "recipient_refused"
+)
+
+func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotice) error {
+	if r.supervisor == nil {
+		return errors.New("stored notice settlement has no claim supervisor")
+	}
+	reported, ok, err := r.exceptionNotice(ctx, stored.Exception)
+	if err != nil {
+		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
+	}
+	if !ok {
+		r.unsettledOwnSend(ctx, stored)
+		return nil
+	}
+	switch reason := stored.Exception.Reason; reason {
+	case storedLost:
+		return r.reholdNotice(ctx, reported, reason, stored.Exception.RecipientSession)
+	case storedExpired, storedRecipientRefused:
+		return r.endNotice(ctx, reported, reason, "outbox notice ended undelivered: Envoy reported it "+reason,
+			fmt.Sprintf("not delivered: its stored notice ended it (%s)", reason))
+	}
+	r.unfamiliarReason(ctx, stored.Exception, "notice", stored.ID)
+	return nil
+}
+
+var daemonKeyPrefixes = []string{"legion-outbox:", "legion-answer:", "legion-update-ask:"}
+
+func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice) {
+	exception := stored.Exception
+	switch exception.Reason {
+	case storedLost, storedExpired, storedRecipientRefused:
+	default:
+		return
+	}
+	if !slices.ContainsFunc(daemonKeyPrefixes, func(prefix string) bool { return strings.HasPrefix(exception.DedupeKey, prefix) }) {
+		return
+	}
+	kind, issue, named := parseNoticeSummary(exception.PayloadSummary)
+	onceCommitted(ctx, func() {
+		const line = "stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends"
+		key, reason, lane, readState := exception.DedupeKey, exception.Reason, exception.OriginalTopic, exception.ReadState
+		switch {
+		case named && readState != nil:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "issue", issue, "kind", kind, "read_state", *readState, "notice", stored.ID)
+		case named:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "issue", issue, "kind", kind, "notice", stored.ID)
+		case readState != nil:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "read_state", *readState, "notice", stored.ID)
+		default:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "notice", stored.ID)
+		}
+	})
+}
+
+type storedNotices struct{ w *workflowRuntime }
+
+func (h storedNotices) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	stored, ok := fact.(intake.KeptNotice)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	if h.w.outbox == nil {
+		return intake.Result{}, errors.New("a stored notice reached the workflow before its outbox was attached")
+	}
+	return intake.Result{}, h.w.outbox.settleStoredNotice(ctx, stored)
 }
 
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {

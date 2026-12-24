@@ -72,9 +72,9 @@ func TestStreamStatusDecodesDenyDeleteAndAllowMsgTTL(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"config":`+row.config+`,"state":{"first_seq":1,"last_seq":2}}`), &page); err != nil {
 				t.Fatalf("decode the answer: %v", err)
 			}
-			if status := page.status(); status.DenyDelete != row.denyDelete || status.DenyPurge != row.denyPurge || status.AllowsMessageTTL != row.allowTTL {
+			if status := page.status(); status.DeniesDeletes != row.denyDelete || status.DeniesPurges != row.denyPurge || status.AllowsMessageTTL != row.allowTTL {
 				t.Fatalf("StreamStatus of %s = deny delete %t, deny purge %t, allow TTL %t; want %t, %t, %t",
-					row.config, status.DenyDelete, status.DenyPurge, status.AllowsMessageTTL, row.denyDelete, row.denyPurge, row.allowTTL)
+					row.config, status.DeniesDeletes, status.DeniesPurges, status.AllowsMessageTTL, row.denyDelete, row.denyPurge, row.allowTTL)
 			}
 		})
 	}

@@ -178,7 +178,7 @@ func Stores(t testing.TB, ops Operators, options Options) []topology.Store {
 			continue
 		}
 		conn := ops.conns[account]
-		changes, err := reconcile.Apply(testnats.Context(t), conn, rows, reconcile.FixedNames)
+		changes, err := reconcile.Apply(testnats.Context(t), conn, rows)
 		if err != nil {
 			t.Fatalf("make fan-out's stores of %s through the applier: %v", account, err)
 		}

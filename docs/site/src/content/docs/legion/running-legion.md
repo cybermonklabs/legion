@@ -1420,8 +1420,8 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
-  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+- **`consumer_names`** (optional) is how the daemon names its five durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer
   `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an

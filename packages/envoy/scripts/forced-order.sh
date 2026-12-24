@@ -3,8 +3,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
-hooked="$envoy/internal/testnats/testdata/hooked"
-nats_server='github.com/nats-io/nats-server/v2'
+# shellcheck source-path=SCRIPTDIR source=forced-order-prepare.sh
+. "$here/forced-order-prepare.sh"
 
 die() {
   echo "forced-order.sh: $*" >&2
@@ -76,41 +76,15 @@ if [ -n "$preparing" ]; then
 else
   [ $# -ge 1 ] || usage
 fi
-command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
-command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-[ -f go.mod ] || die "$module holds no go.mod"
-workfile=""
-cleanup() {
-  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
-  rm -rf -- "$work"
-}
 if [ -n "$preparing" ]; then
   work="$prepare"
 else
   work="$(mktemp -d)"
-  trap cleanup EXIT
+  trap 'if [ -n "${workfile:-}" ]; then rm -f -- "$workfile" "$workfile.sum"; fi; rm -rf -- "$work"' EXIT
 fi
-
-workspace="$(go env GOWORK)"
-uses=()
-in_workspace=""
-if [ -n "$workspace" ] && [ "$workspace" != off ]; then
-  workspace_dir="$(dirname "$workspace")"
-  go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
-  jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/uses" ||
-    die "jq could not read the use paths of $workspace"
-  while IFS= read -r -d '' use; do
-    uses+=("$use")
-    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
-  done <"$work/uses"
-  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
-  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
-    die "jq could not read the replaces of $workspace"
-  [ "$path_replaces" = 0 ] ||
-    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
-fi
+prepare_resolve "$work"
 [ -z "$preparing" ] || [ -n "$in_workspace" ] ||
   die "-prepare prints a workspace file, and $module builds with no workspace"
 
@@ -205,6 +179,8 @@ if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"
   exit 0
 fi
+go_cmd=(env "${go_env[@]}" go)
+flags=(${go_flags[@]+"${go_flags[@]}"} -tags odatrace -race)
 
 if [ -n "$output" ]; then
   mkdir -p "$output"

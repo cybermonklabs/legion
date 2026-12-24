@@ -25,9 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// imageMonitorPort is the container port a member of an image cluster serves its monitoring
-// endpoint on, whose /jsz AwaitReady reads the JetStream meta group from.
-const imageMonitorPort nat.Port = "8222/tcp"
+// imageStoreDir is where a member of an image cluster keeps its JetStream store.
+const imageStoreDir = "/data"
 
 // imageRoutePort is the port each member of an image cluster takes its peers' routes on, inside
 // the cluster's own network, where no other process reaches it.
@@ -176,17 +175,16 @@ func startImageMember(t testing.TB, image, config, name string, nw *testcontaine
 // daemon on another machine a start can publish them at other ports than the one before.
 func (m *ImageMember) publish(t testing.TB) {
 	t.Helper()
-	url := ImageURL(t, m.ctr)
+	url := "nats://" + publishedAddress(t, m.ctr, imageClientPort)
 	monitor := "http://" + publishedAddress(t, m.ctr, imageMonitorPort)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.url, m.monitor = url, monitor
 }
 
-// publishedAddress is the host and port Docker published ctr's port at, as ImageURL reads the
-// client port's: the binding's own address, or the Docker daemon's host where the port took the
-// default binding of every address.
-func publishedAddress(t testing.TB, ctr ImageServer, port nat.Port) string {
+// publishedAddress is the host and port Docker published ctr's port at: the binding's own address,
+// or the Docker daemon's host where the port took the default binding of every address.
+func publishedAddress(t testing.TB, ctr testcontainers.Container, port nat.Port) string {
 	t.Helper()
 	ctx := context.Background()
 	info, err := ctr.Inspect(ctx)

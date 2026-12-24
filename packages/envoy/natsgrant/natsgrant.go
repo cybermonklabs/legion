@@ -933,17 +933,18 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// Daemon is the NATS grant of one Legion daemon. Its three durable consumers inspect and create
-// consumers in Envoy's notification stream, fetch their messages, and acknowledge them; the
-// consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only those
-// three. Its state read gets stored messages of the stream one at a time (`STREAM.MSG.GET`): the
-// oldest message each consumer has not acknowledged, whose time is the consumer's lag. The get
-// only reads: it can create, change or delete nothing. It publishes its GitHub API use on the
-// github_rate lane alone (githubRateLane), which the notification stream stores. It also receives
-// role-lane delivery exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so
-// the daemon's user receives every reply any client on the server gets, key-value reads and watch
-// updates included, such as the listener's envoy_roles and envoy_sessions watchers, and the
-// stream's acknowledgement of each github_rate message.
+// Daemon is the NATS grant of one Legion daemon. Its durable consumers, each under its fixed name
+// or a fresh name <logical>~<random> and each fresh name on a connection of its own, inspect and
+// create consumers in Envoy's notification stream, fetch their messages, and acknowledge them; the
+// consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only the
+// daemon's own. Its state read gets stored messages of the stream one at a time
+// (`STREAM.MSG.GET`): the oldest message each consumer has not acknowledged, whose time is the
+// consumer's lag. The get only reads: it can create, change or delete nothing. It publishes its
+// GitHub API use on the github_rate lane alone (githubRateLane), which the notification stream
+// stores. It also receives role-lane delivery exceptions and JetStream API replies. Those replies
+// arrive on `_INBOX.>`, so the daemon's user receives every reply any client on the server gets,
+// key-value reads and watch updates included, such as the listener's envoy_roles and
+// envoy_sessions watchers, and the stream's acknowledgement of each github_rate message.
 //
 // It holds no subject of the Legion task bucket.
 func Daemon() Permissions {

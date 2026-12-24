@@ -234,7 +234,6 @@ go_test(
     size = "small",
     srcs = [
         "catchup_cluster_test.go",
-        "duplicate_window_live_test.go",
         "duplicate_window_test.go",
         "error_recorder_live_test.go",
         "fatal_recorder_test.go",
@@ -252,7 +251,10 @@ go_test(
         "server_info_live_test.go",
         "snapshot_live_test.go",
     ],
-    data = ["testdata/nats-server-2.15.4-info.txt"],  # keep
+    data = [
+        "testdata/nats-server-2.15.4-info.txt",
+        "//:.github/ci-images.yaml",
+    ],  # keep
     embed = [":testnats"],
     race = "on",  # keep
     deps = [
@@ -265,6 +267,7 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

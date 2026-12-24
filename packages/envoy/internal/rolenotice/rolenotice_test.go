@@ -30,6 +30,7 @@ const (
 	holderCap      = 128
 	sourceEventCap = 128
 	keyCap         = 256
+	sourceKeyCap   = 128
 	modeCap        = 64
 	noticeIDCap    = 192
 	readStateCap   = 32
@@ -97,26 +98,35 @@ type inputs struct {
 	sender, role, eventID, summary, key, holder, mode, readState, noticeID string
 	naming                                                                 string
 	postID, issueKey, projectKey, slug                                     string
+	// reportTo is the daemon's report subject the letter goes to (Notice.ReportTo), "" for none.
+	reportTo string
 }
 
+// widestReport is a report subject exactly as long as the agent subject of a sender of senderBound
+// bytes, the widest the builder takes for it, so a letter to it carries source_dedupe_key.
+var widestReport = "notifications.legion." + strings.Repeat("p", len("notifications.agent.")+senderBound-len("notifications.legion.")-len(".reports")) + ".reports"
+
 // mebibyteInputs are the 1 MiB row's: every field 1 MiB of characters json.Marshal writes as six
-// bytes, and a sender of senderBound bytes of one it writes as one.
+// bytes, the key among them, which the letter copies twice, and a sender of senderBound bytes of one
+// it writes as one, whose letter goes to the widest report subject the builder takes.
 func mebibyteInputs(naming string) inputs {
 	return inputs{
 		sender: strings.Repeat("s", senderBound), role: sixes, eventID: sixes, summary: sixes, key: sixes,
 		holder: sixes, mode: sixes, readState: sixes, noticeID: sixes, naming: naming,
-		postID: sixes, issueKey: sixes, projectKey: sixes, slug: sixes,
+		postID: sixes, issueKey: sixes, projectKey: sixes, slug: sixes, reportTo: widestReport,
 	}
 }
 
 // largestInputs are the largest-letter row's: a Dispatch line whose copied parts come to exactly
 // 960 escaped bytes and 160 runes with the post id counted at each place, a 32-byte read state, a
 // sender of senderBound bytes, and every other field 1 MiB of a character json.Marshal writes as
-// one byte, so each cut field renders at exactly its cap.
+// one byte, so each cut field renders at exactly its cap, source_dedupe_key among them, on the
+// widest report subject the builder takes.
 func largestInputs(naming string) inputs {
 	in := inputs{
 		sender: strings.Repeat("s", senderBound), role: ones, eventID: ones, summary: ones, key: ones,
 		holder: ones, mode: ones, readState: strings.Repeat("r", readStateCap), noticeID: ones, naming: naming,
+		reportTo: widestReport,
 	}
 	if naming == "issue" {
 		in.postID, in.issueKey = strings.Repeat("<", 53), strings.Repeat("<", 54)
@@ -159,7 +169,7 @@ func (in inputs) copy() contracts.Envelope {
 }
 
 func (in inputs) notice(drop rolenotice.Drop) rolenotice.Notice {
-	return rolenotice.Notice{Role: in.role, Copy: in.copy(), Key: in.key, KeptAt: keptAt, DroppedAt: droppedAt, Drop: drop}
+	return rolenotice.Notice{Role: in.role, Copy: in.copy(), Key: in.key, KeptAt: keptAt, DroppedAt: droppedAt, Drop: drop, ReportTo: in.reportTo}
 }
 
 // built is one letter a test built: what it is, the letter and, for the listener's, the message id
@@ -219,7 +229,7 @@ func buildSets() map[string]inputs {
 	}
 	for name, sender := range longSenders() {
 		in := mebibyteInputs("")
-		in.sender = sender
+		in.sender, in.reportTo = sender, ""
 		sets["sender "+name] = in
 	}
 	return sets
@@ -239,9 +249,17 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 	for _, naming := range []string{"", "issue", "document"} {
 		t.Run("naming "+naming, func(t *testing.T) {
 			t.Parallel()
+			// The key's cut ends in its whole value's SHA-256; cut, which renders the whole expected
+			// value, reads each prefix of its input, and 1 MiB takes it far too long.
+			sum := sha256.Sum256([]byte(sixes))
+			mark := "…~sha256:" + hex.EncodeToString(sum[:])[:32]
 			for _, b := range firstBuild("naming "+naming, mebibyteInputs(naming)) {
 				if n := len(body(t, b.letter)); n > bodyBound {
 					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bodyBound)
+				}
+				key := b.letter.SourceDedupeKey
+				if b.letter.Topic != widestReport || !strings.HasSuffix(key, mark) || escaped(t, key) > sourceKeyCap {
+					t.Errorf("%s: the letter goes to %q with source_dedupe_key %q, want the report subject and the key cut within %d bytes", b.name, b.letter.Topic, key, sourceKeyCap)
 				}
 			}
 		})
@@ -264,6 +282,9 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 				if !strings.Contains(b.letter.Payload, ref) {
 					t.Errorf("%s: the letter names no reference %s, the largest a line renders whole:\n%s", b.name, ref, b.letter.Payload)
 				}
+				if key := b.letter.SourceDedupeKey; b.letter.Topic != widestReport || escaped(t, key) != sourceKeyCap {
+					t.Errorf("%s: the letter goes to %q with source_dedupe_key %q, want the report subject and the key at exactly %d bytes", b.name, b.letter.Topic, key, sourceKeyCap)
+				}
 			}
 			t.Logf("the largest body is %d bytes", largest)
 		})
@@ -281,7 +302,7 @@ func TestALongSendersBodyStaysWithinMaxBody(t *testing.T) {
 				t.Fatalf("MaxBody of a sender json.Marshal writes in %d bytes = %d, want %d", n, got, bound)
 			}
 			in := mebibyteInputs("")
-			in.sender = sender
+			in.sender, in.reportTo = sender, ""
 			for _, b := range firstBuild("sender "+name, in) {
 				if size := len(body(t, b.letter)); size > bound {
 					t.Errorf("%s: the body is %d bytes, want at most MaxBody %d", b.name, size, bound)
@@ -292,16 +313,6 @@ func TestALongSendersBodyStaysWithinMaxBody(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ceiling", func(t *testing.T) {
-		t.Parallel()
-		want := bodyBound + native.NativeSessionIDMaxBytes - senderBound
-		if rolenotice.Ceiling != want {
-			t.Fatalf("the ceiling is %d, want %d, 4,096 plus the longest session id less 128", rolenotice.Ceiling, want)
-		}
-		if longest := rolenotice.MaxBody(strings.Repeat("a", native.NativeSessionIDMaxBytes)); longest != rolenotice.Ceiling {
-			t.Fatalf("MaxBody of the longest session id is %d, want the ceiling %d", longest, rolenotice.Ceiling)
-		}
-	})
 }
 
 func TestTheDecoderRefusesABodyPastMaxBody(t *testing.T) {
@@ -396,6 +407,16 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 		{"mode", modeCap, func(in *inputs, v string) { in.mode = v }, func(in inputs) rolenotice.Drop {
 			return rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: in.mode}
 		}, inText("does not take the delivery mode %s.")},
+		{"source dedupe key", sourceKeyCap, func(in *inputs, v string) {
+			in.key, in.sender, in.reportTo = v, "legion-daemon:INFRA", "notifications.legion.INFRA.reports"
+		}, expired, func(t *testing.T, n rolenotice.Notice, noticeID, rendered string) {
+			listener, _ := rolenotice.ListenerDeadLetter(n, sequence)
+			for _, letter := range []contracts.Envelope{listener, rolenotice.ServiceDeadLetter(n, noticeID)} {
+				if letter.SourceDedupeKey != rendered || letter.Topic != n.ReportTo {
+					t.Fatalf("source_dedupe_key %q on %q, want %q on the report subject %q", letter.SourceDedupeKey, letter.Topic, rendered, n.ReportTo)
+				}
+			}
+		}},
 		{"service notice id", noticeIDCap, func(in *inputs, v string) { in.noticeID = v }, expired, func(t *testing.T, n rolenotice.Notice, noticeID, rendered string) {
 			if letter := rolenotice.ServiceDeadLetter(n, noticeID); letter.EventID != rendered || letter.DedupeKey != rendered {
 				t.Fatalf("event_id %q and dedupe_key %q, want both %q", letter.EventID, letter.DedupeKey, rendered)
@@ -427,6 +448,26 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 			})
 		}
 	}
+	// A report subject wider than the sender's agent subject, by a byte or by an escaped character
+	// within the same raw length, is not taken: the letter stays on the agent subject and carries no
+	// key, so MaxBody holds whatever the caller names. Width is measured as json.Marshal writes it.
+	for name, wide := range map[string]struct{ sender, reportTo string }{
+		"one byte wider than the agent subject":                   {plain.sender, "notifications.agent." + plain.sender + "x"},
+		"as long as the agent subject, with an escaped character": {strings.Repeat("s", senderBound), strings.Replace(widestReport, "p", "<", 1)},
+	} {
+		t.Run("a report subject "+name, func(t *testing.T) {
+			t.Parallel()
+			in := plain
+			in.sender, in.reportTo = wide.sender, wide.reportTo
+			n := in.notice(rolenotice.Drop{Reason: rolenotice.Expired})
+			listener, _ := rolenotice.ListenerDeadLetter(n, sequence)
+			for _, letter := range []contracts.Envelope{listener, rolenotice.ServiceDeadLetter(n, in.noticeID)} {
+				if letter.Topic != "notifications.agent."+in.sender || letter.SourceDedupeKey != "" {
+					t.Fatalf("the letter goes to %q with source_dedupe_key %q, want the agent subject and no key", letter.Topic, letter.SourceDedupeKey)
+				}
+			}
+		})
+	}
 	t.Run("read state", func(t *testing.T) {
 		t.Parallel()
 		for _, state := range []string{"", "unknown", "some-future-state", strings.Repeat("r", readStateCap), strings.Repeat("r", readStateCap-6) + "<",
@@ -456,9 +497,17 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 		t.Parallel()
 		in := plain
 		in.naming, in.postID, in.projectKey, in.slug = "document", strings.Repeat("<", 67), strings.Repeat("<", 17), strings.Repeat("<", 17)
+		in.summary = "a summary only a quoted first line would hold"
 		letter := rolenotice.ServiceDeadLetter(in.notice(rolenotice.Drop{Reason: rolenotice.Expired}), in.noticeID)
 		if strings.Contains(letter.Payload, "dispatch://") || strings.Contains(letter.Payload, in.postID) {
 			t.Fatalf("a post whose copied parts pass the cap is named by its reference:\n%s", letter.Payload)
+		}
+		const unquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
+		if !strings.Contains(letter.Payload, "\n"+unquoted+"\n") {
+			t.Fatalf("a post whose copied parts pass the cap is not named by the line that names it by its event id alone, %q:\n%s", unquoted, letter.Payload)
+		}
+		if strings.Contains(letter.Payload, in.summary) || strings.Contains(letter.Payload, "The first line of the message is") {
+			t.Fatalf("a post whose copied parts pass the cap is quoted:\n%s", letter.Payload)
 		}
 		if !strings.Contains(letter.Payload, "The event ID of the message is "+in.eventID+".\n") {
 			t.Fatalf("the letter does not name the message by its event id:\n%s", letter.Payload)
@@ -477,4 +526,22 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 			t.Fatalf("the dedupe key is %q, want %q, the role at its cap", letter.DedupeKey, want)
 		}
 	})
+}
+
+// A drop of every reason this build knows, with a holder named or not, tells a forward Envoy did
+// not confirm (Drop.Forwarded): its text with the flag set is not its text without it, so a sender
+// learns that a session may hold the message. A refusal is told too, since the session that
+// refused it may be another than the one the unconfirmed forward went to. A reason this build does
+// not know reads as an expiry without the qualifier, as the listener reads its claim.
+func TestEveryKnownReasonTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.Lost, rolenotice.RecipientRefused} {
+		for _, holder := range []string{"", "ses_refuser"} {
+			told := rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}.Explanation()
+			untold := rolenotice.Drop{Reason: reason, Holder: holder}.Explanation()
+			if told == untold {
+				t.Errorf("%s with holder %q: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told)
+			}
+		}
+	}
 }

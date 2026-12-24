@@ -727,6 +727,7 @@ def tree_checks_targets():
             # -prepare builds the hooked nats-server the odatrace pass loads, from the patches under
             # internal/testnats/testdata/hooked.
             "//packages/envoy/internal/testnats:all_files",
+            "//packages/envoy/scripts:forced-order-prepare.sh",
             "//packages/envoy/scripts:forced-order.sh",
             # The module the script builds golangci-lint from.
             "//tools:pinned_golangci_lint",

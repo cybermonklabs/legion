@@ -140,9 +140,10 @@ type walkedKeptCopy struct {
 }
 
 type keptCopyWalk struct {
-	lanes  map[string]map[time.Duration][]walkedKeptCopy
-	copies int
-	last   walkedKeptCopy
+	lanes       map[string]map[time.Duration][]walkedKeptCopy
+	copies      int
+	last        walkedKeptCopy
+	readThrough uint64
 }
 
 func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint64) (keptCopyWalk, error) {
@@ -168,6 +169,7 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint6
 				return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
 			}
 			next = stored.Sequence + 1
+			walk.readThrough = max(walk.readThrough, stored.Sequence)
 			lane, ok := keptLaneOf(stored.Subject)
 			if !ok {
 				continue
@@ -363,6 +365,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep walked the kept copies",
 		slog.Uint64("from", from),
 		slog.Int("walked", walk.copies),
+		slog.Uint64("read_through", walk.readThrough),
 		slog.Uint64("next", s.from))
 }
 

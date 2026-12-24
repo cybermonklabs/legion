@@ -44,6 +44,7 @@ go_test(
         "role_read_wire_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
@@ -79,6 +80,7 @@ filegroup(
         "envelope_generated.go",
         "fanout_generated.go",
         "legion_project_token_generated.go",
+        "role_claim_generated.go",
         ":catchup_vectors",
     ] + glob(["testdata/fanout/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],

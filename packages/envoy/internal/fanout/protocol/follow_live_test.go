@@ -1,8 +1,8 @@
 //go:build natslive
 
-// Fan-out's follow matcher runs packages/contracts/fixtures/github-ci-follow.json, the table the
-// listener's subject index and the client's follow filter run, so a native session takes the GitHub
-// CI copies the listener path hands it and no other.
+// Fan-out's follow matcher runs packages/contracts/fixtures/github-named-only-follow.json, the table
+// the listener's subject index and the client's follow filter run, so a native session takes the
+// GitHub CI copies and Event Streams events the listener path hands it and no other.
 
 package protocol
 
@@ -17,7 +17,7 @@ import (
 // known, registered follow state that follows the row's topic: the subject is held exactly when the
 // row says the topic follows it, and its state is never unknown.
 func TestFanoutsFollowMatcherRunsTheGithubCIFollowTable(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "github-ci-follow.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "github-named-only-follow.json"))
 	if err != nil {
 		t.Fatalf("read the shared CI follow table: %v", err)
 	}

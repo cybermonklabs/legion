@@ -3,7 +3,7 @@
 # check's proof, with each command's code under scripts/e2e/lib/role-proof/.
 #
 #   bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture \
-#     --base <commit> --head <commit> --out <directory>
+#     --base <commit> --head <commit> --out <directory> [--base-cache <directory>]
 #   bash scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning \
 #     --head <commit> --out <capture directory>
 #   bash scripts/e2e/envoy-role-proof.sh run --check roles-v-notice-meaning --head <commit> \
@@ -38,18 +38,22 @@
 #
 # It needs a clone whose history holds the commits it names (a shallow CI checkout holds none but
 # its head; a clone made with --filter=blob:none fetches the blobs it lacks), and go, git, tar,
-# tee and date on PATH: go builds the inventory from this checkout's lib/role-proof/*.go, runs go list in
-# the head's modules (which reads the module proxy or cache for the head's dependencies) and runs
-# the head's architecture-check, and builds the capture's binaries from the head's packages/envoy.
+# tee and date on PATH: go builds the inventory from this checkout's lib/role-proof/*.go, runs go
+# list in the head's modules (which reads the module proxy or cache for the head's dependencies)
+# and runs the head's architecture-check, and builds the capture's binaries from the head's
+# packages/envoy. A head whose tree holds a test file that needs the odatrace tag needs jq and
+# patch(1) too: the selection lists that build, and packages/envoy/scripts/forced-order-prepare.sh,
+# which prepares the workspace it loads in at the head and at the base, runs them.
 # The capture also needs curl, jq, sha256sum and od, two free loopback ports the kernel chooses,
 # and starts its own natsd and listener, with no Postgres, no deployed service, no role service
 # and no lease; the notice-meaning check needs jq and sha256sum and starts nothing. The
 # architecture check starts no NATS, reads no database and reaches no deployed service. It reads
-# the head's tree whole, about half a gigabyte, under ${TMPDIR:-/tmp}.
+# the head's and the base's trees whole, about 1.1 GB under ${TMPDIR:-/tmp}, and about 1.6 GB at
+# its peak, while the base's archive unpacks beside them.
 #
 # At this head the script has no other command and no other check: first-lease-gate and prepare
-# are no commands of it, notice-meaning is the one kind of capture, and roles-v-retention,
-# roles-v-reserve and every id but roles-v-architecture and roles-v-notice-meaning are unknown
+# are no commands of it, notice-meaning is the one kind of capture, and roles-v-retention and
+# every id but roles-v-architecture and roles-v-notice-meaning are unknown
 # check ids. Each of them, a missing or unreadable input and an unknown argument is refused with
 # one line naming it, and exit 2.
 #

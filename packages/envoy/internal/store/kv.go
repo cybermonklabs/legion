@@ -176,16 +176,6 @@ func newOpenOpts(options []OpenOption) openOpts {
 	return opts
 }
 
-// newOpenOpts is options applied in order over the registry's defaults: one copy, the wall clock,
-// slog.Default() and registryRequestWait.
-func newOpenOpts(options []OpenOption) openOpts {
-	opts := openOpts{replicas: 1, now: time.Now, epochNow: time.Now, log: slog.Default(), requestWait: registryRequestWait}
-	for _, o := range options {
-		o(&opts)
-	}
-	return opts
-}
-
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
 // its own, so the registry's lines and the watcher's (internal/kvwatch) are the JSON records with
 // machine_id that the rest of its output is; the default is slog.Default(), which every other

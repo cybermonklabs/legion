@@ -2768,7 +2768,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    `notifications.envoy.kept.daemon.<PROJECT>.<role>` a notice Envoy stored for the daemon about a
    message to that role
    ([Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)), which does
-   not decode without its `Nats-Msg-Id` header or with a body that is not a JSON object. Search the
+   not decode without its `Nats-Msg-Id` header or with a body that is not a role-lane exception:
+   null, no JSON object, or a field of another JSON type. Search the
    daemon's log for the give-up line with `record=<id>`. The controller's tools show no record's
    error: a replay of one record by its id answers `failed` with the error, and leaves the record
    as it was.
@@ -3299,7 +3300,7 @@ tells nothing: that completion decides the issue.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
   each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
-  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `-wake`, `-kept` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

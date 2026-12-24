@@ -24,22 +24,36 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 		"holder":          "ses_holder",
 		"holder_state":    "live",
 	}
-	withRole := maps.Clone(envelope)
-	withRole["role"] = "legion-legion-legion-1-architect"
-	withEpoch := maps.Clone(envelope)
-	withEpoch["holder_epoch"] = int64(1794992400000000)
-	for _, tc := range []struct {
-		name     string
-		status   int
-		keep     bool
-		wantKept bool
+	withField := func(fields map[string]any) map[string]any {
+		answer := maps.Clone(envelope)
+		maps.Copy(answer, fields)
+		return answer
+	}
+	forms := []struct {
+		name   string
+		answer map[string]any
 	}{
-		{"a delivered publish", http.StatusOK, false, false},
-		{"a delivered kept publish", http.StatusOK, true, false},
-		{"a kept publish", http.StatusAccepted, true, true},
+		{"role", withField(map[string]any{"role": "legion-legion-legion-1-architect"})},
+		{"the holder epoch alone", withField(map[string]any{"holder_epoch": int64(1794992400000000)})},
+		{"the holder epoch and generation", withField(map[string]any{"holder_epoch": int64(1794992400000000), "holder_generation": 3})},
+	}
+	type result struct {
+		kept   bool
+		holder string
+		err    string
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		keep   bool
+		want   result
+	}{
+		{"a delivered publish", http.StatusOK, false, result{holder: "ses_holder"}},
+		{"a delivered kept publish", http.StatusOK, true, result{}},
+		{"a kept publish", http.StatusAccepted, true, result{kept: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			read := func(answer map[string]any) (bool, error) {
+			read := func(answer map[string]any) result {
 				body, err := json.Marshal(answer)
 				if err != nil {
 					t.Fatalf("encode the answer: %v", err)
@@ -52,25 +66,26 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 				defer server.Close()
 				publisher := New(server.URL, "")
 				payload := map[string]string{"kind": "pull-request-missing"}
+				var got result
 				if tc.keep {
-					kept, _, err := publisher.PublishKept(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
-					return kept, err
+					got.kept, _, err = publisher.PublishKept(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
+				} else {
+					got.holder, err = publisher.Publish(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
 				}
-				_, err = publisher.Publish(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
-				return false, err
+				if err != nil {
+					got.err = err.Error()
+				}
+				return got
 			}
 
-			kept, err := read(envelope)
-			if err != nil || kept != tc.wantKept {
-				t.Fatalf("an answer without the field = kept %t, %v; want kept %t and no error", kept, err, tc.wantKept)
+			without := read(envelope)
+			if without != tc.want {
+				t.Fatalf("an answer without the fields = %+v, want %+v", without, tc.want)
 			}
-			keptWithRole, errWithRole := read(withRole)
-			if errWithRole != nil || keptWithRole != kept {
-				t.Fatalf("an answer with the field = kept %t, %v; want kept %t and no error, as without it", keptWithRole, errWithRole, kept)
-			}
-			keptWithEpoch, errWithEpoch := read(withEpoch)
-			if errWithEpoch != nil || keptWithEpoch != kept {
-				t.Fatalf("an answer with holder_epoch = kept %t, %v; want kept %t and no error, as without it", keptWithEpoch, errWithEpoch, kept)
+			for _, form := range forms {
+				if got := read(form.answer); got != without {
+					t.Fatalf("an answer with %s = %+v, want %+v, as without it", form.name, got, without)
+				}
 			}
 		})
 	}

@@ -515,7 +515,7 @@ func (w *world) recreate(t *testing.T, stream string) {
 	if err := w.ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s: %v", stream, err)
 	}
-	if _, err := reconcile.Apply(testnats.Context(t), w.ops.Conn(stream), w.stores[i:i+1], reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(testnats.Context(t), w.ops.Conn(stream), w.stores[i:i+1]); err != nil {
 		t.Fatalf("make %s again: %v", stream, err)
 	}
 	legacy, err := w.ops.Conn(stream).JetStream(testnats.MaxWait(t))

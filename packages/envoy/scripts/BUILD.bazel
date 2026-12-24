@@ -195,7 +195,10 @@ exports_files(
 )
 
 exports_files(
-    ["forced-order.sh"],
+    [
+        "forced-order-prepare.sh",
+        "forced-order.sh",
+    ],
     visibility = [
         "//.github/scripts:__pkg__",
     ],
@@ -272,14 +275,20 @@ _FORCED_ORDER_CONTROLWALK_SOURCES = [
 go_source_tree(
     name = "forced_order_intake_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_INTAKE_SOURCES,
 )
 
 # keep
 go_source_tree(
     name = "forced_order_linked_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_LINKED_SOURCES,
 )
 
 # keep
