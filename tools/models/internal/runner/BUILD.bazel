@@ -63,19 +63,7 @@ MODEL_RUN_PARTS = {
     ],
 }
 
-# keep
-MODEL_FIT_PARTS = {
-    "catalog": ["TestFitDurationAnomalies", "TestFitMatchesRunnerOnAFakeClock"],
-    "git": ["TestOrdinaryTLCFitMatchesRunner"],
-    "fixtures": [
-        "TestHeavyTLCStopsTranspilerBeforeChecking",
-        "TestLeanFitMatchesRunnerOnAFakeClock",
-        "TestWaitingJavaDoesNotBlockNonJavaChecks",
-    ],
-}
-
 MODEL_RUN_TESTS = [test for part in MODEL_RUN_PARTS.values() for test in part]  # keep
-MODEL_FIT_TESTS = [test for part in MODEL_FIT_PARTS.values() for test in part]  # keep
 
 go_test(
     name = "runner_test",
@@ -114,9 +102,11 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
-        ] + MODEL_RUN_TESTS + MODEL_FIT_TESTS),
+        ] + MODEL_RUN_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    # The catalog fit tests stay in the medium suite until worker timings
+    # establish an appropriate small partition.
+    data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
     shared_inner = True,  # keep
@@ -146,22 +136,6 @@ go_test(
         shared = True,
     )
     for part, tests in MODEL_RUN_PARTS.items()
-]
-
-# Only the catalog fit cases read the checked-in manifest.
-# keep
-[
-    go_test_part(
-        name = "runner_model_fit_" + part + "_test",
-        size = "small",
-        timeout = "short",
-        of = "runner_test",
-        args = ["-test.run", anchored(tests)],
-        data = ["//tests/models:manifest.json"] if part == "catalog" else [],
-        deadline = 59,
-        shared = True,
-    )
-    for part, tests in MODEL_FIT_PARTS.items()
 ]
 
 # keep
