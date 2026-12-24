@@ -2,7 +2,7 @@
 
 This release's migration `20261209093533_outbox_retry_after.up.sql` adds `outbox.retry_after_at`, the absolute wait a server's answer set for one logical role-message send, before which the send gate refuses that send another HTTP request.
 `next_at` stays the send's next local evaluation, so an obsolete or expired message can end before its floor permits another request.
-The nine publishing kinds (`notice`, `role_message`, `phase_ended`, `hook_prompt`, `cap_prompt`, `update_ask`, `controller_notice`, `merge_queue_removal` and `merge_forward`) keep a floor for their own row id, and a Notice copy keeps the floor of its logical id, `coalesce(resend_of, id)`.
+The eight publishing kinds (`notice`, `role_message`, `phase_ended`, `hook_prompt`, `cap_prompt`, `update_ask`, `controller_notice` and `merge_queue_removal`) keep a floor for their own row id, and a Notice copy keeps the floor of its logical id, `coalesce(resend_of, id)`.
 The floor is a column alone: no scheduler member enters a Notice's JSON, and the migration writes no payload.
 A pending row of these kinds whose send was attempted can come from a sender that kept a server's wait only in `next_at`, so the migration keeps each such row's future due time as its floor, a conservative barrier rather than a `Retry-After` it infers, and the copies of one Notice share the latest of their barriers.
 It keeps the exact pacing sentinel of a never-attempted catch-up, and every lease, attempt count, key, creation time and payload, as they are.

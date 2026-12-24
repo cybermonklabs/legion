@@ -37,6 +37,11 @@ import {
   stallNoticeTopic,
 } from "./stall-evidence";
 
+/** The teller's log: the detector's two levels, and `info` for the news that needs no one to act:
+ * a notice that told its owner only on a re-send after a failure that was not a refusal for this
+ * session's send rate, and a notice not sent again because what it says is no longer true. A
+ * notice told only on a re-send after a refusal for the send rate is a `warn`, as the refusals
+ * before it are. */
 export interface StallTellerLog extends StallWatchdogLog {
   readonly info: (message: string, context?: Record<string, unknown>) => void;
 }

@@ -2,7 +2,7 @@
 --
 -- retry_after_at is the absolute server wait of one logical role-message send. next_at remains
 -- its next local evaluation: an obsolete or expired message can end before the floor permits
--- another HTTP request. The nine publishing kinds use their own row id, except Notice copies,
+-- another HTTP request. The eight publishing kinds use their own row id, except Notice copies,
 -- whose logical id is coalesce(resend_of, id). No scheduler member enters Notice JSON.
 --
 -- Pending attempted rows can come from a sender that retained a server wait only in next_at.
