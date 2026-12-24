@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import os
+import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -72,37 +74,96 @@ class FixtureLabelsTest(unittest.TestCase):
 
 
 FAKE_BAZEL = """\
-import json, os, sys, time
-with open(os.environ["FAKE_BAZEL_LOG"], "a") as log:
+import fcntl, json, os, signal, subprocess, sys, time
+root = os.environ["FAKE_BAZEL_ROOT"]
+with open(os.path.join(root, "argv.jsonl"), "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 command = next(arg for arg in sys.argv[1:] if not arg.startswith("-"))
-if command == "build":
-    time.sleep(float(os.environ.get("FAKE_BAZEL_SLEEP", "0")))
-    sys.exit(int(os.environ.get("FAKE_BAZEL_STATUS", "0")))
-if command == "info":
-    print(os.environ["FAKE_BAZEL_ROOT"])
+signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+if command == "build" and os.environ.get("FAKE_BAZEL_STUCK"):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    pid = os.path.join(root, "server", "server.pid.txt")
+    if os.path.exists(pid):
+        os.remove(pid)
+    server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root], start_new_session=True)
+    with open(os.path.join(root, "servers"), "a") as servers:
+        servers.write(f"{server.pid}\\n")
+    for _ in range(100):
+        if os.path.exists(pid):
+            break
+        time.sleep(0.1)
+    time.sleep(300)
+with open(os.path.join(root, "lock"), "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if command == "build":
+        time.sleep(float(os.environ.get("FAKE_BAZEL_SLEEP", "0")))
+        sys.exit(int(os.environ.get("FAKE_BAZEL_STATUS", "0")))
+    if command == "info":
+        print(root)
 """
+
+FAKE_SERVER = """\
+import fcntl, os, sys, time
+root = sys.argv[1]
+lock = open(os.path.join(root, "lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+os.makedirs(os.path.join(root, "server"), exist_ok=True)
+with open(os.path.join(root, "server", "server.pid.txt"), "w") as pid:
+    pid.write(str(os.getpid()))
+time.sleep(300)
+"""
+
+
+class RecordingNotices(list):
+    def __init__(self, log):
+        super().__init__()
+        self.log = log
+        self.calls_before = []
+
+    def append(self, notice):
+        self.calls_before.append(len(self.log.read_text().splitlines()))
+        super().append(notice)
 
 
 class BuildOutputsTest(unittest.TestCase):
     targets = [f"{CLI}:legion_cli_fixture", DAEMON]
 
-    def build(self, status=0, sleep=0):
+    def build(self, status=0, sleep=0, stuck=False):
         with tempfile.TemporaryDirectory() as temp:
-            fake, log = Path(temp) / "bazel.py", Path(temp) / "argv.jsonl"
-            fake.write_text(FAKE_BAZEL)
-            settings = {"FAKE_BAZEL_LOG": str(log), "FAKE_BAZEL_ROOT": temp,
-                        "FAKE_BAZEL_STATUS": str(status), "FAKE_BAZEL_SLEEP": str(sleep)}
-            notices = []
+            root = Path(temp)
+            (root / "bazel.py").write_text(FAKE_BAZEL)
+            (root / "server.py").write_text(FAKE_SERVER)
+            log = root / "argv.jsonl"
+            log.touch()
+            settings = {"FAKE_BAZEL_ROOT": temp, "FAKE_BAZEL_STATUS": str(status), "FAKE_BAZEL_SLEEP": str(sleep)}
+            if stuck:
+                settings["FAKE_BAZEL_STUCK"] = "1"
+            notices = RecordingNotices(log)
+            limits = [mock.patch.object(fixtures, name, seconds, create=True)
+                      for name, seconds in (("BUILD_TIMEOUT", 1), ("STOP_TIMEOUT", 1), ("BAZEL_TIMEOUT", 5))]
+            worker = threading.Thread(target=fixtures.build_outputs,
+                                      args=([sys.executable, str(root / "bazel.py")], [], self.targets, None, notices))
             with mock.patch.dict(os.environ, settings), open(os.devnull, "w") as quiet, \
-                    mock.patch.object(sys, "stderr", quiet):
-                fixtures.build_outputs([sys.executable, str(fake)], [], self.targets, None, notices)
-            builds = [argv for argv in map(json.loads, log.read_text().splitlines()) if argv[0] == "build"]
-            return builds, notices
+                    mock.patch.object(sys, "stderr", quiet), limits[0], limits[1], limits[2]:
+                try:
+                    worker.start()
+                    worker.join(30)
+                    ended = not worker.is_alive()
+                finally:
+                    servers = root / "servers"
+                    for pid in servers.read_text().split() if servers.exists() else []:
+                        try:
+                            os.kill(int(pid), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    worker.join(30)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            return calls, notices, ended
 
     def test_the_inputs_build_in_parallel_and_the_fixtures_link_one_at_a_time(self):
-        builds, notices = self.build()
+        calls, notices, _ = self.build()
         self.assertEqual(notices, [])
+        builds = [argv for argv in calls if argv[0] == "build"]
         self.assertEqual(len(builds), 2)
         first, second = builds
         self.assertIn("--output_groups=compilation_outputs", first)
@@ -114,19 +175,42 @@ class BuildOutputsTest(unittest.TestCase):
             self.assertEqual(argv[-len(self.targets):], self.targets)
 
     def test_a_failed_build_is_named_in_a_notice(self):
-        _, notices = self.build(status=42)
+        _, notices, _ = self.build(status=42)
         self.assertEqual(len(notices), 2)
         for notice in notices:
             self.assertIn("exited 42", notice)
 
     def test_a_build_that_does_not_end_is_stopped_and_named(self):
-        with mock.patch.object(fixtures, "BUILD_TIMEOUT", 1, create=True):
-            start = time.monotonic()
-            _, notices = self.build(sleep=60)
+        start = time.monotonic()
+        _, notices, ended = self.build(sleep=60)
+        self.assertTrue(ended)
         self.assertLess(time.monotonic() - start, 30)
         self.assertEqual(len(notices), 2)
         for notice in notices:
             self.assertIn("did not finish in 1 s", notice)
+
+    def test_a_stuck_build_whose_server_keeps_the_lock_still_ends_with_its_notices(self):
+        calls, notices, ended = self.build(stuck=True)
+        self.assertTrue(ended, "the fixture step did not end while the server held its lock")
+        self.assertEqual(len(notices), 2)
+        for notice, before in zip(notices, notices.calls_before):
+            self.assertIn("did not finish in 1 s", notice)
+            self.assertEqual(calls[before - 1][0], "build", "the notice came after a later Bazel call")
+        self.assertIn(["shutdown"], calls)
+        self.assertIn(["info", "execution_root"], [argv[:2] for argv in calls])
+
+
+class NoticesTest(unittest.TestCase):
+    def test_each_notice_is_on_disk_once_it_is_added(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "notice"
+            notices = fixtures.Notices(path)
+            notices.append("first.")
+            self.assertEqual(path.read_text(), "first.\n")
+            notices.append("second.")
+            notices.append("first.")
+            self.assertEqual(path.read_text(), "first. second.\n")
+            self.assertEqual(notices, ["first.", "second.", "first."])
 
 
 if __name__ == "__main__":
