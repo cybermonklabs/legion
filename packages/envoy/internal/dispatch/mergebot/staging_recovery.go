@@ -127,7 +127,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-uv",
 	"Run ./.github/actions/install-zsh",
-	"Run docker/setup-buildx-action",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Install the prepush strace recorder",

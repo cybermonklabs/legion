@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tes
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
-# gazelle:build_tags e2e
+# gazelle:build_tags e2e,legion_stagefault
 
 go_library(
     name = "daemon",
@@ -76,6 +76,7 @@ go_library(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stagefault",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/stream",
@@ -336,6 +337,7 @@ go_test(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@com_github_yuin_goldmark//:goldmark",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//admissionregistration/v1:admissionregistration",
         "@io_k8s_api//core/v1:core",

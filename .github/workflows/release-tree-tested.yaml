@@ -2,10 +2,6 @@ name: Release source
 
 on:
   workflow_call:
-    inputs:
-      relevant:
-        type: boolean
-        required: true
     outputs:
       release_sha:
         description: This run's main commit, empty when every publisher already finished it
@@ -15,12 +11,10 @@ permissions: {}
 
 jobs:
   check:
-    if: inputs.relevant
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
-      checks: read
       contents: read
     cache-mode: none
     outputs:

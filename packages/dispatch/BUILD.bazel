@@ -1,6 +1,7 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_GROUPS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
@@ -62,6 +63,7 @@ filegroup(
         exclude = _WEB_TEST_PATTERNS + ["web/dist/**"],
     ) + [
         "//packages/cipher-client:srcs",
+        "//packages/claude-envoy:reads_dispatch",
         "//packages/contracts:reads_dispatch_web",
         "//packages/contracts:srcs",
         "//packages/design:srcs",
@@ -135,6 +137,21 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
     ],
     overlay = API_GENERATED,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "release_smoke_test",
+    size = "medium",
+    srcs = ["e2e/release-smoke.test.ts"],
+    bun_args = ["e2e/release-smoke.test.ts"],
+    data = [
+        "e2e/acceptance/release-smoke.sh",
+        "e2e/acceptance/with-harness.sh",
+        "//.github/scripts:reads_dispatch_harness",
+        "//packages/envoy/scripts:reads_dispatch",
+        "//packages/test-fixtures:srcs",
+    ],
     script = "test:harness",
 )
 
@@ -1386,4 +1403,11 @@ exports_files(
         "e2e/visual-run.sh",
     ],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+harness_test(
+    name = "pod_test",
+    size = "small",
+    src = "e2e/tools/job/pod.test.sh",
+    data = ["e2e/tools/job/pod.sh"],
 )
