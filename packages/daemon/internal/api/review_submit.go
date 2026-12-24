@@ -393,7 +393,8 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	path := fmt.Sprintf("/pulls/%d/reviews", submitted.Number)
 	var recovered githubReview
 	for _, review := range listed {
-		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, body, author) {
+		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed ||
+			!matches(review, submitted, body, author) && !matches(review, submitted, req.Body, author) {
 			continue
 		}
 		var other *record.SubmittedReview

@@ -709,6 +709,31 @@ func TestAReviewSubmissionHoldsTheHeadTheReviewerRead(t *testing.T) {
 	}
 }
 
+func TestALostReviewCreateOfAReleaseThatWroteNoFooterIsRecovered(t *testing.T) {
+	t.Parallel()
+	h, _, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	request := map[string]any{"event": "comment", "body": "A review."}
+	github.lose = true
+	request["grantId"] = reviewer.grant(t)
+	refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
+	var posted map[string]any
+	if err := json.Unmarshal(github.reviews["42"][0], &posted); err != nil {
+		t.Fatal(err)
+	}
+	posted["body"] = "A review."
+	encoded, err := json.Marshal(posted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	github.reviews["42"][0] = encoded
+	request["grantId"] = reviewer.grant(t)
+	answer := submitted(t, submitReview(h, request))
+	if creates := github.creates(); len(creates) != 1 || answer.ReviewID != 4201 {
+		t.Fatalf("retry = %+v, creates = %+v; want the footerless review 4201 an earlier release posted, posted once", answer, creates)
+	}
+}
+
 func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"author", "head", "another claim"} {
