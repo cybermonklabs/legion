@@ -1,6 +1,5 @@
 //go:build linux
 
-// Package processtest owns the exact processes and readiness connections of cancellation tests.
 package processtest
 
 import (
@@ -22,7 +21,6 @@ import (
 
 const marker = "quality-session-test"
 
-// Member records an owned process's identity and its group/session at readiness.
 type Member struct {
 	PID, Group, Session int
 	start               string
@@ -34,8 +32,6 @@ type ready struct {
 	PID  int
 }
 
-// Fixture keeps control connections open until assertions finish. Closing them also stops a
-// helper whose readiness was never accepted: the parent kills and waits for its exact child.
 type Fixture struct {
 	t        *testing.T
 	root     string
@@ -55,13 +51,10 @@ func New(t *testing.T) *Fixture {
 	return f
 }
 
-// Args selects exactly one helper test, even if TestMain is absent from a build. Helpers never
-// start another copy when invoked without this marker and the exact -test.run selection.
 func (f *Fixture) Args(testName, mode string) []string {
 	return []string{"-test.run=^" + testName + "$", "--", marker, testName, f.listener.Addr().String(), "parent", mode, f.root}
 }
 
-// Wait returns only once both processes have reported their own PIDs after group/session setup.
 func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -121,10 +114,6 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 	return parent, child
 }
 
-// Close kills only recorded identities, never process names or the test runner's session. It
-// does not reap them. A member of the command's session is the command's descendant or an orphan
-// the command's cleanup reaps. A child that left the session ("session" mode) is neither: once the
-// process package has made this test process its reaper, its zombie stays until this process exits.
 func (f *Fixture) Close() {
 	_ = f.listener.Close()
 	for _, conn := range f.conns {
@@ -209,8 +198,6 @@ func WaitExited(t *testing.T, m Member) {
 	}
 }
 
-// WaitReaped waits until m is gone from /proc, not only dead: its reaper collected it, so it
-// leaves no zombie behind.
 func WaitReaped(t *testing.T, m Member) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -229,8 +216,6 @@ func WaitReaped(t *testing.T, m Member) {
 	}
 }
 
-// WaitReparented waits until m's parent is neither leader nor a child of leader: the launcher
-// leader started has exited, and the kernel moved m to a reaper outside leader's tree.
 func WaitReparented(t *testing.T, m, leader Member) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -263,9 +248,6 @@ func WaitReparented(t *testing.T, m, leader Member) {
 	}
 }
 
-// Helper runs only in an exactly selected helper test. Each process writes its own PID/readiness
-// file, then announces it on its control connection. The child holds inherited stdout open until
-// killed or that connection is closed.
 func Helper(t *testing.T) {
 	t.Helper()
 	for i, arg := range os.Args {

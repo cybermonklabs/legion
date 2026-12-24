@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// ReplyHold relays a client's TCP connections to a NATS server and can hold the replies to the
-// requests the client sends on a subject: the request reaches the server, which answers it, and the
-// hold keeps that answer from the client, so the client waits on a reply that never comes, which
-// is what it sees of a request whose reply the connection's drop lost. Drop then ends every
-// connection the hold is relaying, as a network that ends a connection does, and keeps accepting,
-// so the client reconnects through it at its next attempt; Cut ends them too and refuses every
-// reconnect until Restore, as Proxy.Cut does, so a test can see what the client does while it is
-// disconnected, however long the box takes. It can hold a flush's PONG the same way (HoldFlush), so
-// a flush waits on a PONG that never comes, which is what it sees of a flush whose PONG the drop
-// lost. It can also hold nothing and report when it has forwarded a request's reply (WatchReply).
-// Holds and the watch apply across every connection until Release, Drop or Cut ends them. Release
-// leaves the connections as they are. Every other protocol line is relayed as it is, so the
-// connection is a real one on a real server.
 type ReplyHold struct {
 	listener net.Listener
 	target   string
@@ -44,44 +31,20 @@ type ReplyHold struct {
 	cut         bool
 }
 
-// HeldFlush is what a flush hold (ReplyHold.HoldFlush) reports: the PONG of a publish's flush
-// withheld.
 type HeldFlush struct {
 	withheld chan struct{}
 }
 
-// Withheld is closed once the hold has kept from the client the PONG answering the first PING the
-// client sent after a publish on the hold's prefix: that publish's own flush, for a publish that
-// flushes behind it (bus.Client's publishConfirmed), is waiting for that PONG from then on, and
-// waits until the connection is dropped, which nats.go answers it with as a close (processOpErr
-// clears the pending flushes).
 func (f *HeldFlush) Withheld() <-chan struct{} { return f.withheld }
 
-// HeldReplies is what a hold (ReplyHold.Hold) reports, as two events: a reply withheld, and the
-// PONG of the client's first flush after a held request, forwarded.
 type HeldReplies struct {
 	withheld, flushed chan struct{}
 }
 
-// Withheld is closed once the hold has kept the first reply to a request on its prefix from the
-// client. A request that sends no flush behind its publish (nats.go's own requests, a legacy
-// JetStream call or a KV read or write) is waiting for that reply from then on: its publish has
-// reached the server, which answered it.
 func (r *HeldReplies) Withheld() <-chan struct{} { return r.withheld }
 
-// Flushed is closed once the PONG answering the first PING the client sent after a request on the
-// hold's prefix has been forwarded to the client: that request's own flush, for a request that
-// flushes behind its publish (bus.Client's publishConfirmed). A PONG answers the PINGs of its
-// connection in order, so the hold counts them on each connection and knows which one it is,
-// whether it comes before the reply or after it: nats-server answers a PING on the connection's
-// own goroutine and a JetStream API request on another, so the PONG often comes first. Nothing
-// closes it before that PONG is forwarded. A request that flushes is past its flush and waiting
-// for its reply once both events are in.
 func (r *HeldReplies) Flushed() <-chan struct{} { return r.flushed }
 
-// StartReplyHold relays to the NATS server at target, a client URL such as URL returns, on a
-// loopback port and address of its own (testport.LoopbackIP) until the test ends. URL is the same
-// server through the hold.
 func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	t.Helper()
 	server, err := url.Parse(target)
@@ -100,13 +63,8 @@ func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	return h
 }
 
-// URL is the NATS URL of the hold's address: the target's, credentials included, with the host and
-// port the hold listens on.
 func (h *ReplyHold) URL() string { return h.url }
 
-// Hold holds the reply to every request the client sends from now on whose subject starts with
-// prefix, until Release, Drop or Cut, and reports when it has withheld the first of them and when the
-// first PONG after it reached the client (HeldReplies).
 func (h *ReplyHold) Hold(prefix string) *HeldReplies {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -116,10 +74,6 @@ func (h *ReplyHold) Hold(prefix string) *HeldReplies {
 	return h.held
 }
 
-// HoldFlush holds the PONG of the flush of every publish the client sends from now on whose subject
-// starts with prefix - the PONG answering the first PING the client sends on the connection after
-// such a publish - until Release, Drop or Cut, and reports when it has withheld the first (HeldFlush). A
-// test that drops the connection then drops it while that flush is still waiting.
 func (h *ReplyHold) HoldFlush(prefix string) *HeldFlush {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -128,12 +82,6 @@ func (h *ReplyHold) HoldFlush(prefix string) *HeldFlush {
 	return h.flush
 }
 
-// WatchReply holds nothing: it reports, by closing the channel it returns, when the hold has
-// forwarded to the client the first reply to a request the client sends from now on whose subject
-// starts with prefix. A reply forwarded is written to the client's connection before anything the
-// server sends after it on that connection, so the PONG of a flush the client sends on that
-// connection once the channel is closed reaches the client behind that reply. Release, Drop and
-// Cut end the watch.
 func (h *ReplyHold) WatchReply(prefix string) <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -141,26 +89,18 @@ func (h *ReplyHold) WatchReply(prefix string) <-chan struct{} {
 	return h.forwarded
 }
 
-// Release holds nothing more, and leaves every connection the hold is relaying as it is: a client
-// whose held request its own connection's close already answered goes on through the hold on the
-// connection it has made since, which a Drop would end as well.
 func (h *ReplyHold) Release() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.releaseLocked()
 }
 
-// Drop holds nothing more and closes every connection the hold is relaying: each client through it
-// is disconnected at once, and reconnects through it.
 func (h *ReplyHold) Drop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.dropLocked()
 }
 
-// Cut is Drop that also refuses every connection the hold accepts until Restore, as a dial the
-// network refuses ends: each client through it is disconnected at once and stays disconnected, its
-// reconnects failing, until Restore.
 func (h *ReplyHold) Cut() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -168,8 +108,6 @@ func (h *ReplyHold) Cut() {
 	h.dropLocked()
 }
 
-// Restore ends a Cut: the hold accepts and relays connections again, so a client through it
-// reconnects at its next attempt.
 func (h *ReplyHold) Restore() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -369,10 +307,6 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 	}
 }
 
-// ReadMessage reads one NATS protocol line from lines, skipping blank ones, and, when its verb is
-// one of withPayload (in any case), the payload its last field counts and the CRLF after it. A relay
-// between a client and a server reads each direction with it: "PUB" and "HPUB" from the client,
-// "MSG" and "HMSG" from the server.
 func ReadMessage(lines *bufio.Reader, withPayload ...string) (line, payload []byte, fields []string, err error) {
 	for {
 		if line, err = lines.ReadBytes('\n'); err != nil {

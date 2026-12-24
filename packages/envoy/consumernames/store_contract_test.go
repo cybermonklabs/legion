@@ -31,7 +31,6 @@ func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	})
 }
 
-// kvSubject is KVStore over a selection bucket of its own on the shared server, with no sentinel.
 func kvSubject(t *testing.T) consumernamestest.Subject {
 	ctx := context.Background()
 	conn := testnats.Connect(t, testnats.URL(t))

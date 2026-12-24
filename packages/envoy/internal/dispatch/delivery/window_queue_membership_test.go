@@ -8,14 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// botQueueRead is one merge_bot_queue_reads row of acme/widgets: when its read began, and its
-// groups as Postgres writes the jsonb back as text.
 type botQueueRead struct {
 	readAt time.Time
 	groups string
 }
 
-// botQueueReads is every merge_bot_queue_reads row of acme/widgets, oldest first.
 func botQueueReads(t *testing.T, r *WindowReconcile) []botQueueRead {
 	t.Helper()
 	rows, err := r.pool.Query(t.Context(), `select read_at, groups::text from merge_bot_queue_reads where repo = 'acme/widgets' order by read_at`)
@@ -33,8 +30,6 @@ func botQueueReads(t *testing.T, r *WindowReconcile) []botQueueRead {
 	return reads
 }
 
-// asJSONB is text as Postgres writes it back once read as jsonb, so two spellings of one value
-// compare equal.
 func asJSONB(t *testing.T, r *WindowReconcile, text string) string {
 	t.Helper()
 	var out string
@@ -44,8 +39,6 @@ func asJSONB(t *testing.T, r *WindowReconcile, text string) string {
 	return out
 }
 
-// windowQueueEntryNode is one entry of the fake's merge queue: its merge group's head commit (nil
-// for none), the pull request it names (none for number 0) at head, its state and its place.
 func windowQueueEntryNode(group string, number int, head, state string, position int) map[string]any {
 	var commit, pull any
 	if group != "" {
@@ -57,14 +50,6 @@ func windowQueueEntryNode(group string, number int, head, state string, position
 	return map[string]any{"headCommit": commit, "pullRequest": pull, "state": state, "position": position}
 }
 
-// Each queue read records its entries by the merge group GitHub builds for them, in
-// merge_bot_queue_reads, one row per read at the moment the read began, the moment
-// merge_window_queues records for it: each group's head commit and its entries front first, two
-// entries one group holds together, an entry GitHub names no pull request for with no number and
-// no head, and the entries GitHub builds no group for under no head commit. The next read adds a
-// row of its own, an empty queue as no group, and leaves the first as it was. A queue read that
-// writes no row, writes one per entry, keeps entries GitHub builds one group for apart, or writes
-// over the last read's row, fails.
 func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -107,10 +92,6 @@ func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 	}
 }
 
-// A queue read deletes its repository's queue reads that began more than queueReadRetention (30
-// days) before it began, in its own transaction: one 30 days and a minute old goes, one 29 days
-// old stays, and another repository's old read stays for that repository's own reads. A read
-// that keeps every row, or that deletes another repository's, fails.
 func TestAQueueReadDeletesItsRepositorysQueueReadsOlderThan30Days(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -139,11 +120,6 @@ func TestAQueueReadDeletesItsRepositorysQueueReadsOlderThan30Days(t *testing.T) 
 	}
 }
 
-// A queue read that fails records no queue read: one GitHub refuses, and one whose transaction
-// fails at its commit, after every statement of it ran, here from a deferred trigger on the
-// window's own queue record. The second shows the read's membership record and its write of
-// merge_window_queues are one transaction: a membership record written outside it would stay.
-// Once the trigger is gone, the next read records its row.
 func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 	t.Parallel()
 	t.Run("GitHub refuses the read", func(t *testing.T) {

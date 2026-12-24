@@ -46,7 +46,12 @@ For the `packages/envoy` Go module, the shared skip checker also judges skipped 
 It does not apply to the separate `packages/envoy/infra` module.
 The hosted route and the off-box Job both check that each reported skip has a decision and matches a Go event.
 An unexpected subtest skip makes the requested test `SKIP` even if Go reports the parent passed.
+If the test also needs a missing image helper, its result is `NOT_RUN` instead.
 An allowed skip does not change a passing verdict.
+A test or subtest that needs an unavailable NATS or event-store image helper marks itself as not run.
+The named Go runner records a requested test with that mark as `NOT_RUN` only if its parent test finished without a failure.
+It returns exit 4 and prints `VERDICT skip` if there was no failure.
+A configured helper that fails still causes a test failure.
 The artifact includes `envoy-skip-check.json` and the checker log for Envoy.
 `MISSING` means that Go completed the package successfully without a terminal event for that test.
 `ERROR` means the job could not establish a verdict, for example because setup failed, the package did not compile, or the Go event stream was unreadable.
@@ -251,6 +256,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR`
 
-It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
+It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-broker.sh`, `verification-results.sh`, `check-states-publish.sh` and `architecture-kinds.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
 `consumer-lag-judge-fixtures.sh` and `trees-in-flight-judge-fixtures.sh` take no evidence variable and keep nothing else: `output.log` is their whole result.

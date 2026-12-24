@@ -1,14 +1,6 @@
 /** @stack real the event feed carries another person's comment and a read mark to every tab of
  *  the reader, and the server answers the count's conditional re-read */
 
-/**
- * The Inbox number follows the reader's threads in every tab with no reload
- * (dispatch://INFRA-1152, plan task t-b1-page; check c-b1-page): a second person's comment in a
- * thread of the reader raises it in both of the reader's tabs, and reading the thread in one tab
- * lowers it in the other. The count is a conditional read of `GET /api/v2/me/inbox?shape=counts`: a
- * re-read that names the answer's ETag, with nothing changed, is answered 304.
- */
-
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -24,7 +16,6 @@ import { expect, type Page, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
-/** The number on the rail's Inbox link: 0 while it draws none. */
 async function railNumber(page: Page): Promise<number> {
   const text = (await sidebarInbox(page).textContent()) ?? "";
   const digits = text.replace(/\D/g, "");
@@ -58,13 +49,11 @@ test("another person's comment raises the number in both tabs, and reading it in
     await createComment(issue.key, { body: "Green.", reply_to: root.id }, { login: "bob" });
     await expect.poll(() => railNumber(first)).toBe(before + 1);
     await expect.poll(() => railNumber(second)).toBe(before + 1);
-    // The number moved by the one read's count, and by no read it replaces.
     expect(reads).toContain("/api/v2/me/inbox?shape=counts");
     expect(
       reads.filter((path) => /\/api\/v1\/me\/replies|\/me\/asks\/waiting-count/.test(path))
     ).toEqual([]);
 
-    // The second tab opens the thread in the Inbox's reading column, which reads it.
     await second.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
     await expect(second.getByText("Green.").first()).toBeVisible();
     await expect.poll(() => railNumber(first)).toBe(before);
@@ -73,10 +62,6 @@ test("another person's comment raises the number in both tabs, and reading it in
   }
 });
 
-// On the Inbox page the number comes from the list's own reads while they are the reads every
-// event that moves it reads again: the threads and the reader's own asks (or every open ask). In
-// Done and in Blocked on you the page reads no threads, so the number's own count read answers a
-// second person's reply in the reader's thread.
 for (const [view, address] of [
   ["Done", "/?show=done"],
   ["Blocked on you", "/?section=needs-you"],
@@ -101,7 +86,6 @@ for (const [view, address] of [
       const traffic = watchTraffic(page);
       await page.goto(address);
       await expect(sidebarInbox(page)).toBeVisible();
-      // The number read once the load has settled is the one every read of the load answered.
       await expectLoadSettled(traffic);
       const before = await railNumber(page);
       await createComment(issue.key, { body: "Green.", reply_to: root.id }, { login: "bob" });
@@ -113,10 +97,6 @@ for (const [view, address] of [
   });
 }
 
-// A list of one other person's asks holds none of the reader's, so an event that settles one of
-// the reader's asks finds no row of it there. An approval also resolves the request's ask, whose
-// event reads every asks list again (and so writes the counts); an issue's close carries no event
-// of its asks, so only the number's own count read answers it.
 test("with Assignee on another person, another reviewer's approval of a request waiting on the reader lowers the number with no reload", async ({
   browser,
 }) => {

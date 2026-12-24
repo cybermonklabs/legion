@@ -7,33 +7,14 @@ import { myAsksKey, myRepliesKey } from "./queries";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-/**
- * The Inbox number reads one count, the one Inbox read's (`["me-inbox", "count"]`). It moves with
- * the reader's ask counts (reads under `myAsksKey`) and thread reads (reads under `myRepliesKey`):
- * an event refreshes it exactly when one of its targets has no test of rows and refreshes every
- * read under one of those keys. So the events that move what the number counts move it (the named
- * table below), and an event that refreshes Inbox rows only by a test of them, or moves neither -
- * a title write, a reply in a stranger's thread, a write naming two other people - reads nothing
- * (`e2e/refetch-budget.e2e.ts`, `e2e/live.e2e.ts`). The Inbox's asks and threads keep their own
- * rules, and each of their reads writes the counts it answers.
- *
- * "Refreshes" is the refresh's own match (`refreshQueries`): a target reaches each cached query its
- * key matches, by prefix unless `exact`, whose data its `when`, if any, accepts. Each event type is
- * built in each of its owners' shapes (an issue's, a document's, none) with a payload naming the
- * viewer wherever a rule reads a login, so every branch that reaches a count is taken.
- */
-
 const VIEWER = "alice";
 const OTHERS = ["bob", "carol"];
 const DOCUMENT = "11111111-2222-4333-8444-555555555555";
-/** A read under each key that no rule names on its own: a target reaches it only by refreshing
- *  every read under the key. */
 const ANY_ASK_COUNT = [...myAsksKey, "any"];
 const ANY_THREAD_READ = [...myRepliesKey, "any"];
 const ONE_READ_COUNT = ["me-inbox", "count"];
 const SHAPES = ["issue", "document", "no owner"] as const;
 
-/** The payload a rule may read, naming nobody's thread. */
 const PAYLOAD_BASE = {
   ancestors: [],
   artifact: {
@@ -59,10 +40,8 @@ const PAYLOAD_BASE = {
   to: VIEWER,
 };
 
-/** The payload a rule may read, naming the viewer in every login it may test. */
 const PAYLOAD = { ...PAYLOAD_BASE, thread_logins: [VIEWER] };
 
-/** One event of `type` by bob, with `payload`, on `issueKey`'s issue or on none. */
 function eventOf(
   type: DispatchEvent["type"],
   payload: Record<string, unknown>,
@@ -84,7 +63,6 @@ function eventOf(
 }
 
 function eventsOf(type: DispatchEvent["type"]): DispatchEvent[] {
-  // Each event type carries a payload of its own; these are the shapes the refresh rules read.
   return [
     eventOf(type, PAYLOAD),
     eventOf(type, PAYLOAD, { artifact_id: DOCUMENT, issue_key: null }),
@@ -92,7 +70,6 @@ function eventsOf(type: DispatchEvent["type"]): DispatchEvent[] {
   ];
 }
 
-/** A cache holding a read under each of the two keys and the one read's count, each with data. */
 function countCache(): QueryClient {
   const client = new QueryClient();
   client.setQueryData(ANY_ASK_COUNT, 3);
@@ -106,7 +83,6 @@ function countCache(): QueryClient {
   return client;
 }
 
-/** Whether `targets` refresh the query cached at `key`, as `refreshQueries` matches them. */
 function refreshes(
   client: QueryClient,
   targets: readonly RefreshTarget[],
@@ -122,7 +98,6 @@ function refreshes(
   );
 }
 
-/** Whether `targets` refresh every read of the reader's ask counts or of their threads. */
 function refreshesAskCountsOrThreads(
   client: QueryClient,
   targets: readonly RefreshTarget[]
@@ -130,7 +105,6 @@ function refreshesAskCountsOrThreads(
   return refreshes(client, targets, ANY_ASK_COUNT) || refreshes(client, targets, ANY_THREAD_READ);
 }
 
-/** Whether `targets` refresh any of the Inbox's own lists: its asks or its threads. */
 function refreshesInboxList(targets: readonly RefreshTarget[]): boolean {
   const lists = [["inbox"], [...myRepliesKey, "inbox"]];
   return targets.some(({ queryKey }) =>
@@ -151,8 +125,6 @@ test("an event refreshes the one read's count exactly when a target with no row 
       try {
         targets = eventRefreshTargets(event, VIEWER);
       } catch (error) {
-        // An owned type sent with no owner, or a payload missing a record its type always
-        // carries, is no event Dispatch writes: its rules refuse it.
         if (
           error instanceof TypeError ||
           (error instanceof Error && error.message.includes("is missing its"))
@@ -171,17 +143,11 @@ test("an event refreshes the one read's count exactly when a target with no row 
       }
     });
   }
-  // Both directions were reached: events that refresh the ask counts or the thread reads, and
-  // events that refresh the Inbox's lists without them. An empty set would pass anything.
   expect(moved.length).toBeGreaterThan(20);
   expect(listOnly.length).toBeGreaterThan(0);
   expect(wrong).toEqual([]);
 });
 
-// The one read stands in the cache as its two list halves - the asks (`["inbox"]` for the reader's
-// own, `["inbox", waitingOn]` for another choice) and the threads (`[...myRepliesKey, "inbox",
-// "inbox"]`) - and its count (`["me-inbox", "count"]`). Every event that refreshes the Inbox's
-// asks, the reader's ask counts or their thread reads reads one of the three again.
 test("every event that refreshes the Inbox's asks, the reader's ask counts or their thread reads reads the one read again", () => {
   const client = countCache();
   client.setQueryData(["inbox"], []);
@@ -217,10 +183,6 @@ test("every event that refreshes the Inbox's asks, the reader's ask counts or th
   expect(missed).toEqual([]);
 });
 
-// The events that move what the number counts, by name: an ask that comes to wait on the reader,
-// is answered or is handed to them, their own snooze, a reply in their thread, and their own read
-// of a thread or of an agent conversation in another tab. Each must read the count again, whatever
-// the rules' wiring.
 test.each([
   {
     name: "an ask opened waiting on the reader",
@@ -261,9 +223,6 @@ test.each([
   expect(refreshes(countCache(), targets, ONE_READ_COUNT)).toBe(true);
 });
 
-// The writes of the budget rows that must read no count: each names two other people, or nobody.
-// None refreshes the ask counts or the thread reads (the first expectation is the rows' control),
-// and none moves the one read's count.
 test.each([
   {
     name: "a title write",

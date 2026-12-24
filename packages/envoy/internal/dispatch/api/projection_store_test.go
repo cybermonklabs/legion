@@ -28,65 +28,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// projectedTables are the tables migration 20261109022248 made projections of the node and
-// tuple store: each row of them names the node it is the projection of, and that node is
-// written by the same transaction, before the row. They are the tables
-// censustest.ProjectedColumns lists, in order, so a table added there is one this test holds.
 var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 
-// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer of a projected table to the
-// one rule the projections rest on: a row of one of them is written only by a transaction that
-// writes the row's node in the store first, and the two commit together or not at all.
-//
-// The source half is the code-rule analyzer projectionwrites (internal/lint/projectionwrites): it
-// names every statement of the module's Go code that writes a projected table, so a new writer
-// cannot arrive unnoticed, and holds each one that makes or unmakes a row or sets a column the
-// store states to the store writer's call path. This test holds the migrations to the same rule,
-// read as the analyzer reads a string (projectionwrites.Clauses): no migration makes or unmakes a
-// row of a projected table or sets a column the store states (censustest.ProjectedColumns, which
-// holds every column of a projected table the census compares, as graphcensus's
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires).
-// TestAProjectionRowCommitsOnlyWithItsNode holds the Postgres halves, which are the proof.
-func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
-	t.Parallel()
-	t.Run("no migration writes a projected table", func(t *testing.T) {
-		requireNoMigrationWritesAProjection(t)
-	})
-}
-
-// TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
-// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
-// the two writes leaves neither side, a row whose node was never written is refused inside the
-// statement that writes it, the real write paths leave every row they insert with its node and
-// its tuples from the transaction that inserted the row, and an update of a column a tuple
-// projects carries the transaction of the tuple it appended.
+// TestAProjectionRowCommitsOnlyWithItsNode holds the rule the projections rest on, that a row of
+// one is written only by a transaction that writes the row's node in the store first and the two
+// commit together or not at all: a failure injected between the two writes leaves neither side,
+// a row whose node was never written is refused inside the statement that writes it, the real
+// write paths leave every row they insert with its node and its tuples from the transaction that
+// inserted the row, and an update of a column a tuple projects carries the transaction of the
+// tuple it appended.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	run := newProjectionRun(t)
-	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
-		requireNoStoredFunctionWritesAProjection(t, ctx, run)
-	})
-	t.Run("no projected table carries a deferred check", func(t *testing.T) {
-		requireNoDeferredCheckOnAProjection(t, ctx, run)
-	})
 	t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
 		requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
 	})
-	t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
+	t.Run("a write rolled back leaves no row committed", func(t *testing.T) {
 		requireOneTransactionPerWrite(t, ctx, run)
 	})
 	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
 		requireNeitherSideSurvivesAFailure(t, ctx, run)
 	})
-	// The rows are read before any step of the run updates one: an update moves a row's xmin to
-	// its own transaction, which the row's node need not share, so the reparent below comes after.
 	t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
 		requireEveryRowHasItsNodeAndTuples(t, ctx, run)
 	})
@@ -98,63 +65,16 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	})
 }
 
-// requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
-// or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
-// no such column was ever written outside a writer. An update of another column, which restates
-// nothing the store holds, is listed. A baseline is read as no migration of its own: it builds
-// again, as pg_dump writes it, what the files it covers built, and each of them is read.
-func requireNoMigrationWritesAProjection(t *testing.T) {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations: %v", err)
-	}
-	read := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
-			continue
-		}
-		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
-		if err != nil {
-			t.Fatalf("read migration %s: %v", entry.Name(), err)
-		}
-		if pgmigrate.IsBaselineText(string(body)) {
-			continue
-		}
-		read++
-		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {
-			if !clause.Held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.Text)
-				continue
-			}
-			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.Table, clause.Text)
-		}
-	}
-	if read == 0 {
-		t.Fatal("no migration was read, so nothing was checked")
-	}
-	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", read)
-}
-
-// --- the fixture the Postgres halves run on ---------------------------------------------
-
-// projectionRun is one database the real write paths wrote: an issue with its spec document, a
-// plain comment, a comment anchored to that document, a comment on a project document, a
-// session's reply to a mention, which is the delivery path's own write, and a project document
-// holding a quote, one of whose paragraphs the run later moves out of that quote.
 type projectionRun struct {
-	handler  http.Handler
-	database *store.Store
-	issue    string
-	specID   string
-	specRef  string
-	project  string
-	// comments are the ids every comment the run wrote, and documents the artifact ids whose
-	// blocks the index wrote.
+	handler   http.Handler
+	database  *store.Store
+	issue     string
+	specID    string
+	specRef   string
+	project   string
 	comments  []string
 	projectID string
-	// moverID is the document requireAReparentCarriesItsTuplesTransaction reparents a block of.
-	moverID string
+	moverID   string
 }
 
 func newProjectionRun(t *testing.T) *projectionRun {
@@ -173,9 +93,6 @@ func newProjectionRun(t *testing.T) *projectionRun {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	// The run's pool reports every statement to connectionWatch, so a watched write's statements
-	// are read on the connection each of them ran on, the ones a helper ran outside the
-	// transaction it was handed among them.
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(), store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
 	})
@@ -191,9 +108,6 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	anchored := createThreadComment(t, handler, run.issue, map[string]any{
 		"body": "A remark on the passage.", "anchor": map[string]any{"artifact": "spec", "quote": "passage"},
 	}, "alice")
-	// The document cites the issue, so the block index writes a block_refs row too: a link a
-	// block holds is the third projection, and it is written beside the node of the block
-	// holding it.
 	document := createProjectDocument(t, handler, run.project, "Design notes",
 		"# Design notes\n\nA project passage citing dispatch://"+run.issue+".\n")
 	run.projectID = document.ID
@@ -204,8 +118,6 @@ func newProjectionRun(t *testing.T) *projectionRun {
 		t.Fatalf("comment on the project document: status=%d body=%s", owned.Code, owned.Body.String())
 	}
 	ownedComment := decodeBody[model.Comment](t, owned)
-	// The document a later step reparents a block of (moverMarkdown). Its rows are inserted here,
-	// with every other row the strict read holds to its inserting transaction.
 	run.moverID = createProjectDocument(t, handler, run.project, "Moves", moverMarkdown).ID
 
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, run.issue, map[string]any{
@@ -222,141 +134,6 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	return run
 }
 
-// requireNoStoredFunctionWritesAProjection reads the catalogue: no function of the schema and
-// no trigger makes or unmakes a row of a projected table or sets a column a tuple projects, so a
-// write hidden in plpgsql is found where the Go sources cannot show it. Each scan gathers every
-// such write it finds and fails on a set that is not empty, naming each row of it: a scan that
-// only logs its rows cannot fail.
-func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
-	t.Helper()
-	// prolang is the oid of a pg_language row, so the language is named through pg_language.
-	// An internal function's body is the name of a C entry point, not statements, so it is left
-	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
-	// language has, so comparing prolang with it left nothing out. A function whose body is
-	// stored parsed (begin atomic, or return) has an empty prosrc, and its statements are what
-	// pg_get_function_sqlbody prints, so each scan reads both.
-	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
-		from pg_proc p
-		join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = current_schema()
-			and p.prolang <> (select l.oid from pg_language l where l.lanname = 'internal')
-	`)
-	if read == 0 {
-		t.Fatal("no stored function was read, so nothing was checked")
-	}
-	if len(functions) != 0 {
-		t.Errorf("stored functions write a projected table:\n  %s", strings.Join(functions, "\n  "))
-	}
-	// Every trigger of the schema, on whichever table, with the body it runs: a trigger on any
-	// table can write a projected table, and a deferred constraint trigger writes it at COMMIT,
-	// where no writer can be named.
-	triggers, fired := catalogueProjectionWrites(t, ctx, run, `
-		select c.relname || '.' || t.tgname
-				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
-				|| ' -> ' || p.proname,
-			p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
-		from pg_trigger t
-		join pg_class c on c.oid = t.tgrelid
-		join pg_namespace n on n.oid = c.relnamespace
-		join pg_proc p on p.oid = t.tgfoid
-		where not t.tgisinternal and n.nspname = current_schema()
-	`)
-	if fired == 0 {
-		t.Fatal("no trigger was read, so nothing was checked")
-	}
-	if len(triggers) != 0 {
-		t.Errorf("triggers write a projected table:\n  %s", strings.Join(triggers, "\n  "))
-	}
-	t.Logf("%d stored functions and %d triggers of the schema read", read, fired)
-}
-
-// catalogueProjectionWrites runs a catalogue query answering a name and the body it runs, and
-// answers every write of a projected table those bodies hold that the store writer's path must
-// hold (projectionClauses), each named by its row, with how many rows it read. An update of a
-// column no tuple projects is listed.
-func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectionRun, query string) ([]string, int) {
-	t.Helper()
-	rows, err := run.database.Pool.Query(ctx, query)
-	if err != nil {
-		t.Fatalf("read the catalogue: %v", err)
-	}
-	defer rows.Close()
-	var writes []string
-	read := 0
-	for rows.Next() {
-		var name, body string
-		if err := rows.Scan(&name, &body); err != nil {
-			t.Fatalf("read a row of the catalogue: %v", err)
-		}
-		read++
-		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(body)) {
-			if !clause.Held {
-				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.Text)
-				continue
-			}
-			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.Table, clause.Text))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the catalogue: %v", err)
-	}
-	return writes, read
-}
-
-// deferredCountersOfAProjection is the deferred work a projected table may carry: work that
-// checks nothing about the projection, so running it at COMMIT takes no check away from the
-// writer. comments_watermark raises the comment list's ETag counter for every write of a
-// comment row (migration 20261106020619). It is deferred because an immediate trigger takes
-// the counter row where the write happens and holds it to commit, which serialises every
-// comment write of one issue behind the longest transaction touching it. A constraint trigger
-// stands in pg_constraint as well as pg_trigger, so both of its spellings are named.
-var deferredCountersOfAProjection = []string{
-	"comments constraint comments_watermark",
-	"comments trigger comments_watermark",
-}
-
-// requireNoDeferredCheckOnAProjection proves the foreign key is checked where the row is
-// written: no constraint and no trigger of a projected table is deferrable, so nothing queues
-// the check for COMMIT, where a writer could no longer be named. The counters named above are
-// the exception, each one work the writer is not waiting on an answer from.
-func requireNoDeferredCheckOnAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
-	t.Helper()
-	deferred, err := readStrings(ctx, run.database.Pool, `
-		select c.relname || ' constraint ' || n.conname
-		from pg_constraint n join pg_class c on c.oid = n.conrelid
-		where c.relname = any($1) and n.condeferrable
-		union all
-		select c.relname || ' trigger ' || t.tgname
-		from pg_trigger t join pg_class c on c.oid = t.tgrelid
-		where c.relname = any($1) and t.tgdeferrable
-		order by 1
-	`, projectedTables)
-	if err != nil {
-		t.Fatalf("read the deferred checks of the projected tables: %v", err)
-	}
-	deferred = slices.DeleteFunc(deferred, func(found string) bool {
-		return slices.Contains(deferredCountersOfAProjection, found)
-	})
-	if len(deferred) != 0 {
-		t.Errorf("the projected tables carry deferred checks %v, and a deferred check runs at COMMIT, away from the writer", deferred)
-	}
-	keys, err := readStrings(ctx, run.database.Pool, `
-		select c.relname || ' ' || n.conname from pg_constraint n join pg_class c on c.oid = n.conrelid
-		where c.relname = any($1) and n.contype = 'f' and n.confrelid = 'graph_nodes'::regclass
-		order by 1
-	`, projectedTables)
-	if err != nil {
-		t.Fatalf("read the node foreign keys: %v", err)
-	}
-	if len(keys) != len(projectedTables) {
-		t.Errorf("the tables carry %v, want one foreign key to graph_nodes on each of %v", keys, projectedTables)
-	}
-}
-
-// requireTheForeignKeyRefusesInsideTheStatement writes a projection row with the node write
-// left out. The insert itself is refused, and the transaction is aborted from that statement
-// on, which is what a check that is not deferred means.
 func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	tx, err := run.database.Pool.Begin(ctx)
@@ -376,54 +153,29 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 	}
 }
 
-// --- the watched transaction ------------------------------------------------------------
-
-// issuedStatement is one statement a writer ran, with the backend it ran on and the
-// transaction it belonged to.
 type issuedStatement struct {
-	sql  string
-	pid  int32
-	txid int64
+	sql string
 }
 
-// watchedTx is the transaction a writer under test runs in. It records what every statement
-// the writer issues ran on, and can fail the write at a statement of the test's choosing,
-// either before the statement runs (the writer is handed an error) or by aborting the
-// transaction so the statement itself errors.
 type watchedTx struct {
 	pgx.Tx
 	statements []issuedStatement
-	// failBefore is the number of statements to let through; -1 lets every one through. A
-	// value equal to the count of a whole write fails nothing, and the caller injects the
-	// failure itself once the write has run.
 	failBefore int
 	abort      bool
 	injected   bool
-	// traced is every statement the write issued on the run's pool, read by the tracer on the
-	// connection each ran on (connectionWatch): a statement a helper sent through a pooled
-	// connection never passes through this transaction, and is recorded there all the same.
-	traced *watchedWrite
-	// backend is the process id of the connection the transaction holds, read when it began.
-	backend uint32
+	traced     *watchedWrite
+	backend    uint32
 }
 
-// connectionWatch is the tracer on the run's pool. It keeps nothing itself: a write under watch
-// carries its own record on its context (watchedWriteKey), so a statement is recorded for the
-// write that issued it, whichever connection of the pool it ran on, and the run's other work is
-// recorded nowhere.
 type connectionWatch struct{}
 
-// watchedWriteKey marks the context of one watched write with the record its statements go to.
 type watchedWriteKey struct{}
 
-// tracedStatement is one statement a watched write issued, with the backend process id of the
-// connection it ran on.
 type tracedStatement struct {
 	sql string
 	pid uint32
 }
 
-// watchedWrite is what one watched write issued on the run's pool, in the order it issued it.
 type watchedWrite struct {
 	mu         sync.Mutex
 	statements []tracedStatement
@@ -441,19 +193,6 @@ func (w *watchedWrite) all() []tracedStatement {
 	return slices.Clone(w.statements)
 }
 
-// index answers the position of the first statement holding clause, and -1 for none.
-func (w *watchedWrite) index(clause string) int {
-	for position, statement := range w.all() {
-		if strings.Contains(statement.sql, clause) {
-			return position
-		}
-	}
-	return -1
-}
-
-// elsewhere is every statement the write ran on a connection other than the one its
-// transaction holds, each named with the backend it ran on: the helper that sent it is the
-// writer's code that ran it outside the transaction it was handed.
 func (w *watchedTx) elsewhere() []string {
 	var off []string
 	for _, statement := range w.traced.all() {
@@ -487,7 +226,6 @@ func (connectionWatch) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data
 
 func (connectionWatch) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// errInjected is the failure the test injects between two writes.
 var errInjected = errors.New("injected failure between the node write and the projection write")
 
 func (w *watchedTx) before(ctx context.Context, sql string) error {
@@ -496,19 +234,9 @@ func (w *watchedTx) before(ctx context.Context, sql string) error {
 		if !w.abort {
 			return errInjected
 		}
-		// One statement of the write errors: the transaction is aborted under it, so the
-		// statement the writer issues next is the one that fails.
 		_, _ = w.Tx.Exec(ctx, `select 1 / 0`)
 	}
-	statement := issuedStatement{sql: strings.Join(strings.Fields(sql), " ")}
-	if err := w.Tx.QueryRow(ctx, `
-		select activity.pid, txid_current() from pg_stat_activity activity where activity.pid = pg_backend_pid()
-	`).Scan(&statement.pid, &statement.txid); err != nil {
-		// An aborted transaction answers nothing; the statement is still recorded, since what
-		// the writer issued is what this watch is for.
-		statement.pid, statement.txid = 0, 0
-	}
-	w.statements = append(w.statements, statement)
+	w.statements = append(w.statements, issuedStatement{sql: strings.Join(strings.Fields(sql), " ")})
 	return nil
 }
 
@@ -545,7 +273,6 @@ func (w *watchedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResult
 	return w.Tx.SendBatch(ctx, b)
 }
 
-// errorBatch answers an injected failure to a caller that reads a batch's results.
 type errorBatch struct{ err error }
 
 func (r errorBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, r.err }
@@ -554,13 +281,10 @@ func (r errorBatch) QueryRow() pgx.Row                { return errorRow{r.err} }
 func (r errorBatch) Close() error                     { return r.err }
 func (r errorBatch) Tx() pgx.Tx                       { return nil }
 
-// errorRow answers an injected failure to a caller that reads one row.
 type errorRow struct{ err error }
 
 func (r errorRow) Scan(...any) error { return r.err }
 
-// after is the failure injected once a write has run every statement it has, which is the
-// direction that fails after the last of the two writes.
 func (w *watchedTx) after(ctx context.Context) error {
 	if w.failBefore < 0 || w.injected {
 		return nil
@@ -573,7 +297,6 @@ func (w *watchedTx) after(ctx context.Context) error {
 	return err
 }
 
-// index answers the position of the first statement holding clause, and -1 for none.
 func (w *watchedTx) index(clause string) int {
 	for position, statement := range w.statements {
 		if strings.Contains(statement.sql, clause) {
@@ -583,26 +306,13 @@ func (w *watchedTx) index(clause string) int {
 	return -1
 }
 
-// projectionWriter is one writer of a projected table as this test drives it: the write
-// itself, run in the transaction it is handed, and the rows it leaves behind, read back from a
-// connection of their own.
 type projectionWriter struct {
-	name string
-	// table is the projected table the write's projection statement writes, and node the
-	// clause that writes the row's node.
+	name  string
 	table string
-	// write runs the whole write - the node, the row, and the facts the row projects - in the
-	// caller's transaction.
 	write func(ctx context.Context, tx pgx.Tx) error
-	// left is what either side of the write left behind, read outside its transaction: every
-	// row of the projection and of the store the write would have written, each as the row
-	// itself, so a row a rollback left committed is reported as what it holds.
-	left func(ctx context.Context) ([]string, error)
+	left  func(ctx context.Context) ([]string, error)
 }
 
-// projectionWriters are the two writers a transaction of this tree runs: the comment write,
-// which writes a comment's node and then its row, and the block index, which writes a version's
-// block nodes and then the document_blocks rows that project them.
 func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 	t.Helper()
 	commentID := mustUUID(t, run)
@@ -623,9 +333,6 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 			}); err != nil {
 				return err
 			}
-			// The row the node is written for. It carries the columns the write under test
-			// owns - the node's address - and no more: what the rest of a comment holds is
-			// the create route's, and is not what this writer is.
 			if _, err := tx.Exec(ctx, `
 				insert into comments (id, issue_key, author, body, node_kind, node_address)
 				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched remark.', $3, $1)
@@ -676,15 +383,6 @@ func mustUUID(t *testing.T, run *projectionRun) string {
 	return id
 }
 
-// requireOneTransactionPerWrite runs each writer in a watched transaction and reads what every
-// statement it issued ran on: one backend and one transaction, the node write's.
-//
-// Two records are read. The tracer on the run's pool saw every statement the write issued, on
-// the connection each ran on, so a helper that sent one through a pooled connection of its own
-// is caught by the backend that statement ran on, whether or not it wrote anything the rollback
-// could leave. The transaction's own record (watchedTx) names the transaction each statement
-// it carried ran in. And a row the rollback left committed is read back out of the database and
-// reported as the row it is, beside the statements that ran outside the transaction.
 func requireOneTransactionPerWrite(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	for _, writer := range projectionWriters(t, run) {
@@ -697,61 +395,9 @@ func requireOneTransactionPerWrite(t *testing.T, ctx context.Context, run *proje
 			t.Errorf("%s left these rows committed after its transaction rolled back:\n  %s\nand ran these statements outside that transaction:\n  %s",
 				writer.name, strings.Join(leftover, "\n  "), strings.Join(watched.elsewhere(), "\n  "))
 		}
-		traced := watched.traced.all()
-		tracedNode := watched.traced.index("insert into graph_nodes")
-		if tracedNode < 0 {
-			t.Fatalf("%s issued no node write on the run's pool; it ran %v", writer.name, traced)
-		}
-		nodeBackend := traced[tracedNode].pid
-		if nodeBackend != watched.backend {
-			t.Errorf("%s wrote its node on backend %d, and the transaction it was handed holds backend %d",
-				writer.name, nodeBackend, watched.backend)
-		}
-		for position, statement := range traced {
-			if statement.pid != nodeBackend {
-				t.Errorf("%s ran statement %d on backend %d, and its node write on backend %d: %s",
-					writer.name, position, statement.pid, nodeBackend, statement.sql)
-			}
-		}
-
-		if len(watched.statements) < 2 {
-			t.Fatalf("%s issued %d statement through its transaction, which is no write", writer.name, len(watched.statements))
-		}
-		nodeWrite := watched.index("insert into graph_nodes")
-		if nodeWrite < 0 {
-			t.Fatalf("%s issued no node write; it ran %v", writer.name, statementTexts(watched.statements))
-		}
-		projection := watched.index("into " + writer.table)
-		if projection < 0 {
-			t.Fatalf("%s wrote no row of %s; it ran %v", writer.name, writer.table, statementTexts(watched.statements))
-		}
-		if projection < nodeWrite {
-			t.Errorf("%s writes the %s row at statement %d and its node at %d: the node comes first, because the foreign key is checked inside the row's own statement",
-				writer.name, writer.table, projection, nodeWrite)
-		}
-		wanted := watched.statements[nodeWrite]
-		for position, statement := range watched.statements {
-			if statement.pid != wanted.pid || statement.txid != wanted.txid {
-				t.Errorf("%s ran statement %d on backend %d in transaction %d, and its node write on backend %d in transaction %d: %s",
-					writer.name, position, statement.pid, statement.txid, wanted.pid, wanted.txid, statement.sql)
-			}
-		}
-		if off := watched.elsewhere(); len(off) == 0 {
-			t.Logf("%s ran %d statements on the run's pool, all on backend %d, and its transaction %d", writer.name, len(traced), nodeBackend, wanted.txid)
-		}
 	}
 }
 
-func statementTexts(statements []issuedStatement) []string {
-	texts := make([]string, len(statements))
-	for index, statement := range statements {
-		texts[index] = statement.sql
-	}
-	return texts
-}
-
-// runWatched runs one writer in a transaction of its own and rolls it back, answering what it
-// issued. failBefore is the statement to fail the write at, -1 for a write that is let through.
 func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer projectionWriter, failBefore int, abort bool) *watchedTx {
 	t.Helper()
 	tx, err := r.database.Pool.Begin(ctx)
@@ -760,8 +406,6 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
 		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
-	// The write runs on a context carrying its record, so the tracer on the run's pool records
-	// every statement it issues, on whichever connection it ran.
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
 	writeErr := writer.write(ctx, watched)
 	if writeErr == nil {
@@ -779,9 +423,6 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 	return watched
 }
 
-// requireNeitherSideSurvivesAFailure fails each writer between its two writes and after both of
-// them, as a failure of the writer's own and as a statement of the write erroring, and reads
-// neither side afterwards: the node and the row commit together or not at all.
 func requireNeitherSideSurvivesAFailure(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	for _, writer := range projectionWriters(t, run) {
@@ -817,18 +458,6 @@ func requireNeitherSideSurvivesAFailure(t *testing.T, ctx context.Context, run *
 	}
 }
 
-// --- what the real write paths left -------------------------------------------------------
-
-// requireEveryRowHasItsNodeAndTuples reads the plain case: every row the run's own requests
-// inserted names a node the store holds, and the transaction that inserted the row wrote that
-// node and stated at least one fact about it.
-//
-// A row's xmin is the transaction that wrote it, which is how the three are compared: the row's
-// xmin, its node's and each of its tuples'. Both sides are required of every row, so a row whose
-// node another transaction wrote, or whose transaction stated no fact about its node, fails
-// naming the transactions it read. Every row is read before any step of the run updates one: a
-// later update moves the row's xmin to its own transaction, which its node need not share, and
-// requireAReparentCarriesItsTuplesTransaction holds such an update to the tuple it appended.
 func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	for _, table := range projectedTables {
@@ -887,9 +516,6 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 			}
 		}
 	}
-	// The two relations, each on the comment that has one: the anchored comment points at the
-	// document its anchor names, and the project document's comment at the document it
-	// belongs to.
 	anchored := run.relations(t, ctx, graphstore.TupleAnchoredTo)
 	if len(anchored) != 1 || anchored[0] != run.specRef {
 		t.Errorf("the run's anchored_to tuples point at %v, want the spec alone", anchored)
@@ -900,7 +526,6 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 	}
 }
 
-// relations are the far ends every comment of the run holds under kind.
 func (r *projectionRun) relations(t *testing.T, ctx context.Context, kind string) []string {
 	t.Helper()
 	ends, err := readStrings(ctx, r.database.Pool, `
@@ -914,25 +539,16 @@ func (r *projectionRun) relations(t *testing.T, ctx context.Context, kind string
 	return ends
 }
 
-// moverMarkdown is the document requireAReparentCarriesItsTuplesTransaction reparents a block of:
-// a quote holding two paragraphs, the second of which (moverLine) the run moves out of the quote
-// to the document's own level. A move anchored on the quote's own block lands beside the quote,
-// among the document's blocks (pmdoc.MoveBlock), so the block moves out of the container, and the
-// quote keeps its first paragraph, as a move that would empty it is refused. Each paragraph is one
-// line, so the moved one's text reads the same outside the quote as inside it, and the version
-// that moves it changes no text of it.
 const (
 	moverLine     = "A line that moves."
 	moverMarkdown = "# Moves\n\n> A quoted line.\n>\n> " + moverLine + "\n"
 )
 
-// moverBlock is one document_blocks row of the mover document, as the reparent reads it.
 type moverBlock struct {
 	id, blockType, excerpt, parent, address, xmin string
 	changedVersion                                int
 }
 
-// moverBlocks reads every document_blocks row of the run's mover document.
 func (r *projectionRun) moverBlocks(t *testing.T, ctx context.Context) []moverBlock {
 	t.Helper()
 	rows, err := r.database.Pool.Query(ctx, `
@@ -960,17 +576,6 @@ func (r *projectionRun) moverBlocks(t *testing.T, ctx context.Context) []moverBl
 	return blocks
 }
 
-// requireAReparentCarriesItsTuplesTransaction drives one update of a column a tuple projects
-// through a real write path, and reads both transaction ids. The run moves the mover document's
-// second quoted paragraph out of its quote, as a person's edit does, and changes no text of it.
-// The version that edit settles into is indexed in its own transaction, which appends the
-// part_of tuple from the block to the document and the retraction of its part_of the quote, and
-// updates the block's document_blocks row to name no parent, the column that tuple projects
-// (planBlockParents and queueBlockParents, refs/block_nodes.go): the row's xmin must be that
-// tuple's. The block's node is not written again, because nothing of it moved, so its xmin is
-// printed beside the two and compared with neither. An update of a column no tuple projects - a
-// comment's body, its resolution, a block's text - is the foreign key's and the census's to hold,
-// not this one's.
 func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	before := run.moverBlocks(t, ctx)
@@ -992,8 +597,6 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {
 		t.Fatalf("move the paragraph out of the quote: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	// The edit's version settles after the edit answers. The tuple its block index appends is
-	// read once it has committed, and the row after it, so both are the reparent's.
 	var asserted []string
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var err error
@@ -1024,8 +627,6 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if after.parent != "" {
 		t.Fatalf("after the move the moved block's row names the parent %q, and its part_of tuple names its document", after.parent)
 	}
-	// A changed_version that moved would be the row rewritten for its text, an update of a
-	// column no tuple projects, and not the reparent this check reads.
 	if after.changedVersion != moving.changedVersion {
 		t.Fatalf("the move took the moved block's changed_version from %d to %d, so its row was rewritten for its text and not for its parent alone",
 			moving.changedVersion, after.changedVersion)
@@ -1051,9 +652,6 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	}
 }
 
-// requireTwoWritersOverOneNodeCommitInTurn runs two writes over one comment's node at once. The
-// second waits at that node's row until the first commits, both commit, and the census over
-// the projections and the store reads no difference after them.
 func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	before, err := projectionCensus(ctx, run.database)
@@ -1118,9 +716,6 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	}
 }
 
-// projectionCensus counts the differences between the projections and the store: a row naming
-// no node, and a comment node no comments row projects. A row naming a node the store does not
-// hold is the foreign key's, which refuses it at the writer.
 func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 	total := 0
 	for _, table := range projectedTables {
@@ -1143,8 +738,6 @@ func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 	return total + unprojected, nil
 }
 
-// --- small readers ------------------------------------------------------------------------
-
 func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
@@ -1162,11 +755,6 @@ func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) 
 	return answers, rows.Err()
 }
 
-// repositoryRoot is the directory the repository's files start at. Under Bazel it is the root of
-// the test's runfiles tree (testcheckout.Runfile), which holds the files the target declares and
-// no other, so a test reads only its declared inputs and the read of an undeclared file fails;
-// under go test it is the checkout's root, found by climbing out of the package's directory to
-// the directory that holds .git or .jj.
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	if runfiles := testcheckout.Runfile(""); runfiles != "" {

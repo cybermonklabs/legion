@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/secret_broker_calls_test.go
-//
-// R5: no secret form asks the broker for a credential in order to sign in to the store. Each form
-// runs on each store with the fake broker behind a recorder that notes every call it is asked.
 package main
 
 import (
@@ -18,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// recordBrokerCalls puts a recorder in front of the broker AGENT_SECRETS_URL names for the rest
-// of t, and points AGENT_SECRETS_URL at it. It answers the calls it has passed on so far, each as
-// "METHOD PATH", in order.
 func recordBrokerCalls(t *testing.T) func() []string {
 	t.Helper()
 	target, err := url.Parse(os.Getenv("AGENT_SECRETS_URL"))

@@ -5,8 +5,6 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 
 export const INBOX_NOT_REFRESHED = "The Inbox has not refreshed.";
 
-/** Refresh the existing Inbox reads once, and keep the other Replies invalidations without
- *  waiting on them. Direct Agent replies cannot change the open-ask read. */
 export async function readInboxAfterSend(client: QueryClient, refreshAsks = true): Promise<void> {
   void client.invalidateQueries({
     queryKey: myRepliesKey,

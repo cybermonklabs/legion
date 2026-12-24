@@ -1,36 +1,22 @@
-/** Where each browser row that left its spec went, keyed by the row's identity before it left:
- *  `<spec file> › <title path> › <project> › <parameterized case>`, the case empty for a row that
- *  has none (`e2e/tools/row-identity.ts` builds and parses it). One entry per (row, project,
- *  case), so a row that ran in three engines has three entries, and each engine it keeps is
- *  paired with the project that now runs it.
- *
- *  `bun e2e/tools/row-diff.ts --base <report> --head <report>` reads this file: a row of the base
- *  report that the head does not run passes only with an entry here, and an entry whose row the
- *  head still runs on the real stack fails it. */
 export type RowMove =
-  /** Moved to the stubbed layer. `to` is the new row's whole identity, `project` its project
-   *  again, so a reader of an engine row's pair sees the engine it kept without parsing. */
   | { readonly kind: "stub"; readonly to: string; readonly project: string }
-  /** Moved to a DOM test: `<test file> › <test name of its JUnit case>`. */
   | { readonly kind: "dom"; readonly test: string }
-  /** Moved to a Go test: the test name with its subtest, as `go test -run` names it. */
   | { readonly kind: "go"; readonly test: string }
-  /** Gone, with the class of defect it caught and the identity of the row that still catches it. */
   | { readonly kind: "deleted"; readonly defectClass: string; readonly caughtBy: string };
 
 export const rowMoves: Readonly<Record<string, RowMove>> = {
-  "e2e/table-controls.e2e.ts › the Agents page and the Delivery page draw every shared control their design gives them, and no other › chromium › ":
-    {
-      kind: "dom",
-      test: "web/src/__tests__/table-controls-claims.test.tsx › Agents draws exactly its shared controls after a machine pick",
-    },
-  "e2e/table-controls-interactions.e2e.ts › however many narrowings are on, the Inbox's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filter panel › chromium › ":
+  "e2e/table-controls-interactions.e2e.ts › the Inbox makes every active filter reachable in the overflow or Filter panel › chromium › ":
     {
       kind: "deleted",
       defectClass:
         "Inbox narrows values but moves the first row, overflows its bar, or omits a selected value",
       caughtBy:
         "e2e/table-controls-interactions.e2e.ts › Inbox shows all selected values under Filter without moving the first row at every width › chromium › ",
+    },
+  "e2e/table-controls.e2e.ts › the Agents page and the Delivery page draw every shared control their design gives them, and no other › chromium › ":
+    {
+      kind: "dom",
+      test: "web/src/__tests__/table-controls-claims.test.tsx › Agents draws exactly its shared controls after a machine pick",
     },
   "e2e/table-controls-interactions.e2e.ts › a chip of the Inbox's bar that has the keyboard focus is shown whole, with its whole name, at every width, and where no whole chip fits +N more stands alone and lists every chip @webkit › chromium › ":
     {
@@ -112,36 +98,42 @@ export const rowMoves: Readonly<Record<string, RowMove>> = {
       caughtBy:
         "e2e/table-controls-interactions.e2e.ts › At 390 clearing the Inbox Type filter brings its threads back without hiding the focused control @webkit › webkit › ",
     },
-  "e2e/table-controls.stub.e2e.ts › one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike › stub › ":
+  "e2e/issue-page-m.e2e.ts › an issue with no run draws no run entry › chromium › ": {
+    kind: "dom",
+    test: "web/src/__tests__/issue-page-m-claims.test.tsx › History draws no run or failure for an answered empty steps list",
+  },
+  "e2e/issue-page-m.e2e.ts › the history says when the runs fail to read, with a Retry › chromium › ":
     {
-      kind: "deleted",
-      defectClass:
-        "The Inbox filter is missing the selected project or pointer removal leaves it selected; the Board and List still remove their chips",
-      caughtBy:
-        "e2e/table-controls.stub.e2e.ts › Inbox and Board share search and Filter style; Inbox, Board and List can remove a narrowing › stub › ",
+      kind: "dom",
+      test: "web/src/__tests__/issue-page-m-claims.test.tsx › History isolates a refused steps read and catches up after 2 and 5 seconds",
     },
-  "e2e/table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone › stub › ":
+  "e2e/table-controls-interactions.e2e.ts › every narrowing that is no column opens from its page's one filter trigger › chromium › ":
     {
-      kind: "deleted",
-      defectClass:
-        "A page bar draws the wrong controls or omits a selected field option and its actual removal",
-      caughtBy:
-        "e2e/table-controls.stub.e2e.ts › k-bar: each page draws its controls quiet at rest, and Filter counts and lists the chosen values @phone › stub › ",
+      kind: "dom",
+      test: "web/src/__tests__/table-controls-interactions-claims.test.tsx › every narrowing that is no column opens from its page's one filter trigger",
     },
-  "e2e/table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone › stub-phone › ":
+  "e2e/table-controls-interactions.e2e.ts › selecting a row moves no row, and the bar that appears is fixed over the list › chromium › ":
     {
-      kind: "deleted",
-      defectClass:
-        "A page bar draws the wrong controls or omits a selected field option and its actual removal",
-      caughtBy:
-        "e2e/table-controls.stub.e2e.ts › k-bar: each page draws its controls quiet at rest, and Filter counts and lists the chosen values @phone › stub-phone › ",
+      kind: "stub",
+      project: "stub",
+      to: "e2e/table-controls-interactions.stub.e2e.ts › selecting a row moves no row, and the bar that appears is fixed over the list › stub › ",
     },
-  "e2e/table-controls.e2e.ts › the Inbox's agent narrowing draws the shared chip, as the row's other narrowings do › chromium › ":
+  "e2e/table-controls-interactions.e2e.ts › the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer › chromium › ":
     {
-      kind: "deleted",
-      defectClass:
-        "Filter omits or duplicates the agent or Type, or removal leaves the agent active",
-      caughtBy:
-        "e2e/table-controls.e2e.ts › the Inbox lists the named agent beside Type in Filter and exits the agent narrowing › chromium › ",
+      kind: "stub",
+      project: "stub",
+      to: "e2e/table-controls-interactions.stub.e2e.ts › the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer › stub › ",
+    },
+  "e2e/table-controls-interactions.e2e.ts › the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer › chromium › ":
+    {
+      kind: "stub",
+      project: "stub",
+      to: "e2e/table-controls-interactions.stub.e2e.ts › the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer › stub › ",
+    },
+  "e2e/table-controls-interactions.e2e.ts › a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768 › chromium › ":
+    {
+      kind: "stub",
+      project: "stub",
+      to: "e2e/table-controls-interactions.stub.e2e.ts › a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768 › stub › ",
     },
 };

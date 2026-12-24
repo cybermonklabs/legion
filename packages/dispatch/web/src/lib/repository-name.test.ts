@@ -18,23 +18,12 @@ import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSou
 import { NOT_OWNER_NAME } from "../features/settings/classes";
 import { ProjectsSection } from "../features/settings/ProjectsSection";
 
-// Each place the web app reads a repository by the rule of `@legion/contracts` is held to its
-// shared table, which the server's own test holds `refs.ParseGitHubRepo` to, so a row added there
-// is checked at each of them: `repoParams` and `storedRepoParams`, the default-repository cell
-// and the architecture source form here, and RepoControl's list and box and the delivery
-// settings' deploy repository in their own test files.
-
-// The file loads the shared renderer's Markdown engine, which loads lazily, before its first row,
-// whichever row that is, since the rows run in random order.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const notOwnerRepo = "repository must be formatted as owner/repo";
 
-/** The path `params` builds for `value`, its two halves joined by `/` and read again by the rule,
- *  as a route reads its `{owner}/{repo}` (`refs.ParseGitHubRepo`): the `owner/name` that read
- *  answers, `null` where it refuses the path, or the message `params` throws. */
 function pathReadOf(
   params: (repo: string) => { owner: string; repo: string },
   value: string
@@ -48,10 +37,6 @@ function pathReadOf(
   }
 }
 
-// A route reads its path through `refs.ParseGitHubRepo`, which trims one trailing `.git`. The
-// path `repoParams` builds for a typed value, read that way, is the repository the server stores
-// for the value, `owner/x.git` for `owner/x.git.git` among them; a value the rule refuses throws.
-// Each read is keyed by its row's value, so a failure names the row.
 test("the path repoParams builds for each accepted row reads back as its repository, and each refused row throws", () => {
   expect(
     Object.fromEntries(
@@ -67,10 +52,6 @@ test("the path repoParams builds for each accepted row reads back as its reposit
   );
 });
 
-// A source's sync and delete name it by the stored name the server answers, which
-// `storedRepoParams` takes as it is: the path it builds for each accepted row's stored name, read
-// as the route reads it, is that same name. A value that read does not give back unchanged is no
-// stored name, and throws.
 test("the path storedRepoParams builds for each accepted row's stored name reads back as that name, and a value that is no stored name throws", () => {
   const stored = GITHUB_REPOSITORY_NAMES.flatMap(({ repository }) =>
     repository === null ? [] : [`${repository.owner}/${repository.name}`]
@@ -84,8 +65,6 @@ test("the path storedRepoParams builds for each accepted row's stored name reads
   ).toEqual(Object.fromEntries(notStored.map((value) => [value, notOwnerRepo])));
 });
 
-// One project a row, so no row's save reads a default an earlier row left: Save sends nothing
-// when the box holds what the project holds already.
 test("the default-repository cell sends each row the server takes, and refuses each it refuses", async () => {
   const user = userEvent.setup();
   let projects: Project[] = rowsAsTyped.map((_, index) => ({
@@ -98,7 +77,6 @@ test("the default-repository cell sends each row the server takes, and refuses e
   }));
   const listProjects = spyOn(api, "listProjects").mockImplementation(async () => [...projects]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  // The server stores the name lower-cased, as it answers.
   const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
     async (project, { repo }) => {
       const stored = repo === null ? null : repo.toLowerCase();
@@ -115,7 +93,6 @@ test("the default-repository cell sends each row the server takes, and refuses e
     render(
       createElement(QueryClientProvider, { client: queryClient }, createElement(ProjectsSection))
     );
-    // Each row's project, and the cell its value was saved in.
     const pressed: { cell: HTMLElement; project: string; value: string }[] = [];
     for (const [index, { value }] of rowsAsTyped.entries()) {
       const project = `R${index}`;
@@ -130,7 +107,6 @@ test("the default-repository cell sends each row the server takes, and refuses e
       );
       pressed.push({ cell, project, value });
     }
-    // Every save made has landed, and the reads it refreshed have answered.
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
@@ -144,7 +120,6 @@ test("the default-repository cell sends each row the server takes, and refuses e
       rowsAsTyped.map(({ repository, typed, value }) => ({
         value,
         refusal: repository === null ? NOT_OWNER_NAME : null,
-        // An emptied box clears the default, which the project does not hold: nothing is sent.
         sent: repository === null || repository === "clear" ? [] : [{ repo: typed }],
       }))
     );
@@ -158,8 +133,6 @@ test("the default-repository cell sends each row the server takes, and refuses e
   }
 });
 
-// The source form's repository box holds the value as typed to its `pattern`, which the browser
-// checks untrimmed before the form submits, and `required` refuses an empty box.
 test("the architecture source form's repository box takes exactly the rows the server takes", async () => {
   const user = userEvent.setup();
   const listSources = spyOn(api, "listArchitectureSources").mockResolvedValue([]);

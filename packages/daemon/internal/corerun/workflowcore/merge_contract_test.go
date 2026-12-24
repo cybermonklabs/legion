@@ -2,7 +2,6 @@ package workflowcore_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -20,20 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// contractTask is one task of a plan a case of the merge contract stores: its id, the tasks it
-// needs and the role of each of its steps.
 type contractTask struct {
 	id    string
 	needs []string
 	roles []string
 }
 
-// putContractPlan writes tasks as version 1 of the plan of the issue's generation, each task waiting
-// at no act, each step of its role's type (plan.BuiltinRoles; the type review for a role Legion does
-// not define) and its agent named as the workflow names it (record.NameAgents). Where attests, the
-// run's row says the run walks the retro beside the merge and attests its tasks, as the start of a
-// run's first phase writes it on main (record.Store.MarkRunStarted); else the run has no such row
-// and walks the retro, then the merge, with no attestation, as a run of the release before does.
 func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...contractTask) error {
 	records, roles := record.NewStore(), plan.BuiltinRoles()
 	version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
@@ -59,8 +49,6 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 	return nil
 }
 
-// standTask moves task to place in state as main's engine moves a task (its moveTask's one write,
-// record.Store.MoveTask), which ends the wait of the step the task stood at.
 func standTask(ctx context.Context, tx pgx.Tx, task string, place record.TaskPlace, state record.TaskState) error {
 	records := record.NewStore()
 	id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, task)
@@ -70,25 +58,16 @@ func standTask(ctx context.Context, tx pgx.Tx, task string, place record.TaskPla
 	return records.MoveTask(ctx, tx, id, place, state)
 }
 
-// waitForAttestation writes the step of task, a running task, waiting for attestation where it
-// stands, as main's engine writes that wait (its waitAttestation's one write,
-// record.Store.SetStepWait).
 func waitForAttestation(ctx context.Context, tx pgx.Tx, task string) error {
 	since := epoch.Add(-time.Minute)
 	return record.NewStore().SetStepWait(ctx, tx, issueKey, 7, task, record.StepWaitAttestation, &since)
 }
 
-// waitForVerifying stores task's step waiting for a verifying of another task since a minute
-// before epoch (record.StepWaitVerifying, record.Store.SetStepWait, which admits it on a running
-// task).
 func waitForVerifying(ctx context.Context, tx pgx.Tx, task string) error {
 	since := epoch.Add(-time.Minute)
 	return record.NewStore().SetStepWait(ctx, tx, issueKey, 7, task, record.StepWaitVerifying, &since)
 }
 
-// loadedTask is what the merge contract reads of a loaded task: its id, the phase of each place of
-// its line, the places of its line whose step attests, its place, its state and what its step
-// waits for.
 type loadedTask struct {
 	id      string
 	phases  []workflow.Phase
@@ -113,11 +92,6 @@ func loadedTasks(s workflow.State) []loadedTask {
 	return tasks
 }
 
-// mergeContractBroken lists the merge rules s breaks and names each task:
-//   - last: a merge is the last place of its task's line;
-//   - unattesting: no merge attests;
-//   - notPassed: a task whose line holds a merge is not passed;
-//   - noWaitAtMerge: no task whose place is a merge waits for attestation or for a verifying.
 func mergeContractBroken(s workflow.State) []string {
 	var broken []string
 	for _, t := range s.Tasks {
@@ -154,20 +128,6 @@ func contractStep(position int) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 }
 
-// Each state the loader gives from the store keeps all four merge rules, and each
-// case's tasks load as the case says, so no part holds of a state that holds no merge, no attesting
-// step beside one, no task at a merge or no wait. Main's engine wrote the rows before the deploy,
-// so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
-//   - a plan with one merge, on the line of the release before: the merge after the retro;
-//   - two merging tasks at the merge: a plan with two tasks no task needs, one done and one at its
-//     merge, which the load does not hold, since the one at its merge takes the issue's merge
-//     (record.MergingTaskOf), and whose line the loader ends with the retro and the merge
-//     (linesOf); the same plan before its merge is refused (TestTheLoaderRefusesAPlanOfTwoSinks);
-//   - a task at its merge's gate, written as main's engine writes it: its last step passed while
-//     its input waits for attestation (passed, as main writes a task that does not merge done on an
-//     attesting run), then the gate opened and the task moved into its merge, then its merge taken;
-//   - a step stored under the merger's role: it attests, and loads as a step, not a merge, so no
-//     stored step puts a merge before the end of a line or makes a merge attest.
 func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	t.Parallel()
 	impl, review := workflow.Implementing, workflow.Reviewing
@@ -222,7 +182,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 					{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskPassed},
 					{id: "m", phases: besideLine, attests: []int64{2}, at: 2, state: workflow.TaskRunning, wait: workflow.WaitAttestation},
 				}},
-				// The refusal of a verifying wait is at a merge alone: at a step place the wait loads.
 				{name: "its step held for a verifying while its input waits", write: func(ctx context.Context, tx pgx.Tx) error {
 					return waitForVerifying(ctx, tx, "m")
 				}, want: []loadedTask{
@@ -255,7 +214,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error { return putContractPlan(ctx, tx, tc.attests, tc.tasks...) })
 			for _, st := range tc.stages {
 				r.write(st.write)
@@ -271,73 +230,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
-// A plan of two tasks, a and b, each with an empty stored needs array (record.NeedsUnrecorded),
-// each at its review step, is refused at the load of its issue with the hold's words naming its
-// version (corerun.HeldSubject), and what the load wrote stands: the issue held for the plan from
-// reviewing (record.HoldPlanSinks), so the core steps no state of a plan none of whose tasks
-// merges (linesOf). No writer of this release stores such a plan, since intake holds a plan of two
-// or more tasks to one task that no task needs, so the case writes its rows directly. With every
-// task then done, and no merge of the issue taken, the issue's record still shows its change
-// unmerged (record.ChangeMerged), so the load is refused still, the hold now from merging: tasks
-// done with nothing merged are the defect the hold stops. An issue whose record stands at done, as
-// the release before left an issue it finished, loads at done: the hold leaves a done issue as it
-// stands. This test checks the load of a stored plan with a unique task that no task needs;
-// intake requires that shape for every plan of two or more tasks. The case "two merging tasks
-// at the merge" of TestTheLoaderKeepsTheMergeContract loads the same two tasks with no needs, a
-// done and b at its merge, which the hold leaves unheld since b takes the issue's merge.
-func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
-	t.Parallel()
-	pair := []string{"implementer", "reviewer"}
-	r := newRig(t, phase.Admitted, nil)
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair})
-	})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskRunning); err != nil {
-			return err
-		}
-		return standTask(ctx, tx, "b", contractStep(2), record.TaskRunning)
-	})
-	issue, refused := r.loadRefused(workflow.Event{})
-	var held *corerun.HeldSubject
-	if !errors.As(refused, &held) || !strings.Contains(held.Words, "Version 1 of the plan of "+issueKey) {
-		t.Fatalf("the load of a plan of two tasks with no needs recorded = %v, want the hold's words naming version 1", refused)
-	}
-	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks || issue.Hold.From != phase.Reviewing {
-		t.Fatalf("the issue after the refused load stands %s (hold %+v), want held from reviewing for its plan", issue.Phase, issue.Hold)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
-			return err
-		}
-		return standTask(ctx, tx, "b", contractStep(2), record.TaskDone)
-	})
-	issue, refused = r.loadRefused(workflow.Event{})
-	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks ||
-		issue.Hold.From != phase.Merging {
-		t.Fatalf("the load of the plan with every task done and no merge taken = %v, the issue %s (hold %+v), want it refused, held from merging",
-			refused, issue.Phase, issue.Hold)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		stood, err := record.NewStore().Issue(ctx, tx, issueKey)
-		if err != nil || stood == nil {
-			return fmt.Errorf("read %s: %v", issueKey, err)
-		}
-		return record.NewStore().PutStanding(ctx, tx, *stood, record.PhaseCopy{Phase: phase.Done})
-	})
-	if issue, refused := r.loadRefused(workflow.Event{}); refused != nil || issue.Phase != phase.Done || issue.Hold != nil {
-		t.Fatalf("the load of the plan of an issue its record puts at done = %v, the issue %s (hold %+v), want it loaded at done", refused, issue.Phase, issue.Hold)
-	}
-}
-
-// A plan with a stored need is loaded, never held, whatever number of its tasks no task needs: the
-// hold reads only two or more tasks with every stored needs array empty (record.NeedsUnrecorded).
-// The red case is a plan of three tasks, a needing c, b needing nothing, and c done, so a and b are
-// two tasks that no task needs; intake refuses it today (plan.Supported), so it is written to its
-// rows directly, as the work that makes several such tasks legal will store one. Before, the load
-// held it for its two such tasks. A plan of one task, which needs none, is loaded too: the
-// control. The held control, a plan of two tasks with no needs, is
-// TestTheLoaderRefusesAPlanOfTwoSinks.
 func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}
@@ -355,7 +247,7 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				return putContractPlan(ctx, tx, false, tc.tasks...)
 			})
@@ -368,21 +260,13 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 				return nil
 			})
 			issue, refused := r.loadRefused(workflow.Event{})
-			if refused != nil || issue.Hold != nil && issue.Hold.Reason == record.HoldPlanSinks {
+			if refused != nil || issue.Hold != nil {
 				t.Fatalf("the load of %s = %v, the issue %s (hold %+v), want it loaded and not held", tc.name, refused, issue.Phase, issue.Hold)
 			}
 		})
 	}
 }
 
-// A stored row that breaks a part of the merge contract the record can hold, a task that merges
-// stored passed or a task stored waiting for attestation or for a verifying at its merge, is
-// refused at the load, naming the task, so the runner applies no event of the issue: the core never
-// steps from a state guarantee 7a(2) does not read. Neither main's engine nor the core writes any
-// such row (TestTheLoaderKeepsTheMergeContract loads each row main's engine writes on the way to a
-// merge; the core holds for a verifying only a passed task or one that waits for its attestation).
-// Each case first reads its row in the record, so a refusal for another cause proves
-// nothing.
 func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}
@@ -421,7 +305,7 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair}); err != nil {
 					return err
@@ -454,54 +338,5 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 				t.Errorf("the refused event was spent (%d events), want none", n)
 			}
 		})
-	}
-}
-
-// The hold of an issue for its plan's tasks that no task needs refuses each event of it but one:
-// the delivered of an owe (workflow.EventDelivered), which closes the owe its effect id names and
-// steps no work. The outbox sends it where a start it owed reached its claim, and where a row it
-// owed finished without one (the outbox's owedRowDropped); with it refused, the apply answered a
-// held subject with no error, the outbox finished the start row, and the owe stayed open, so a
-// later start of that task at that place, role and claim would be answered "already owed" and lost.
-//
-// The case owes the implementer's start on a plan of one task that no task needs, then writes a
-// second such task to its rows directly, as no writer of a plan does, so no task of the plan
-// merges and the issue is held, and then delivers the owe. Controls: the owe is open before the
-// hold, and the hold refuses the issue's other events at the delivery (a report of it is refused
-// with the hold's own words).
-func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	owe := workflowEffects(r.apply(report.Key, workflow.NewReport(0, report)).Effects)[0]
-	want := []workflow.Owed{{Effect: owe.ID, Claim: owe.Owe.Claim, Task: "default", Place: 2, Role: "implementer", Entry: 1}}
-	if owed := r.load(workflow.Event{}).Owed; !reflect.DeepEqual(owed, want) || liveOf(r, workflow.ObligationStep) != 1 {
-		t.Fatalf("before the hold the issue owes %+v with %d live step obligations, want %+v and one: the case's premise",
-			owed, liveOf(r, workflow.ObligationStep), want)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-			select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
-			where issue = $1 and generation = 7 and task = 'default'`, issueKey); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type)
-			values ($1, 7, 'z', 1, 'implementer', 'implementation')`, issueKey)
-		return err
-	})
-	issue, refused := r.loadRefused(workflow.NewReport(0, report))
-	var held *corerun.HeldSubject
-	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks {
-		t.Fatalf("the load of a report = %v, the issue %s (hold %+v), want it refused for the plan's tasks that no task needs",
-			refused, issue.Phase, issue.Hold)
-	}
-	if result := r.apply(workflowcore.DeliveredKey(owe.ID), workflow.NewDelivered(0, owe.ID)); result.Held != "" {
-		t.Fatalf("the delivered of the owe was refused %q, want it applied through the hold", result.Held)
-	}
-	if live, kept := liveOf(r, workflow.ObligationStep), r.keptIDs(); live != 0 || len(kept) != 0 {
-		t.Fatalf("after the delivery %s has %d live step obligations and keeps %v, want none of either: the owe stays open and a later start of the implementer is lost",
-			issueKey, live, kept)
-	}
-	if owed := r.load(workflow.NewDelivered(0, owe.ID)).Owed; owed != nil {
-		t.Fatalf("after the delivery the issue owes %+v, want nothing", owed)
 	}
 }

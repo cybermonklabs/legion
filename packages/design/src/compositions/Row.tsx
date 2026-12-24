@@ -24,7 +24,6 @@ export type {
 
 export const ROW_MAX_DEPTH = 6;
 
-/** One 28 px indent per level; deeper outlines keep the same last indent. */
 export function rowIndentPx(depth: number): number {
   return 28 * (Number.isNaN(depth) ? 0 : Math.min(Math.max(0, Math.floor(depth)), ROW_MAX_DEPTH));
 }
@@ -120,7 +119,6 @@ const BULLET_MARK = { bullet: true } as const;
 
 const GENERAL_LINE = "flex min-h-9 items-center md:min-h-7 md:any-pointer-coarse:min-h-9";
 
-/** Draws the typed places inside the host's list or outline. No navigation or writes live here. */
 export function Row(props: RowProps) {
   if (props.layout === "compact") return <CompactRow {...props} />;
   const {
@@ -185,7 +183,7 @@ export function Row(props: RowProps) {
               mark !== undefined && <Mark mark={mark} />
             ) : (
               <>
-                {/* On a phone the target reaches left of the mark column, not into the words. */}
+                {}
                 <button
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
@@ -241,8 +239,7 @@ export function Row(props: RowProps) {
               </div>
             )}
           </div>
-          {/* The issue outline's margin is right of the words, or under them on a phone. The
-              action line belongs to the words column, independently of the margin's status. */}
+          {}
           <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
             <div
               className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"

@@ -1,7 +1,3 @@
-// Command go-verdict is scripts/red-at-base.sh's reader of one `go test -json` run, as that
-// script's header says: it takes the -run regex and the run's exit status, reads the stream on
-// stdin, writes the run's text to stderr and "<VERDICT><tab><what decided it>" to stdout. The
-// script builds it from a copy in its own directory under TMPDIR when its list holds a go line.
 package main
 
 import (

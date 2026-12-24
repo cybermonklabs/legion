@@ -9,8 +9,6 @@ import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import { AuthGate } from "../../app";
-// The issue page is a lazy route of the app, and the margin a lazy part of the shell: they are
-// loaded with the test file, so no row waits for their first compile.
 import "../issue-page/IssuePage";
 import "../margin/Margin";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -20,18 +18,6 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/**
- * The Inbox number is one number from the one Inbox read (`GET /api/v2/me/inbox`): its
- * `counts.needs_you` - the asks waiting on the reader and their unread threads, agent
- * conversations among them - plus the credential requests awaiting their decision. Every place
- * that draws it draws that one number, and no place draws a second count of unread replies beside
- * it: not the compact header, and not the rail's Agents entry.
- *
- * The reads the number used to add up answer other numbers here (no ask waiting, no unread
- * thread, one unread agent reply), so a shell that still reads them draws another number, and a
- * second badge.
- */
 
 const issue = issueDetails();
 
@@ -58,13 +44,10 @@ function setViewport(width: number): void {
     }) as MediaQueryList) as typeof window.matchMedia;
 }
 
-/** One credential request that still waits on the reader's decision. */
 const ONE_CREDENTIAL_REQUEST = {
   pending: [{ id: "req-1", state: "pending" }],
 } as unknown as CredentialPendingResponse;
 
-/** The shell at `width` on an issue page, signed in as alice, with 3 asks waiting on her and 2
- *  unread threads, 1 of them an agent conversation, by the one read, and 1 credential request. */
 function renderShellAt(width: number): void {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
@@ -82,7 +65,6 @@ function renderShellAt(width: number): void {
     asOf: "2026-12-20T00:00:00Z",
   });
   api.getCredentialPending = async () => ONE_CREDENTIAL_REQUEST;
-  // What the reads the number used to add up answer: none of them makes 6.
   api.getAsksWaitingCount = async () => ({ count: 0 });
   api.listMyReplies = async (query) => ({
     as_of: "2026-12-20T00:00:00Z",

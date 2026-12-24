@@ -19,13 +19,6 @@ import type { DispatchEvent, InboxRow } from "../../api/types";
 import { replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";
 
-/**
- * The Inbox keeps its asks (`inboxQuery`) and its threads (`inboxThreadsQuery`) as two cache
- * entries in the shapes the page and its writes read, and both are filled from the one read,
- * `GET /api/v2/me/inbox`: one response fills both, and the refresh an answer's event makes reads
- * both again in one request, so neither half shows what the other no longer does.
- */
-
 const restores: { mockRestore(): void }[] = [];
 afterEach(() => {
   for (const spy of restores.splice(0)) spy.mockRestore();
@@ -165,15 +158,12 @@ test.each([
       { updatedAt: Date.now() - ageMs }
     );
     const stop = new QueryObserver(client, myInboxCountQuery()).subscribe(() => {});
-    // A client hears focus once mounted, as `QueryClientProvider` mounts the page's.
     client.mount();
     try {
       await Promise.resolve();
       expect(getMyInbox).not.toHaveBeenCalled();
       focusManager.setFocused(false);
       focusManager.setFocused(true);
-      // The client hears a focus after it resumes paused writes; a resume asked now settles after
-      // its own, so the focus has been handled and its fetch, if any, started.
       await client.resumePausedMutations();
       expect(client.isFetching({ queryKey: myInboxCountQuery().queryKey })).toBe(reads);
       await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -236,8 +226,6 @@ test("an answer's event reads both halves again in one request, and both show th
   }
 });
 
-// Two separately started reads have different cooldowns even if they both settled before the
-// event or visibility change. Offset only their start clock; no real sleep sets up the pair.
 async function readInboxHalvesApart(client: QueryClient) {
   const asks = inboxQuery("bob");
   const threads = inboxThreadsQuery();
@@ -294,6 +282,57 @@ test("showing the Inbox joins its stale threads with an ask refresh owed while h
     feed.unmount();
     stopAsks();
     stopThreads();
+    client.clear();
+    focusManager.setFocused(undefined);
+  }
+});
+
+test("focus updates both active Inbox halves and the count with one list read", async () => {
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+    answer: answerOf([issueAsk({ id: "ask-bob" })], [replyRow("thread-1", { unread: true })]),
+    asOf: "2026-12-20T00:00:00Z",
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { asks, oldAsks, oldThreads, threads } = await readInboxHalvesApart(client);
+  const count = myInboxCountQuery(client);
+  const old = Date.now() - 31_000;
+  client.setQueryData(asks.queryKey, oldAsks, { updatedAt: old });
+  client.setQueryData(threads.queryKey, oldThreads, { updatedAt: old });
+  client.setQueryData(count.queryKey, answerOf([], []).counts, { updatedAt: old });
+  const stops = [
+    new QueryObserver(client, { ...asks, refetchOnMount: false }).subscribe(() => {}),
+    new QueryObserver(client, { ...threads, refetchOnMount: false }).subscribe(() => {}),
+    new QueryObserver(client, count).subscribe(() => {}),
+  ];
+  const subscribe = spyOn(liveSocketFor(client), "subscribeEvents").mockReturnValue(() => {});
+  restores.push(subscribe);
+  const feed = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  client.mount();
+  try {
+    getMyInbox.mockClear();
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await waitFor(() => {
+      for (const key of [asks.queryKey, threads.queryKey, count.queryKey]) {
+        expect(client.getQueryState(key)?.dataUpdatedAt).toBeGreaterThan(old);
+      }
+      expect(client.isFetching()).toBe(0);
+    });
+    expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "bob" }]]);
+    expect(client.getQueryData(count.queryKey)).toMatchObject({
+      asks_waiting: 1,
+      threads_unread: 1,
+    });
+  } finally {
+    feed.unmount();
+    client.unmount();
+    for (const stop of stops) stop();
     client.clear();
     focusManager.setFocused(undefined);
   }

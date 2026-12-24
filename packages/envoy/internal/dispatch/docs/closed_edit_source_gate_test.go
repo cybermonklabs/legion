@@ -7,14 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A settlement's clear of the document's pending-settlement row (clearSettlementPending) acts on
-// the editor a closed issue's settlement kept (doc_closed_edit_sources) only with the row it
-// deletes. With the row there, a clear keeping an editor keeps that one and a clear keeping none
-// forgets the one kept. With the row already gone - deleted by a settlement of the same updates
-// that committed first, as when the resumption arms a second settlement behind one whose version
-// is queued - it settles nothing owed and leaves the kept editor as the first left it, whatever
-// it would keep. This row is the statement's; the settlement race itself is the api piece's to
-// stage (INFRA-3149).
 func TestAPendingClearThatFindsTheRowGoneLeavesTheKeptEditor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

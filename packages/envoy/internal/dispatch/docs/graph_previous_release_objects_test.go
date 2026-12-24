@@ -19,24 +19,6 @@ import (
 
 const rollSession = "ses_rolled_conversation"
 
-// The release before this one writes an issue, a document, an ask and a message with no node, and
-// a file it uploads to an agent's conversation appends no event at all. A row it writes while it
-// serves beside this build gets its node from this build's next block-index tick, with no second
-// backfill, and a tick with this build serving alone does not read those tables whole.
-//
-// The test drives the tick through the triggers on which its event read owes the object pass
-// (readEventsAfterCursor), which writeObjectNodesAnotherBuildWrote runs. The process's first tick
-// joins its build's cursor, and so writes the nodes of the issues the seed left without one. The
-// tick after it finds this build serving alone after a tick that did too, so it reads nothing. The
-// stand-in for the release before then writes, with no event, a conversation's file, an ask on
-// CORE-1 and a direct message to a session. A tick with this build still serving alone leaves
-// them without their nodes, which the project census names `missing`. With a process of that
-// release registered, the next tick writes all three nodes, each in its project or between its
-// parties, and the project census reads them complete.
-//
-// Its control is the tick's object pass taken out of ReconcileBlockIndex: the three rows stay
-// `missing` after the roll's tick, and #3178's TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore
-// fails the same way on the issue, the spec and the document the release before creates there.
 func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -89,27 +71,6 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 	}
 }
 
-// A row the release before this one creates while it holds the block-index lease gets its node
-// from this build's next tick, though no tick of this build runs while that release serves.
-//
-// The two builds share one lease (BlockIndexLease), so a process of the release before whose ticks
-// come first in each period takes every period while it serves (#3178's
-// TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore). This build's next tick
-// then finds it serving alone, after a tick that found it alone too, and is not its process's
-// first: none of the roll's triggers holds. What that release left is in the events after the
-// cursor: each create of an issue (with its spec), a document, an ask and a message appends its
-// kind's create event (issue.created, artifact.created, ask.opened, message.created) in the
-// transaction that writes the row. So the tick owes the object pass where an event after its
-// cursor records the create of a row with no node (graphcensus's EventsOweObjectPass), and the
-// pass writes those rows' nodes.
-//
-// block_index_event_cursors.another_build_seen is an extra trigger of the pass, never the one this
-// cure depends on: the test forces it false on every cursor row before that tick, so the tick owes
-// the pass on its events alone, and the project census then reads zero.
-//
-// Its control is the tick owing the pass only on the roll's triggers, as before (no
-// EventsOweObjectPass): with another_build_seen forced false, the first tick after the release
-// before left writes no node, and the project census names the five rows `missing`.
 func TestARowThePreviousReleaseCreatesWhileItHoldsTheLeaseGetsItsNodeFromTheNextTick(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -151,18 +112,6 @@ func TestARowThePreviousReleaseCreatesWhileItHoldsTheLeaseGetsItsNodeFromTheNext
 	}
 }
 
-// A row the release before this one writes with no event, a conversation's file above all, gets
-// its node within objectPassInterval of this process's last pass, though no trigger of the roll
-// holds and no event names it: a tick owes the object pass once that long has passed since the
-// process's last pass finished.
-//
-// The test moves the service's clock. Within the interval the tick with this build serving alone
-// writes nothing, and the project census names the three rows `missing`; once the interval has
-// passed the next tick writes their nodes; and a file uploaded after that pass waits for the next
-// interval, so the tick after it writes none and the census names that file.
-//
-// Its control is the tick owing the pass on the roll's triggers and the events alone: the three
-// rows stay `missing` however far the clock moves.
 func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

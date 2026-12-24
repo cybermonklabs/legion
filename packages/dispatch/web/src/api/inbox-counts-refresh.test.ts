@@ -9,12 +9,6 @@ import { myRepliesKey, projectAsksWaitingCountQuery, sessionAskCountsQuery } fro
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-// Counts hold no rows, so cached-Inbox predicates cannot decide whether they need refreshing.
-// Unknown event types cannot be constructed through this build's typed refresh entry point;
-// unreadable events use unknownEventTargets, which refreshes neither Inbox nor count reads.
-// The Inbox number's own count read (`myInboxCountQuery`) moves with the reader's ask counts and
-// thread reads (`api/event-refresh.test.ts`); these are the ask counts beside it.
-
 const COUNT_KEYS = [
   projectAsksWaitingCountQuery("CORE").queryKey,
   sessionAskCountsQuery().queryKey,
@@ -38,7 +32,6 @@ function issueEvent(
     seq: 1,
     type,
   };
-  // Each event type carries a payload of its own; this is the shape the refresh rules read.
   return event as DispatchEvent;
 }
 
@@ -227,7 +220,6 @@ test("a write of the viewer's threads moves their Replies and no count read", ()
 
 test("a focus after 30 s and the feed's start after a gap read the count reads again", async () => {
   const client = appQueryClient();
-  // Mounted, as `QueryClientProvider` mounts the page's: focus reaches only a mounted client.
   client.mount();
   const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-06T12:00:00Z"));
   const project = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 1 });

@@ -7,13 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// sha256Commit is a commit of a SHA-256 repository: 64 lowercase hex digits.
 var sha256Commit = strings.Repeat("c7", 32)
 
-// TestASynchronizeOfASHA256RepositoryNamesTheHeadItReplaced: the `before` of a `synchronize` push
-// in a SHA-256 repository is a 64-digit commit, the head the push replaced, which the head write
-// keeps as a former head. Its zero commit, 64 zeros, names no head, as 40 zeros do in a SHA-1
-// repository. It fails at main, which takes only 40 digits.
 func TestASynchronizeOfASHA256RepositoryNamesTheHeadItReplaced(t *testing.T) {
 	t.Parallel()
 	for given, want := range map[string]string{
@@ -30,9 +25,6 @@ func TestASynchronizeOfASHA256RepositoryNamesTheHeadItReplaced(t *testing.T) {
 	}
 }
 
-// TestAPushRunOfASHA256RepositoryNamesTheCommitItCalledMainsAt: a push run of a SHA-256
-// repository calls main's copy of the CI-results workflow at a 64-digit commit, the commit its
-// jobs are read at. It fails at main, which refuses it as no commit.
 func TestAPushRunOfASHA256RepositoryNamesTheCommitItCalledMainsAt(t *testing.T) {
 	t.Parallel()
 	const repository = "example-org/example-repo"

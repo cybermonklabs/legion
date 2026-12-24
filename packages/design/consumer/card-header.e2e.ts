@@ -377,9 +377,6 @@ for (const [screenWidth, faceHeight, sidePadding] of [
       const word = kind.getByText("Approval request", { exact: true });
       await expect(word).toHaveCSS("position", "static");
       const approvalWidth = (await box(kind)).width;
-      // Calibrate with the painted label's width so font metrics cannot hide the boundary.
-      // The keyed title keeps half the outer line, both insets, the key and an 8 px gutter.
-      // A title without a key shares the inner line with the approval; neither shares row two.
       const minimum = Math.ceil(
         surface === "outside"
           ? 2 * (approvalWidth + (await box(card.locator("[data-card-issue-key]"))).width + 8) +

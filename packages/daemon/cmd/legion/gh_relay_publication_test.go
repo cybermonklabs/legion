@@ -151,8 +151,6 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 	}
 	line := ghReportLine(t, relays.call, true)
 	ghRelayWantTotals(t, []map[string]any{line}, 5, 1)
-	// Seven REST requests reached the relay's upstream: the ended waiters are neither sent nor
-	// counted.
 	if number(line, "rest") != 7 || line["cache_errors"] != float64(0) {
 		t.Errorf("publication waits counted an ended waiter or a cache error: %v", line)
 	}
@@ -162,7 +160,6 @@ func TestTheCacheWaitsForEveryPublisherOfTheSameKey(t *testing.T) {
 	t.Parallel()
 	cache := ghCacheBoundary(t)
 	const uri = "/two-cold-misses"
-	// Both lookups precede either response, so these remain two independent upstream reads.
 	first := cache.request(ghCacheBoundaryRequest(t, uri), nil)
 	second := cache.request(ghCacheBoundaryRequest(t, uri), nil)
 	capture := func(read *ghCacheRead, body string) *ghCacheCapture {
@@ -185,7 +182,7 @@ func TestTheCacheWaitsForEveryPublisherOfTheSameKey(t *testing.T) {
 	go func() { received <- cache.request(request, nil) }()
 	testwait.Receive(t, "the third lookup to wait for both publishers", tracked.waiting)
 	one.store()
-	one.release() // The handler's deferred release must not release the other publisher.
+	one.release()
 	select {
 	case <-received:
 		t.Fatal("the lookup returned before every publisher finished")

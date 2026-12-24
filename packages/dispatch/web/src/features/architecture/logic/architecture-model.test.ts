@@ -19,6 +19,7 @@ function component(
   overrides: Partial<ArchitectureTreeComponent> & { id: string }
 ): ArchitectureTreeComponent {
   return {
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,
@@ -161,7 +162,6 @@ test("splitWork orders unfinished issues by lifecycle status then newest activit
 });
 
 test("splitWork orders activity within one second by time, not by the timestamp strings", () => {
-  // As text `…00.12Z` sorts after `…00.123456Z`, the later time.
   const { done, open } = splitWork([
     issue({ key: "A", updated_at: "2026-09-17T00:00:00.12Z" }),
     issue({ key: "B", updated_at: "2026-09-17T00:00:00.123456Z" }),

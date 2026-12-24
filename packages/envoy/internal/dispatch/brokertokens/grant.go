@@ -20,33 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
-// Grant is one profile's grant as released to Dispatch's session: the placeholder GitHub's calls
-// carry where the token would be, and the proxy password that admits a call to the proxy that
-// swaps the token in.
 type Grant struct {
-	Profile string
-	// Placeholder stands for the profile's token in the Authorization of each GitHub call, and as
-	// the password of a git push's Basic credential.
+	Profile     string
 	Placeholder string
-	// ExpiresAt is when the grant ends; zero for a grant that lasts as long as its session.
-	ExpiresAt time.Time
+	ExpiresAt   time.Time
 
 	proxy      *url.URL
 	caPEM      []byte
 	reuseUntil time.Time
 }
 
-// ProxyURL is the airlock proxy's URL with the grant's password, for a git that pushes through it.
-// It holds a credential: no message may print it.
 func (g Grant) ProxyURL() string { return g.proxy.String() }
 
-// CAPEM is the airlock authority's certificate, which a git that pushes through the proxy trusts
-// alone.
 func (g Grant) CAPEM() []byte { return g.caPEM }
 
-// Credentials is every credential g carries, in each form a call or its answer may hold it: the
-// placeholder, the proxy password, that password as a URL writes it, and the Basic credential a
-// call sends the proxy, the longest first. No message may print any of them.
 func (g Grant) Credentials() []string {
 	credentials := []string{g.Placeholder}
 	if g.proxy != nil {
@@ -60,29 +47,72 @@ func (g Grant) Credentials() []string {
 	return slices.Compact(credentials)
 }
 
+// PlaceholderExpires is when a registration of g's placeholder as an installation token ends: g's
+// own end, or an hour from now for a grant that names none. Each write registers its placeholder
+// again, so the registration need only outlast one call, and an hour is the life GitHub gives the
+// installation token the proxy swaps in.
+func (g Grant) PlaceholderExpires() time.Time {
+	if g.ExpiresAt.IsZero() {
+		return time.Now().Add(time.Hour)
+	}
+	return g.ExpiresAt
+}
+
+const redacted = "[redacted]"
+
+// Redact is text with each of g's credentials taken out, and with the start of one that a cut of
+// GitHub's text left right before the cut's `…` (githubapp.ShownBody) taken out too.
+func (g Grant) Redact(text string) string {
+	credentials := g.Credentials()
+	for _, credential := range credentials {
+		text = strings.ReplaceAll(text, credential, redacted)
+	}
+	pieces := strings.Split(text, "…")
+	for i := range len(pieces) - 1 {
+		pieces[i] = redactCredentialStart(pieces[i], credentials)
+	}
+	return strings.Join(pieces, "…")
+}
+
+func redactCredentialStart(head string, credentials []string) string {
+	for _, credential := range credentials {
+		for n := min(len(credential)-1, len(head)); n > 0; n-- {
+			if strings.HasSuffix(head, credential[:n]) {
+				head = head[:len(head)-n] + redacted
+				break
+			}
+		}
+	}
+	return head
+}
+
 type grantKey struct{}
 
-// WithGrant is ctx carrying g, which a call of the Client's HTTPClient made under it goes through
-// the airlock proxy with.
 func WithGrant(ctx context.Context, g Grant) context.Context {
 	return context.WithValue(ctx, grantKey{}, g)
 }
 
-// errNoGrant refuses a call made under no grant (WithGrant), before it is sent anywhere.
+type Granter interface {
+	Grant(ctx context.Context, profile string) (Grant, error)
+}
+
+type TokenRegistrar interface {
+	RegisterInstallationToken(token string, installation int64, expires time.Time)
+	SeeInstallation(app, installation int64, account string)
+}
+
+func Call(ctx context.Context, grants Granter, client TokenRegistrar, owner, profile string) (context.Context, Grant, error) {
+	grant, err := grants.Grant(ctx, profile)
+	if err != nil {
+		return ctx, Grant{}, err
+	}
+	client.RegisterInstallationToken(grant.Placeholder, WriterInstallationID, grant.PlaceholderExpires())
+	client.SeeInstallation(WriterAppID, WriterInstallationID, owner)
+	return WithGrant(ctx, grant), grant, nil
+}
+
 var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock proxy carries no grant")
 
-// HTTPClient is the client whose every call goes through the airlock proxy with the password of
-// the grant its context carries (WithGrant), and trusts the airlock authority alone: the proxy
-// answers each GitHub host with a certificate that authority signed, and no call of this client is
-// meant for any other host. A call whose context carries no grant is refused before it is sent. A
-// CONNECT the proxy answers other than 200 opens no tunnel, so no request of the call leaves for
-// GitHub: the call answers a *TunnelRefused.
-// The transport speaks HTTP/1.1 alone and keeps its connections by the proxy's URL, password
-// included, so a tunnel one grant opened never carries another grant's call: an HTTP/2
-// connection would be pooled by its target host, and taken before the proxy is chosen. Protocols
-// and an empty TLSNextProto each turn HTTP/2 off, so neither alone is what keeps it off.
-// A replayable request is retried only when the proxy confirms it was not forwarded and names
-// POLICY_STALE.
 func (c *Client) HTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -117,7 +147,6 @@ type policyProxyTransport struct {
 }
 
 func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// The proxy does not rewrite the response markers of a plain HTTP upstream.
 	if req.URL.Scheme != "https" {
 		return t.Transport.RoundTrip(req)
 	}
@@ -134,8 +163,6 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 	ctx, cancel := retry.Context(req.Context())
 	t.retryOnce.Do(func() {
-		// A retry needs a new tunnel even if Go drained the stale response into its pool.
-		// Leave other grants' connections in the ordinary pool alone.
 		t.fresh = t.Transport.Clone()
 		t.fresh.DisableKeepAlives = true
 	})
@@ -181,8 +208,6 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 }
 
-// A refused CONNECT carries no request. Inside a tunnel, require the proxy's explicit
-// confirmation that the request did not reach GitHub.
 func proxyPolicyStale(resp *http.Response, err error) (time.Duration, bool) {
 	if err != nil {
 		var refused *TunnelRefused
@@ -210,9 +235,6 @@ func (b *cancelOnClose) Close() error {
 	return err
 }
 
-// TunnelRefused is the airlock proxy's answer other than 200 to a CONNECT: it opened no tunnel,
-// so no request of the call left for the host the CONNECT names. Code is its Cipher-Proxy-Code,
-// such as GRANT_NOT_LIVE once the grant has ended.
 type TunnelRefused struct {
 	Status     int
 	Code       string

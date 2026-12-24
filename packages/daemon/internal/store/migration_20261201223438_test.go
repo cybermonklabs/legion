@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// mergedNewWorkVersion is the version of the migration this file tests, so each test can migrate
-// through everything before it whatever lands beside it.
 const mergedNewWorkVersion = 20261201223438
 
-// mergedNewWorkRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const mergedNewWorkRelease = "the release that adds the request kind, the merge read kind and the never-merged column"
 
-// The statements of the three things the migration admits, for issue ACME-1 at generation 2: a
-// request for new work, a merge read of its history, and a read of its never-merged confirmation.
 const (
 	mergedNewWorkRequest = `insert into defects (issue, generation, kind, text, role, reported_at)
 		values ('ACME-1', 2, 'request', 'Reopened after an early close: the export drops its header', 'person', now())`
@@ -27,27 +21,6 @@ const (
 	mergedNewWorkConfirmed = `select never_merged_confirmed::text from issues where key = 'ACME-1'`
 )
 
-// The migration admits a request for new work among the reasons of a next change, a merge read
-// among the outbox's kinds, and an issue's never-merged confirmation, which every issue the
-// upgrade finds holds false. Before it, the defects' kind check refuses the request, the outbox's
-// kind check the merge read, and the issues hold no such column. It moves no row.
-//
-// Its way back, run as the migration's header carries it, prints the three lists a person keeps:
-// each open request, each issue whose merge read was pending, and each issue whose confirmation
-// was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
-// empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The store is migrated through the outbox
-// kinds' 20261203030347, and the way back of each migration above this one that it recorded runs
-// before this one, newest first, read from the migrations (runTheWaysBack): the outbox
-// kinds' among them, which writes outbox_kind_check again from its table, and the task copies',
-// which writes the check again last, over the seeded merge read, which both lists keep. The store
-// holds no migration above 20261203030347, so no way back of one runs here.
-// It then holds every migration below this one and the answer records, whose migrations carry
-// no way back, which is the store that release boots on after the rollback.
-//
-// The negative controls are the migration absent, where each of the three is refused after Migrate
-// as before and the test fails at the first, and the way back without its restore of the defects'
-// kind check, where the store after it holds that check with request in it.
 func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -88,10 +61,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	migrateThroughKeepingTheAnswerRecords(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
-		name  string
-		seed  []string
-		lists [3]string
-		// outbox is each row the outbox holds after the way back, as its kind and its notice kind.
+		name   string
+		seed   []string
+		lists  [3]string
 		outbox []string
 	}{
 		{name: "an open request", seed: []string{
@@ -140,17 +112,6 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 }
 
-// Run out of the guide's order — after the two blocks of the done-by-checks way back, not before
-// them — this release's way back still ends the store at the release before done-by-checks and
-// leaves neither version row, rather than failing on the defects table block B dropped and
-// stranding its own version. Block B has taken the done-by-checks version row, so the statements
-// that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. After the rollback,
-// the database holds every migration below 20261201223437 and the answer records, whose migrations
-// carry no way back.
-//
-// It fails on the migration before the guard: the way back's first notice reads the dropped
-// defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

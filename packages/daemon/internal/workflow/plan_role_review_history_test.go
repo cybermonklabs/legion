@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// Review history belongs to an agent on one task, not to a place that another agent can reuse.
-// A different agent's earlier review is distinct from the entering agent's own earlier review. A
-// new task b, which a version gives beside the stopped task a and which a then needs, since a holds
-// implementation work and cannot leave the plan, inherits none of a's reviews.
 func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -196,8 +192,6 @@ func TestLegacyReviewHistoryKeepsItsExplicitOwnerAndEntry(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					candidate := reviewed
 					if role == claim.RoleReviewer {
-						// The builtin reviewer's legacy head was proven by its decision's footer, which
-						// nothing reads now: no historical record credits it, and none is read.
 						tc.credited, tc.wantError = false, false
 					}
 					if tc.change != nil {
@@ -352,9 +346,6 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 	})
 }
 
-// The unfolded row reaches recordReview so its new report cannot supply the old head's owner: the
-// builtin reviewer's legacy head stays uncredited, and the entering worker's review is recorded as
-// its own alone.
 func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

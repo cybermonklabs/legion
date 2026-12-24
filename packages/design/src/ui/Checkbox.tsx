@@ -10,7 +10,6 @@ export type CheckboxProps = Omit<
   readonly label: string;
 };
 
-/** The label is separate so the button's click on its backing input cannot activate it again. */
 export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
