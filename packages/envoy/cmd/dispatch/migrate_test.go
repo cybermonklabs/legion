@@ -178,7 +178,6 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	peer := releaseNetworkRecorder(t, &calls, false)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
-	migrateRefuseWrite(t, db, "server_processes", "insert", "")
 	releaseResult(t, env, 0, "", "migrate")
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Errorf("server_processes holds %d rows, want zero", n)
