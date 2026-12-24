@@ -81,6 +81,8 @@ type FinalTotals struct {
 
 type Closed struct {
 	Claim claim.Token
+	// A close must identify its process so an older connection cannot close the claim's newer launch.
+	Generation uint64
 }
 
 type Drained struct {

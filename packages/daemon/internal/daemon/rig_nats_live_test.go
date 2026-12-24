@@ -352,7 +352,7 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 			if err != nil {
 				n.t.Fatalf("read a stored message's metadata: %v", err)
 			}
-			stored = append(stored, storedMessage{at: meta.Timestamp, seq: meta.Sequence.Stream, data: append([]byte(nil), msg.Data()...)})
+			stored = append(stored, storedMessage{at: meta.Timestamp, seq: meta.Sequence.Stream, subject: msg.Subject(), data: append([]byte(nil), msg.Data()...)})
 		}
 		if err := batch.Error(); err != nil && got == 0 {
 			n.t.Fatalf("fetch %s: %v", subject, err)
@@ -362,9 +362,10 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 }
 
 type storedMessage struct {
-	at   time.Time
-	seq  uint64
-	data []byte
+	at      time.Time
+	seq     uint64
+	subject string
+	data    []byte
 }
 
 func portIn(t *testing.T, pattern *regexp.Regexp, text, log string) int {

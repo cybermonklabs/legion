@@ -36,6 +36,10 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 	return s.claim, s.found, nil
 }
 
+func (fixedClaimStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
 	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
@@ -126,6 +130,10 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 	return s.claim, true, nil
 }
 
+func (*flakyClaimStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *testing.T) {
 	t.Parallel()
 	const token = claim.Token("legion-test-legion-1-implementer")
@@ -194,6 +202,10 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 // StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *relaunchingStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
+}
+
+func (*relaunchingStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
 }
 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
@@ -405,6 +417,79 @@ func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) 
 	hellos.confirm("a-claim")
 	if launched, generation, _, known, err := resolve("a-real-boot-token"); err != nil || !known || launched != claim.Token("a-claim") || generation != 1 {
 		t.Fatalf("the hello once the runtime confirmed the claim's process = (%q, %d, known=%t, %v), want (a-claim, 1, true, nil)", launched, generation, known, err)
+	}
+}
+
+type priorTokenStore struct {
+	claim      supervise.Claim
+	generation uint64
+}
+
+func (priorTokenStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
+func (s priorTokenStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return s.claim, s.generation, true, nil
+}
+
+func TestHelloResolverAnswersAStaleTokenThePaneUserRuntimeHoldsBack(t *testing.T) {
+	t.Parallel()
+	store := priorTokenStore{claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 2}, generation: 1}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup.members.Store(claim.Token("a-claim"), &member{})
+	sup.deps.Runtime = &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || !known || !stale || launched != claim.Token("a-claim") || generation != 1 {
+		t.Fatalf("the hello of the claim's replaced generation under a pane user = (%q, %d, stale=%t, known=%t, %v), want (a-claim, 1, stale, known, nil)", launched, generation, stale, known, err)
+	}
+}
+
+func TestHelloResolverAnswersAReplacedTokenOfAnUnsupervisedClaimAsUnknown(t *testing.T) {
+	t.Parallel()
+	store := priorTokenStore{claim: supervise.Claim{Token: claim.Token("another-claim"), Generation: 2}, generation: 1}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || known || stale || launched != "" || generation != 0 {
+		t.Fatalf("the hello of an unsupervised claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want unknown", launched, generation, stale, known, err)
+	}
+}
+
+func TestHelloResolverAnswersAReplacedTokenOfAnEvictedRetiredClaimAsStale(t *testing.T) {
+	t.Parallel()
+	db := newObservedRig(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = db.claims, db.claims
+	close(r.sup.restored)
+	ctx := context.Background()
+	token, err := claim.NewToken(r.project, "LEGION-883", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester, State: supervise.StateRetired, Generation: 2}
+	if err := db.claims.PutClaim(ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+
+	resolve := r.sup.helloResolver(api.NewBootTokens(priorTokenStore{claim: retired, generation: 1}), time.Second)
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || !known || !stale || launched != token || generation != 1 {
+		t.Fatalf("the hello of the evicted retired claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want (%s, 1, stale, known, nil)", launched, generation, stale, known, err, token)
+	}
+	if got := r.sup.count(); got != 0 {
+		t.Errorf("the stale hello left %d machines in the supervisor, want none", got)
+	}
+
+	unstored := supervise.Claim{Token: claim.Token("legion-legion-legion-884-tester"), Generation: 2}
+	resolve = r.sup.helloResolver(api.NewBootTokens(priorTokenStore{claim: unstored, generation: 1}), time.Second)
+	if launched, generation, stale, known, err := resolve("an-older-boot-token"); err != nil || known || stale || launched != "" || generation != 0 {
+		t.Fatalf("the hello of an unstored claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want unknown", launched, generation, stale, known, err)
 	}
 }
 

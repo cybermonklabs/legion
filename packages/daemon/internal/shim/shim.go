@@ -235,13 +235,19 @@ func (s *shim) connect() (acked bool, err error) {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
+readAck:
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
-			break
+		switch frame, err := shimwire.Decode(line); {
+		case err != nil:
+		case frame.FrameType() == shimwire.TypeHelloAck:
+			break readAck
+		case frame.FrameType() == shimwire.TypeShutdown:
+			s.stopBeforeAck()
+			return false, errors.New("the daemon told this shim to stop before acking its hello")
 		}
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
 	}
@@ -266,6 +272,14 @@ func (s *shim) connect() (acked bool, err error) {
 		}
 		s.fromDaemon(line)
 	}
+}
+
+func (s *shim) stopBeforeAck() {
+	if s.terminate("the daemon's stop frame before hello_ack") {
+		return
+	}
+	s.log.Print("[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting")
+	s.finish(128+int(syscall.SIGTERM), nil)
 }
 
 func (s *shim) fromDaemon(line []byte) {

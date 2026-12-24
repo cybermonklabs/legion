@@ -160,6 +160,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
+- A worker stream belongs to one launch generation.
+  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close, holds the current launch's registration deadline while it waits, and runs that deadline from the lock-out's end.
+  The daemon passes its shared `internal/fleetalert` writer to the stream so a lock-out that needs a person writes one durable alert per claim.
+  `internal/store` archives replaced boot-token hashes with their generations; `internal/api` resolves them so a stale shim is told to stop even after a daemon restart.
+
 - The daemon sends no task on its own because an agent is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.

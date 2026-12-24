@@ -472,6 +472,7 @@ type Deps struct {
 	Log                     *slog.Logger
 	Limits                  Limits
 	Timeouts                Timeouts
+	LockedOut               func(token claim.Token, generation uint64) (locked bool, endedAgo time.Duration, ended bool)
 	WorkerEvent             func(context.Context, workerevent.Event) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease           string
@@ -1661,6 +1662,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 		if m.launchRecordsNoProcess() {
 			m.dropStale("StreamHello", "process", fmt.Sprint(ev.Generation), "none")
+			return false, nil
+		}
+	case StreamClosed:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamClosed", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
 			return false, nil
 		}
 	case StreamAnswered:
@@ -3321,11 +3327,15 @@ func (m *Machine) armBoot() {
 }
 
 func (m *Machine) armRegistration() {
+	m.arm(TimerRegistration, m.registrationWindow(), "")
+}
+
+func (m *Machine) registrationWindow() time.Duration {
 	grace := time.Duration(0)
 	if m.claim.State == StateLaunching {
 		grace = m.deps.Runtime.ProvisionBound()
 	}
-	m.arm(TimerRegistration, runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace), "")
+	return runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace)
 }
 
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {

@@ -1286,7 +1286,7 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				Unanswered: true, ConnSequence: 3}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4}},
-		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
+		{stream.Closed{Claim: token, Generation: 3}, supervise.StreamClosed{Claim: token, Generation: 3}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
@@ -1296,6 +1296,30 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		got, err := superviseEvent(testCase.in)
 		if err != nil || !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
+		}
+	}
+}
+
+func TestTheSupervisorReadsALockOutsEndOnlyForTheGenerationItRefused(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
+	ended := stream.LockOut{Claim: "legion-legion-legion-1-implementer", Newer: 3, Ended: now.Add(-30 * time.Second)}
+	for _, tc := range []struct {
+		name                string
+		out                 stream.LockOut
+		locked              bool
+		generation          uint64
+		wantLocked, wantEnd bool
+		wantAgo             time.Duration
+	}{
+		{"held now", stream.LockOut{Newer: 3, Older: 2, Since: now.Add(-time.Minute)}, true, 3, true, false, 0},
+		{"ended for this generation", ended, false, 3, false, true, 30 * time.Second},
+		{"ended for an earlier generation", ended, false, 4, false, false, 0},
+		{"never locked out", stream.LockOut{}, false, 0, false, false, 0},
+	} {
+		locked, ago, end := lockOutHold(tc.out, tc.locked, tc.generation, now)
+		if locked != tc.wantLocked || end != tc.wantEnd || ago != tc.wantAgo {
+			t.Errorf("%s: lockOutHold = %t, %s, %t; want %t, %s, %t", tc.name, locked, ago, end, tc.wantLocked, tc.wantAgo, tc.wantEnd)
 		}
 	}
 }

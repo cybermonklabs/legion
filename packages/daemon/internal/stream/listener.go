@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -42,6 +43,8 @@ type Options struct {
 	LauncherWait time.Duration
 	Log          *slog.Logger
 	Listen       func(network, address string) (net.Listener, error)
+	Clock        Clock
+	Alerts       *fleetalert.Writer
 	Modes        paneuser.Modes
 }
 
@@ -64,6 +67,10 @@ type Listener struct {
 	started           time.Time
 	narrowed          bool
 	registrations     uint64
+	lockOuts          map[claim.Token]*lockOut
+	lockOutEnds       map[claim.Token]lockOutEnd
+	clock             Clock
+	alerts            *fleetalert.Writer
 
 	wg sync.WaitGroup
 }
@@ -99,6 +106,10 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 	if launcherWait <= 0 {
 		launcherWait = defaultLauncherWait
 	}
+	var clock Clock = wallClock{}
+	if opts.Clock != nil {
+		clock = opts.Clock
+	}
 	l := &Listener{
 		addr:              network + "://" + ln.Addr().String(),
 		ln:                ln,
@@ -112,6 +123,13 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
+		lockOuts:          map[claim.Token]*lockOut{},
+		lockOutEnds:       map[claim.Token]lockOutEnd{},
+		clock:             clock,
+		alerts:            opts.Alerts,
+	}
+	if opts.Alerts != nil {
+		opts.Alerts.CloseEnded(fleetalert.NewerProcessRefused, func(string) bool { return false })
 	}
 	l.wg.Add(1)
 	go l.accept()
@@ -256,6 +274,7 @@ func (l *Listener) accept() {
 			continue
 		}
 		delay = 0
+		l.tune(nc)
 		l.mu.Lock()
 		if l.closed {
 			l.mu.Unlock()
@@ -278,10 +297,10 @@ func (l *Listener) serve(nc net.Conn) {
 		nc.Close()
 	}()
 	src := bufio.NewReaderSize(nc, shimwire.MaxHelloBytes+1)
-	conn, launcher, reason := l.hello(nc, src)
+	conn, launcher, refused := l.hello(nc, src)
 	if conn == nil && launcher == nil {
-		if reason != "" {
-			l.log.Warn("worker-stream: rejected hello (" + reason + ")")
+		if refused.reason != "" {
+			l.log.Warn("worker-stream: rejected hello ("+refused.reason+")", refused.attrs...)
 		}
 		return
 	}
@@ -292,86 +311,114 @@ func (l *Listener) serve(nc net.Conn) {
 	conn.read(src)
 	conn.finish()
 	l.mu.Lock()
-	l.events.push(Closed{Claim: conn.claim})
+	l.events.push(Closed{Claim: conn.claim, Generation: conn.generation})
 	delete(l.conns, conn.claim)
+	l.endLockOut(conn.claim)
 	l.mu.Unlock()
 }
 
-func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler, string) {
+type refusal struct {
+	reason string
+	attrs  []any
+}
+
+func because(reason string, attrs ...any) refusal { return refusal{reason: reason, attrs: attrs} }
+
+func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler, refusal) {
 	deadline := time.Now().Add(l.timeout)
 	if err := nc.SetReadDeadline(deadline); err != nil {
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	}
 	line, err := src.ReadSlice('\n')
 	switch {
 	case errors.Is(err, bufio.ErrBufferFull):
-		return nil, nil, "hello too long"
+		return nil, nil, because("hello too long")
 	case errors.Is(err, os.ErrDeadlineExceeded) && !l.isClosed():
-		return nil, nil, "hello timeout"
+		return nil, nil, because("hello timeout")
 	case err != nil:
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	}
 	line = bytes.TrimSpace(line)
 	if !json.Valid(line) {
-		return nil, nil, "not json"
+		return nil, nil, because("not json")
 	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
-		return nil, nil, "malformed hello"
+		return nil, nil, because("malformed hello")
 	}
 	if launcherHello, ok := frame.(shimwire.LauncherHello); ok {
 		if err := launcherHello.Validate(); err != nil {
-			return nil, nil, "malformed launcher hello"
+			return nil, nil, because("malformed launcher hello")
 		}
 		resolver, reason := l.awaitLauncherResolver(deadline)
 		if resolver == nil {
-			return nil, nil, reason
+			return nil, nil, because(reason)
 		}
 		handler, ack, reason := resolver(launcherHello)
 		if handler == nil {
 			if reason == "" {
 				reason = "launcher refused"
 			}
-			return nil, nil, reason
+			return nil, nil, because(reason)
 		}
 		if err := nc.SetReadDeadline(time.Time{}); err != nil {
-			return nil, nil, "connection closed before launcher_hello_ack"
+			return nil, nil, because("connection closed before launcher_hello_ack")
 		}
 		if err := shimwire.NewWriter(nc).WriteFrame(ack); err != nil {
-			return nil, nil, "connection closed before launcher_hello_ack"
+			return nil, nil, because("connection closed before launcher_hello_ack")
 		}
-		return nil, handler, ""
+		return nil, handler, refusal{}
 	}
 	var hello shimwire.Hello2
 	switch f := frame.(type) {
 	case shimwire.Hello2:
 		hello = f
 	case shimwire.Hello:
-		return nil, nil, "hello v1: the shim predates hello2 (daemon API contract 8); rebuild the worker image or the pane's legion binary from this daemon's commit"
+		return nil, nil, because("hello v1: the shim predates hello2 (daemon API contract 8); rebuild the worker image or the pane's legion binary from this daemon's commit")
 	default:
-		return nil, nil, "malformed hello"
+		return nil, nil, because("malformed hello")
 	}
 	if hello.Validate() != nil {
-		return nil, nil, "malformed hello"
+		return nil, nil, because("malformed hello")
 	}
 	if l.isNarrowed() {
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	}
 	token, generation, stale, known, err := l.resolve(hello.BootToken)
 	switch {
 	case l.isNarrowed():
 		l.log.Info("worker-stream: the daemon's stop began while a hello's boot token was resolved; the shim redials the next daemon")
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	case err != nil:
 		l.log.Warn("worker-stream: could not resolve a hello's boot token; the shim redials", "error", err)
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	case !known:
-		return nil, nil, "unknown boot token"
+		return nil, nil, because("unknown boot token")
 	case stale:
-		return nil, nil, "stale worker generation"
+		l.tellToStop(nc)
+		return nil, nil, because("stale worker generation", l.generationAttrs(token, generation)...)
 	}
 	conn, reason := l.register(nc, token, generation, hello)
 	return conn, nil, reason
+}
+
+func (l *Listener) tellToStop(nc net.Conn) {
+	if err := nc.SetWriteDeadline(time.Now().Add(l.timeout)); err != nil {
+		return
+	}
+	if err := shimwire.NewWriter(nc).WriteFrame(shimwire.Shutdown{}); err != nil {
+		l.log.Warn("worker-stream: could not tell a shim of a generation its claim has left to stop", "error", err)
+	}
+}
+
+func (l *Listener) generationAttrs(token claim.Token, generation uint64) []any {
+	attrs := []any{"claim", token, "generation", generation}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if bound, ok := l.conns[token]; ok {
+		attrs = append(attrs, "boundGeneration", bound.generation)
+	}
+	return attrs
 }
 
 func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, string) {
@@ -413,7 +460,7 @@ func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, 
 	}
 }
 
-func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, string) {
+func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, refusal) {
 	var identity *AgentSecretsIdentity
 	if hello.AgentSecrets != nil {
 		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
@@ -421,25 +468,25 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.narrowed {
-		return nil, ""
+		return nil, refusal{}
 	}
-	if _, bound := l.conns[token]; bound {
-		return nil, "already bound to a live stream"
+	if bound, already := l.conns[token]; already {
+		return nil, l.refuseBound(bound, token, generation)
 	}
 	if err := nc.SetReadDeadline(time.Time{}); err != nil {
-		return nil, "connection closed before hello_ack"
+		return nil, because("connection closed before hello_ack", "claim", token, "generation", generation)
 	}
-	conn := newConn(nc, token, l.timeout, l.log, l.events)
+	conn := newConn(nc, token, generation, l.timeout, l.log, l.events)
 	l.registrations++
-	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
+	conn.seq, conn.modelTotals = l.registrations, hello.ModelTotals
 	if err := conn.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
-		return nil, "connection closed before hello_ack"
+		return nil, because("connection closed before hello_ack", "claim", token, "generation", generation)
 	}
 	l.conns[token] = conn
 	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
 	close(l.registered)
 	l.registered = make(chan struct{})
-	return conn, ""
+	return conn, refusal{}
 }
 
 func (l *Listener) isClosed() bool {

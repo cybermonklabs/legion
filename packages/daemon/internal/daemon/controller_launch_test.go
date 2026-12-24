@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -453,9 +456,22 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 		BootToken: first.BootToken, SessionID: "ses_stale", OmpSessionFile: "/sessions/stale.jsonl",
 		AgentID: "ses_stale", PluginContract: api.DaemonAPIVersion(),
 	}, false)
-	if status != claim.InvalidBootToken.Status || !strings.Contains(string(body), claim.InvalidBootToken.Message) {
+	want := string(token) + " is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)"
+	if status != http.StatusConflict || !strings.Contains(string(body), want) {
 		t.Fatalf("the first launch's boot token registered on the operator's daemon = %d %s, want %d %q",
-			status, body, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
+			status, body, http.StatusConflict, want)
+	}
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	stored, found, err := st.Controller(context.Background(), project)
+	if err != nil {
+		t.Fatalf("read the controller record: %v", err)
+	}
+	if bootTokenHash := sha256.Sum256([]byte(first.BootToken)); !found || bytes.Equal(stored.CapabilityHash, bootTokenHash[:]) {
+		t.Fatalf("the controller record (found %t) holds the first launch's boot token as its capability; want a capability no launch's boot token matches", found)
 	}
 }
 

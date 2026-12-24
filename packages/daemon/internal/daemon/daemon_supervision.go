@@ -140,7 +140,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Alerts: alerts, Modes: p.paneModes,
+		})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -206,8 +208,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Clock:                   p.clock,
 		Log:                     log,
 		ClaimWriteRefused:       p.claimWriteRefused,
-		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:              pg.BoundAfterAcquire,
+		LockedOut: func(token claim.Token, generation uint64) (bool, time.Duration, bool) {
+			out, locked := listener.LockedOut(token)
+			return lockOutHold(out, locked, generation, time.Now())
+		},
+		Worker:     func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite: pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,
