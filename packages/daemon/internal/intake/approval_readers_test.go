@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -27,8 +26,12 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 		t.Fatalf("decode the captured events: %v", err)
 	}
 	const (
+		project       = "READER"
 		key           = "READER-1"
+		childProject  = "BRK"
+		childKey      = "BRK-2"
 		carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
+		parentReason  = "Approved by the architect of dispatch://BRK-1.\n\n- \"read-title\" divides dispatch://BRK-1/spec#b-read-entry@v1"
 	)
 	mark := func(seq int64, seconds int) record.EventMark {
 		return record.EventMark{Seq: seq, At: time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)}
@@ -36,29 +39,28 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
 	session := dispatch.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	cases := []struct {
-		scenario, eventType string
-		want                Fact
-		carried, person     bool
+		scenario, eventType, project, key string
+		want                              Fact
+		carried, person                   bool
 	}{
-		{"own_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000002",
+		{"own_approved", "artifact.approved", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000002",
 			Kind: DispatchArtifactApproved, Version: 1, Actor: alice, Mark: mark(1, 3),
 			ReviewKind: new("person"), CarryKnown: true}, false, true},
-		{"carried_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
+		{"carried_approved", "artifact.approved", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
 			Kind: DispatchArtifactApproved, Version: 3, Reason: carriedReason, Actor: alice, Mark: mark(3, 8),
 			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, false},
-		{"plan_review_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000006",
+		{"plan_review_approved", "artifact.approved", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000006",
 			Kind: DispatchArtifactApproved, Version: 1, Actor: session, Mark: mark(5, 11),
 			ReviewKind: new("plan_review"), CarryKnown: true}, false, false},
-		{"changes_requested", "artifact.changes_requested", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000009",
+		{"changes_requested", "artifact.changes_requested", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000009",
 			Kind: DispatchArtifactChangesRequested, Version: 1, Reason: "Name the rollback path.", Actor: alice, Mark: mark(7, 16),
 			ReviewKind: new("person"), CarryKnown: true}, false, false},
-		{"carried_version", "artifact.version", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
+		{"carried_version", "artifact.version", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
 			Kind: DispatchArtifactVersion, Version: 3, Actor: session, Mark: mark(4, 8)}, false, false},
-		{"draft_created", "artifact.created", nil, false, false},
-		{"parent_approved", "artifact.approved", DispatchArtifact{Key: "BRK-2", ArtifactID: "00000000-0000-4000-8000-000000000014",
-			Kind: DispatchArtifactApproved, Version: 1, Reason: "Approved by the architect of dispatch://BRK-1.\n\n- \"read-title\" divides dispatch://BRK-1/spec#b-read-entry@v1",
-			Actor: dispatch.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"}, Mark: mark(1, 22),
-			ReviewKind: new("parent_owner"), CarryKnown: true}, false, false},
+		{"draft_created", "artifact.created", project, key, nil, false, false},
+		{"parent_approved", "artifact.approved", childProject, childKey, DispatchArtifact{Key: childKey, ArtifactID: "00000000-0000-4000-8000-000000000014",
+			Kind: DispatchArtifactApproved, Version: 1, Reason: parentReason, Actor: dispatch.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"},
+			Mark: mark(1, 22), ReviewKind: new("parent_owner"), CarryKnown: true}, false, false},
 	}
 	scenarios := make([]string, len(cases))
 	for index, tc := range cases {
@@ -69,14 +71,6 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.scenario, func(t *testing.T) {
-			var captured struct {
-				IssueKey string `json:"issue_key"`
-			}
-			if err := json.Unmarshal(events[tc.scenario], &captured); err != nil {
-				t.Fatalf("decode the issue key of %s: %v", tc.scenario, err)
-			}
-			issue := captured.IssueKey
-			project, _, _ := strings.Cut(issue, "-")
 			provenance := json.RawMessage("null")
 			if tc.carried {
 				provenance = json.RawMessage("1")
@@ -89,16 +83,16 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 				}),
 			}
 			for name, event := range variants {
-				fact, unread, err := DecodeDispatchEvent(project, issue, event)
+				fact, unread, err := DecodeDispatchEvent(tc.project, tc.key, event)
 				if err != nil || len(unread) != 0 {
 					t.Fatalf("%s: decode %s from the event log = %v, unread %v; want it decoded whole", name, event, err, unread)
 				}
 				if !reflect.DeepEqual(fact, tc.want) {
 					t.Fatalf("%s: fact from the event log = %#v, want %#v", name, fact, tc.want)
 				}
-				subject := "notifications.dispatch.issue." + project + "." + issue + "." + tc.eventType
+				subject := "notifications.dispatch.issue." + tc.project + "." + tc.key + "." + tc.eventType
 				envelope := envelopeJSON(t, fmt.Sprintf("dispatch-%s", tc.scenario), "dispatch", string(event))
-				delivered, err := decodeMessage(subject, project, capturedRepositories, nil, envelope, nil)
+				delivered, err := decodeMessage(subject, tc.project, capturedRepositories, nil, envelope, nil)
 				if err != nil || delivered.LegacyName || len(delivered.Unread) != 0 || !reflect.DeepEqual(delivered.Fact, tc.want) {
 					t.Fatalf("%s: fact from the envelope on %s = %#v (legacy name %t, unread %v), %v; want %#v",
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
