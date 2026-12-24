@@ -1707,9 +1707,6 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 				}
 				current.AppID = observation.AppID
 				st.Checks[key] = current
-				st.LastEventAt = s.clock.Now().UnixMilli()
-				rearm(st)
-				st.SettledHash = ""
 				return true
 			}
 			next.Concluded = current.Concluded
