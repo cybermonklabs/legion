@@ -22,7 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -1634,6 +1637,64 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	case <-started:
 	default:
 		t.Fatal("server never received the bounded request")
+	}
+}
+
+func TestSelectedRequestClockBoundsTheRealHTTPCall(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		caller bool
+	}{
+		{name: "client timeout"},
+		{name: "earlier caller deadline", caller: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			received := make(chan string, 1)
+			canceled := make(chan error, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+				received <- request.URL.Path
+				<-request.Context().Done()
+				canceled <- request.Context().Err()
+			}))
+			defer server.Close()
+
+			start := time.Now()
+			requestClock := clocktest.New(start)
+			callerClock := clocktest.New(start)
+			ctx, cancel := callerClock.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			client := New(server.URL, dispatchtest.Contract, nil, WithRequestClock(func(method, path string) clock.Clock {
+				if method == http.MethodGet && strings.HasPrefix(path, "/api/v2/issues/LEGION-11?") {
+					return requestClock
+				}
+				return nil
+			}))
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.IssueRow(ctx, "LEGION-11")
+				result <- err
+			}()
+
+			if path := testwait.Receive(t, "the actual HTTP handler to receive an issue read", received); path != "/api/v2/issues/LEGION-11" {
+				t.Fatalf("issue read used path %q", path)
+			}
+			if timers := requestClock.Armed(); len(timers) != 1 || !timers[0].Equal(start.Add(requestTimeout)) {
+				t.Fatalf("request timers = %v, want the client's %v deadline", timers, requestTimeout)
+			}
+			if tc.caller {
+				callerClock.Advance(time.Second)
+			} else {
+				requestClock.Advance(requestTimeout)
+			}
+			if err := testwait.Receive(t, "the HTTP client to return its deadline error", result); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("read issue error = %v, want context deadline exceeded", err)
+			}
+			if err := testwait.Receive(t, "the HTTP handler to observe the disconnect", canceled); !errors.Is(err, context.Canceled) {
+				t.Fatalf("server request error = %v, want context canceled", err)
+			}
+		})
 	}
 }
 
