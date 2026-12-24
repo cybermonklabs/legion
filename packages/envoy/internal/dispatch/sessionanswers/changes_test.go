@@ -501,6 +501,60 @@ func TestAnIdleAfterReadNamesNoIntentWrittenWithItsEventOnceItSettled(t *testing
 	}
 }
 
+// A Retry's intent has no event of its own: its event_id is its comment's first event. Once the
+// relay settles it with a receipt at or below the cursor's event, the read that took the cursor
+// read that receipt, so an idle after read names nothing, even where the cursor's event began
+// before the Retry's transaction and was inserted after the receipt, so that the intent was
+// created after the cursor's event.
+func TestAnIdleAfterReadNamesNoRetryWhoseReceiptTheCursorCovers(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard is back.", target, at.Add(-time.Minute), new(at.Add(-time.Minute)),
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.commentDelivery(mention, answersReader, "failed", at.Add(-time.Minute))
+	f.intent("comment", mention.ID, target, answersReader, "mention", "steer", "failed", at.Add(-time.Minute), new(at.Add(-time.Minute)))
+	retried, settled := at.Add(time.Second), at.Add(2*time.Second)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		values ($1, $2, 2, 'steer', $3, 'sent', $4)
+	`, mention.ID, target, answersReader, retried)
+	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: mention.ID, Target: target, Attempt: 2, Delivery: "steer", SessionID: new(answersReader), State: "sent",
+	}, settled)
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id,
+		                              state, created_at, settled_at, receipt_event_id)
+		select post_kind, post_id, target, 2, event_id, addressee, reason, delivery, dedupe_id, 'sent', $2, $3,
+		       (select max(e.id) from events e where e.type = 'comment.delivery' and e.payload->>'comment_id' = $1)
+		from delivery_intents where post_id::text = $1 and attempt = 1
+	`, mention.ID, retried, settled)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+	`, at)
+	f.send()
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
+	}
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the mention its Retry delivered")
+	}
+	cursor := f.position(t)
+	if !cursor.CreatedAt.Before(retried) {
+		t.Fatalf("the cursor's event was created at %v, want before the Retry's intent at %v", cursor.CreatedAt, retried)
+	}
+
+	for range 2 {
+		idle := f.changesSince(t, answersReader, cursor)
+		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("an idle after read from %+v names %v changed and %v removed, want nothing", cursor, idle.Changed, idle.Removed)
+		}
+	}
+}
+
 // Another session's intent that stays pending, as a Retry waiting out the relay's back-off does,
 // is no source of the reader's list, so it keeps no part of the reader's position unsettled: an
 // after read of the reader from its newest position, with nothing new for the reader, names

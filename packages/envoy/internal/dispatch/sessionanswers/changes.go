@@ -260,14 +260,16 @@ const cursorCheckQuery = `
 // floor (null reads none), which holds each intent that was pending at the cursor's read and may
 // have settled since. The second reads those created from $6 on, just after the cursor's event's
 // created_at, that a write committed with no event of its own - a Retry, the outbox's adoption of
-// an older build's attempt - which no event the walk reads names. An intent written with its
-// post's event, which shares that event's created_at, is no such intent: an event at or below the
-// cursor was final at the read that took it, which read its intent too, and the walk names one
-// above it. So an idle after read names no settled intent again, but a Retry's intent until a
-// newer event, such as its settlement's receipt, moves the cursor past it. The rows and intents
-// that did not change are named too, which the render then names as the list renders them. They
-// are read through event_recipients_session and delivery_intents_session_target, as the full read
-// reads the session's window, from $3, $4 and $6 rather than from the window's start.
+// an older build's attempt - which no event the walk reads names, and whose settlement no receipt
+// at or below the cursor's event records ($1): the read that took the cursor read that receipt,
+// and so the settled intent. An intent written with its post's event, which shares that event's
+// created_at, is no such intent: an event at or below the cursor was final at the read that took
+// it, which read its intent too, and the walk names one above it. So an idle after read names no
+// settled intent again, but one the relay settled with no receipt until a newer event moves the
+// cursor past it. The rows and intents that did not change are named too, which the render then
+// names as the list renders them. They are read through event_recipients_session and
+// delivery_intents_session_target, as the full read reads the session's window, from $3, $4 and $6
+// rather than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -327,6 +329,7 @@ var touchedQuery = `
 		from delivery_intents i
 		where i.target = 'session:' || $5 and i.created_at >= $6
 		  and not exists (select from events e where e.id = i.event_id and e.created_at = i.created_at)
+		  and (i.receipt_event_id is null or i.receipt_event_id > $1)
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
