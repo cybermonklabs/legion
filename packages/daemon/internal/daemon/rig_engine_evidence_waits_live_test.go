@@ -136,7 +136,7 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 			requestSession := func(role string) string {
 				t.Helper()
 				action, err := json.Marshal(engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request",
-					TaskID: "build", Role: role, Brief: "Check the bound head", Checkout: engineevent.EngineCheckout{Repo: repo, Commit: new(head)}, Inputs: []string{}})
+					TaskID: "build", Role: role, Brief: "Check the bound head", Checkout: engineevent.EngineCheckout{Repo: repo, Ref: "work", Commit: new(head)}, Inputs: []string{}})
 				if err != nil {
 					t.Fatal(err)
 				}
