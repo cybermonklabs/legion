@@ -25,7 +25,7 @@ func TestWriteReceiptRecoveryDistinguishesMissingMessageFromUnavailableRead(t *t
 		return r
 	}
 	missing := httptest.NewRecorder()
-	world.server.acceptDeliveryAs(missing, request("11111111-1111-4111-8111-111111111111"), actor, recoverAcceptedDelivery, false, time.Time{}, 0)
+	world.server.acceptDeliveryAs(missing, request("11111111-1111-4111-8111-111111111111"), actor, recoverAcceptedDelivery, false, time.Time{}, 0, "")
 	if missing.Code != http.StatusNotFound || decodeBody[struct {
 		Code string `json:"code"`
 	}](t, missing).Code != "MESSAGE_NOT_FOUND" {
@@ -35,7 +35,7 @@ func TestWriteReceiptRecoveryDistinguishesMissingMessageFromUnavailableRead(t *t
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	unavailable := httptest.NewRecorder()
-	world.server.acceptDeliveryAs(unavailable, request(world.message.ID).WithContext(ctx), actor, recoverAcceptedDelivery, false, time.Time{}, 0)
+	world.server.acceptDeliveryAs(unavailable, request(world.message.ID).WithContext(ctx), actor, recoverAcceptedDelivery, false, time.Time{}, 0, "")
 	if unavailable.Code < http.StatusInternalServerError {
 		t.Fatalf("an unavailable recovery read became a final refusal: %d %s", unavailable.Code, unavailable.Body.String())
 	}
