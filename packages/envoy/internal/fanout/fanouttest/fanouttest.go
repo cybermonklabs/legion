@@ -75,6 +75,13 @@ type Options struct {
 	// StoreRoom is the room of the in-memory stores that a world built with these options gives
 	// its rig (RigConfig.StoreRoom); Stores reads none of it.
 	StoreRoom uint64
+	// Marks makes the mark stores too, envoy_session_marks and envoy_session_ends, and each
+	// partition's end durable (scan.EndReaderConsumerConfig); off, the rig holds none of them, as a
+	// stack before its mark rows does.
+	Marks bool
+	// PresenceAge is envoy_presence's age, which a test that lets a presence lapse by stream time
+	// sets, at least 30 seconds in a record run; 0 for its fixed settings' own, none.
+	PresenceAge time.Duration
 }
 
 // LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
@@ -102,8 +109,12 @@ func (o Options) LivenessEvery() time.Duration {
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
-//     which a bucket row cannot state.
+//     which a bucket row cannot state; envoy_presence with the options' presence age, and a
+//     duplicate window no longer than it, since the server refuses a window longer than the age.
 //   - envoy_transfers, as topology.TransfersFixedSettings declares it.
+//   - with the options' Marks, envoy_session_marks and envoy_session_ends, as
+//     topology.SessionMarksFixedSettings and SessionEndsFixedSettings declare them, each with a
+//     stream identity, which the mark store reads before its first write.
 func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
 	notifications := topology.Store{
@@ -143,9 +154,13 @@ func declared(options Options) []topology.Store {
 		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 		row.Stream, row.Bucket = &config, nil
 	}
+	if options.PresenceAge > 0 {
+		presence.Stream.MaxAge = options.PresenceAge
+		presence.Stream.Duplicates = min(presence.Stream.Duplicates, options.PresenceAge)
+	}
 	liveness := topology.FanoutLivenessFixedSettings()
 	liveness.Bucket.TTL = cmp.Or(options.LivenessAge, liveness.Bucket.TTL)
-	return []topology.Store{
+	stores := []topology.Store{
 		notifications,
 		control,
 		mailboxes,
@@ -155,6 +170,13 @@ func declared(options Options) []topology.Store {
 		positions,
 		topology.TransfersFixedSettings(),
 	}
+	if options.Marks {
+		for _, row := range []topology.Store{topology.SessionMarksFixedSettings(), topology.SessionEndsFixedSettings()} {
+			row.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+			stores = append(stores, row)
+		}
+	}
+	return stores
 }
 
 // Stores makes fan-out's stores (declared, with options) on the cluster ops reach, which holds
@@ -196,6 +218,9 @@ func Stores(t testing.TB, ops Operators, options Options) []topology.Store {
 		}
 	}
 	ProvisionReaders(t, ops, options.Partitions)
+	if options.Marks {
+		ProvisionEndReaders(t, ops, options.Partitions)
+	}
 	return stores
 }
 

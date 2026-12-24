@@ -86,6 +86,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -144,6 +145,15 @@ func ReaderConsumerConfig(bucket string, partition uint32) jetstream.ConsumerCon
 		AckPolicy:     jetstream.AckNonePolicy,
 		FilterSubject: "$KV." + bucket + ".>",
 	}
+}
+
+// EndReaderConsumerConfig is partition's end durable on envoy_session_ends as provisioning declares
+// it: its reader durable of that bucket (ReaderConsumerConfig), with its filter narrowed to the end
+// keys, end.<owner>.<sid> and their .op form, so the writer hold's barrier key there is never read.
+func EndReaderConsumerConfig(partition uint32) jetstream.ConsumerConfig {
+	config := ReaderConsumerConfig(topology.SessionEndsBucket, partition)
+	config.FilterSubject = "$KV." + topology.SessionEndsBucket + "." + native.EndKeyPrefix + ">"
+	return config
 }
 
 // Config is what a replica's scan arm, and each partition owner it runs, runs with.

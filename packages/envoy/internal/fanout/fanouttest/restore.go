@@ -4,6 +4,7 @@ package fanouttest
 
 import (
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -134,10 +135,11 @@ func awaitCopies(t testing.TB, ops Operators, stream string) {
 }
 
 // provisionReadersOf makes the reader durables on stream of the partitions below partitions
-// (ReaderConsumers), as the operator of the store account that holds it.
+// (ReaderConsumers), and on envoy_session_ends the end durables (EndReaderConsumers), as the
+// operator of the store account that holds it.
 func provisionReadersOf(t testing.TB, ops Operators, stream string, partitions uint32) {
 	t.Helper()
-	for _, c := range ReaderConsumers(partitions) {
+	for _, c := range slices.Concat(ReaderConsumers(partitions), EndReaderConsumers(partitions)) {
 		if c.Stream != stream {
 			continue
 		}

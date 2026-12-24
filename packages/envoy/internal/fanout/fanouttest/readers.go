@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The readers of envoy_presence and envoy_session_positions: one pull durable for each partition on
@@ -49,6 +50,29 @@ func ProvisionReaders(t testing.TB, ops Operators, partitions uint32) {
 	for _, c := range ReaderConsumers(partitions) {
 		if _, err := ops.JetStream(c.Stream).CreateConsumer(testnats.Context(t), c.Stream, c.Config); err != nil {
 			t.Fatalf("make the reader durable %s on %s as provisioning does: %v", c.Config.Durable, c.Stream, err)
+		}
+	}
+}
+
+// EndReaderConsumers are the end durables of each partition below partitions on
+// envoy_session_ends (scan.EndReaderConsumerConfig), which the rig makes where Options.Marks is set
+// (ProvisionEndReaders); a durable of that bucket is no row of nativeaccounts.ReaderBuckets, since
+// every rig makes those.
+func EndReaderConsumers(partitions uint32) []ReaderConsumer {
+	var out []ReaderConsumer
+	for p := range partitions {
+		out = append(out, ReaderConsumer{Stream: "KV_" + topology.SessionEndsBucket, Config: scan.EndReaderConsumerConfig(p)})
+	}
+	return out
+}
+
+// ProvisionEndReaders makes the end durables of each partition below partitions
+// (EndReaderConsumers), as the operator of the store account that holds envoy_session_ends.
+func ProvisionEndReaders(t testing.TB, ops Operators, partitions uint32) {
+	t.Helper()
+	for _, c := range EndReaderConsumers(partitions) {
+		if _, err := ops.JetStream(c.Stream).CreateConsumer(testnats.Context(t), c.Stream, c.Config); err != nil {
+			t.Fatalf("make the end durable %s on %s as provisioning does: %v", c.Config.Durable, c.Stream, err)
 		}
 	}
 }
