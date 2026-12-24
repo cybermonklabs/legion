@@ -124,6 +124,15 @@ func isBeginSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "begin")
 }
 
+func isLockWaitLift(sql string) bool {
+	line := oneLine(sql)
+	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout)
+}
+
+func isLockWaitSetting(sql string) bool {
+	return isLockWaitLift(sql) || oneLine(sql) == oneLine(store.RestoreStatementTimeout)
+}
+
 func isCommitSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "commit")
 }
@@ -169,7 +178,7 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 	}
 	found := false
 	for _, seq := range byBackend {
-		lockedAt, wrote := -1, false
+		lockedAt, under, wrote := -1, 0, false
 		for i, s := range seq {
 			switch {
 			case strings.Contains(strings.ToLower(s.sql), wantFn) && s.names(room):
@@ -177,20 +186,24 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 					t.Fatalf("%s: %s ran on pool=%q dedicated=%t (pid=%d), want pooled connection on %q",
 						what, wantFn, s.pool, s.dedicated, s.pid, wantPool)
 				}
-				if i == 0 || !isBeginSQL(seq[i-1].sql) {
+				opened := i - 1
+				for opened >= 0 && isLockWaitLift(seq[opened].sql) {
+					opened--
+				}
+				if opened < 0 || !isBeginSQL(seq[opened].sql) {
 					prev := "<none>"
-					if i > 0 {
-						prev = strings.TrimSpace(seq[i-1].sql)
+					if opened >= 0 {
+						prev = strings.TrimSpace(seq[opened].sql)
 					}
-					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` as the immediately preceding statement",
+					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the lock wait's statement_timeout settings (store.ExecLockWait)",
 						what, wantFn, s.pool, s.pid, prev)
 				}
 				found = true
-				lockedAt, wrote = i, false
+				lockedAt, under, wrote = i, 0, false
 			case isCommitSQL(s.sql) || isRollbackSQL(s.sql):
-				if lockedAt >= 0 && isCommitSQL(s.sql) && i > lockedAt+1 && !wrote {
+				if lockedAt >= 0 && isCommitSQL(s.sql) && under > 0 && !wrote {
 					t.Fatalf("%s: the transaction that took %s on pool=%q pid=%d sent %d statements under it and committed no write of room %s",
-						what, wantFn, s.pool, s.pid, i-lockedAt-1, room)
+						what, wantFn, s.pool, s.pid, under, room)
 				}
 				lockedAt = -1
 			case writeSQL.MatchString(s.sql) && s.names(room):
@@ -203,6 +216,9 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 						what, oneLine(s.sql), s.pool, s.pid, end, wantFn)
 				}
 				wrote = true
+				under++
+			case lockedAt >= 0 && !isLockWaitSetting(s.sql):
+				under++
 			}
 		}
 	}

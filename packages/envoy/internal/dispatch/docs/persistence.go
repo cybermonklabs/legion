@@ -237,6 +237,11 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 	return p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
 }
 
+// integrate, since it waits for an edit the room has not received (storeParkedEntry) - as one
+// update with no class, no credit and no pending authors, and without marking the document owing a
+// as any append does. It stores nothing, and answers version 0, when that cursor's instance holds
+// an update the store never will (roomCursor.refusalDropped), which the gate reads under the
+// document's lock (gateAppend, appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
 }
@@ -260,7 +265,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := tx.Exec(ctx, lockRoomTxStatement, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockRoomTxStatement, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -557,7 +562,10 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		return err
 	}
 	defer release()
-	if _, err := conn.Exec(ctx, lockRoomSessionStatement, room); err != nil {
+	lock := &pgx.Batch{}
+	lock.Queue(store.LiftDefaultStatementTimeout)
+	lock.Queue(lockRoomSessionStatement, room)
+	if err := conn.SendBatch(ctx, lock).Close(); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	if err := p.pruneTransactions(ctx, conn, room, target, rolledBack); err != nil {
@@ -824,7 +832,7 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 	opening.Queue(`begin`)
 	locked := true
 	if wait {
-		opening.Queue(lockRoomTxStatement, room)
+		store.QueueLockWait(opening, "", lockRoomTxStatement, room)
 	} else {
 		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
 	}

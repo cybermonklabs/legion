@@ -17,7 +17,7 @@ func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing
 	t.Parallel()
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, key, key, claim.RoleTester)
 	machine, ok := sup.Machine(tester)
@@ -27,7 +27,7 @@ func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)

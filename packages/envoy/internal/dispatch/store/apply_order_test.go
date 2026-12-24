@@ -556,12 +556,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"removed": "true", "removed_at": "'2026-01-03 00:00:00+00'"},
 		},
 	},
-	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
-	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
+	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
+	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"file_text.state": {meets: "file_text_state_check and file_text_text_in_state_text, a row in state text with the text the seed writes", literal: "'text'"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
@@ -722,6 +724,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
 	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
+	"refs_one_source_owed.kind":           {meets: "refs_one_source_owed_kind_check", literal: "'comment'"},
+	"refs_one_source_seed_owed.kind":      {meets: "refs_one_source_seed_owed_kind_check", literal: "'comment'"},
 	"refs_result_forms_owed.kind":         {meets: "refs_result_forms_owed_kind_check", literal: "'comment'"},
 	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
