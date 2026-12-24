@@ -228,7 +228,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	persistence := NewPgVersioned(slow)
+	persistence := testVersioned(t, slow)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {

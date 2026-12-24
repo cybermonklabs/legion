@@ -149,7 +149,7 @@ func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool, serve
 	room = createDocument(t, database, "Earlier.")
 	appendUpdates(t, testVersioned(t, database), room, f.base)
 	refuse := func() {
-		if _, _, err := NewPgVersioned(database).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+		if _, _, err := testVersioned(t, database).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 			t.Fatal(err)
 		}
 	}
