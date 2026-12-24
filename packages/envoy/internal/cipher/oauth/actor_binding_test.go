@@ -28,15 +28,34 @@ func pilotFixture(t *testing.T) *signInFixture {
 	return pilotFixtureWith(t, func(*oauth.Config) {}, nil)
 }
 
+// pilotSettings is BROKER_ACTOR_PILOT, and the exchange entry it adds, for a pilot whose registrar
+// may grant grantPerson and grantProject.
+func pilotSettings(grantPerson, grantProject string) (exchange.ActorPilot, google.GoogleEntry) {
+	return exchange.ActorPilot{Account: signInMachine, Subject: "110" + signInMachine, ActorUID: pilotUID,
+			Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: grantPerson, Project: grantProject},
+		google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: grantProject, Person: grantPerson, Session: pilotSession}
+}
+
 func pilotFixtureWith(t *testing.T, adjust func(*oauth.Config), accounts []kubernetes.AccountEntry) *signInFixture {
 	t.Helper()
+	pilot, entry := pilotSettings(person, project)
 	return newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.ActorPilot = &exchange.ActorPilot{Account: signInMachine, Subject: "110" + signInMachine, ActorUID: pilotUID,
-			Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: person, Project: project}
+		c.Exchange.ActorPilot = &pilot
 		adjust(c)
-	}, listing(accounts, nil, google.GoogleEntry{
-		Account: signInMachine, Service: signInFleet, Project: project, Person: person, Session: pilotSession,
-	}))
+	}, listing(accounts, nil, entry))
+}
+
+// reconfigured is a second broker on f's database whose settings let the pilot's registrar grant
+// grantPerson and grantProject, as a changed BROKER_ACTOR_PILOT would.
+func (f *signInFixture) reconfigured(t *testing.T, grantPerson, grantProject string) *fixture {
+	t.Helper()
+	pilot, entry := pilotSettings(grantPerson, grantProject)
+	id := f.identities
+	id.machines = []google.GoogleEntry{entry}
+	config := f.config
+	config.Registry, config.ActorPilot = id.registry(t), &pilot
+	config.MachineCredentials, config.PersonSignIns = recordCredential, f.record
+	return newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
 }
 
 // pilotPaneFixture lists the pilot as a pane registrar beside an ordinary daemon, as a
@@ -96,14 +115,74 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 	}
 }
 
+// pilotBinding is a registration of key for the pilot's session that grants what the pilot's
+// settings let its registrar grant: the pilot's person and its one project, by name.
+func pilotBinding(t *testing.T, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
+	t.Helper()
+	return oauthstore.ActorBinding{ActorUID: pilotUID, Session: pilotSession, Generation: gen, Thumbprint: thumbprint(t, key),
+		Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}
+}
+
 func registerPilot(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
 	t.Helper()
-	b := oauthstore.ActorBinding{ActorUID: pilotUID, Session: pilotSession, Generation: gen, Thumbprint: thumbprint(t, key)}
-	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, b)
+	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, pilotBinding(t, key, gen))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestPilotRegistrationGrantsNoMoreThanItsRegistrarHolds(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	for _, row := range []struct {
+		name  string
+		grant func(*oauthstore.ActorBinding)
+		want  error
+	}{
+		{"another person", func(b *oauthstore.ActorBinding) { b.Person = otherPerson }, oauth.ErrActorGrantBeyondAuthority},
+		{"another project", func(b *oauthstore.ActorBinding) { b.Projects = []string{otherProject} }, oauth.ErrActorGrantBeyondAuthority},
+		{"a second project", func(b *oauthstore.ActorBinding) { b.Projects = []string{project, otherProject} }, oauth.ErrActorGrantBeyondAuthority},
+		{"every project its person sees", func(b *oauthstore.ActorBinding) { b.ProjectScope = oauthwire.ProjectScopePerson }, oauth.ErrActorGrantBeyondAuthority},
+		{"no grant", func(b *oauthstore.ActorBinding) { b.Person, b.ProjectScope, b.Projects = "", "", nil }, oauth.ErrActorBindingInvalid},
+	} {
+		b := pilotBinding(t, key, 1)
+		row.grant(&b)
+		if stored, err := f.provider.RegisterActorBinding(t.Context(), registrar, b); !errors.Is(err, row.want) {
+			t.Errorf("a registration granting %s = %+v, %v; want %v", row.name, stored, err, row.want)
+		}
+	}
+	if b, err := f.store.ActorBindingForSession(t.Context(), pilotSession); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Fatalf("the refused registrations left the binding %+v (%v); want none", b, err)
+	}
+	stored := registerPilot(t, f, key, 1)
+	if stored.Person != person || stored.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(stored.Projects, []string{project}) {
+		t.Fatalf("the registration within the registrar's authority stored %+v; want %s, %s and [%s]", stored, person, oauthwire.ProjectScopeNamed, project)
+	}
+}
+
+// TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange serves the registered binding through a
+// broker whose settings no longer let the registrar grant the row's person or project, so a grant
+// derived from the settings and the row's grant differ.
+func TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	changed := f.reconfigured(t, otherPerson, otherProject)
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, _, body := changed.post(t, "/token", form, key)
+	issued := accessTokenOf(t, status, body)
+	status, _, body = changed.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
+	renewed := accessTokenOf(t, status, body)
+	for _, minted := range []struct{ name, token string }{{"issued", issued}, {"renewed", renewed}} {
+		answer := f.introspected(t, minted.token)
+		if !answer.Active || answer.Person != person || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
+			t.Errorf("the %s token grants %s, %s %v; want the row's %s, %s [%s]", minted.name,
+				answer.Person, answer.ProjectScope, answer.Projects, person, oauthwire.ProjectScopeNamed, project)
+		}
+	}
 }
 
 func TestPilotExchangeRequiresRegisteredKey(t *testing.T) {
@@ -131,7 +210,7 @@ func TestPilotEndBeforeRegistrationCannotBeUndone(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
 	key := newKey(t)
-	binding := oauthstore.ActorBinding{Session: pilotSession, ActorUID: pilotUID, Generation: 1, Thumbprint: thumbprint(t, key)}
+	binding := pilotBinding(t, key, 1)
 	if err := f.provider.EndActorBinding(t.Context(), registrar, binding); err != nil {
 		t.Fatalf("end before registration: %v", err)
 	}

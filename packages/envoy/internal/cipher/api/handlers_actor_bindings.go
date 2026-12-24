@@ -9,7 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
-// actorBindingBody names the session and generation the caller's own registrar owns.
+// actorBindingBody names the session and generation the caller's own registrar owns, and at
+// registration the grant it gives the key.
 type actorBindingBody struct {
 	// Session is the pilot's fixed session.
 	Session string `json:"session"`
@@ -19,6 +20,14 @@ type actorBindingBody struct {
 	Generation int64 `json:"binding_generation"`
 	// Thumbprint is the first key's thumbprint. The end request does not use it.
 	Thumbprint string `json:"thumbprint"`
+	// Person is the person the registrar grants the key. The end request does not use it.
+	Person string `json:"person"`
+	// ProjectScope is what Projects means, a project scope word: the pilot's registrar grants
+	// named. The end request does not use it.
+	ProjectScope string `json:"project_scope"`
+	// Projects are the projects the registrar grants the key, none beyond the registrar's own.
+	// The end request does not use them.
+	Projects []string `json:"projects"`
 }
 
 type actorBindingResponse struct {
@@ -36,10 +45,17 @@ type actorBindingResponse struct {
 	Owner string `json:"owner"`
 	// Thumbprint names the public key the session proves at bootstrap and renewal.
 	Thumbprint string `json:"thumbprint"`
+	// Person is the person every token of this binding acts for.
+	Person string `json:"person"`
+	// ProjectScope is what Projects means, a project scope word.
+	ProjectScope string `json:"project_scope"`
+	// Projects are the projects every token of this binding names.
+	Projects []string `json:"projects"`
 }
 
 func (b actorBindingBody) binding() oauthstore.ActorBinding {
-	return oauthstore.ActorBinding{Session: b.Session, ActorUID: b.ActorUID, Generation: b.Generation, Thumbprint: b.Thumbprint}
+	return oauthstore.ActorBinding{Session: b.Session, ActorUID: b.ActorUID, Generation: b.Generation, Thumbprint: b.Thumbprint,
+		Person: b.Person, ProjectScope: b.ProjectScope, Projects: b.Projects}
 }
 
 func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
@@ -55,6 +71,7 @@ func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, re
 	writeJSON(w, http.StatusOK, actorBindingResponse{
 		ID: binding.ID, Session: binding.Session, ActorUID: binding.ActorUID, Generation: binding.Generation,
 		Registrar: binding.Registrar, Owner: binding.Owner, Thumbprint: binding.Thumbprint,
+		Person: binding.Person, ProjectScope: binding.ProjectScope, Projects: binding.Projects,
 	})
 }
 
@@ -82,6 +99,8 @@ func writeActorBindingError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, oauth.ErrActorRegistrarNotAllowed):
 		writeError(w, http.StatusForbidden, "ACTOR_REGISTRAR_NOT_ALLOWED", err.Error())
+	case errors.Is(err, oauth.ErrActorGrantBeyondAuthority):
+		writeError(w, http.StatusForbidden, "ACTOR_GRANT_BEYOND_AUTHORITY", err.Error())
 	case errors.Is(err, oauth.ErrActorBindingInvalid):
 		writeError(w, http.StatusBadRequest, "ACTOR_BINDING_INVALID", err.Error())
 	case errors.Is(err, oauthstore.ErrActorBindingUnavailable):

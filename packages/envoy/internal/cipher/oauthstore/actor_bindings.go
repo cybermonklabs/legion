@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -11,19 +12,23 @@ import (
 
 var ErrActorBindingUnavailable = errors.New("actor binding is absent, ended or conflicts with a registered generation")
 
-// ActorBinding is the registrar's immutable registration of the first key for one generation.
+// ActorBinding is one grant: the registrar's immutable registration of the first key for one
+// generation, and the person, project scope and projects it granted that key.
 type ActorBinding struct {
 	ID, Session, ActorUID        string
 	Generation                   int64
 	Registrar, Owner, Thumbprint string
+	Person, ProjectScope         string
+	Projects                     []string
 	Bootstrapped                 bool
 }
 
-const actorBindingColumns = `id::text, session, actor_uid, generation, registrar, owner, thumbprint, bootstrapped`
+const actorBindingColumns = `id::text, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, bootstrapped`
 
 func readActorBinding(row pgx.Row) (ActorBinding, error) {
 	var b ActorBinding
-	err := row.Scan(&b.ID, &b.Session, &b.ActorUID, &b.Generation, &b.Registrar, &b.Owner, &b.Thumbprint, &b.Bootstrapped)
+	err := row.Scan(&b.ID, &b.Session, &b.ActorUID, &b.Generation, &b.Registrar, &b.Owner, &b.Thumbprint,
+		&b.Person, &b.ProjectScope, &b.Projects, &b.Bootstrapped)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ActorBinding{}, ErrActorBindingUnavailable
 	}
@@ -33,28 +38,41 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding) (ActorBinding, error) {
 	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
-	_, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint)
-		select $1, $2, $3, $4, $5, $6, $7 where not exists (
+	_, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (
 			select 1 from oauth_actor_bindings where session = $2 and generation >= $4)
-		on conflict do nothing`, uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner, b.Thumbprint)
+		on conflict do nothing`, uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner, b.Thumbprint,
+		b.Person, b.ProjectScope, b.Projects)
 	if err != nil {
 		return ActorBinding{}, fmt.Errorf("register actor binding: %w", err)
 	}
-	// Read the committed row even on a retry. A conflicting write never changes its key.
+	// Read the committed row even on a retry. A conflicting write never changes its key or grant.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, err
 	}
-	if stored.ActorUID == b.ActorUID && stored.Generation == b.Generation && stored.Registrar == b.Registrar && stored.Owner == b.Owner && stored.Thumbprint == b.Thumbprint {
+	if stored.ActorUID == b.ActorUID && stored.Generation == b.Generation && stored.Registrar == b.Registrar && stored.Owner == b.Owner &&
+		stored.Thumbprint == b.Thumbprint && stored.Person == b.Person && stored.ProjectScope == b.ProjectScope && slices.Equal(stored.Projects, b.Projects) {
 		return stored, nil
 	}
 	return ActorBinding{}, ErrActorBindingUnavailable
 }
 
-// ActorBindingForSession locks the active generation when called in the mint transaction.
+// ActorBindingForSession locks the session's live generation when called in a transaction.
 func (s *Store) ActorBindingForSession(ctx context.Context, session string) (ActorBinding, error) {
 	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
 		from oauth_actor_bindings where session = $1 and ended_at is null for update`, session))
+}
+
+// LiveActorBinding locks the live binding id names when called in the mint transaction, as
+// EndActorBinding does, so an end that follows the mint turns the minted token off.
+func (s *Store) LiveActorBinding(ctx context.Context, id string) (ActorBinding, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return ActorBinding{}, ErrActorBindingUnavailable
+	}
+	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
+		from oauth_actor_bindings where id = $1 and ended_at is null for update`, parsed))
 }
 
 // TrackActorToken runs in the transaction holding the live binding's row lock.
@@ -78,8 +96,8 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	defer s.Rollback(ctx)
 	db := s.db(ctx)
 	// An ended row also fences a first registration that has not committed or has not arrived.
-	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, ended_at)
-		values ($1, $2, $3, $4, $5, $6, '', now()) on conflict (session, generation) do nothing`,
+	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
+		values ($1, $2, $3, $4, $5, $6, '', '', '', '{}', now()) on conflict (session, generation) do nothing`,
 		uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner); err != nil {
 		return err
 	}

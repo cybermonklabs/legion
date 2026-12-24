@@ -363,7 +363,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 	}
 	decided := session.Decided
-	held := p.heldRefusal(ctx, decided.Person)
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
 	if p.isPilotExchange(session.Principal, subjectTokenType) && (read || placeholderTrade) {
 		p.writeError(ctx, w, request, oauth2.ErrInvalidScope.WithHint("The actor pilot exchanges for its configured session access token only."))
@@ -373,6 +372,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	binding, err := p.actorBootstrap(ctx, subjectTokenType, session, &decided)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	held := p.heldRefusal(ctx, decided.Person)
 	if err := p.projectAccess(ctx, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -400,12 +405,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
-	binding, err := p.actorBootstrap(txCtx, subjectTokenType, session, decided)
-	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
+	if binding.ID != "" {
+		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
 	}
-	stampActorClaims(&decided, binding)
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {
 			p.writeError(ctx, w, request, err)
