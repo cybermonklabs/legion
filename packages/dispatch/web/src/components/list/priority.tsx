@@ -318,7 +318,7 @@ export function PriorityTag({
   const opensTooltip = tooltip && words !== undefined;
   const tag = (
     <span
-      className={`inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap ${priorityBadge[level].bg} ${priorityBadge[level].text}`}
+      className={`inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap ${priorityBadge[level].bg} ${priorityBadge[level].text}`}
       data-design-focus={opensTooltip ? "" : undefined}
       data-inbox-priority={`P${level}`}
       data-list-part="priority"

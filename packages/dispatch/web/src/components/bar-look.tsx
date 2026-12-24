@@ -74,7 +74,7 @@ function Glyph({ children }: { children: ReactNode }): ReactNode {
 
 export function textGlyph(char: string): ReactNode {
   return (
-    <span aria-hidden="true" className="text-sm leading-none">
+    <span aria-hidden="true" className="text-sm">
       {char}
     </span>
   );

@@ -208,7 +208,7 @@ export async function auditControlsWithFinger(page: Page): Promise<void> {
 
 const PRESS_SQUARE_STYLE = `<style>
   .ds-control { position: relative; }
-  .ds-control::after {
+  .ds-control::before {
     content: ""; position: absolute; left: 50%; top: 50%;
     width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
   }
