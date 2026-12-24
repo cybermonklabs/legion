@@ -52,6 +52,10 @@ build:remote --build_event_publish_all_actions
 build:remote --jobs=256
 
 build:race --@rules_go//go/config:race
+# The race detector slows a test several times over, so a moderate (medium) test gets the long
+# category's 900 s under --config=race. Name --config=race after --config=ci, whose
+# --test_timeout it replaces.
+test:race --test_timeout=60,900,900,4200
 
 build:basebuild --@rules_go//go/config:tags=basebuild
 build:e2e --@rules_go//go/config:tags=e2e
