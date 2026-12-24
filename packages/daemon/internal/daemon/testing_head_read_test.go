@@ -500,7 +500,7 @@ func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *test
 				if err != nil || pr == nil {
 					return fmt.Errorf("read pull request 86: %v (recorded %t)", err, pr != nil)
 				}
-				standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, records, tx, *pr)
+				standing, _, err = workflow.TestingStepOfPullRequest(ctx, records, tx, *pr)
 				return err
 			}); err != nil {
 				t.Fatalf("read where pull request 86's task stands: %v", err)
@@ -608,7 +608,7 @@ func TestATestingHeadReadOfAPlanTestingStepReadsWhereNoTaskHoldsTheBranch(t *tes
 					return fmt.Errorf("read pull request 86: %v (recorded %t)", err, pr != nil)
 				}
 				task = pr.Task
-				standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, records, tx, *pr)
+				standing, _, err = workflow.TestingStepOfPullRequest(ctx, records, tx, *pr)
 				return err
 			}); err != nil {
 				t.Fatalf("read the task of pull request 86 and where it stands: %v", err)
