@@ -14,7 +14,6 @@ import (
 )
 
 func TestProjectReleaseMoveJobContract(t *testing.T) {
-	// Not parallel: it sets LEGION_DAEMON_URL for the command in this process.
 	const route = "/legion/v1/operator/project/release"
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

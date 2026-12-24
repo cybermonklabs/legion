@@ -19,32 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// questionMapRevisionsVersion is the migration that keeps the question map's revisions: its
-// tables, its bumps and the functions its triggers run, and no trigger.
 const questionMapRevisionsVersion = 20261203165018
 
-// questionMapTriggerTables are the nine tables whose triggers move the question map's revisions,
-// in alphabetical order. The triggers of each are a migration of their own, the nine right above
-// questionMapRevisionsVersion in that order (questionMapTriggerVersion).
 var questionMapTriggerTables = []string{
 	"artifact_versions", "artifacts", "asks", "comments", "document_blocks",
 	"graph_nodes", "graph_tuples", "project_access", "projects",
 }
 
-// questionMapTriggerVersion is the version of the migration that creates the triggers of
-// questionMapTriggerTables[i].
 func questionMapTriggerVersion(i int) int {
 	return questionMapRevisionsVersion + 1 + i
 }
 
-// questionMapRevisionsFirstTextFile is e46dcf5c's text of questionMapRevisionsVersion, which
-// created the twenty-one triggers of the nine tables, and two on messages, in its one transaction.
-// storetest embeds the same file (OpenAtQuestionMapRevisionsFirstText); this package cannot import
-// storetest, which imports it, so it reads the file from the package directory a test runs in.
 const questionMapRevisionsFirstTextFile = "storetest/testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"
 
-// upFileOf is the name of set's forward migration of version, ok false where set holds none or
-// more than one.
 func upFileOf(set fs.FS, version int) (string, bool) {
 	names, err := fs.Glob(set, fmt.Sprintf("migrations/%d_*.up.sql", version))
 	if err != nil || len(names) != 1 {
@@ -53,7 +40,6 @@ func upFileOf(set fs.FS, version int) (string, bool) {
 	return strings.TrimPrefix(names[0], "migrations/"), true
 }
 
-// questionMapUpFile is the name of the embedded forward migration of version.
 func questionMapUpFile(t *testing.T, version int) string {
 	t.Helper()
 	name, ok := upFileOf(migrationFiles, version)
@@ -63,15 +49,10 @@ func questionMapUpFile(t *testing.T, version int) string {
 	return name
 }
 
-// questionMapTrigger is one trigger a migration text creates: its table, and its definition as
-// Postgres's own parser reads it, deparsed without `or replace`, so that a create and a replace of
-// one trigger read alike, and two texts that differ only in white space, case or comments too.
 type questionMapTrigger struct {
 	table, definition string
 }
 
-// parsedStatements is sql's statements as Postgres's own parser (libpg_query, through go-pgquery,
-// which pgmigrate's loader parses non-transactional migrations with) reads them.
 func parsedStatements(sql string) ([]*pg_query.RawStmt, error) {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
@@ -80,7 +61,6 @@ func parsedStatements(sql string) ([]*pg_query.RawStmt, error) {
 	return tree.GetStmts(), nil
 }
 
-// triggerDefinition is s deparsed without `or replace`.
 func triggerDefinition(s *pg_query.CreateTrigStmt) (string, error) {
 	plain := proto.Clone(s).(*pg_query.CreateTrigStmt)
 	plain.Replace = false
@@ -89,9 +69,6 @@ func triggerDefinition(s *pg_query.CreateTrigStmt) (string, error) {
 	}})
 }
 
-// questionMapTriggersOfFirstText is each trigger first, e46dcf5c's text of
-// questionMapRevisionsVersion, creates on one of questionMapTriggerTables, by name: its two
-// triggers on messages are left out, since no text of this tree may create them.
 func questionMapTriggersOfFirstText(first string) (map[string]questionMapTrigger, error) {
 	statements, err := parsedStatements(first)
 	if err != nil {
@@ -112,8 +89,6 @@ func questionMapTriggersOfFirstText(first string) (map[string]questionMapTrigger
 	return triggers, nil
 }
 
-// triggerChange says how node creates, replaces, drops, renames, enables, disables or ties to an
-// extension a trigger, "" where it does none of those.
 func triggerChange(node *pg_query.Node) string {
 	switch {
 	case node.GetCreateTrigStmt() != nil:
@@ -139,7 +114,6 @@ func triggerChange(node *pg_query.Node) string {
 	return ""
 }
 
-// addRelations adds to into the name of every relation a RangeVar anywhere in m names.
 func addRelations(m protoreflect.Message, into map[string]bool) {
 	if relation, ok := m.Interface().(*pg_query.RangeVar); ok {
 		into[relation.GetRelname()] = true
@@ -157,7 +131,6 @@ func addRelations(m protoreflect.Message, into map[string]bool) {
 	})
 }
 
-// amongTheNine is the names of questionMapTriggerTables that names holds, in that order.
 func amongTheNine(names []string) []string {
 	var among []string
 	for _, table := range questionMapTriggerTables {
@@ -168,21 +141,8 @@ func amongTheNine(names []string) []string {
 	return among
 }
 
-// questionMapTriggerSplitProblems names each way set, a migration set laid out as the embedded one
-// (its files under migrations/), breaks the split of the question map's triggers, against first,
-// e46dcf5c's text of questionMapRevisionsVersion; none where it keeps it:
-//
-//   - questionMapRevisionsVersion's forward migration creates, replaces, drops, renames, enables,
-//     disables or ties to an extension no trigger;
-//   - the forward migration of questionMapTriggerVersion(i) names questionMapTriggerTables[i] and
-//     no other of the nine, in its parse tree and as pgmigrate.TouchedTables reads it from the
-//     text;
-//   - those nine migrations together create, each with `or replace`, exactly the triggers first
-//     creates on the nine tables, each once, on the same table and with the same definition.
 func questionMapTriggerSplitProblems(set fs.FS, first string) []string {
 	var problems []string
-	// read is the name, text and statements of the set's forward migration of version, which must
-	// hold holds; ok false, with the problem added, where the set holds none or it cannot be read.
 	read := func(version int, holds string) (string, string, []*pg_query.RawStmt, bool) {
 		name, ok := upFileOf(set, version)
 		if !ok {
@@ -271,7 +231,6 @@ func questionMapTriggerSplitProblems(set fs.FS, first string) []string {
 	return problems
 }
 
-// requireAProblemNaming fails t unless one of problems holds every one of words.
 func requireAProblemNaming(t *testing.T, problems []string, words ...string) {
 	t.Helper()
 	for _, problem := range problems {
@@ -287,14 +246,10 @@ func requireAProblemNaming(t *testing.T, problems []string, words ...string) {
 	t.Errorf("no problem names %q; the check answered:\n%s", words, strings.Join(problems, "\n"))
 }
 
-// questionMapStoredTrigger is one trigger as a database holds it: its table, pg_get_triggerdef's
-// text of it and its pg_trigger.tgenabled.
 type questionMapStoredTrigger struct {
 	table, definition, enabled string
 }
 
-// questionMapStoredTriggers is each trigger of names that database holds on a table of its own
-// schema, by name.
 func questionMapStoredTriggers(t *testing.T, ctx context.Context, database *Store, names []string) map[string]questionMapStoredTrigger {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
@@ -320,8 +275,6 @@ func questionMapStoredTriggers(t *testing.T, ctx context.Context, database *Stor
 	return stored
 }
 
-// requireTheHeadsTriggers fails t naming each trigger of head that database holds otherwise, or
-// lacks.
 func requireTheHeadsTriggers(t *testing.T, which string, database, head map[string]questionMapStoredTrigger) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(head)) {
@@ -335,30 +288,6 @@ func requireTheHeadsTriggers(t *testing.T, which string, database, head map[stri
 	}
 }
 
-// The question map's revisions are moved by twenty-one triggers on nine tables, and each table's
-// triggers are a migration of their own, so no migration transaction holds one of those tables'
-// locks while it waits for another's: the server writes graph_nodes before comments and
-// document_blocks, and artifact_versions and graph_nodes in both orders, and the release before
-// serves while the migrations run, so one transaction that took two of those locks could close a
-// cycle with one of its writes, as e46dcf5c's text of 20261203165018, which created all of them in
-// one transaction, could.
-//
-// It reads the embedded set and holds, by Postgres's own parser, that 20261203165018 creates,
-// replaces, drops, renames, enables, disables and ties to an extension no trigger; that the nine
-// migrations right above it each name one of the nine tables alone, in their parse trees and in
-// pgmigrate.TouchedTables; and that together they create, with `or replace`, exactly the
-// twenty-one triggers e46dcf5c's text creates on the nine tables, each with the same definition
-// (questionMapTriggerSplitProblems). Its controls put two sets through the same check, which must
-// fail naming what each breaks: one whose project_access migration also creates the projects
-// trigger, and one whose graph_tuples migration leaves one trigger out; and a third whose
-// 20261203165018 creates a trigger.
-//
-// Then, on Postgres, each of the twenty-one triggers is the same, by pg_get_triggerdef and
-// tgenabled, on a database that ran e46dcf5c's text, on one this tree migrated from empty, and on
-// the first once this tree's Migrate has moved it to the head, as the next release's boot does.
-// And on a database migrated through 20261203165018, each trigger migration, applied in a
-// transaction of its own, holds relation locks on its own table alone of the nine just before
-// its commit.
 func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

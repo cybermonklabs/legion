@@ -8,27 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
-// A version the release before this one writes while it serves beside this build reaches the
-// store even when no tick of this build runs while that release serves.
-//
-// The two builds share one block-index lease (BlockIndexLease), and each period goes to the
-// process whose tick asks for it first. A process of the release before whose ticks fall earlier
-// in each 30 s period than this build's takes every period for as long as it serves, so this
-// build ticks before that process starts and next after it has left, and never while it serves.
-// That tick finds this build serving alone, after a tick that found it alone too, and is not its
-// process's first, so it reads no event (markVersionsAnotherBuildWrote) and moves the cursor to
-// the safe horizon, past the version events that release wrote. Their documents hold no mark,
-// their rows name no node, and the census refuses until someone runs the backfill again.
-//
-// The tester drove exactly that on 2026-11-18 at 460793b3ef29 with legion-envoy-v31.2.0 and this
-// build on one database: this build ticked alone, the previous release joined timed so its ticks
-// came first in each period and took every period while it served, it edited a document, created
-// one and created an issue, and it left; this build's next ticks read `events=0 marked=0
-// another_build=false`, and `census --store` refused at every row it had written.
-//
-// This test is TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore's roll with the
-// tick taken out from between the previous release's writes and its leaving: the tick this build
-// does not get while that release holds the lease.
 func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -87,17 +66,6 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	requireCensusReadsZero(t, database, "after the previous release, which held the block-index lease while it served, left, with no second backfill")
 }
 
-// A document the release before this one creates after this build's first boot and before this
-// build's first tick reaches the store, where no build of this code has run before.
-//
-// R13 starts the cursor at this build's first boot. The code starts it at the build's first tick
-// that reads a proven horizon (readEventsAfterCursor), at that horizon where no build has
-// left a row, which is every first deploy of this code. A process of this build boots during a
-// roll while the release before holds the shared block-index lease, so its first tick comes only
-// once that release has left, and everything that release wrote since this build booted is below
-// the horizon that tick starts the cursor at. The backfill, run during that roll, marks only the
-// documents whose rows it names, so a document that release creates after the backfill holds no
-// mark, its rows name no node, and the census refuses until someone runs the backfill again.
 func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, seeder := blockIndexService(t)

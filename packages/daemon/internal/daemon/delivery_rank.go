@@ -17,10 +17,6 @@ import (
 
 const rankRetryBase = time.Second
 
-// readDeliveryRank starts with the ask that boot left, if any. Each Dispatch call finishes
-// before the fact transaction starts. If an answer names a new project, the reader subscribes
-// to its updates and reads again before applying the answer. A taken decision narrows that
-// subscription and sets the expiry.
 func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 	clock := w.rankReadClock()
 	setProjects := w.setRankProjects
@@ -78,7 +74,7 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 
 func (w *workflowRuntime) foreignRankProjects(projects map[string]int64) []string {
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(projects)), func(project string) bool {
-		return project == w.dispatchProject // the durable always hears its own project
+		return project == w.dispatchProject
 	})
 }
 
@@ -92,8 +88,6 @@ func (w *workflowRuntime) updateRankProjects(ctx context.Context, setProjects fu
 	return err
 }
 
-// fetchWatchedDeliveryRank keeps the earlier decision's projects subscribed while it reads.
-// Each retry adds subjects, so only a read made with every named subject already covered can stand.
 func (w *workflowRuntime) fetchWatchedDeliveryRank(ctx context.Context, ask intake.RankAsk, setProjects func(context.Context, []string) error, subscribed []string) (intake.RankDecisionRead, []string) {
 	for {
 		read := w.fetchDeliveryRank(ctx, ask)
@@ -119,8 +113,6 @@ func (w *workflowRuntime) fetchWatchedDeliveryRank(ctx context.Context, ask inta
 	}
 }
 
-// waitForRank waits until a commit wakes the reader or the first outstanding deadline on clock
-// passes.
 func waitForRank(ctx context.Context, clock legionclock.Clock, wake <-chan struct{}, deadlines ...time.Time) bool {
 	var next time.Time
 	for _, at := range deadlines {
@@ -143,10 +135,6 @@ func waitForRank(ctx context.Context, clock legionclock.Clock, wake <-chan struc
 	return true
 }
 
-// fetchDeliveryRank reads the ask's decision from Dispatch. The client's own request timeout
-// bounds the call. A Dispatch with no delivery-rank route is the one unread answer whose line
-// still moves, in the order before the reader release (record.RankReasonNoRoute,
-// record.LineBeforeRank), and each such read logs that once.
 func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.RankAsk) intake.RankDecisionRead {
 	requestedAt := w.rankReadClock().Now()
 	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
@@ -170,7 +158,6 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 	return fact
 }
 
-// rankReadClock is the rank reader's clock, the real clock when none is set (rankClock).
 func (w *workflowRuntime) rankReadClock() legionclock.Clock {
 	if w.rankClock == nil {
 		return legionclock.Real()
@@ -209,8 +196,6 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 	}
 }
 
-// applyRankFact retries the fact, not the network call. It keeps the same id if the store
-// cannot say whether the transaction committed.
 func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact intake.Fact) {
 	for failures := 1; ctx.Err() == nil; failures++ {
 		if _, err := intake.ApplyFact(ctx, w.pool, "delivery-rank", id, fact, w.handlers...); err != nil {

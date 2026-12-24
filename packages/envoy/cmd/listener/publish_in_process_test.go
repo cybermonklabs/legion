@@ -29,9 +29,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// inProcessPath is one listener path that publishes under a message id its request's
-// idempotency_key names: the route it is sent through, the subject its one copy is stored on, the
-// request's body for the key, and whether it is a role send, whose forward carries the id.
 type inProcessPath struct {
 	name    string
 	route   string
@@ -40,7 +37,6 @@ type inProcessPath struct {
 	role    bool
 }
 
-// line is the name of the route's record line.
 func (p inProcessPath) line() string {
 	if p.route == "/v1/messages/send" {
 		return "listener send"
@@ -48,9 +44,6 @@ func (p inProcessPath) line() string {
 	return "listener publish"
 }
 
-// inProcessPaths are the publish route to a team topic and to a topic the stream captures for a
-// source, and the send route to target, a session the rig registers live. The captured topic is
-// Slack's: the route refuses Dispatch's lane and GitHub's lane (publisherLanes).
 func inProcessPaths(target string) []inProcessPath {
 	const team, captured = "notifications.team.in-process", "notifications.slack.legion-test.in_process.message"
 	return []inProcessPath{
@@ -66,8 +59,6 @@ func inProcessPaths(target string) []inProcessPath {
 	}
 }
 
-// roleInProcessPath is the publish route's send to role, whose live holder is holder: its forward
-// is stored on the holder's agent subject.
 func roleInProcessPath(role, holder string) inProcessPath {
 	return inProcessPath{name: "send to a role's live holder", route: "/v1/messages/publish", subject: contracts.LegacyAgentSubject(holder), role: true,
 		body: func(sender, key string) map[string]any {
@@ -75,8 +66,6 @@ func roleInProcessPath(role, holder string) inProcessPath {
 		}}
 }
 
-// requireLeader fails unless the stream's leader is still the member the rig's listener is
-// connected to.
 func (rig *inProcessRig) requireLeader(t *testing.T) {
 	t.Helper()
 	if now := testnats.AwaitStreamCopies(t, rig.js, bus.Stream, 3).Cluster.Leader; now != rig.cluster.Name(rig.leader) {
@@ -84,8 +73,6 @@ func (rig *inProcessRig) requireLeader(t *testing.T) {
 	}
 }
 
-// serve sends body to route, the publish route or the send route, under ctx, and returns its
-// answer.
 func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptest.ResponseRecorder {
 	handler := publishHandler(rig.d, rig.logger)
 	if route == "/v1/messages/send" {
@@ -98,16 +85,12 @@ func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptes
 	return recorder
 }
 
-// attempt serves body to route under ctx on a goroutine of its own, and returns where its answer
-// arrives.
 func (rig *inProcessRig) attempt(ctx context.Context, route, body string) <-chan *httptest.ResponseRecorder {
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- rig.serve(ctx, route, body) }()
 	return answer
 }
 
-// requireOneCopy waits until the stream holds one copy on subject more than before, the count
-// the row read before it sent anything, and fails on any other count.
 func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subject string, before uint64) {
 	t.Helper()
 	testwait.Until(t, "the stream to store the message on "+subject, func() (uint64, bool) {
@@ -119,8 +102,6 @@ func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subje
 	}
 }
 
-// outcomes is each record line route wrote for a request from sender, as "<outcome> charged" or
-// "<outcome> free": charged where the line names the sender, which is a message that cost it one.
 func (rig *inProcessRig) outcomes(path inProcessPath, sender string) []string {
 	var got []string
 	for _, line := range linesIn(rig.logs.String(), path.line(), map[string]any{"source_session": sender}) {
@@ -134,7 +115,6 @@ func (rig *inProcessRig) outcomes(path inProcessPath, sender string) []string {
 	return got
 }
 
-// requireOutcomes fails unless the record lines of sender's requests are want, in any order.
 func (rig *inProcessRig) requireOutcomes(t *testing.T, path inProcessPath, sender string, want ...string) {
 	t.Helper()
 	slices.Sort(want)
@@ -143,7 +123,6 @@ func (rig *inProcessRig) requireOutcomes(t *testing.T, path inProcessPath, sende
 	}
 }
 
-// forwardAttempts is the attempts of each role send delivery line for the dedupe key key.
 func (rig *inProcessRig) forwardAttempts(key string) []float64 {
 	var attempts []float64
 	for _, line := range linesIn(rig.harness.logs.String(), "listener publish role send", map[string]any{"dedupe_key": bus.PublishDedupePrefix + key}) {
@@ -153,32 +132,6 @@ func (rig *inProcessRig) forwardAttempts(key string) []float64 {
 	return attempts
 }
 
-// A resend that reaches a three-copy stream while its earlier attempt is still being stored is
-// refused by the stream as a publish whose message id is still in process: the leader holds the
-// id's dedupe entry with no sequence yet. The listener publishes again until the earlier attempt
-// is stored and its answer names that copy (publishPastInProcess), so both attempts are answered
-// 200 and the stream holds one copy. It is never answered 503 bus_unavailable, "the message bus
-// did not answer": the bus answered, and the sender would be told its message was not taken
-// when its first attempt was.
-//
-// The rows are each path of the listener that publishes under a message id the sender's
-// idempotency key names: the publish route to a team topic and to a topic the stream captures,
-// the send route to a session, and the publish route's send to a role's live holder, whose
-// forward carries one Nats-Msg-Id on every attempt (startRoleForward). The two attempts go out
-// while every copy's store of the first is held (testnats.Cluster.HoldStores), and the release
-// comes once the leader has been handed both.
-//
-// The charge is each route's own rule. The send and the topic publish charge the stored copy and
-// forgive the attempt the stream answered with it (senderCharge.published). A role send charges
-// every confirmed forward, a duplicate's too (sendToRole), and the refused forward is sent again
-// inside that one forward, so each role send makes one attempt, where a refused forward counted
-// as one that failed makes a second.
-//
-// Both attempts the leader is handed carry one Nats-Msg-Id, which is what makes the stream refuse
-// the second as in process. That is the control of the delivery exception's row
-// (TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce), which requires
-// the header absent on what the leader is handed.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's first publish at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored(t *testing.T) {
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
@@ -225,18 +178,6 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThat
 	}
 }
 
-// A role resend whose first forward's window ends while the earlier send's forward is still in
-// process gets the stored copy from its next forward. The first forward is sent again while the
-// stream refuses it as in process, until its window ends (publishPastInProcess). The result
-// names both the earlier in-process forward and the end of the window, not just a refusal.
-//
-// The forward failed without a permanent refusal, so it costs the sender one. The next
-// forward, answered Duplicate once the earlier forward is stored, is the resend's 200.
-// Both sends are charged (sendToRole), and the stream holds one forward.
-//
-// The resend's first forward runs on a fake clock. The test ends its window after it sees
-// the forward sent again, which only happens once the stream has refused its first send.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier forward at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *testing.T) {
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
@@ -249,9 +190,6 @@ func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNext
 	var forwards atomic.Int32
 	forward := rig.d.delivery.forwardRole
 	clk := clocktest.New(time.Unix(0, 0))
-	// Each send's wait for the stream's reply ends with the forward's window, which
-	// startRoleForward arms on clk, so only the test's move of clk below ends it; the window is
-	// the fake's, and no verdict depends on a wall-clock duration.
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
@@ -305,27 +243,8 @@ func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNext
 	}
 }
 
-// inProcessBudget is the request deadline a request whose budget ends in process is sent under.
-// The route's budget is the earlier of its own (sendRequestBudget, publishDeliveryWindow for a role
-// send) and the request's, so this ends it early, while the earlier attempt's store is still held.
 const inProcessBudget = time.Second
 
-// A request whose budget ends while the stream still refuses its publish as in process under an
-// earlier attempt of the same message is answered 503 with Retry-After and code maybe_stored,
-// under earlierAttemptInProcessPrefix and the outcome earlier_attempt_in_process: the stream may
-// yet store that earlier attempt, and it does once its store is released. It is never
-// the 503 "the message bus did not answer", nor a role send's 504 "was not stored". The earlier
-// attempt, whose own acknowledgement never came, may have stored the message too, and is answered
-// 503 maybe_stored, a role send's as the send and the topic publish's, charged.
-//
-// What the resend costs turns on its own sends. A resend whose every send was answered, the last
-// one refused, before its budget ended stored nothing of its own and costs nothing: the rig ends
-// its request once its second send has returned its refusal. A resend whose last send went out
-// unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
-// that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as a forward that may have stored the message costs one
-// (sendToRole), and the window's end answers it 503 maybe_stored (windowEnded).
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's earlier attempt at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
@@ -376,8 +295,6 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsI
 			}
 			release := rig.cluster.HoldStores(t, hooks, bus.Stream, row.path.subject)
 
-			// Role forwards still use the wall clock inside the bus, not the acknowledgement
-			// clock used by PublishStoredAck. Keep that row on the real forward path.
 			newAttemptClock := func(hold *sendHold) (context.Context, context.CancelFunc, func()) {
 				if row.path.role {
 					ctx, cancel := context.WithTimeout(t.Context(), inProcessBudget)
@@ -410,9 +327,6 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsI
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
 			release()
-			// The earlier attempt's publish, a role forward or a topic publish alike, went out and
-			// was never acknowledged, so the stream may hold it: the 503 maybe_stored, never a 504
-			// that would tell its sender nothing was stored.
 			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
 			if earlier.Code != earlierStatus {
 				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
@@ -439,14 +353,6 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsI
 	}
 }
 
-// A hand-off resend that reaches a three-copy stream while its earlier attempt is still being
-// stored is refused as still in process (bus.ErrDuplicateInProcess) under the hand-off's MsgId,
-// which every attempt of one envelope derives alike. The hand-off publishes again until the
-// earlier attempt is stored and the answer names that copy (publishPastInProcess), so the resend
-// is handed off as a duplicate and never fails: a failed hand-off is the send route's and the
-// role routes' 503 and the agent subject give-up's NAK. The earlier attempt is handed off as no
-// duplicate, and the stream holds one hand-off.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t *testing.T) {
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
@@ -486,10 +392,6 @@ func TestForcedOrderAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredD
 	rig.requireOneCopy(t, ctx, subject, before)
 }
 
-// stoppedAgentHandoff is a hand-off over the rig's listener for handoffAgent, a stopped
-// implementer of the project infra, which says it answers. The registries are on the package's
-// shared server, as the rig's other reads are, so a held store holds the hand-off's publish over
-// the rig's listener and none of its reads.
 func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
@@ -513,16 +415,6 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 		agents: newLegionAgentRegistry(agents), logger: rig.logger}
 }
 
-// The agent subject's give-up hands a message off within its window (handoffGiveUpWindow) and no
-// longer. While an earlier attempt of the same hand-off is still in process, as a hold of every
-// copy's store of it leaves it, the stream refuses every publish of the give-up's hand-off as in
-// process (bus.ErrDuplicateInProcess), and publishPastInProcess publishes again until its context
-// ends.
-// The window is that context: the give-up returns once it ends, records the failed hand-off (its
-// line and its count) and NAKs the message to be tried again, rather than publishing again for as
-// long as the earlier attempt is not stored, which a stream that lost its quorum may never store.
-// Expire the actual give-up budget on the fake while the earlier attempt's store is still held.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t *testing.T) {
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
@@ -534,8 +426,6 @@ func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillI
 	subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
 	item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+id.New(), "agent")
 
-	// The message the give-up finalizes: one bound to a subscription, with a reply subject the
-	// test reads, so its NAK is heard where a durable message's would reach the server.
 	conn := rig.harness.client.Conn
 	nakInbox := natsgo.NewInbox()
 	naks, err := conn.SubscribeSync(nakInbox)
@@ -572,8 +462,6 @@ func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillI
 		answered <- offered
 	}()
 	defer fake.Set(deadline)
-	// The give-up's retry is a marker after its first refusal. It must retry while
-	// the fake still stands at the start of the window.
 	testwait.Until(t, fmt.Sprintf("the give-up window armed for %v and the leader to receive its first publish and retry", deadline), func() (string, bool) {
 		select {
 		case <-answered:

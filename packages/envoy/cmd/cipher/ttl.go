@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/ttl.go
 package main
 
 import (
@@ -10,13 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// ttlFlag is --ttl's usage line, the request form's and the exec form's alike.
 const ttlFlag = "how long the grant lasts, a whole number of seconds such as 2m or 90s; unset, it lasts 15 minutes when any secret is human tier and 12 hours otherwise, or until this session ends when every secret is tagged default-grant=session"
 
-// ttlSeconds is --ttl's value as the whole seconds a request object signs: nil when flags never
-// set it, and an error for a value that is not a positive whole number of seconds or is past the
-// most the broker records (record.ValidLifetime), so `--ttl 0` is refused rather than read as
-// unset.
 func ttlSeconds(flags *flagSet, ttl time.Duration) (*int, error) {
 	if !flagGiven(flags, "ttl") {
 		return nil, nil
@@ -28,15 +22,6 @@ func ttlSeconds(flags *flagSet, ttl time.Duration) (*int, error) {
 	return &seconds, nil
 }
 
-// grantedLifetime checks that the broker gave result's grant the lifetime --ttl asked for. A
-// broker or agent-secrets-helper from before --ttl drops the lifetime without refusing the
-// request, and the grant would then last longer than asked. What this invocation made is ended
-// before it can release a secret: the grant it was given, or the request it left pending. What an
-// earlier call made is never ended: an approved grant the broker reused (it carries a record), and
-// a pending request this call joined (`coalesced`, which a broker from before --ttl answers for
-// any request naming the same secrets, whatever lifetime either asked for); the error names it.
-// This check stays: a client can meet an older broker or helper on every future independent
-// rollout.
 func grantedLifetime(ctx context.Context, c *client, signer Signer, result RequestResult, ttl *int) error {
 	if ttl == nil || result.State == "denied" || (result.LifetimeSeconds != nil && *result.LifetimeSeconds == *ttl) {
 		return nil
