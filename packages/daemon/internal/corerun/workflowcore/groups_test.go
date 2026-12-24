@@ -378,9 +378,9 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
-	if !reflect.DeepEqual(task.Needs, []string{"b"}) || !task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
+	if !reflect.DeepEqual(task.Needs, []string{"b"}) || task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
 		task.PullRepo != "sjawhar/legion" || task.PullNumber != 42 {
-		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request sjawhar/legion#42 open at h4", task)
+		t.Errorf("the implementation task reads %+v, want need b, no preparation block, no owner's retro and its own pull request sjawhar/legion#42 open at h4", task)
 	}
 	if !s.OutOfWorkflow {
 		t.Error("the issue's status is outside the workflow, but the core reads it as in the workflow")

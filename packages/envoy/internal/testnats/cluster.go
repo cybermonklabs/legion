@@ -460,29 +460,60 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 }
 
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
-	var set []string
+	var members []string
+	routes := map[string][]RouteConn{}
 	for i, server := range c.Servers {
 		srv := server.natsServer()
 		if srv == nil {
 			continue
 		}
-		routes, err := read(srv)
+		infos, err := read(srv)
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", c.Name(i), err)
 		}
+		members = append(members, c.Name(i))
+		for _, info := range infos {
+			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, Start: info.Start})
+		}
+	}
+	return SettledRoutes(members, routes)
+}
+
+// RouteConn is one route connection a member reports, as nats-server's route monitor (Routez,
+// /routez) names its fields: rid, remote_name, account and start.
+type RouteConn struct {
+	Rid     uint64
+	Peer    string
+	Account string
+	Start   time.Time
+}
+
+// SettledRoutes is the route connections of members, each member's from routes, as member, route
+// id and peer, sorted and joined, or an error naming the first member, in members' order, whose
+// routes are not settled: it routes to every other member over at least one pool connection, and
+// each of its route connections started at least routeSettle ago. A caller compares two of its
+// answers, read around the step that needs the settled routes, to see that nothing registered in
+// between: AwaitReady reads around the members' records, and a real hub's start around a placement
+// probe. A connection pinned to an account (Account, "$SYS" for the system account's) does not
+// count toward a peer: it stays up while every pool connection to that peer is down, and the
+// pool's next registration, the first again, clears each member's record of the other
+// (server/route.go:2371-2389).
+func SettledRoutes(members []string, routes map[string][]RouteConn) (string, error) {
+	var set []string
+	for _, member := range members {
 		peers := map[string]bool{}
-		for _, route := range routes {
+		for _, route := range routes[member] {
 			if age := time.Since(route.Start); age < routeSettle {
-				return "", fmt.Errorf("member %s's route %d to %s started %s ago", c.Name(i), route.Rid, route.RemoteName, age.Round(time.Millisecond))
+				return "", fmt.Errorf("member %s's route %d to %s started %s ago", member, route.Rid, route.Peer, age.Round(time.Millisecond))
 			}
 			if route.Account == "" {
-				peers[route.RemoteName] = true
+				peers[route.Peer] = true
 			}
-			set = append(set, fmt.Sprintf("%s/%d/%s", c.Name(i), route.Rid, route.RemoteName))
+			set = append(set, fmt.Sprintf("%s/%d/%s", member, route.Rid, route.Peer))
 		}
-		for j, other := range c.Servers {
-			if j != i && other.running() && !peers[c.Name(j)] {
-				return "", fmt.Errorf("member %s has no pool route to member %s", c.Name(i), c.Name(j))
+		for _, other := range members {
+			if other != member && !peers[other] {
+				return "", fmt.Errorf("member %s has no pool route to member %s", member, other)
 			}
 		}
 	}
