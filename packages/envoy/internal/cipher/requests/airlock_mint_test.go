@@ -878,9 +878,9 @@ func TestAReleaseOfAnAirlockNameCallsNoMinter(t *testing.T) {
 //     first call, where the proxy's read finds the grant ended, takes the entry out and mints
 //     nothing: neither is revoked, since its token is its scope's.
 //
-// The negative control is readRelease's mint and discard restored: each release then mints and
-// revokes a token of its own, and the proxy's first call mints another, so the counts of the
-// first two rows fail.
+// The negative control is readRelease's mint and discard restored: the release's token is given
+// back rather than handed to the proxy, so the first row finds the pod's proxy holding no value
+// generation, and the second, fourth and fifth rows count one revoke more than they want.
 func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
@@ -1060,8 +1060,8 @@ func TestAReleaseWhoseCheckMintsListsTheAppOnce(t *testing.T) {
 // A check's token never crosses pods either: the second pod's first call of a grant whose release
 // handed the first pod its check's token mints a token of its own.
 //
-// The negative control is readRelease's mint and discard restored: the release then mints and
-// revokes a token itself, so the first count fails at two mints and one revoke.
+// The negative control is readRelease's mint and discard restored: the release then mints a token
+// itself, so the first count fails at one token request and no revoke.
 func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)

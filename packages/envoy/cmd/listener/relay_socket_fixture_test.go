@@ -79,6 +79,7 @@ type relaySocketRigConfig struct {
 	closeGrace                time.Duration
 	writeWait                 time.Duration
 	held                      *heldWrites
+	movedAfterAdmission       time.Duration
 	connectOptions            []bus.ConnectOption
 }
 
@@ -120,6 +121,10 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
+}
+
+func withClockMovedAfterAdmission(d time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.movedAfterAdmission = d }
 }
 
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
@@ -208,7 +213,14 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	sockets.now = clock.now
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	var admitted http.Handler = routes
+	if config.movedAfterAdmission > 0 {
+		admitted = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clock.advance(config.movedAfterAdmission)
+			routes.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, admitted))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}
