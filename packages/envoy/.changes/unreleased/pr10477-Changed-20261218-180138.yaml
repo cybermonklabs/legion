@@ -51,9 +51,10 @@ body: |-
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
   text-form reads through the `textreaders` analyzer in nogo and a repository-wide script rule,
   counting each admitted match separately, including module-root packages, a key after any of a
-  pattern's escapes or quantifiers, every access key beside the request message whatever follows
-  it but a shell expansion or a format verb, and nested constant formatting; a query's `?status=`
-  and a key a shell statement assigns after `;`, `&&` or `||` outside quotes stay unread. Stale
+  pattern's escapes or quantifiers, every access key on the request message's line (in Go, in the
+  same statement) whatever follows it but a shell expansion or a format verb, and nested constant
+  formatting; a query's `?status=` and a key that a shell statement assigns outside quotes, after
+  `;`, `&&`, `||` or a declaring keyword or at a line's start in a shell script, stay unread. Stale
   census entries and writer paths are reported only in the separate stale mode. A package that no
   Linux tag set builds gets no nogo pass, so a test over the module's declared Go sources applies
   the same rule to it. The load-test cluster scrapes `/metrics` through Dispatch's HTTP Service on
