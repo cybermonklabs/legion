@@ -70,6 +70,15 @@ export { IconButton, type IconButtonProps } from "./IconButton";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export {
+  Listbox,
+  type ListboxMark,
+  ListboxOption,
+  type ListboxOptionProps,
+  type ListboxProps,
+  ListboxSearch,
+  type ListboxSearchProps,
+} from "./Listbox";
+export {
   Menu,
   MenuCheckboxItem,
   type MenuCheckboxItemProps,
