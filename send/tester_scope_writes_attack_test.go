@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
@@ -76,6 +79,28 @@ func TestTesterAttackADirGuessGetsOneAnswerWhileThePrivateListIsUnreadable(t *te
 	}
 }
 
+// testerStoredRecord reads sessionID's known-session record from the bucket itself, not from the
+// listener's copy, so a write the unsubscribe made before it answered is there to read.
+func testerStoredRecord(t *testing.T, rig *privateRig, sessionID string) (session.KnownSession, bool) {
+	t.Helper()
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := kv.Get(sessionID)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return session.KnownSession{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the record of %s from the bucket: %v", sessionID, err)
+	}
+	var record session.KnownSession
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		t.Fatalf("decode the record of %s: %v (%s)", sessionID, err, entry.Value())
+	}
+	return record, true
+}
+
 // testerSecondRegistration registers target under PRIV twice, as two registrations of one person
 // (two tokens, so two admissions), with the second's known-session record write failed: the record
 // keeps the first registration's title, capabilities and topics under the first's scope while the
@@ -111,7 +136,9 @@ func testerSecondRegistration(t *testing.T, rig *privateRig, target, title, capa
 // The reviewer's item 2 at #12513's e0845dc1: a second registration of the session, under the same
 // projects, writes its scope by a clean stop or a role claim over a record that still holds the
 // first registration's fields. With another title and capabilities the record takes the second's
-// own; with the same title and capabilities the record keeps them (its topics are logged).
+// own. With the same title and capabilities the record keeps them and the first registration's
+// topics: the record carries no stable registration id, so the same projects, title and
+// capabilities are the same registration (the architect's accepted outcome); this half guards it.
 func TestTesterAttackASecondRegistrationsScopeWriteWithTheSameProjectsTakesItsOwnFields(t *testing.T) {
 	t.Parallel()
 	for _, write := range []string{"clean_stop", "claim"} {
@@ -147,6 +174,14 @@ func TestTesterAttackASecondRegistrationsScopeWriteWithTheSameProjectsTakesItsOw
 				}
 				if fields == "other_fields" && slices.ContainsFunc(after.Topics, func(topic string) bool { return strings.HasPrefix(topic, "notifications.team.tester-first") }) {
 					t.Errorf("after the second registration's %s the record keeps the first registration's topics %v", write, after.Topics)
+				}
+				if fields == "same_fields" && !(slices.Contains(after.Topics, "notifications.team.tester-first-a") && slices.Contains(after.Topics, "notifications.team.tester-first-b")) {
+					t.Errorf("after the %s of a registration with the first's projects, title and capabilities the record reads topics %v, want the first registration's kept", write, after.Topics)
+				}
+				if write == "clean_stop" && fields == "same_fields" {
+					reader := testerPersonToken(rig, "ses_tester_priv_reader", "reader", "INFRA", "PRIV")
+					read := rig.call(t, http.MethodGet, reader, "/v1/registry/"+target+"?include=stopped", "")
+					t.Logf("the stopped read by a token naming PRIV answers %d %s", read.Code, read.Body.String())
 				}
 			})
 		}
@@ -212,8 +247,7 @@ func TestTesterAttackAnInterestChangeCreatesNoRecordAndOnlyRemovesTopicsOfAnUnsc
 			}
 			rig.harness.sessionClock.Advance(2*time.Second + 3*time.Millisecond)
 			requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, drop)), http.StatusOK, "the unsubscribe")
-			time.Sleep(300 * time.Millisecond)
-			after, found := rig.deps.known.Get(target)
+			after, found := testerStoredRecord(t, rig, target)
 			t.Logf("%s: before title %q caps %v topics %v last_seen %d; after found %t title %q caps %v topics %v last_seen %d scope %v recorded %t",
 				state, before.Title, before.Capabilities, before.Topics, before.LastSeen, found, after.Title, after.Capabilities, after.Topics, after.LastSeen, after.ScopeProjects(), after.ScopeRecorded())
 			switch state {
@@ -233,6 +267,8 @@ func TestTesterAttackAnInterestChangeCreatesNoRecordAndOnlyRemovesTopicsOfAnUnsc
 					t.Errorf("the interest change added a topic to the unscoped record: %v (before %v)", after.Topics, before.Topics)
 				case after.ScopeRecorded():
 					t.Errorf("the interest change gave the unscoped record a scope: %v", after.ScopeProjects())
+				case after.LastSeen != before.LastSeen:
+					t.Errorf("the interest change moved the unscoped record's last_seen from %d to %d; it only removes topics there", before.LastSeen, after.LastSeen)
 				}
 			default:
 				if !found || slices.Contains(after.Topics, drop) {
