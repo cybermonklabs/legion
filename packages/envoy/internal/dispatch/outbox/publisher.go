@@ -2276,9 +2276,11 @@ func payloadSummary(event model.Event, slug string) string {
 			body = payload.Text
 		}
 		first, _, _ := strings.Cut(body, "\n")
-		return normalizePayloadSummary(event.Project + " controller feed: " + first)
+		if first == "" {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
+		}
+		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
 	}
-	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":
@@ -2323,15 +2325,7 @@ func payloadSummary(event model.Event, slug string) string {
 	} else if event.IssueKey != nil {
 		owner = *event.IssueKey
 	}
-	summary := owner + " " + kind
-	if detail != "" {
-		summary += ": " + detail
-	}
-	return normalizePayloadSummary(summary)
-}
-
-func normalizePayloadSummary(summary string) string {
-	return text.HeadRunes(strings.Join(strings.Fields(summary), " "), 160)
+	return contracts.DispatchPayloadSummary(owner, event.Type, detail)
 }
 
 // stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind
