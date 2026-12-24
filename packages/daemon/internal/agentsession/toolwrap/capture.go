@@ -2,6 +2,7 @@ package toolwrap
 
 import (
 	"errors"
+	"io"
 	"os"
 	"time"
 )
@@ -14,6 +15,7 @@ type outputCapture struct {
 	read, write, spool *os.File
 	forms              []maskForm
 	done               chan error
+	keep               chan bool
 }
 
 func captureOutput(spool *os.File, forms []maskForm) (*outputCapture, error) {
@@ -21,7 +23,7 @@ func captureOutput(spool *os.File, forms []maskForm) (*outputCapture, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &outputCapture{read: r, write: w, spool: spool, forms: forms, done: make(chan error, 1)}, nil
+	return &outputCapture{read: r, write: w, spool: spool, forms: forms, done: make(chan error, 1), keep: make(chan bool, 1)}, nil
 }
 
 func (c *outputCapture) abort() {
@@ -33,11 +35,22 @@ func (c *outputCapture) start() {
 	_ = c.write.Close()
 	go func() {
 		err := maskOutput(c.spool, c.read, c.forms)
-		c.done <- errors.Join(err, c.spool.Close(), c.read.Close())
+		c.done <- errors.Join(err, c.spool.Close())
+		if <-c.keep {
+			// Detached servers may still log. Don't let the closed transcript
+			// stop their writes with SIGPIPE or continue growing the spool.
+			_ = c.read.SetReadDeadline(time.Time{})
+			_, _ = io.Copy(io.Discard, c.read)
+		}
+		_ = c.read.Close()
 	}()
 }
 
 func (w *wrapped) finishCapture() {
+	w.completeCapture(false)
+}
+
+func (w *wrapped) completeCapture(keep bool) {
 	if w.capture == nil {
 		return
 	}
@@ -47,4 +60,5 @@ func (w *wrapped) finishCapture() {
 		_ = w.capture.read.Close()
 	}
 	w.rec.OutputIncomplete = <-w.capture.done != nil
+	w.capture.keep <- keep
 }

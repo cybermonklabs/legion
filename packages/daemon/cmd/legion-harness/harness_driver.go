@@ -234,8 +234,9 @@ func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Id
 	}
 	return executor.New(executor.Config{
 		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap,
-		User:    identity,
-		Resolve: registry.Resolver(), Log: log, Start: procgroup.NoReaper,
+		User:                 identity,
+		EnableToolNamespaces: true,
+		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
 		Logf:     func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 		Activity: activity,
 	})
@@ -524,7 +525,11 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
-	defer ex.Close()
+	defer func() {
+		if err := ex.Shutdown(); err != nil {
+			logger.Warn("executor shutdown could not confirm tool cleanup", "error", err)
+		}
+	}()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	token := rand.Text()
@@ -734,7 +739,11 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	if err != nil {
 		return err
 	}
-	defer ex.Close()
+	defer func() {
+		if err := ex.Shutdown(); err != nil {
+			logger.Warn("executor shutdown could not confirm tool cleanup", "error", err)
+		}
+	}()
 	registration, err := serveExecutor(ctx, log, ex, id, addr, token, url, logger)
 	if err != nil {
 		return err

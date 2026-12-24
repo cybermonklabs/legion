@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -37,7 +39,10 @@ func (s *session) do(eff core.Effect) error {
 		for i, id := range e.Kill {
 			killed[i] = string(id)
 		}
-		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
+		if err := s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)}); err != nil {
+			return err
+		}
+		return s.stopToolScopes(int(e.Turn))
 	case core.MarkMayHaveRun:
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
@@ -55,6 +60,9 @@ func (s *session) do(eff core.Effect) error {
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
 	case core.EndSession:
+		if err := s.stopToolScopes(0); err != nil {
+			return err
+		}
 		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
 			return err
 		}
@@ -63,6 +71,34 @@ func (s *session) do(eff core.Effect) error {
 		return s.publishChildEnd(e)
 	}
 	return fmt.Errorf("an effect the driver does not know: %T", eff)
+}
+
+// stopToolScopes includes normally exited calls and workspace executors replaced
+// since they started. The session's current workspace alone cannot name them.
+func (s *session) stopToolScopes(turn int) error {
+	return s.d.stopToolScopes(s.ctx(), s.id, s.lease.epoch, turn)
+}
+
+func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64, turn int) error {
+	ids, err := d.cfg.Log.ToolExecutors(ctx, sid, turn)
+	if err != nil {
+		return fmt.Errorf("find workspace executors with tool calls: %w", err)
+	}
+	for _, id := range ids {
+		callCtx, cancel := d.cfg.Clock.WithTimeout(ctx, DefaultExecutorCallTimeout)
+		ex, err := d.cfg.CurrentExecutor(callCtx, id)
+		if err == nil {
+			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, Turn: turn, All: turn == 0})
+		}
+		cancel()
+		if err != nil {
+			d.cfg.Logger.Warn("driver: could not confirm tool namespace cleanup", "session", sid, "turn", turn, "executor", id, "error", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // write appends one decision fenced by the lease's epoch and feeds the log up to it.
@@ -149,6 +185,7 @@ func (s *session) runTool(call core.CallID) error {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
+	run.Turn = plan.Turn
 	if len(s.d.cfg.ToolSecrets) != 0 {
 		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
 		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))

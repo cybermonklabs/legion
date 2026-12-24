@@ -52,24 +52,28 @@ type ProcessRef struct {
 // (/proc/<pid>/stat field 22), so a pid the kernel gave to another process is never taken for
 // the call's. The executor deletes a record once the log holds its call's result.
 type Record struct {
-	State            State        `json:"state"`
-	Session          uuid.UUID    `json:"session"`
-	Call             string       `json:"call"`
-	Epoch            int64        `json:"epoch"`
-	Supervisor       int          `json:"supervisor_pid,omitempty"`
-	SupervisorStart  uint64       `json:"supervisor_start,omitempty"`
-	PID              int          `json:"pid,omitempty"`
-	PGID             int          `json:"pgid,omitempty"`
-	Start            uint64       `json:"start,omitempty"`
-	Output           string       `json:"output_path"`
-	DeadlineAt       time.Time    `json:"deadline_at,omitzero"`
-	ExitCode         *int         `json:"exit_code,omitempty"`
-	Signal           string       `json:"signal,omitempty"`
-	Ended            Ending       `json:"ended,omitempty"`
-	RunNS            int64        `json:"run_ns,omitempty"`
-	GroupStopped     bool         `json:"group_stopped,omitempty"`
-	GroupRemaining   []ProcessRef `json:"group_remaining,omitempty"`
-	OutputIncomplete bool         `json:"output_incomplete,omitempty"`
+	State            State               `json:"state"`
+	Session          uuid.UUID           `json:"session"`
+	Call             string              `json:"call"`
+	Epoch            int64               `json:"epoch"`
+	Supervisor       int                 `json:"supervisor_pid,omitempty"`
+	SupervisorStart  uint64              `json:"supervisor_start,omitempty"`
+	PID              int                 `json:"pid,omitempty"`
+	PGID             int                 `json:"pgid,omitempty"`
+	Start            uint64              `json:"start,omitempty"`
+	Output           string              `json:"output_path"`
+	DeadlineAt       time.Time           `json:"deadline_at,omitzero"`
+	ExitCode         *int                `json:"exit_code,omitempty"`
+	Signal           string              `json:"signal,omitempty"`
+	Ended            Ending              `json:"ended,omitempty"`
+	RunNS            int64               `json:"run_ns,omitempty"`
+	GroupStopped     bool                `json:"group_stopped,omitempty"`
+	GroupRemaining   []ProcessRef        `json:"group_remaining,omitempty"`
+	OutputIncomplete bool                `json:"output_incomplete,omitempty"`
+	Namespace        bool                `json:"namespace,omitempty"`
+	Turn             int                 `json:"turn,omitempty"`
+	Background       []BackgroundProcess `json:"background,omitempty"`
+	Published        bool                `json:"published,omitempty"`
 }
 
 // ErrMalformedRecord means the record exists but cannot name a process or result reliably.

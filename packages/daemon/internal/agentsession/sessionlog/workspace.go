@@ -182,3 +182,29 @@ func directoryOwner(ctx context.Context, tx pg.Tx, owner string, root uuid.UUID)
 	}
 	return result, nil
 }
+
+func (l *PG) ToolExecutors(ctx context.Context, sid uuid.UUID, turn int) ([]string, error) {
+	rows, err := l.pool.QueryText(ctx, `select distinct start.body ->> 'executor_id'
+		from events start
+		where start.session_id = $1 and start.kind = 'tool_started' and start.author = 'executor'
+		and coalesce(start.body ->> 'executor_id', '') <> ''
+		and ($2::int = 0 or exists (
+			select 1 from events planned
+			where planned.session_id = $1 and planned.kind = 'tool_planned'
+			and planned.body ->> 'call_id' = start.body ->> 'call_id'
+			and (planned.body ->> 'turn')::int = $2))
+		order by 1`, sid, turn)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

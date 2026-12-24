@@ -9,6 +9,9 @@ go_library(
         "gate.go",
         "group_linux.go",
         "mask.go",
+        "namespace.go",
+        "namespace_linux.go",
+        "namespace_other.go",
         "record.go",
         "toolwrap.go",
     ],
@@ -26,4 +29,26 @@ go_test(
     size = "small",
     srcs = ["mask_test.go"],
     embed = [":toolwrap"],
+)
+
+# Run a short coverage-guided fuzz pass in addition to the seed corpus above.
+# Compile mask.go into this test binary so the matcher itself is instrumented.
+# keep
+go_test(
+    name = "mask_fuzz_test",
+    size = "small",
+    srcs = [
+        "mask.go",
+        "mask_fuzz_main_test.go",
+        "mask_test.go",
+    ],
+    args = [
+        "-test.run=^$",
+        "-test.fuzz=^FuzzMaskAcrossChunks$",
+        "-test.fuzztime=5s",
+        "-test.parallel=2",
+    ],
+    deadline = 60,
+    env = {"LEGION_MASK_FUZZ": "1"},
+    gc_goopts = ["-d=libfuzzer"],
 )

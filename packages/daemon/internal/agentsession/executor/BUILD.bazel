@@ -9,6 +9,7 @@ go_library(
         "executor.go",
         "http.go",
         "record.go",
+        "scopes.go",
         "watch.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor",
@@ -90,6 +91,7 @@ go_test(
         "identity_test.go",
         "main_test.go",
         "pglog_test.go",
+        "scopes_test.go",
         "toolmask_test.go",
     ],
     args = [

@@ -100,6 +100,7 @@ type ToolStarted struct {
 	PGID                int    `json:"pgid"`
 	WorkspaceDir        string `json:"workspace_dir,omitempty"`
 	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
+	Namespace           bool   `json:"namespace,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that

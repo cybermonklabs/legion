@@ -5,6 +5,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
@@ -12,6 +13,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == toolwrap.ModeProbeNamespace || os.Args[1] == toolwrap.ModeNamespace) {
+		if err := toolwrap.PrepareNamespace(); err != nil {
+			fmt.Fprintln(os.Stderr, "toolwrap:", err)
+			os.Exit(2)
+		}
+		if os.Args[1] == toolwrap.ModeProbeNamespace {
+			return
+		}
+	}
 	if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
 		os.Exit(code)
 	}

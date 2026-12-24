@@ -32,20 +32,23 @@ type Identity struct {
 // Spec is what the executor hands `legion-toolwrap` as the first line of its standard input: the
 // call, the files of its record and output, and exactly one of Argv and File to run.
 type Spec struct {
-	Session   uuid.UUID `json:"session"`
-	Call      string    `json:"call"`
-	Epoch     int64     `json:"epoch"`
-	Record    string    `json:"record"`
-	Output    string    `json:"output"`
-	Stdin     string    `json:"stdin,omitempty"`
-	Argv      []string  `json:"argv"`
-	File      string    `json:"file,omitempty"`
-	Env       []string  `json:"env"`
-	SecretEnv []string  `json:"secret_env,omitempty"`
-	Dir       string    `json:"dir,omitempty"`
-	User      *Identity `json:"user,omitempty"`
-	Deadline  int64     `json:"deadline_ms,omitempty"`
-	Grace     int64     `json:"grace_ms"`
+	Session        uuid.UUID `json:"session"`
+	Call           string    `json:"call"`
+	Epoch          int64     `json:"epoch"`
+	Record         string    `json:"record"`
+	Output         string    `json:"output"`
+	Stdin          string    `json:"stdin,omitempty"`
+	Argv           []string  `json:"argv"`
+	File           string    `json:"file,omitempty"`
+	Env            []string  `json:"env"`
+	SecretEnv      []string  `json:"secret_env,omitempty"`
+	Dir            string    `json:"dir,omitempty"`
+	User           *Identity `json:"user,omitempty"`
+	Deadline       int64     `json:"deadline_ms,omitempty"`
+	Grace          int64     `json:"grace_ms"`
+	NamespacePID   int       `json:"namespace_pid,omitempty"`
+	NamespaceStart uint64    `json:"namespace_start,omitempty"`
+	Turn           int       `json:"turn,omitempty"`
 }
 
 // Ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
@@ -63,9 +66,11 @@ const GoLine = "go\n"
 
 // Modes of the held child. FlagUnprivileged asks the child to refuse to run with capabilities.
 const (
-	ModeExec         = "exec"
-	ModeFile         = "file"
-	FlagUnprivileged = "-u"
+	ModeExec           = "exec"
+	ModeFile           = "file"
+	FlagUnprivileged   = "-u"
+	ModeNamespace      = "pid-namespace"
+	ModeProbeNamespace = "probe-pid-namespace"
 )
 
 // KillBound is how long a stop waits for the group to go after its SIGKILL.
@@ -107,7 +112,7 @@ func Main(in io.Reader, out io.Writer) int {
 		answer(Ready{Error: err.Error()})
 		return 2
 	}
-	answer(Ready{PID: w.cmd.Process.Pid})
+	answer(Ready{PID: w.rec.PID})
 	if line, err := lines.ReadString('\n'); err != nil || line != GoLine {
 		w.abort()
 		return 3
@@ -117,8 +122,12 @@ func Main(in io.Reader, out io.Writer) int {
 		w.abort()
 		return 3
 	}
-	answer(Ready{PID: w.cmd.Process.Pid, Running: true})
-	w.supervise(terms)
+	answer(Ready{PID: w.rec.PID, Running: true})
+	if spec.NamespacePID > 0 {
+		w.superviseNamespace(terms)
+	} else {
+		w.supervise(terms)
+	}
 	return 0
 }
 
@@ -206,7 +215,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
 	}
 	var capture *outputCapture
-	if forms := maskForms(spec.Env, spec.SecretEnv); len(forms) != 0 {
+	if forms := maskForms(spec.Env, spec.SecretEnv); spec.NamespacePID > 0 || len(forms) != 0 {
 		capture, err = captureOutput(output, forms)
 		if err != nil {
 			_ = gate.Close()
@@ -244,6 +253,13 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		State: StateStarting, Session: spec.Session, Call: spec.Call, Epoch: spec.Epoch,
 		Supervisor: os.Getpid(), SupervisorStart: self,
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Start: start, Output: spec.Output,
+	}
+	w.rec.Turn = spec.Turn
+	if spec.NamespacePID > 0 {
+		// The executor must never signal a namespace-local process number.
+		w.rec.Namespace = true
+		w.rec.Supervisor, w.rec.SupervisorStart = spec.NamespacePID, spec.NamespaceStart
+		w.rec.PID, w.rec.Start, w.rec.PGID = spec.NamespacePID, spec.NamespaceStart, 0
 	}
 	if err := WriteRecord(spec.Record, &w.rec); err != nil {
 		w.abort()

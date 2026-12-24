@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -254,12 +255,11 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	if err != nil || rec == nil || rec.State != toolwrap.StateRunning || toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 		return err
 	}
-	if start, ok := toolwrap.StartTime(rec.PID); !ok || start == rec.Start {
-		if err := toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound); err != nil {
-			return err
-		}
-	}
 	rec.State, rec.Ended = toolwrap.StateExited, toolwrap.EndedTimeout
+	if err := e.stopRecordedGroup(rec); err != nil {
+		e.cfg.Logf("executor: deadline: %v", err)
+		rec.Ended = toolwrap.EndedLost
+	}
 	return toolwrap.WriteRecord(path, rec)
 }
 
@@ -374,6 +374,9 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 // finish appends the remaining output and the result. It retains the call's record
 // only if it still names processes that need to be stopped.
 func (o *output) finish(rec *toolwrap.Record) error {
+	if rec.Published {
+		return o.awaitRetained(rec)
+	}
 	if err := o.pump(true); err != nil {
 		return err
 	}
@@ -395,6 +398,19 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if rec.OutputIncomplete {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
 			Text: "Tool output is incomplete: the executor stopped reading the output pipe before the end."})
+	}
+	if o.e.namespaceNotice != "" {
+		o.e.noticeOnce.Do(func() {
+			result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: o.e.namespaceNotice})
+		})
+	}
+	if len(rec.Background) != 0 {
+		var list strings.Builder
+		fmt.Fprintf(&list, "%d detached processes were still running at normal exit. They stop when the session closes. PIDs are local to this call:", len(rec.Background))
+		for _, p := range rec.Background {
+			fmt.Fprintf(&list, "\n%d %q", p.PID, strings.ToValidUTF8(p.Command, "�"))
+		}
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: list.String()})
 	}
 	if o.unreadable != nil {
 		lost := "none of it is in the log"
@@ -419,6 +435,20 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if s == nil {
 		return o.e.ctx.Err()
 	}
+	if rec.Namespace && len(rec.Background) != 0 && toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
+		rec.Published = true
+		err := toolwrap.WriteRecord(recordPath(o.e.cfg.Dir, o.sid, o.call), rec)
+		if err == nil {
+			for _, path := range []string{rec.Output, stdinPath(o.e.cfg.Dir, o.sid, o.call), logPath(o.e.cfg.Dir, o.sid, o.call)} {
+				_ = toolwrap.RemoveFile(path)
+			}
+		}
+		s.unlock()
+		if err != nil {
+			return err
+		}
+		return o.awaitRetained(rec)
+	}
 	defer s.unlock()
 	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
@@ -430,6 +460,25 @@ func (o *output) finish(rec *toolwrap.Record) error {
 			return nil
 		}
 	}
+	o.e.removeCall(o.sid, o.call, rec.Output)
+	return nil
+}
+
+func (o *output) awaitRetained(rec *toolwrap.Record) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
+		select {
+		case <-o.e.ctx.Done():
+			return o.e.ctx.Err()
+		case <-tick.C:
+		}
+	}
+	s := o.e.lockFollowerSession(o.sid)
+	if s == nil {
+		return o.e.ctx.Err()
+	}
+	defer s.unlock()
 	o.e.removeCall(o.sid, o.call, rec.Output)
 	return nil
 }

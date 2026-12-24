@@ -65,6 +65,9 @@ type Log interface {
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
 	// Range reads the events with from <= seq <= to, in order.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	// ToolExecutors names the executors that started any tool in the selected
+	// turn, or all turns if turn is zero, including completed calls.
+	ToolExecutors(ctx context.Context, sid uuid.UUID, turn int) ([]string, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
 	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	// Wake yields a Notice for each commit that adds events (Seq is the new head), and one

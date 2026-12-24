@@ -1,0 +1,154 @@
+//go:build linux
+
+package executor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestFallbackNeverSignalsAnUnidentifiedProcessGroup(t *testing.T) {
+	ctx := testwait.Context(t)
+	unrelated := exec.CommandContext(ctx, "/bin/sleep", "30")
+	unrelated.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := unrelated.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = unrelated.Process.Kill()
+		_ = unrelated.Wait()
+	}()
+	pid := unrelated.Process.Pid
+	birth, live := toolwrap.StartTime(pid)
+	if !live {
+		t.Fatal("the unrelated group leader was not alive before the control")
+	}
+	e := &Executor{}
+	// Simulate an unaccounted-for leader and a recorded group number that
+	// now belongs to a different, live process group.
+	if err := e.stopRecordedGroup(&toolwrap.Record{Call: "lost", PID: 0, PGID: pid}); err == nil {
+		t.Fatal("cleanup was confirmed without identifying the original leader")
+	}
+	if !toolwrap.Alive(pid, birth) {
+		t.Fatal("cleanup signalled an unrelated process group")
+	}
+}
+
+func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
+	ctx := testwait.Context(t)
+	if err := toolwrap.CheckNamespace(ctx, toolwrapBin); err != nil {
+		if os.Getenv("LEGION_REQUIRE_TOOL_NAMESPACE") != "" {
+			t.Fatal(err)
+		}
+		t.Skipf("private tool namespace unavailable: %v", err)
+	}
+	for _, mode := range []string{"normal", "cancel", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			work := t.TempDir()
+			script := `setsid /bin/sh -c 'echo $$ > detached; exec sleep 30' &
+				while [ ! -s detached ]; do sleep 0.01; done
+				pid=$(cat detached)
+				while [ "$(cat /proc/$pid/comm 2>/dev/null)" != sleep ]; do sleep 0.01; done
+				case "$MODE" in normal) exit 0;; *) exec sleep 30;; esac`
+			spec := toolwrap.Spec{Session: uuid.New(), Call: "detached", Epoch: 1, Turn: 3,
+				Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
+				Argv: []string{"/bin/sh", "-c", script}, Env: []string{"PATH=/usr/bin:/bin", "MODE=" + mode},
+			}
+			if mode == "timeout" {
+				spec.Deadline = 1000
+			}
+			cmd := exec.CommandContext(ctx, toolwrapBin, toolwrap.ModeNamespace)
+			cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+			cmd.Env = []string{}
+			var diagnostics bytes.Buffer
+			cmd.Stderr = &diagnostics
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+			spec.NamespacePID = cmd.Process.Pid
+			spec.NamespaceStart, _ = toolwrap.StartTime(cmd.Process.Pid)
+			if err := json.NewEncoder(in).Encode(spec); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := in.Write([]byte(toolwrap.GoLine)); err != nil {
+				t.Fatal(err)
+			}
+			_ = in.Close()
+			testwait.Eventually(t, "detached child to announce its existence", func() bool {
+				data, _ := os.ReadFile(filepath.Join(work, "detached"))
+				return strings.TrimSpace(string(data)) != ""
+			})
+			if mode == "normal" {
+				testwait.Eventually(t, "normal result reporting the retained process", func() bool {
+					r, _ := toolwrap.ReadRecord(spec.Record)
+					return r != nil && r.State == toolwrap.StateExited && len(r.Background) == 1 && r.Background[0].Command == "sleep"
+				})
+			}
+			if mode != "timeout" {
+				if !toolwrap.Alive(spec.NamespacePID, spec.NamespaceStart) {
+					t.Fatal("namespace init was not alive before the stop")
+				}
+				if err := toolwrap.SignalKnown(spec.NamespacePID, spec.NamespaceStart, syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("tool namespace init: %v; %s", err, &diagnostics)
+			}
+			if toolwrap.Alive(spec.NamespacePID, spec.NamespaceStart) {
+				t.Fatal("the namespace init remained alive after its stop")
+			}
+			r, err := toolwrap.ReadRecord(spec.Record)
+			if err != nil || r == nil || r.State != toolwrap.StateExited {
+				t.Fatalf("record after stop: %+v, %v", r, err)
+			}
+			if (mode == "timeout" && r.Ended != toolwrap.EndedTimeout) || (mode == "cancel" && r.Ended != toolwrap.EndedCancelled) {
+				t.Fatalf("record after %s: %+v", mode, r)
+			}
+		})
+	}
+}
+
+func BenchmarkToolwrapStepWithMask(b *testing.B) {
+	for _, name := range []string{"plain", "masked"} {
+		b.Run(name, func(b *testing.B) {
+			work := b.TempDir()
+			for b.Loop() {
+				ctx, cancel := context.WithTimeout(b.Context(), 3*time.Second)
+				cmd := exec.CommandContext(ctx, toolwrapBin)
+				s := toolwrap.Spec{Call: "bench", Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
+					Argv: []string{"/bin/sh", "-c", `printf 'small step output\n'`}, Env: []string{"CRED=sample-value"}}
+				if name == "masked" {
+					s.SecretEnv = []string{"CRED"}
+				}
+				spec, err := json.Marshal(s)
+				if err == nil {
+					cmd.Stdin = bytes.NewReader(append(spec, '\n', 'g', 'o', '\n'))
+					err = cmd.Run()
+				}
+				cancel()
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
