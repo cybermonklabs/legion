@@ -1,8 +1,10 @@
-import { candidatesBetween, offeredKeys } from "@legion/proof-editor/reference-candidates";
-import type {
-  EditorReferences,
-  OfferedReference,
-  ReferenceTitles,
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import {
+  type EditorReferences,
+  type OfferedReference,
+  type ReferenceTitles,
+  readsReferences,
+  textblockCandidates,
 } from "@legion/proof-editor/reference-titles";
 import {
   type ClipboardEvent as ReactClipboardEvent,
@@ -41,6 +43,35 @@ type Step =
   | { readonly key: "Backspace" | "Delete" | "Enter" };
 
 type View = EditorHandle["view"];
+
+function offeredIn(
+  tree: ProseMirrorNode,
+  previous: readonly OfferedReference[]
+): readonly OfferedReference[] {
+  const offered = new Map<string, OfferedReference>();
+  tree.descendants((block) => {
+    if (!block.isTextblock) return true;
+    if (readsReferences(block)) {
+      for (const { key, mention } of textblockCandidates(block, scanReferences)) {
+        offered.set(`${mention ? 1 : 0}${key}`, { key, mention });
+      }
+    }
+    return false;
+  });
+  const keys = [...offered.values()].sort((left, right) =>
+    left.key === right.key
+      ? Number(left.mention) - Number(right.mention)
+      : left.key < right.key
+        ? -1
+        : 1
+  );
+  const same =
+    keys.length === previous.length &&
+    keys.every(
+      (one, index) => one.key === previous[index]?.key && one.mention === previous[index]?.mention
+    );
+  return same ? previous : keys;
+}
 
 function drawTaskBoxes(body: ParentNode): void {
   for (const item of body.querySelectorAll<HTMLLIElement>('li[data-item-type="task"]')) {
@@ -193,9 +224,7 @@ export function useDescriptionEntrance(): DescriptionEntrance {
     (seeded: ReferenceTitles | undefined): PaintMarkdown => {
       const draw = descriptionPaint(seedFirst(answers, seeded));
       return (element, parsed, engine, taskComments) => {
-        const tree = drawnTree(parsed, taskComments);
-        const found = candidatesBetween(tree, 0, tree.content.size, scanReferences);
-        const offered = offeredKeys(found, keys.current);
+        const offered = offeredIn(drawnTree(parsed, taskComments), keys.current);
         if (offered !== keys.current) {
           keys.current = offered;
           told.current?.onKeys(offered);

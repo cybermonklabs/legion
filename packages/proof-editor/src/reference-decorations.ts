@@ -5,13 +5,14 @@ import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/
 import { $prose } from "@milkdown/kit/utils";
 import { fragmentDiff } from "./fragment-diff";
 import { canReadTheCaret, readThePage } from "./progressive-build";
-import { candidatesBetween as readCandidates, offeredKeys } from "./reference-candidates";
 import {
   drawReferenceTitle,
   type EditorReferences,
   type OfferedReference,
   REFERENCE_TEXT_CLASS,
   type ReferenceTarget,
+  readsReferences,
+  textblockCandidates,
   titleEnd,
   titleOf,
 } from "./reference-titles";
@@ -41,22 +42,65 @@ type ReferenceChange =
 
 const referencesKey = new PluginKey<ReferenceDecorations>("dispatch-reference-decorations");
 
+function blockCandidates(
+  block: ProseMirrorNode,
+  start: number,
+  references: EditorReferences
+): Decoration[] {
+  return textblockCandidates(block, references.scan).map(
+    ({ end, key, marks, mention, start: from }) => {
+      const spec: CandidateSpec = { key, marks, mention };
+      return Decoration.inline(start + from, start + end, {}, spec);
+    }
+  );
+}
+
 function candidatesBetween(
   doc: ProseMirrorNode,
   from: number,
   to: number,
   references: EditorReferences
 ): Decoration[] {
-  return readCandidates(doc, from, to, references.scan).map(
-    ({ end, key, marks, mention, start }) => {
-      const spec: CandidateSpec = { key, marks, mention };
-      return Decoration.inline(start, end, {}, spec);
-    }
-  );
+  const found: Decoration[] = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isTextblock) return true;
+    if (readsReferences(node)) found.push(...blockCandidates(node, pos + 1, references));
+    return false;
+  });
+  return found;
 }
 
 function allCandidates(doc: ProseMirrorNode, references: EditorReferences): DecorationSet {
   return DecorationSet.create(doc, candidatesBetween(doc, 0, doc.content.size, references));
+}
+
+function candidateKeys(
+  candidates: DecorationSet,
+  previous: readonly OfferedReference[]
+): readonly OfferedReference[] {
+  const seen = new Set<string>();
+  const keys: OfferedReference[] = [];
+  for (const candidate of candidates.find()) {
+    const { key, mention } = candidate.spec as CandidateSpec;
+    const id = `${mention ? 1 : 0}${key}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    keys.push({ key, mention });
+  }
+  keys.sort((left, right) =>
+    left.key === right.key
+      ? Number(left.mention) - Number(right.mention)
+      : left.key < right.key
+        ? -1
+        : 1
+  );
+  const same =
+    keys.length === previous.length &&
+    keys.every(
+      (offered, index) =>
+        offered.key === previous[index]?.key && offered.mention === previous[index]?.mention
+    );
+  return same ? previous : keys;
 }
 
 function nextCandidates(
@@ -221,12 +265,7 @@ export const referenceDecorationsPlugin = $prose(
             decorations: drawnDecorations(state.doc, candidates, references, revealed),
             focused,
             keys:
-              candidates === value.candidates
-                ? value.keys
-                : offeredKeys(
-                    candidates.find().map((candidate) => candidate.spec as CandidateSpec),
-                    value.keys
-                  ),
+              candidates === value.candidates ? value.keys : candidateKeys(candidates, value.keys),
             references,
             revealed,
           };
