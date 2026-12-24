@@ -199,7 +199,6 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
-
 interface StopReportRig {
   readonly teller: StallWatchdogTeller;
   readonly published: PublishInput[];
