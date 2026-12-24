@@ -1312,11 +1312,12 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // reports whether it indexed it. It takes the item's owner lock (readSourceUnderOwner), the lock
 // every writer of the item takes, and reads the item in the statement after it, so a write
 // committed while it waited is seen; a direct post, whose conversation is no owner, has no such
-// lock and needs none, since nothing ever rewrites a direct post's body. It takes no item row: a
-// row lock would assign the transaction a transaction id to hold through everything it reads and
-// plans, and what it would exclude beyond the owner lock is a writer of the item row that takes
-// no owner lock, which no writer a server runs is: api's lock table holds behind a held owner
-// lock the serving writers of these rows that open their own transaction
+// lock, so it takes the post's row (LockCommentOwners), which keeps it apart from the forms drain
+// of the same post (TestADrainOfADirectPostWaitsForItsRow). It takes no row of an item an owner
+// holds: a row lock would assign the transaction a transaction id to hold through everything it
+// reads and plans, and what it would exclude beyond the owner lock is a writer of the item row
+// that takes no owner lock, which no writer a server runs is: api's lock table holds behind a
+// held owner lock the serving writers of these rows that open their own transaction
 // (TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites), those that write inside a
 // transaction their caller opened rest on the lock that caller took, which that table does not
 // drive, and the writers that take none are named with why they take none (LockItemOwner). Which
@@ -1363,7 +1364,8 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // the document a comment or an ask on a document hangs on - which every writer of the item
 // takes, and reports whether the item is still there: one deleted since it was listed took its
 // state row with it (on delete cascade), so nothing is owed of it. A direct post, whose
-// conversation is no owner, has none and needs none, since nothing rewrites a direct post's body.
+// conversation is no owner, has none: it takes the post's row instead (LockCommentOwners), the
+// lock its drains (readSourceUnderOwner) and its api writers (lockDirectPost) take.
 //
 // It is the lock every writer of a comment, an ask or one of their block-state rows
 // takes before it writes that row, inside and outside this package: the window arm here
@@ -1372,11 +1374,11 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // here, one row at a time (docs.backfillAnchorBlock). A writer that reads what it writes reads
 // it in a statement after this one, never in the same one.
 //
-// It takes no row lock. main took the item's row `for no key update` where this lock now
-// stands, which gives the transaction a transaction id to hold through everything it then reads
-// and plans; an advisory lock gives it none (store.LockOwner, IndexOwedItemBlocks). The reads
-// this lock guards come in the statements after it, so each sees what the lock's previous
-// holder committed.
+// It takes no row lock of an item an owner holds. main took the item's row `for no key update`
+// where this lock now stands, which gives the transaction a transaction id to hold through
+// everything it then reads and plans; an advisory lock gives it none (store.LockOwner,
+// IndexOwedItemBlocks). The reads this lock guards come in the statements after it, so each sees
+// what the lock's previous holder committed.
 //
 // What main's row lock covered and this lock does not: the row lock excluded every writer of
 // that row, whether or not that writer held the owner's lock, where an advisory lock excludes
@@ -1407,11 +1409,13 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 //
 // Six of the census's names take no owner lock, in four exceptions, and cost this one nothing;
 // the lock table's gap map names the same six. cmd/dispatch-seed's three item loaders fill a
-// database before any server is started on it; api's writeBroadcast writes direct messages,
-// whose conversation is no owner (store.OwnerOf); docs' restoreWordings runs once at boot under
-// the copy locks alone (RestoreDecidedWordings) and refuses its restoration when the rows moved
-// under it; and RebuildAll raises the owed markers of every comment and ask so the index
-// re-derives them, and writes no item row and no other column of a state row.
+// database before any server is started on it; api's writeBroadcast writes new direct posts,
+// whose conversation is no owner (store.OwnerOf) and which no other writer reaches before it
+// commits, while a writer of a direct post that stands takes the post's row; docs'
+// restoreWordings runs once at boot under the copy locks alone (RestoreDecidedWordings) and
+// refuses its restoration when the rows moved under it; and RebuildAll raises the owed markers of
+// every comment and ask so the index re-derives them, and writes no item row and no other column
+// of a state row.
 // Every other writer holds the owner this takes: those the lock table drives, the backfill among
 // them, by taking it themselves, and those its gap map names as running inside a caller's
 // transaction, through the lock that caller took.
@@ -1427,7 +1431,10 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 		return false, err
 	}
 	if owner == nil {
-		return true, nil
+		if kind != ItemComment {
+			return true, nil
+		}
+		return true, LockCommentOwners(ctx, tx, []string{itemID})
 	}
 	return true, store.LockOwner(ctx, tx, *owner)
 }
@@ -1443,7 +1450,8 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // stamping the state the blocks are in beside them and clearing the marker that listed it in
 // that same statement (clearItemWindowsOwed, writeWindows). It writes no block row and no
 // reference: the index of this item's blocks stands, and only its windows are missing, so
-// everything it reads is read before it holds a transaction id.
+// everything it reads is read before it holds a transaction id, but for a direct post, whose row
+// lock gives it one at the start.
 //
 // It is the one writer of an item's windows, and the delete of a post is the one other remover
 // of them (TombstoneItem). An index of the item's blocks records the blocks and leaves the

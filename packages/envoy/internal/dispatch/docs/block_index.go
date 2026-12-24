@@ -301,7 +301,8 @@ type liveAheadDocuments map[string]owedDocument
 // (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
 // oldest first (reindexOwedText), each in its own transaction and each under the item's owner
 // lock, taken before it reads the item, so it waits for a write of that item rather than
-// writing over the one that write planned - a direct post has no owner and needs none - and
+// writing over the one that write planned - a direct post has no owner, so it takes the post's
+// row instead (refs.LockCommentOwners), which keeps it apart from the forms drain of the post - and
 // then one batch of the owners whose embedding windows do not stand for their blocks
 // (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
 // have replaced (retireWholeText). No arm lists a message: every stored message is a

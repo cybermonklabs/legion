@@ -145,30 +145,33 @@ func TestTheStampedHeadAnnouncesItReadsNoMessageTable(t *testing.T) {
 }
 
 // droppedSchemaSide is one database the dropped-schema row seeds and serves: the full schema, or
-// the dropped one.
+// the dropped one. other is the project its issue moves to.
 type droppedSchemaSide struct {
 	name     string
 	database *store.Store
 	process  *dispatchProcess
 	project  string
+	other    string
 	issue    string
 	shapes   storetest.MessageShapes
 	sessions [3]string
 }
 
-// seedDroppedSchemaSide makes the side's issue through a process of the stamped head, writes one
-// post of each message shape by SQL as the base leaves them (storetest.SeedMessageShapes), which
-// the mirror carries, runs the copy's release pass to done (copyMovedPosts: the copy, the drain of
-// the block texts it queued, and its done mark), and runs the vector copy to done, so both copies
-// are done before any message table is dropped. The shapes are written after the side's
-// migrations, where the copy's record starts done; a deployment's messages precede them, so the
-// record starts at the copy's first step, as it is set here before the pass.
+// seedDroppedSchemaSide makes the side's issue and the project the issue moves to through a
+// process of the stamped head, writes one post of each message shape by SQL as the base leaves
+// them (storetest.SeedMessageShapes), which the mirror carries, runs the copy's release pass to
+// done (copyMovedPosts: the copy, the drain of the block texts it queued, and its done mark), and
+// runs the vector copy to done, so both copies are done before any message table is dropped. The
+// shapes are written after the side's migrations, where the copy's record starts done; a
+// deployment's messages precede them, so the record starts at the copy's first step, as it is set
+// here before the pass.
 func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string, env map[string]string) {
 	t.Helper()
 	side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
 	side.process.waitHealthy(t)
-	side.project = uniqueProjectKey(t, "DRP")
+	side.project, side.other = uniqueProjectKey(t, "DRP"), uniqueProjectKey(t, "DRM")
 	side.process.createProject(t, side.project, "Dropped schema")
+	side.process.createProject(t, side.other, "The project the issue moves to")
 	side.issue, _ = side.process.createIssueIn(t, side.project, "The dropped schema's issue", "# Spec\n\nThe moved posts' issue.\n")
 	side.sessions = [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	side.shapes = storetest.SeedMessageShapes(t, side.database, storetest.MessageShapesOn{
@@ -206,13 +209,8 @@ const droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
 // and a Retry.
 func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegated http.Header) []droppedSchemaRequest {
 	moved := side.shapes[storetest.ShapeIssueMessage][0]
-	key := "dropped-" + side.name
+	dismissed := side.shapes[storetest.ShapeDismissedDirect]
 	s := side.sessions[0]
-	keyed := func() http.Header {
-		header := asUser(dispatchTestLogin)
-		header.Set("Idempotency-Key", key)
-		return header
-	}
 	answer := map[string]any{"actor": map[string]string{"kind": "session", "id": s}, "attempt": 1, "body": "The session answers on the dropped schema."}
 	return []droppedSchemaRequest{
 		{"a moved comment by id", http.MethodGet, "/api/v1/comments/" + moved, nil, asUser(dispatchTestLogin)},
@@ -223,15 +221,17 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 		{"the Agents page list", http.MethodGet, "/api/v1/agents/" + s + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the agents list", http.MethodGet, "/api/v2/agents", nil, asUser(dispatchTestLogin)},
 		{"a search", http.MethodGet, "/api/v1/search?q=issue+message", nil, asUser(dispatchTestLogin)},
-		{"a direct-thread dismissal", http.MethodPost, "/api/v1/me/inbox/dismiss",
-			map[string]any{"threads": []string{"agent:" + side.shapes[storetest.ShapeDismissedDirect][0]}}, asUser(dispatchTestLogin)},
+		{"a direct-thread dismissal", http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{
+			"threads":      []string{"agent:" + dismissed[0]},
+			"seen_replies": map[string]any{"agent:" + dismissed[0]: map[string]any{"newest_reply": dismissed[1], "unread_replies": []string{}}},
+		}, asUser(dispatchTestLogin)},
 		{"an issue message", http.MethodPost, "/api/v1/issues/" + side.issue + "/messages",
-			map[string]any{"body": "An issue message on the dropped schema.", "target": "session:" + s, "delivery": "steer"}, keyed()},
+			map[string]any{"body": "An issue message on the dropped schema.", "target": "session:" + s, "delivery": "steer"}, keyedAs("dropped-issue-message")},
 		{"a keyed repeat of the issue message", http.MethodPost, "/api/v1/issues/" + side.issue + "/messages",
-			map[string]any{"body": "An issue message on the dropped schema.", "target": "session:" + s, "delivery": "steer"}, keyed()},
+			map[string]any{"body": "An issue message on the dropped schema.", "target": "session:" + s, "delivery": "steer"}, keyedAs("dropped-issue-message")},
 		{"a direct message", http.MethodPost, "/api/v1/agents/" + s + "/messages", map[string]any{"body": "A direct message on the dropped schema.", "delivery": "steer"}, asUser(dispatchTestLogin)},
 		{"a message edit", http.MethodPatch, "/api/v1/messages/" + moved, map[string]any{"body": "Edited on the dropped schema."}, asUser(dispatchTestLogin)},
-		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": "A broadcast on the dropped schema.", "delivery": "steer", "session_ids": []string{s}}, keyedAs("dropped-broadcast-" + side.name)},
+		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": "A broadcast on the dropped schema.", "delivery": "steer", "session_ids": []string{s}}, keyedAs("dropped-broadcast")},
 		{"a message Retry", http.MethodPost, "/api/v1/messages/" + direct + "/deliveries", map[string]any{"delivery": "steer"}, asUser(dispatchTestLogin)},
 		{"a take at the comment take route", http.MethodPut, "/api/v1/comments/" + take + "/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": map[string]string{"kind": "session", "id": s}}, agentBearer()},
@@ -259,7 +259,7 @@ func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroke
 		"active": true, "sub": session, "session": session,
 		"act":    map[string]any{"sub": "legion-daemon:" + project},
 		"person": dispatchTestLogin, "project_scope": "delegated", "projects": []string{project},
-		"scope": "", "exp": time.Now().Add(time.Hour).Unix(),
+		"scope": "", "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
 		"client_id": ciphertoken.ExchangeClientID, "jkt": caller.JKT(),
 	})
 	if err != nil {
@@ -316,15 +316,19 @@ func droppedSchemaFilledTexts(p *dispatchProcess) (filled []string) {
 // TestTheHeadServesOnTheDroppedSchema: two databases at this tree's schema hold one post of each
 // message shape, which the mirror carried, with the copy of the moved posts and the vector copy
 // done; on one of them the dropped schema's script runs, and comment_block_texts_owed is dropped
-// too, before any read. The stamped head's step-off boot runs its release passes on each, the copy's
-// among them, which reads its done record and sends nothing more, and the head answers each read
-// and write of droppedSchemaRequests on the dropped schema as it answers it on the full one, the
-// session's answer at the v2 message reply route under its broker-delegated token stored on both;
-// an issue's project move and a forms-index settle, the paths of meaning_vectors_owner_changed and
-// refs_result_forms_relay, run with no error; and a texts-arm tick logs no error, fills nothing,
-// and adds no undefined_table error for comment_block_texts_owed to the test server's Postgres log.
-// Production change that fails it: a copy pass that reads a message table before its done record,
-// whose step-off boot fails on the dropped schema.
+// too, before any read. On each, before the head boots, the issue moves to another project and a
+// forms pass of a moved post is owed. The stamped head's step-off boot runs its release passes on
+// each, the copy's among them, which reads its done record and sends nothing more, and the head
+// answers each read and write of droppedSchemaRequests on the dropped schema as it answers it on
+// the full one, the session's answer at the v2 message reply route under its broker-delegated
+// token stored on both; the project move and the forms-index settle, the paths of
+// meaning_vectors_owner_changed and refs_result_forms_relay, run with no error; the head holds the
+// block-index lease and the texts arm's lease (docs.MovedPostsLease) for a tick each; and a
+// texts-arm tick logs no error, fills nothing, and adds no undefined_table error for
+// comment_block_texts_owed to the test server's Postgres log. Production changes that fail it: a
+// copy pass that reads a message table before its done record, whose step-off boot fails on the
+// dropped schema; and the texts arm run under the block-index lease, so the head never holds the
+// texts arm's lease.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	t.Parallel()
 	// The two sides' heads serve at once while the row sends its requests.
@@ -343,6 +347,15 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	}
 	applyDroppedSchema(t, dropped.database)
 	releaseOneExecDropped(t, dropped.database, "drop the texts queue", `drop table comment_block_texts_owed`)
+	for _, side := range sides {
+		releaseOneExecDropped(t, side.database, "move the issue to another project",
+			`update issues set project_key = $1 where key = $2`, side.other, side.issue)
+		releaseOneExecDropped(t, side.database, "owe a forms pass of a moved post",
+			`insert into refs_forms_owed (kind, id) values ('comment', $1::uuid) on conflict do nothing`, side.shapes[storetest.ShapeIssueMessage][0])
+		// The seed's process served this period of each leased loop, so the head's loops would skip
+		// their first pass and wait out a whole interval.
+		forgetReleaseOnePasses(t, side.database)
+	}
 
 	answers := map[string][]httpAnswer{}
 	for _, side := range sides {
@@ -369,19 +382,13 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		}
 	}
 
-	other := uniqueProjectKey(t, "DRM")
-	dropped.process.createProject(t, other, "The project the issue moves to")
-	releaseOneExecDropped(t, dropped.database, "move the issue to another project",
-		`update issues set project_key = $1 where key = $2`, other, dropped.issue)
 	settled := dropped.shapes[storetest.ShapeIssueMessage][0]
-	releaseOneExecDropped(t, dropped.database, "owe a forms pass of a moved post",
-		`insert into refs_forms_owed (kind, id) values ('comment', $1::uuid) on conflict do nothing`, settled)
 	testwait.Until(t, "the forms duty to settle the moved post", func() (int, bool) {
 		owed := releaseOneCountDropped(t, dropped.database, `select count(*) from refs_forms_owed where kind = 'comment' and id = '`+settled+`'::uuid`)
 		return owed, owed == 0
 	})
-	releaseOneAwaitPasses(t, dropped.database, docs.BlockIndexLease, 1, "the head's index tick on the dropped schema")
-	releaseOneAwaitPasses(t, dropped.database, docs.MovedPostsLease, 1, "the head's moved posts' tick, the texts arm among its arms, on the dropped schema")
+	awaitReleaseOnePassRecorded(t, dropped.database, docs.BlockIndexLease, "the head's index tick on the dropped schema")
+	awaitReleaseOnePassRecorded(t, dropped.database, docs.MovedPostsLease, "the head's moved posts' tick, the texts arm among its arms, on the dropped schema")
 	releaseOneAwaitPasses(t, dropped.database, releaseOneMaintenanceLease, 2, "the head's maintenance sweeps on the dropped schema")
 	if lines := releaseOneErrorLines(dropped.process); len(lines) > 0 {
 		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))

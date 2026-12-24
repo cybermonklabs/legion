@@ -23,6 +23,7 @@ drop trigger if exists comments_mirror on comments;
 drop trigger if exists embedding_window_states_mirror on embedding_window_states;
 drop trigger if exists embeddings_mirror on embeddings;
 drop trigger if exists going_request_posts_mirror on going_request_posts;
+drop trigger if exists item_person_mentions_mirror on item_person_mentions;
 drop trigger if exists kept_delivery_expiries_mirror on kept_delivery_expiries;
 drop trigger if exists outbox_role_undelivered_notes_mirror on outbox_role_undelivered_notes;
 drop trigger if exists post_body_history_mirror on post_body_history;
@@ -31,6 +32,8 @@ drop trigger if exists refs_decisions_forms_seed_owed_mirror on refs_decisions_f
 drop trigger if exists refs_forms_owed_mirror on refs_forms_owed;
 drop trigger if exists refs_grammar_owed_mirror on refs_grammar_owed;
 drop trigger if exists refs_mirror on refs;
+drop trigger if exists refs_one_source_owed_mirror on refs_one_source_owed;
+drop trigger if exists refs_one_source_seed_owed_mirror on refs_one_source_seed_owed;
 drop trigger if exists refs_result_forms_owed_mirror on refs_result_forms_owed;
 drop trigger if exists refs_store_forms_owed_mirror on refs_store_forms_owed;
 drop trigger if exists request_keys_mirror on request_keys;
@@ -337,6 +340,33 @@ begin
 end;
 $function$;
 
+create or replace function refs_one_source_relay()
+ returns trigger
+ language plpgsql
+as $function$
+begin
+  if current_setting('dispatch.mirroring', true) = 'on' then
+    insert into refs_one_source_owed (kind, id)
+    select gone.kind, gone.id from gone
+    where gone.kind = 'comment'
+      and exists (select 1 from comments c where c.id = gone.id and c.issue_key is null and c.artifact_id is null)
+    on conflict (kind, id) do nothing;
+    return null;
+  end if;
+  insert into refs_one_source_owed (kind, id)
+  select gone.kind, gone.id from gone
+  where exists (
+    select 1 from artifacts a where gone.kind = 'artifact' and a.id = gone.id
+    union all
+    select 1 from asks k where gone.kind = 'ask' and k.id = gone.id
+    union all
+    select 1 from comments c where gone.kind = 'comment' and c.id = gone.id
+  )
+  on conflict (kind, id) do nothing;
+  return null;
+end;
+$function$;
+
 -- The message tables, their side tables, and the columns that name a message.
 drop table message_block_refs, message_blocks, message_block_state, message_send_request_keys,
   user_agent_thread_dismissed, message_deliveries, messages cascade;
@@ -344,6 +374,7 @@ alter table post_body_history drop column message_id;
 alter table going_request_posts drop column message_id;
 alter table ask_rewrites drop column question_message;
 alter table outbox_role_undelivered_notes drop column message_id;
+alter table item_person_mentions drop column message_id;
 
 -- The mirror's functions, and every function that served only the message side. The mirror's
 -- enter, leave and window helpers stay: the comment side's key triggers call them.
@@ -358,6 +389,7 @@ drop function if exists comments_mirror();
 drop function if exists embedding_window_states_mirror();
 drop function if exists embeddings_mirror();
 drop function if exists going_request_posts_mirror();
+drop function if exists item_person_mentions_mirror();
 drop function if exists kept_delivery_expiries_mirror();
 drop function if exists message_block_refs_mirror();
 drop function if exists message_block_state_mirror();
@@ -410,6 +442,7 @@ drop function if exists mirror_move_owner(uuid, text);
 drop function if exists mirror_note_block_text(uuid, integer, text, text);
 drop function if exists mirror_note_revision_body(uuid, integer, text);
 drop function if exists mirror_owed(text, text, uuid);
+drop function if exists mirror_person_mention(uuid, text, text);
 drop function if exists mirror_request_key(text, text);
 drop function if exists mirror_role_note(bigint, text, text);
 drop function if exists mirror_thread_head(uuid);

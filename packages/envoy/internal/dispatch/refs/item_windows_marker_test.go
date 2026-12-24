@@ -166,6 +166,79 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	}
 }
 
+// TestTheWindowArmOfADirectPostWaitsForItsRow: a direct post has no owner, so the window arm takes
+// the post's row (LockCommentOwners), as its drains and its api writers do, and a window arm
+// started while a writer holds that row waits for it, writing nothing until it is released.
+func TestTheWindowArmOfADirectPostWaitsForItsRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var id string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"alice"}', 'The first paragraph.' || E'\n\n' || 'The second paragraph.', 'ses_windows')
+		returning id::text
+	`).Scan(&id); err != nil {
+		t.Fatalf("insert the direct post: %v", err)
+	}
+	indexOwedItem(t, database, ItemComment, id, "the insert")
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := LockCommentOwners(ctx, holder, []string{id}); err != nil {
+		t.Fatalf("hold the direct post's row: %v", err)
+	}
+	windowed := make(chan error, 1)
+	go func() {
+		windowed <- func() error {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if _, err := WriteItemWindows(ctx, tx, ItemComment, id); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}()
+	}()
+	type seen struct {
+		err     error
+		early   bool
+		waiting int
+	}
+	got := testwait.Until(t, "the window arm to queue behind the direct post's row, or to answer", func() (seen, bool) {
+		select {
+		case err := <-windowed:
+			return seen{err: err, early: true}, true
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seen{waiting: waiting}, waiting > 0
+	})
+	if got.early {
+		t.Fatalf("the window arm answered (%v) while a writer held the direct post's row: it wrote the windows under no lock of the post", got.err)
+	}
+	if windows := windowIDsOf(t, database, ItemComment, id); len(windows) != 0 {
+		t.Fatalf("the direct post holds windows %v while the arm waits, want none", windows)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the direct post's row: %v", err)
+	}
+	if err := testwait.Receive(t, "the window arm to write the direct post's windows once its row is released", windowed); err != nil {
+		t.Fatalf("write the direct post's windows: %v", err)
+	}
+	if windows := windowIDsOf(t, database, ItemComment, id); len(windows) == 0 {
+		t.Fatal("the direct post holds no window after the arm was let through")
+	}
+}
+
 func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -272,7 +272,10 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	}
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
-	} else {
+	} else if err = LockCommentOwners(ctx, tx, []string{id}); err == nil {
+		// A direct post has no owner, so its row is what keeps two drains of it apart: the forms
+		// drain settles refs_forms_owed before it writes the block state, a block-index drain the
+		// other way round.
 		err = tx.QueryRow(ctx, read, id).Scan(dest...)
 	}
 	switch {

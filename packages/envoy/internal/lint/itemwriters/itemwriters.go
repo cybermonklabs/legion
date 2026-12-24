@@ -40,8 +40,10 @@ var (
 const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one of their block-state rows takes that item's " +
 	"owner lock first - its issue's, or the document a comment or an ask on a document hangs on " +
 	"(store.LockOwner, through refs.LockItemOwner, api's lockedComment and lockCommentOwner, docs' " +
-	"lockArtifactOwner) - and reads what it writes in a statement after that lock, never in the same " +
-	"one. The lock is advisory, so it excludes exactly the writers that take it: main's row lock on " +
+	"lockArtifactOwner), or, for a direct post that stands, whose conversation is no owner, the " +
+	"post's row (refs.LockCommentOwners, through refs.LockItemOwner, api's lockDirectPost) - and " +
+	"reads what it writes in a statement after that lock, never in the same " +
+	"one. The owner lock is advisory, so it excludes exactly the writers that take it: main's row lock on " +
 	"the item row also excluded a writer that took no owner lock, and this one does not. " +
 	"Take the owner's lock, then add the function to itemwriters.ItemRowWriters with the lock it takes - and, where the " +
 	"writer is one a server runs, add a row to the table that holds it behind a lock somebody else " +
