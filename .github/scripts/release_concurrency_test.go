@@ -323,6 +323,62 @@ func TestRealOffMainCandidateReceiverHasNoProductionSlot(t *testing.T) {
 	}
 }
 
+// An AWS provider build is about an hour of runners in jobs that run one after another, and with
+// their waits for runners it held release-production for hours (Release Packages runs 51250936971
+// and 51516980898) while every later main push waited as the one pending run. So no job the
+// production slot runs or calls builds the provider: release-envoy-infra.yaml's
+// aws-provider-dispatch starts release-aws-provider.yaml, which has a slot of its own, and only
+// when aws-provider decided build or finish.
+func TestTheProductionSlotStartsTheAWSProviderBuildInASlotOfItsOwn(t *testing.T) {
+	w := loadWorkflows(t)
+	var walk func(file string)
+	walk = func(file string) {
+		doc := w.doc(t, file)
+		for _, name := range sortedKeys(doc.Jobs) {
+			child := called(doc.Jobs[name])
+			if child == providerFile {
+				t.Fatalf("%s: job %s builds the AWS provider inside %s", file, name, production.group)
+			}
+			if child != "" {
+				walk(child)
+			}
+		}
+	}
+	walk(packagesFile)
+
+	release := w.workflowFile(t, providerRelease)
+	oneCall(t, release, providerFile)
+	_, dispatched := release.On["workflow_dispatch"]
+	want(t, "the provider release's one trigger is a dispatch", len(release.On) == 1 && dispatched, true)
+	onMain := object{"github": object{"ref": "refs/heads/main", "run_id": "1"}}
+	want(t, "the provider release's slot", readSlot(t, release.Concurrency, onMain), slot{group: "release-aws-provider", capacity: 1})
+
+	infra := w.doc(t, infraFile)
+	var starters []string
+	for _, name := range sortedKeys(infra.Jobs) {
+		for _, step := range infra.Jobs[name].Steps {
+			if strings.Contains(step.Run, "gh workflow run "+providerRelease) {
+				starters = append(starters, name)
+			}
+		}
+	}
+	wantSlice(t, "jobs that start the provider release", starters, []string{"aws-provider-dispatch"})
+	starter := infra.Jobs["aws-provider-dispatch"]
+	for _, tc := range []struct {
+		decision *decision
+		starts   bool
+	}{
+		{success(object{"action": "build"}), true},
+		{success(object{"action": "finish"}), true},
+		{success(object{"action": "nothing"}), false},
+		{&decision{status: "failure", outputs: object{"action": "build"}}, false},
+	} {
+		needs := object{"ref": success(nil).context(), "aws-provider": tc.decision.context()}
+		want(t, fmt.Sprintf("starts the provider release after %s %v", tc.decision.status, tc.decision.outputs["action"]),
+			jobEnabled(t, starter, object{"needs": needs}), tc.starts)
+	}
+}
+
 func TestTakenTagRefusalAndFreshVersionUseGitState(t *testing.T) {
 	repo := newGitReceipts(t, loadWorkflows(t))
 	want(t, "older version selection", repo.version(t, repo.older, "library.txt"), "1.0.1")
