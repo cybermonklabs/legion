@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +39,8 @@ const (
 	nativeClockCarried    = "NATIVE_CLOCK_CARRIED"
 	nativeClockResults    = "NATIVE_CLOCK_RESULTS"
 	nativeClockTargets    = "NATIVE_CLOCK_TARGETS"
+	nativeClockTagged     = "NATIVE_CLOCK_TAGGED"
+	nativeClockPatch      = "NATIVE_CLOCK_COMPATIBILITY_PATCH"
 	nativeClockPin        = "NATIVE_CLOCK_PIN"
 	nativeClockPinFiles   = "NATIVE_CLOCK_PIN_FILES"
 	nativeClockRepository = "@native_clock_carried"
@@ -484,6 +488,90 @@ func TestNativeClockResults(t *testing.T) {
 		}
 	}
 }
+
+// No target of the build test's closure carries no-sandbox, requires-network or local, which Bazel
+// copies into its actions (genquery :native_clock_tagged), so that build runs every carried action in
+// the sandbox with no network.
+func TestNativeClockBuildIsSandboxed(t *testing.T) {
+	tagged := nativeClockRunfile(t, nativeClockTagged)
+	for _, label := range strings.Fields(testrepo.Read(t, filepath.Dir(tagged), filepath.Base(tagged))) {
+		t.Errorf("%s, which the build test builds, is tagged no-sandbox, requires-network or local: remove the tag in native_clock_compatibility.diff and pin again", label)
+	}
+}
+
+// The compatibility patch edits no module file and no import path, and in BUILD files only removes the
+// tags no-sandbox and requires-network, which Bazel would copy into the carried actions; any other hunk
+// must be Go source.
+func TestNativeClockCompatibilityPatch(t *testing.T) {
+	patch := nativeClockRunfile(t, nativeClockPatch)
+	for _, problem := range nativeClockPatchProblems(testrepo.Read(t, filepath.Dir(patch), filepath.Base(patch))) {
+		t.Errorf("native_clock_compatibility.diff: %s", problem)
+	}
+}
+
+var nativeClockTestTags = []string{`"no-sandbox"`, `"requires-network"`}
+
+// nativeClockPatchProblems names each hunk of a unified diff that the compatibility patch may not hold.
+func nativeClockPatchProblems(diff string) []string {
+	var problems []string
+	file := ""
+	var removed, added []string
+	flush := func() {
+		if file == "" || (len(removed) == 0 && len(added) == 0) {
+			removed, added = nil, nil
+			return
+		}
+		switch base := path.Base(file); {
+		case slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum", "MODULE.bazel"}, base):
+			problems = append(problems, file+" is a module file")
+		case base == "BUILD.bazel" || base == "BUILD":
+			var kept []string
+			for _, line := range removed {
+				for _, tag := range nativeClockTestTags {
+					line = strings.ReplaceAll(strings.ReplaceAll(line, tag+", ", ""), tag, "")
+				}
+				switch strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), ",")) {
+				case "", "tags = [", "]", "tags = []":
+				default:
+					kept = append(kept, line)
+				}
+			}
+			if !slices.Equal(kept, added) {
+				problems = append(problems, file+" changes more than removing no-sandbox or requires-network from tags")
+			}
+		case strings.HasSuffix(base, ".go"):
+			for _, line := range append(slices.Clone(removed), added...) {
+				if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "import ") || nativeClockImportSpec.MatchString(trimmed) {
+					problems = append(problems, file+" changes an import: "+trimmed)
+				}
+			}
+		default:
+			problems = append(problems, file+" is neither a BUILD file nor Go source")
+		}
+		removed, added = nil, nil
+	}
+	for line := range strings.Lines(diff) {
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			flush()
+			file = ""
+		case strings.HasPrefix(line, "--- "):
+		case strings.HasPrefix(line, "+++ "):
+			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
+		case strings.HasPrefix(line, "@@"):
+			flush()
+		case strings.HasPrefix(line, "-"):
+			removed = append(removed, line[1:])
+		case strings.HasPrefix(line, "+"):
+			added = append(added, line[1:])
+		}
+	}
+	flush()
+	return problems
+}
+
+var nativeClockImportSpec = regexp.MustCompile(`^(\w+\s+|_\s+|\.\s+)?"[^"]+"$`)
 
 // nativeClockKindNames is the kind and name of each rule buildozer printed whose kind starts with
 // prefix.

@@ -166,28 +166,43 @@ go_test_part(
         anchored([
             "TestNativeClockCarriedIsPinned",
             "TestNativeClockResults",
+            "TestNativeClockBuildIsSandboxed",
+            "TestNativeClockCompatibilityPatch",
         ]),
     ],
     data = [
         ":native_clock_carried_tar",
         ":native_clock_results",
+        ":native_clock_tagged",
         ":native_clock_targets",
+        "native_clock_compatibility.diff",
         "@native_clock_carried//.native-clock-pin:files.txt",
         "@native_clock_carried//.native-clock-pin:pin.txt",
     ],
     deadline = 60,
     env = {
         "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried_tar)",
+        "NATIVE_CLOCK_COMPATIBILITY_PATCH": "$(rlocationpath native_clock_compatibility.diff)",
         "NATIVE_CLOCK_PIN": "$(rlocationpath @native_clock_carried//.native-clock-pin:pin.txt)",
         "NATIVE_CLOCK_PIN_FILES": "$(rlocationpath @native_clock_carried//.native-clock-pin:files.txt)",
         "NATIVE_CLOCK_RESULTS": "$(rlocationpath :native_clock_results)",
+        "NATIVE_CLOCK_TAGGED": "$(rlocationpath :native_clock_tagged)",
         "NATIVE_CLOCK_TARGETS": "$(rlocationpath :native_clock_targets)",
     },
     tools = ["git"],
 )
 
+_NATIVE_CLOCK_BUILDS = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS})
+
 build_test(
     name = "native_clock_build_test",
     size = "small",
-    targets = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS}),
+    targets = _NATIVE_CLOCK_BUILDS,
+)
+
+genquery(
+    name = "native_clock_tagged",
+    testonly = True,
+    expression = 'attr("tags", "\\b(no-sandbox|requires-network|local)\\b", deps(set(%s)))' % " ".join(_NATIVE_CLOCK_BUILDS),
+    scope = _NATIVE_CLOCK_BUILDS,
 )
