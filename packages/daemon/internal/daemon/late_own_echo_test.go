@@ -15,13 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t *testing.T) {
 	t.Parallel()
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
 	person := dispatch.Actor{Kind: "user", ID: "alice"}
+	var retro int64
 	for _, tc := range []struct {
 		name      string
 		run       func(r *ownerMoveRig)
@@ -38,8 +38,11 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 			r.dispatch.append(daemon, "testing")
 			r.catchUp()
 			r.movesToMerging(42)
-			r.dispatch.append(daemon, "retro")
-		}, verifying: func(r *ownerMoveRig) { r.catchUp() }},
+			retro = r.dispatch.append(daemon, "retro").seq
+		}, verifying: func(r *ownerMoveRig) {
+			r.writesStatuses()
+			r.catchUpThrough(retro)
+		}},
 		{name: "control: the echo of the daemon's testing arrives before its move to merging", recorded: "retro", run: func(r *ownerMoveRig) {
 			r.dispatch.append(daemon, "testing")
 			r.catchUp()
@@ -56,10 +59,13 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOwnerMoveRig(t)
-			r.movesToTesting()
+			r.movesTo(phase.Testing, "testing")
 			tc.run(r)
 			recorded := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild).Status
 			r.mergesAndCloses(tc.verifying)
+			if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Done || child.Status != record.DoneStatus {
+				t.Fatalf("the child's record = phase %s, status %s, want done at phase done", child.Phase, child.Status)
+			}
 			if shown := r.dispatch.last().status; shown != record.DoneStatus {
 				t.Fatalf("Dispatch ends with the merged child at %s after the daemon closed it, want done; its log is %+v", shown, r.dispatch.log)
 			}
@@ -72,9 +78,6 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 			if closes != 1 {
 				t.Fatalf("the daemon wrote done %d times on the merged child, want once; its log is %+v", closes, r.dispatch.log)
 			}
-			if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Done || child.Status != record.DoneStatus {
-				t.Fatalf("the child's record = phase %s, status %s, want done at phase done", child.Phase, child.Status)
-			}
 			if recorded != tc.recorded {
 				t.Fatalf("the child's record held Dispatch status %s before its merge, want %s", recorded, tc.recorded)
 			}
@@ -86,7 +89,7 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	t.Parallel()
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
 	r := newOwnerMoveRig(t)
-	r.movesToTesting()
+	r.movesTo(phase.Testing, "testing")
 	r.dispatch.append(daemon, "testing")
 	r.catchUp()
 	r.movesToMerging(42)
@@ -111,14 +114,12 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	}
 	r.catchUpThrough(echo.seq)
 	r.startsFirstPhase()
-	promoted := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild)
-	want := workflow.PhaseStatus(promoted.Phase)
-	if want == "" || want == "todo" {
-		t.Fatalf("after the late echo the child's change stands in %s with status %s, want its first phase, which writes a status", promoted.Phase, promoted.Status)
+	if promoted := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); promoted.Phase != phase.Planning {
+		t.Fatalf("after the late echo the child's change stands in %s with status %s, want planning", promoted.Phase, promoted.Status)
 	}
 	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != want {
-		t.Fatalf("Dispatch shows the child at %s after its change moved into %s, want %s; its log is %+v", shown, promoted.Phase, want, r.dispatch.log)
+	if shown := r.dispatch.last().status; shown != "in_progress" {
+		t.Fatalf("Dispatch shows the child at %s after its change moved into planning, want in_progress; its log is %+v", shown, r.dispatch.log)
 	}
 	r.catchUp()
 	r.movesToMerging(43)
@@ -133,6 +134,41 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	r.writesStatuses()
 	if shown := r.dispatch.last().status; shown != record.DoneStatus {
 		t.Fatalf("Dispatch shows the child at %s after the daemon closed its next change, want done; its log is %+v", shown, r.dispatch.log)
+	}
+}
+
+func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
+	t.Parallel()
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
+	r := newOwnerMoveRig(t)
+	r.movesTo(phase.Testing, "testing")
+	read := r.dispatch.append(daemon, "testing").seq
+	r.catchUp()
+	r.movesTo(phase.Accepting, "needs_review")
+	r.dispatch.append(daemon, "retro")
+	r.queuesSetBack("testing", "retro", read)
+	r.writesStatuses()
+	setBack := r.dispatch.last()
+	if setBack.status != "testing" || setBack.actor != daemon {
+		t.Fatalf("the set-back left Dispatch at %+v, want the daemon's testing; its log is %+v", setBack, r.dispatch.log)
+	}
+	r.catchUp()
+	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Accepting || child.Status != "needs_review" ||
+		child.DispatchStatus != "testing" || child.LastDispatchSeq != setBack.seq {
+		t.Fatalf("after the set-back's echo the child's record = phase %s, status %s, Dispatch status %s at sequence %d, want accepting at needs_review with Dispatch's testing at %d",
+			child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, setBack.seq)
+	}
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "controller", "tick", intake.ControllerTick{}, r.engine, r.admission); err != nil {
+		t.Fatalf("apply the controller's tick: %v", err)
+	}
+	settleOwedPasses(t, r.pool, r.engine, r.admission)
+	r.writesStatuses()
+	r.catchUp()
+	if shown := r.dispatch.last(); shown.status != "needs_review" || shown.actor != daemon {
+		t.Fatalf("after a tick Dispatch shows %+v, want the daemon's needs_review of the accepting phase; its log is %+v", shown, r.dispatch.log)
+	}
+	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Status != "needs_review" || child.DispatchStatus != "needs_review" {
+		t.Fatalf("after a tick the child's record = status %s, Dispatch status %s, want needs_review for both", child.Status, child.DispatchStatus)
 	}
 }
 
@@ -153,18 +189,32 @@ func (r *ownerMoveRig) startsFirstPhase() {
 	}
 }
 
-func (r *ownerMoveRig) movesToTesting() {
+func (r *ownerMoveRig) movesTo(at phase.Phase, status string) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		child, err := r.records.Issue(ctx, tx, ownerMoveChild)
 		if err != nil {
 			return err
 		}
-		child.Status = "testing"
-		_, err = seedIssueAt(ctx, tx, r.records, *child, phase.Testing)
+		child.Status = status
+		_, err = seedIssueAt(ctx, tx, r.records, *child, at)
 		return err
 	}); err != nil {
-		r.t.Fatalf("move the child to testing: %v", err)
+		r.t.Fatalf("move the child to %s: %v", at, err)
+	}
+}
+
+func (r *ownerMoveRig) queuesSetBack(status, observed string, read int64) {
+	r.t.Helper()
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		row, err := record.NewOutboxRow(ownerMoveChild, record.ReassertStatusWrite(status, observed, read), time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		_, err = r.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		r.t.Fatalf("queue the set-back of the child's %s: %v", observed, err)
 	}
 }
 
