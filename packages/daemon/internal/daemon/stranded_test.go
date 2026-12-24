@@ -178,11 +178,13 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	cfg := workflowConfig(t, workflowNATS(t))
 	key := func(n string) string { return cfg.Project + "-" + n }
 	implementing, reviewing, tested, lingering, lingeringChild, planning := key("1"), key("2"), key("3"), key("4"), key("5"), key("6")
-	retired := key("7")
+	retired, blocked := key("7"), key("8")
 	until := time.Now().Add(time.Hour)
 	parked := record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: lingering, Project: cfg.Project, Title: lingering, Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "n", HandedOver: true, LingerUntil: &until}
 	child := runningRoot(lingeringChild, phase.Retro)
 	child.Tree, child.Parent = lingering, &parked.Key
+	held := runningRoot(blocked, phase.Planning)
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped}
 	queuedStart, err := record.NewOutboxRow(tested, record.SuperviseRequest{Op: "start", Tree: tested, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Test it."}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -192,8 +194,8 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	putPreviousRun(t, cfg, previousRun{
-		issues: []record.Issue{runningRoot(implementing, phase.Implementing), runningRoot(reviewing, phase.Reviewing), runningRoot(tested, phase.Testing), parked, child, runningRoot(planning, phase.Planning), runningRoot(retired, phase.Testing)},
-		slots:  []string{implementing, reviewing, tested, planning, retired},
+		issues: []record.Issue{runningRoot(implementing, phase.Implementing), runningRoot(reviewing, phase.Reviewing), runningRoot(tested, phase.Testing), parked, child, runningRoot(planning, phase.Planning), runningRoot(retired, phase.Testing), held},
+		slots:  []string{implementing, reviewing, tested, planning, retired, blocked},
 		claims: []supervise.Claim{
 			previousClaim(t, cfg, implementing, implementing, claim.RoleArchitect, supervise.StateSuspended),
 			previousClaim(t, cfg, implementing, implementing, claim.RolePlanner, supervise.StateSuspended),
@@ -203,12 +205,16 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 			previousClaim(t, cfg, lingering, lingeringChild, claim.RoleImplementer, supervise.StateSuspended),
 			previousClaim(t, cfg, planning, planning, claim.RoleArchitect, supervise.StateFailed),
 			holdingTask(previousClaim(t, cfg, retired, retired, claim.RoleTester, supervise.StateRetired), phase.Testing, "Test it."),
+			previousClaim(t, cfg, blocked, blocked, claim.RoleArchitect, supervise.StateFailed),
 		},
 		rows: []record.OutboxRow{queuedStart, queuedPlan},
 	})
 	var logs syncBuffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.holdOutbox = func(row record.OutboxRow) bool {
+		return row.Kind == record.OutboxKindSupervise && row.Issue == planning
+	}
 	reported := strandedReportDone(&o)
 
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -229,7 +235,7 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 	resume := []string{implementing + " architect"}
 	workers := []string{implementing + " implementer", tested + " tester"}
-	retry := []string{planning + " architect"}
+	retry := []string{blocked + " architect"}
 	workflowStart := []string{reviewing + " reviewer", retired + " tester"}
 	if line["level"] != "ERROR" || line["project"] != cfg.Project || line["count"] != float64(len(resume)+len(workers)+len(retry)+len(workflowStart)) ||
 		!reflect.DeepEqual(listed("resume"), resume) || !reflect.DeepEqual(listed("suspendedWorkers"), workers) ||
@@ -242,11 +248,23 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 		{"issue": implementing, "role": "implementer", "state": "suspended"},
 		{"issue": reviewing, "role": "reviewer", "state": "failed"},
 		{"issue": tested, "role": "tester", "state": "suspended"},
-		{"issue": planning, "role": "architect", "state": "failed"},
 		{"issue": retired, "role": "tester", "state": "retired"},
+		{"issue": blocked, "role": "architect", "state": "failed"},
 	}
 	if got := strandedOnTheWire(t, bootState(t, d)); !reflect.DeepEqual(got, wantWire) {
 		t.Fatalf("strandedClaims = %v, want %v", got, wantWire)
+	}
+	st, err := testpg.OpenStore(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var starts, retries int
+	if err := st.Pool().QueryRow(t.Context(), `select count(*), count(*) filter (
+		where payload->>'recheckFailedLaunch' = '1' and coalesce(payload->>'task', '') = '')
+		from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'`,
+		planning).Scan(&starts, &retries); err != nil || starts != 1 || retries != 1 {
+		t.Fatalf("boot queued %d architect starts for %s (%d recheck launch 1 without a task), want only the recheck: %v", starts, planning, retries, err)
 	}
 }
 
