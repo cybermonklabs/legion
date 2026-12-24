@@ -47,6 +47,20 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "check_pr_title_test",
+    size = "small",
+    src = ".github/scripts/check-pr-title.test.sh",
+    data = [
+        ".github/scripts/check-pr-title.sh",
+        ".github/workflows/pull-request-title.yaml",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
     name = "workflow_lint",
     size = "small",
     src = ".github/scripts/workflow-lint.sh",
