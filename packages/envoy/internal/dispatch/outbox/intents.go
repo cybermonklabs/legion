@@ -52,9 +52,6 @@ func intentSubject(intentID string) string {
 	return intentSubjectPrefix + intentID
 }
 
-// sessionHoldsRole is the copy rule's test of whether the session key's agent subject names, in
-// either form (subjectnames.AgentSession), holds a role: true where the role's holder cannot be
-// read, and nil for a key that names no session.
 func sessionHoldsRole(deps Deps, key string) func(context.Context, string) bool {
 	sessionID, ok := subjectnames.AgentSession(key)
 	if !ok {

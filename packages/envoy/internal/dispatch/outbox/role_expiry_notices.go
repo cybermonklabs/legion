@@ -33,9 +33,6 @@ type KeptExpiryNoticeReader interface {
 	Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error)
 }
 
-// boundedKeptExpiryNotices is the outbox's notice reader: New puts it in front of
-// Deps.KeptExpiryNotices, so each read of the expiry pass runs under a deadline of probeTimeout
-// within its caller's ctx, shown to nats.go as boundedKeptLanes shows its own.
 type boundedKeptExpiryNotices struct {
 	reader KeptExpiryNoticeReader
 	clock  *timerClock
@@ -222,9 +219,6 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 	})
 }
 
-// markKeptExpiry records, in tx, deliveryID, the complete id an accepted notice was stored under,
-// in outbox_role_expiry_deliveries. A notice stored under no id has none, and records nothing. An
-// id already recorded is left as it is, and its conflict decides nothing.
 func markKeptExpiry(ctx context.Context, tx pgx.Tx, deliveryID string) error {
 	if deliveryID == "" {
 		return nil

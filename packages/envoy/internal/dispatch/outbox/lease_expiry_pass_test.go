@@ -99,8 +99,6 @@ func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq u
 	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
 }
 
-// gatedNotices is the reader a process reads the expiry notices through (Deps.KeptExpiryNotices),
-// with a gate in front of its reads.
 type gatedNotices struct {
 	KeptExpiryNoticeReader
 	gate *passGate
@@ -116,9 +114,6 @@ func (g gatedNotices) Next(ctx context.Context, sequence uint64) (_ envoybus.Kep
 	return g.KeptExpiryNoticeReader.Next(ctx, sequence)
 }
 
-// storedNotices is the reader the rows' held process reads the expiry notices through: the one
-// envoybus.ConnectKeptExpiries makes (bus.KeptExpiryReader), here on the row's own window clock,
-// with each stored message converted to the public event field by field.
 type storedNotices struct{ reader *bus.KeptExpiryReader }
 
 func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
@@ -179,7 +174,7 @@ type expiryPassCall struct {
 	recorded bool
 	keep     bool
 	stored   bool
-	notices  bool // the held read goes out on the notice reader's connection, not the client's
+	notices  bool
 }
 
 var expiryPassCalls = []expiryPassCall{
@@ -232,8 +227,6 @@ type expiryPassRow struct {
 	noticeWindow *probeClock
 }
 
-// readWindow is the clock of the flush of call's held read: noticeWindow for the read of the
-// notices, window for every other.
 func (r *expiryPassRow) readWindow(call expiryPassCall) *probeClock {
 	if call.notices {
 		return r.noticeWindow

@@ -564,12 +564,6 @@ func storeKinds() []StoreKind {
 // production writes none of yet, whose rate the sizing assumes.
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
-// reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a session's own topic or a role's, naming a session or a role's claim key in
-// either form of the name (subjectnames.AgentSessionSQL, subjectnames.RoleClaimSQL), and that name
-// inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
-// past it (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that
-// holds the topic. A topic that names no session or claim names no node: its twin is null.
 func reachesANode(topic string) string {
 	return `((` + topic + ` like '` + contracts.AgentTopicPrefix + `_%' and octet_length(` +
 		subjectnames.AgentSessionSQL(topic) + `) <= ` + addressBound + `) or (` + topic + ` like '` +
