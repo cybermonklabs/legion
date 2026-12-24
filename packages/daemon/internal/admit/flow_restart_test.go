@@ -14,10 +14,11 @@ import (
 
 func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"at the limit", "tick with room"} {
+	const behindHigher, targetRemoved = "one place behind a higher-ranked start", "target removed with the ceiling full"
+	for _, mode := range []string{"at the limit", "tick with room", behindHigher, targetRemoved} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			db, a, _, continued := flowReadmittedTree(t, rmMerging, true)
+			db, a, higher, continued := flowReadmittedTree(t, rmMerging, true)
 			if _, err := db.Exec(t.Context(), `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
 				t.Fatal(err)
 			}
@@ -25,13 +26,13 @@ func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
 				values ($1,$2,$3,'admission',$3,'park')`, testProject, rmRoot, fixedNow); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "at the limit" {
-				flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
-				registerApprovedSpec(t, db, a, "root-gate")
-			} else {
+			if mode == "tick with room" {
 				openRootGate(t, db)
 				seedFixtureRank(t, db, a)
 				applyUnsettled(t, db, "controller", "tick-with-room", intake.ControllerTick{}, a.engine, a)
+			} else {
+				flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+				registerApprovedSpec(t, db, a, "root-gate")
 			}
 			if got := openMemberFlowRun(t, db, rmRoot); got != 0 {
 				t.Fatalf("gate-first root %s: got run %d, want no run", mode, got)
@@ -40,10 +41,34 @@ func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
 				t.Fatalf("member with an open run while its root waits %s: got run %d and starts %v, want run %d and a worker start",
 					mode, got, memberStarts(t, db, rmAccepting), continued)
 			}
+			if mode == behindHigher {
+				flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
+				applyFact(t, db, a, "one-place-on-an-event", intake.ProjectResumed{})
+				if got, root := openMemberFlowRun(t, db, higher), openMemberFlowRun(t, db, rmRoot); got == 0 || root != 0 {
+					t.Fatalf("gate-first root %s: higher-ranked %s got run %d and %s got run %d, want %s to take the one place while %s waits",
+						mode, higher, got, rmRoot, root, higher, rmRoot)
+				}
+			}
+			if entry, stands := lineEntryOf(t, db, rmRoot); !stands || entry.Kind != record.LineFirstPhase || entry.Part != record.PartStarting ||
+				!outstandingFlowMember(t, db, rmRoot) {
+				t.Fatalf("gate-first root %s: got line entry %q in part %q (listed %t) and obligation %t, want %q among the new starts with the obligation",
+					mode, entry.Kind, entry.Part, stands, outstandingFlowMember(t, db, rmRoot), record.LineFirstPhase)
+			}
+			if mode == targetRemoved {
+				rebooted, _ := readmittedAdmission(t, len(slots(t, db)))
+				applyFact(t, db, rebooted, "reboot-without-target", intake.ProjectResumed{})
+				if entry, stands := lineEntryOf(t, db, rmRoot); !stands || entry.Kind != record.LineFirstPhase || entry.Part != record.PartReturned ||
+					outstandingFlowMember(t, db, rmRoot) || openMemberFlowRun(t, db, rmRoot) != 0 {
+					t.Fatalf("gate-first root after its target is removed with the ceiling full: got line entry %q in part %q (listed %t), obligation %t and run %d, want %q in the returned part with no obligation and no run",
+						entry.Kind, entry.Part, stands, outstandingFlowMember(t, db, rmRoot), openMemberFlowRun(t, db, rmRoot), record.LineFirstPhase)
+				}
+				return
+			}
 			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(96, 1)}, nil)
 			applyFact(t, db, a, "room-on-an-event", intake.ProjectResumed{})
-			if got := openMemberFlowRun(t, db, rmRoot); got == 0 {
-				t.Fatalf("gate-first root after an event with room: got no run, want a ranked start")
+			if got := openMemberFlowRun(t, db, rmRoot); got == 0 || outstandingFlowMember(t, db, rmRoot) {
+				t.Fatalf("gate-first root after an event with room: got run %d and obligation %t, want a ranked start with no obligation",
+					got, outstandingFlowMember(t, db, rmRoot))
 			}
 		})
 	}
