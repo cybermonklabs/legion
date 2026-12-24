@@ -160,10 +160,6 @@ var fixtureKeys = struct {
 	byKid map[string]*oidctest.Key
 }{byKid: map[string]*oidctest.Key{}}
 
-// fixtureKey is the signing key that every fixture's issuer of kid publishes, generated once per
-// test binary because an RSA key costs more than the rest of a fixture. Each fixture's issuers keep
-// URLs of their own, so a token still verifies only at the fixture whose issuer it names; a test
-// that refuses a token signed by another issuer's key generates that key itself.
 func fixtureKey(t *testing.T, kid string) *oidctest.Key {
 	t.Helper()
 	fixtureKeys.Lock()
