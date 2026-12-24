@@ -25,6 +25,7 @@ func spacedBackfill(t *testing.T, settings map[string]string) (code int, out str
 }
 
 func TestTheBackfillRefusesTheSpacingSettingWithoutTheTestHooks(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		settings map[string]string
@@ -38,6 +39,7 @@ func TestTheBackfillRefusesTheSpacingSettingWithoutTheTestHooks(t *testing.T) {
 			"ci-backfill: DISPATCH_TEST_CI_BACKFILL_SPACING=\"0s\" (expected a positive Go duration)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			code, out, requests, _ := spacedBackfill(t, c.settings)
 			if code != 2 || out != c.want {
 				t.Errorf("the backfill exited %d saying %q, want exit 2 saying %q", code, out, c.want)
@@ -50,6 +52,7 @@ func TestTheBackfillRefusesTheSpacingSettingWithoutTheTestHooks(t *testing.T) {
 }
 
 func TestTheBackfillSpacesEachInstallationsCallsAsTheSpacingSettingSays(t *testing.T) {
+	t.Parallel()
 	const spacing = 50 * time.Millisecond
 	code, out, _, gaps := spacedBackfill(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", backfillSpacingSetting: spacing.String()})
 	if code != 0 {
@@ -67,6 +70,7 @@ func TestTheBackfillSpacesEachInstallationsCallsAsTheSpacingSettingSays(t *testi
 }
 
 func TestTheBackfillKeepsOneSecondBetweenCallsWithoutTheSpacingSetting(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		settings map[string]string
@@ -75,6 +79,7 @@ func TestTheBackfillKeepsOneSecondBetweenCallsWithoutTheSpacingSetting(t *testin
 		{"the hooks alone", map[string]string{"DISPATCH_TEST_HOOKS": "1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			code, out, _, gaps := spacedBackfill(t, c.settings)
 			if code != 0 {
 				t.Fatalf("the backfill exited %d:\n%s", code, out)

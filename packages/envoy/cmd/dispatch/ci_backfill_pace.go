@@ -177,11 +177,11 @@ type backfillPace struct {
 
 func newBackfillPace(env settingValues, clk clock.Clock, window backfillWindow, out io.Writer) (*backfillPace, error) {
 	pace := &backfillPace{clock: clk, window: window, spacing: time.Second}
-	if err := testHookDuration(env, backfillSpacingSetting, env.get("DISPATCH_TEST_HOOKS") == "1", &pace.spacing); err != nil {
+	if err := testHookDuration(env, backfillSpacingSetting, testHooksOn(env), &pace.spacing); err != nil {
 		return nil, err
 	}
 	if pace.spacing != time.Second {
-		fmt.Fprintf(out, "ci-backfill: %s: each installation's calls go at least %s apart, in place of 1s\n", backfillSpacingSetting, pace.spacing)
+		_, _ = fmt.Fprintf(out, "ci-backfill: %s: each installation's calls go at least %s apart, in place of 1s\n", backfillSpacingSetting, pace.spacing)
 	}
 	return pace, nil
 }

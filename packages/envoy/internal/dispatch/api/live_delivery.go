@@ -1,9 +1,13 @@
 package api
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/live"
+)
 
 type liveDeliveredFrame struct {
-	frame   LiveEventFrame
+	frame   live.LiveEventFrame
 	event   int64
 	created time.Time
 }
