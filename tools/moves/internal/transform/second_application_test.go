@@ -25,7 +25,7 @@ func pairsMap(id string, reads []string, pairs ...string) manifest.Manifest {
 
 func TestRenameSecondApplication(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	ctx := testrepo.Bridge(t)
 
 	for _, tc := range []struct {
@@ -57,6 +57,7 @@ func TestRenameSecondApplication(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r, _, tree := repo(t, tc.files)
 			got, err := transform.Apply(ctx, r, tree, tc.m)
 			place, source := refuse.Path(tc.place), refuse.Path(tc.source)
@@ -87,6 +88,7 @@ func TestRenameSecondApplication(t *testing.T) {
 	}
 
 	t.Run("flatten_allowed", func(t *testing.T) {
+		t.Parallel()
 		r, dir, tree := repo(t, map[string]string{"a/b/x.ts": "export const x = 1;\n"})
 		got, err := transform.Apply(ctx, r, tree, pairsMap("20261210130000-flatten", nil, "a/b", "a"))
 		if err != nil {
@@ -137,6 +139,7 @@ func TestRenameSecondApplication(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r, _, tree := repo(t, tc.files)
 			once, err := transform.Apply(ctx, r, tree, tc.m)
 			if err != nil {

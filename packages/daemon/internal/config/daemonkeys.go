@@ -22,6 +22,16 @@ type KeyFile struct {
 	Path    string
 }
 
+// the machine identity token file the daemon trades at the secrets broker for its own session and
+// registers each Oh My Pi pane's session with (AGENT_SECRETS_MACHINE_TOKEN_FILE, which a pane that
+// read it could trade as the daemon), the database connection's password file and client key, the
+// PostgreSQL service file, the Google credentials file a configured alert route selects, and the
+// daemon's own environment through /proc. The pane seed, the Envoy token and the Dispatch token
+// dispatch_token_file holds, which a pane that trades no Dispatch session of its own presents, are
+// the panes' by design and are no keys of the daemon's.
+// (internal/natsauth's DaemonSeedFileKey and ServiceTokenFileKey) or are the secrets broker's
+// client, which the loader has no other use for (envoy's cipherclient.MachineTokenFileVar), and
+// the keys are the key table's own (keytable.go).
 func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 	value := func(name string) string { value, _ := lookup(name); return value }
 	home := value("HOME")
@@ -60,6 +70,7 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		{"operator_token_file", cfg.OperatorTokenFile},
 		{"github_apps.implement.app_operations_token_file", cfg.GitHubApps.Implement.AppOperationsTokenFile},
 		{"github_apps.review.app_operations_token_file", cfg.GitHubApps.Review.AppOperationsTokenFile},
+		{"AGENT_SECRETS_MACHINE_TOKEN_FILE", value("AGENT_SECRETS_MACHINE_TOKEN_FILE")},
 		service,
 		password,
 		clientKey,

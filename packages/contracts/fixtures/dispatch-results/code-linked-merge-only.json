@@ -28,6 +28,7 @@
         ]
       },
       "ref": "dispatch://ACME-1/artifact/verification-md#b-k4",
+      "repo": "acme/widgets",
       "results": [
         {
           "actor": {
@@ -97,6 +98,7 @@
         "reason": "no_result"
       },
       "ref": "dispatch://ACME-1/artifact/verification-md#b-k5",
+      "repo": "acme/widgets",
       "results": [],
       "run": "",
       "sha256": "ef47e5915718ca10420186f70ecccd99cb5d206d37835da385533474f67c5736",
