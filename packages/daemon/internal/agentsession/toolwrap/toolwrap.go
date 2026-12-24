@@ -317,6 +317,7 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 	stop := func(why Ending) {
 		if w.rec.Ended == "" {
 			w.rec.Ended = why
+			w.capture.stop()
 			signal(syscall.SIGTERM)
 			grace = time.After(time.Duration(w.spec.Grace) * time.Millisecond)
 			graceUntil = time.Now().Add(time.Duration(w.spec.Grace) * time.Millisecond)

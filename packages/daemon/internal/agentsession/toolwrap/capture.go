@@ -18,6 +18,7 @@ type outputCapture struct {
 	done               chan error
 	keep               chan bool
 	normalDrain        atomic.Bool
+	stopped            atomic.Bool // set before the stop signal, so the end of the pipe is a cut
 }
 
 func captureOutput(spool *os.File, forms []maskForm) (*outputCapture, error) {
@@ -50,10 +51,20 @@ func (c *outputCapture) start() {
 
 func (c *outputCapture) Read(p []byte) (int, error) {
 	n, err := c.read.Read(p)
-	if errors.Is(err, os.ErrDeadlineExceeded) && c.normalDrain.Load() {
-		return n, io.EOF
+	switch {
+	case err == io.EOF && c.stopped.Load():
+		return n, errOutputCut
+	case errors.Is(err, os.ErrDeadlineExceeded) && c.normalDrain.Load():
+		return n, errOutputCut
 	}
 	return n, err
+}
+
+// stop marks the coming end of the pipe as a cut made by a stop, not by the tool.
+func (c *outputCapture) stop() {
+	if c != nil {
+		c.stopped.Store(true)
+	}
 }
 
 func (w *wrapped) finishCapture() {
@@ -65,8 +76,9 @@ func (w *wrapped) completeCapture(keep bool) {
 		return
 	}
 	// A detached descendant can hold the pipe open after the leader exits.
-	// On normal completion the drain deadline ends the transcript; elsewhere
-	// a read error leaves the undecided suffix unwritten.
+	// The drain deadline cuts the transcript there: on normal completion as a
+	// complete one, elsewhere as an incomplete one. Either way only a trailing
+	// partial credential stays unwritten.
 	if w.rec.State == StateRunning && w.rec.Ended == "" && w.cmd.ProcessState != nil {
 		w.capture.normalDrain.Store(true)
 	}

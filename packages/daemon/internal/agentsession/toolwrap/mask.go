@@ -4,10 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/url"
 	"strings"
 )
+
+// errOutputCut ends a transcript while more bytes could still follow: the drain
+// deadline after a normal exit, or the end of the pipe after a stop. Every byte
+// is decided except a trailing partial credential, which stays unwritten.
+var errOutputCut = errors.New("tool output cut before its writers finished")
 
 // MinSecretBytes excludes short ordinary words from automatic output masking.
 const MinSecretBytes = 8
@@ -84,6 +90,35 @@ func hexUpper(b byte) byte {
 	return b
 }
 
+// begins reports whether b, shorter than the form, is how the form begins.
+func (form maskForm) begins(b []byte) bool {
+	if len(b) >= len(form.value) {
+		return false
+	}
+	for n, got := range b {
+		if form.percent && n > 0 && (form.value[n-1] == '%' || n > 1 && form.value[n-2] == '%') {
+			got = hexUpper(got)
+		}
+		if got != form.value[n] {
+			return false
+		}
+	}
+	return true
+}
+
+// partialStart returns where a trailing partial credential begins in b, at or
+// after from, or len(b) when b does not end with one.
+func partialStart(b []byte, from int, forms []maskForm) int {
+	for p := from; p < len(b); p++ {
+		for _, f := range forms {
+			if f.begins(b[p:]) {
+				return p
+			}
+		}
+	}
+	return len(b)
+}
+
 func (form maskForm) find(b []byte, from int) int {
 	if from+len(form.value) > len(b) {
 		return -1
@@ -124,8 +159,9 @@ func (form maskForm) find(b []byte, from int) int {
 
 // maskOutput reads one stream and writes only masked bytes. It waits until the
 // start of every possible match is decided, even when reads cut a credential in
-// two. On incomplete input it never writes the undecided suffix. Its working
-// storage depends on the largest form and number of forms, not output size.
+// two. When input stops early it writes everything except a trailing partial
+// credential. Its working storage depends on the largest form and number of
+// forms, not output size.
 func maskOutput(dst io.Writer, src io.Reader, forms []maskForm) error {
 	lookahead := 0
 	for _, form := range forms {
@@ -140,8 +176,11 @@ func maskOutput(dst io.Writer, src io.Reader, forms []maskForm) error {
 		n, readErr := src.Read(buf[pending:])
 		b := buf[:pending+n]
 		limit := max(0, len(b)-lookahead)
-		if readErr == io.EOF {
+		switch {
+		case readErr == io.EOF:
 			limit = len(b)
+		case readErr != nil:
+			limit = partialStart(b, limit, forms)
 		}
 		for i, f := range forms {
 			pos[i] = f.find(b, 0)
@@ -177,7 +216,7 @@ func maskOutput(dst io.Writer, src io.Reader, forms []maskForm) error {
 			return err
 		}
 		if readErr != nil {
-			if readErr == io.EOF {
+			if readErr == io.EOF || readErr == errOutputCut {
 				return nil
 			}
 			return readErr

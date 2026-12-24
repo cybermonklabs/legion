@@ -76,6 +76,7 @@ func (w *wrapped) superviseNamespace(terms <-chan os.Signal) {
 	stop := func(why Ending) {
 		if w.rec.Ended == "" {
 			w.rec.Ended = why
+			w.capture.stop()
 			stopErr = errors.Join(stopErr, signalNamespace(unix.SIGTERM))
 			escalate = time.After(grace)
 			graceUntil = time.Now().Add(grace)

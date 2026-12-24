@@ -181,6 +181,33 @@ func TestMaskedOutputDoesNotFlushUndecidedSuffixOnPipeError(t *testing.T) {
 	}
 }
 
+func TestMaskCutKeepsOrdinaryTailAndDropsAPartialCredential(t *testing.T) {
+	forms := maskForms([]string{"CRED=ab/cdefg"}, []string{"CRED"})
+	lost := errors.New("read stopped")
+	safe := strings.Repeat("!", 40)
+	for _, tc := range []struct {
+		name, input, want string
+		end, err          error
+	}{
+		{"cut, ordinary tail without newline", "ordinary tail, no newline", "ordinary tail, no newline", errOutputCut, nil},
+		{"cut, partial literal", "token=ab/cd", "token=", errOutputCut, nil},
+		{"cut, partial percent with lower-case hex", "token=ab%2fc", "token=", errOutputCut, nil},
+		{"cut, whole credential then partial", "ab/cdefg ab/c", "[redacted:CRED] ", errOutputCut, nil},
+		{"end of stream writes what the tool printed", "token=ab/cd", "token=ab/cd", io.EOF, nil},
+		{"read error keeps the ordinary bytes", safe + "ab/cd", safe, lost, lost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for step := 1; step <= len(tc.input); step++ {
+				var got bytes.Buffer
+				err := maskOutput(&got, &segmentedOutput{input: tc.input, step: step, end: tc.end}, forms)
+				if !errors.Is(err, tc.err) || got.String() != tc.want {
+					t.Fatalf("step %d: got %q, %v; want %q, %v", step, got.String(), err, tc.want, tc.err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkMaskOutput(b *testing.B) {
 	forms := maskForms([]string{"CRED=/>ab+cde?"}, []string{"CRED"})
 	for _, size := range []int{64 << 10, 64 << 20} {

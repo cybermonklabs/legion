@@ -108,8 +108,36 @@ func testToolwrapDetachedCapture(t *testing.T, ending toolwrap.Ending) {
 		if got != want {
 			t.Fatalf("private spool = %q; want %q", got, want)
 		}
-	} else if got == "" || strings.Trim(got, "0") != "" {
-		t.Fatalf("private spool = %q; want only the safe prefix before the cutoff", got)
+	} else if want := strings.Repeat("0", 128) + "|"; got != want {
+		t.Fatalf("private spool = %q; want %q: every ordinary byte, without the partial credential", got, want)
+	}
+}
+
+// TestToolwrapDropsACredentialCutAtTheDrain: the leader prints part of a credential and exits; a
+// detached process prints the rest after the drain deadline. The spool keeps no part of it.
+func TestToolwrapDropsACredentialCutAtTheDrain(t *testing.T) {
+	work := t.TempDir()
+	spec := toolwrap.Spec{
+		Session: uuid.New(), Call: "cut-credential", Epoch: 1,
+		Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
+		Argv: []string{"/bin/sh", "-ec", `
+			setsid /bin/sh -ec 'echo $$ > detached; sleep 0.5; printf "%s end\n" "${CRED#private-canary}"; exec sleep 10' &
+			while [ ! -s detached ]; do sleep 0.01; done
+			printf 'token=%s' "${CRED%-secret}"
+		`},
+		Env:       []string{"PATH=/usr/bin:/bin", "CRED=private-canary-secret"},
+		SecretEnv: []string{"CRED"},
+	}
+	rec, got := runToolwrapCapture(t, spec, nil)
+	if data, err := os.ReadFile(filepath.Join(work, "detached")); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			if start, live := toolwrap.StartTime(pid); live {
+				t.Cleanup(func() { _ = toolwrap.SignalKnown(pid, start, syscall.SIGKILL) })
+			}
+		}
+	}
+	if rec.Ended != "" || rec.OutputIncomplete || got != "token=" {
+		t.Fatalf("ended %q, output incomplete %v, private spool %q; want a normal end and %q", rec.Ended, rec.OutputIncomplete, got, "token=")
 	}
 }
 
