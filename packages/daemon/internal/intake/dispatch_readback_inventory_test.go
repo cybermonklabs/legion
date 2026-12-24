@@ -163,7 +163,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			pair: engineEventPair("pull_request.finalized", 953, map[string]any{"run_epoch": 1, "mode": "a2", "mode_epoch": 2,
 				"repo": "acme/widgets", "number": 12, "outcome": "merged", "merged_commit": strings.Repeat("a", 40), "base_ref": "main",
 				"protected_base": true, "in_delivery_set": true, "obligation_id": nil}),
-			fields: []string{"Seq", "ID"},
+			fields:  []string{"Seq", "ID"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) { object(t, event, "payload")["number"] = 13 })},
 	}
 
