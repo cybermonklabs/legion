@@ -109,7 +109,7 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, append(slices.Clone(joinMigrations), namesWithheldWithTheFence(t)...)...)
+	st, dsn := storeBefore(t, slices.Concat(joinMigrations, namesWithheldWithTheFence(t), migrationsFrom(t, "_daemon_task_writes_removed.up.sql"))...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

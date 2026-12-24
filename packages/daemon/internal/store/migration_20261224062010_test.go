@@ -135,6 +135,12 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 		t.Fatalf("setup: missing the check-only release: %v", checkOnly)
 	}
 
+	const lifecycleIndex = `select pg_get_indexdef('outbox_project_kind_due'::regclass)`
+	indexBefore := rowsAsText(t, st, lifecycleIndex)
+	if len(indexBefore) != 1 || !strings.Contains(indexBefore[0], "'issue_bundle'::text, ") {
+		t.Fatalf("setup: the lifecycle index before the cutover = %q, want one index naming issue_bundle", indexBefore)
+	}
+
 	applyVersion(t, st, noSandboxCheckVersion)
 
 	t.Run("launcher form", func(t *testing.T) {
@@ -201,9 +207,8 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 		and table_name in ('idle_release_declines', 'issue_pod_disks', 'workspace_no_reader_observations', 'workspace_release_confirmations') order by table_name`); len(got) != 0 {
 		t.Errorf("retired tables remain: %q", got)
 	}
-	if got, want := rowsAsText(t, st, `select (indexdef not like '%issue_bundle%' and indexdef like '%core_point%')::text
-		from pg_indexes where schemaname = 'public' and indexname = 'outbox_project_kind_due'`), []string{"true"}; !slices.Equal(got, want) {
-		t.Errorf("the lifecycle index removes only the retired kind and still includes core points = %q, want %q", got, want)
+	if got, want := rowsAsText(t, st, lifecycleIndex), []string{strings.Replace(indexBefore[0], "'issue_bundle'::text, ", "", 1)}; !slices.Equal(got, want) {
+		t.Errorf("the lifecycle index after the cutover = %q, want the index before it without issue_bundle, %q", got, want)
 	}
 }
 

@@ -75,12 +75,10 @@
 --   (project, issue, pod_uid, started_row, coalesce(turn_start, '-infinity'::timestamptz));
 -- drop index if exists outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
---   where kind in (
---     'supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
---     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed',
---     'reparent_seed', 'issue_branch', 'task_branch', 'task_pull_requests_close',
---     'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due', 'core_point'
---   );
+--   where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
+--     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
+--     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
+--     'wait_due', 'core_point');
 -- do $restore_tree_fence$
 -- declare
 --   fenced text;
@@ -209,9 +207,7 @@ drop table workspace_release_confirmations;
 
 drop index outbox_project_kind_due;
 create index outbox_project_kind_due on outbox (project, kind, next_at)
-  where kind in (
-    'supervise', 'issue_suspend', 'issue_release',
-    'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed',
-    'reparent_seed', 'issue_branch', 'task_branch', 'task_pull_requests_close',
-    'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due', 'core_point'
-  );
+  where kind in ('supervise', 'issue_suspend', 'issue_release',
+    'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
+    'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
+    'wait_due', 'core_point');

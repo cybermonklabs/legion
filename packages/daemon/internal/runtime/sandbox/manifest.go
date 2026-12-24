@@ -228,6 +228,7 @@ type launch struct {
 	cacheURL         string
 	gitCacheURL      string
 	gitHubDirs       map[claim.Role][]string
+	gitHubOwners     []string
 	gitHubDefault    string
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
