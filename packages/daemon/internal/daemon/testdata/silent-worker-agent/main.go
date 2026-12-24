@@ -3,43 +3,41 @@
 // proof's Sandbox runtime names (sandbox.Options.Agent), so the real `legion worker-shim` the
 // launch adapter execs starts it as its Oh My Pi and speaks Oh My Pi's RPC frames with it over its
 // stdin and stdout. The driver builds it from this checkout with
-// `go build ./internal/daemon/testdata/silent-worker-agent/` (run in packages/daemon); it runs no
-// copy of the test binary.
+// `go build ./internal/daemon/testdata/silent-worker-agent/` (run in packages/daemon).
 //
 // Only the agent's inputs to the protocol are scripted. Each process:
 //
-//  1. reads its session: on a resume (`--resume=<file>`, or `--resume <id>`), the session id the
-//     session file holds; on a new session, an id of its own (or the one `--session-id` names),
-//     written as the first line of a session file of its own under the directory --sessions names;
+//  1. reads its session: on a resume (`--resume=<file>`, `--resume=<id>` or `--resume <id>`), the
+//     session id the session file holds; on a new session, the id `--session-id` names or one of
+//     its own, written as the first line of a session file under the directory --sessions names;
 //  2. tells the driver's control endpoint (--control) its pid, its parent's pid, which is the
 //     shim's, its session and whether it resumed;
 //  3. registers with POST /legion/v1/claims/register on this daemon's contract
 //     (api.DaemonAPIVersion()), with the boot token LEGION_BOOT_TOKEN_FILE names, which it never
 //     prints;
 //  4. tells the idle rig's own service (--rig, POST /agent/registered) the claim and the session
-//     file, which writes the file's omp_session_files row, as the rig's stand-in agent does, so the
-//     pod's launcher finds the session it resumes;
+//     file, which writes the file's omp_session_files row, so the pod's launcher finds the session
+//     it resumes;
 //  5. reports ready (POST /legion/v1/claims/ready);
 //  6. answers the shim's frames until its stdin ends: negotiate_protocol with success; get_state
-//     with isStreaming true only while a scripted turn of its own runs; every prompt only after the
-//     driver's action for it (POST /agent/prompt, keyed by the prompt's request id, which is new
-//     for every send), which is one of:
+//     with isStreaming true only while a scripted turn runs; a handoff with a refusal; and every
+//     prompt only after the driver's action for it (POST /agent/prompt), one of:
 //     - silent: the prompt answered with success: true, and nothing more;
-//     - refuse: the prompt answered with success: false and an error;
+//     - refuse: the prompt answered with success: false and an error that carries no code;
 //     - take-turn: the prompt answered with success: true, then agent_start, then, once the driver
-//     ends the turn (POST /agent/turn returns), agent_end and prompt_result with agentInvoked true;
-//     and, outside any prompt, the driver's signals (GET /agent/signal), each one of:
-//     - own-turn: agent_start, then, once the driver ends the turn, agent_end, with no prompt held
-//     and no delivery named. An own turn the driver signals while the process holds a prompt
-//     starts once that prompt is answered;
-//     - late-turn: the turn of the prompt the process last answered silent, which Oh My Pi starts
-//     once an admitted prompt's pre-turn work is over: agent_start, then, once the driver ends the
-//     turn, agent_end and that prompt's prompt_result with agentInvoked true;
-//     - no-turn-result: that prompt's prompt_result with agentInvoked false and status completed,
-//     Oh My Pi's completion of an admitted prompt that finished locally, an extension's command
-//     that started no turn (omp://rpc.md, the prompt payload).
-//     Neither of the last two writes anything where no prompt answered silent waits for its
-//     completion, or where a turn runs. A handoff is refused, since the proof asks for none.
+//     ends the turn (POST /agent/turn returns), agent_end and prompt_result with agentInvoked true.
+//
+// Outside any prompt it acts on the driver's signals (GET /agent/signal), each one of:
+//   - own-turn: agent_start, then, once the driver ends the turn, agent_end, naming no delivery;
+//     signalled while the process holds a prompt, it starts once that prompt is answered;
+//   - late-turn: the turn of the prompt the process last answered silent, as Oh My Pi starts an
+//     admitted prompt's turn once its pre-turn work is over: agent_start, then, once the driver ends
+//     the turn, agent_end and that prompt's prompt_result with agentInvoked true;
+//   - no-turn-result: that prompt's prompt_result with agentInvoked false and status completed, Oh
+//     My Pi's completion of an admitted prompt that finished locally and started no turn.
+//
+// Neither of the last two writes anything where no prompt answered silent waits for its
+// completion, or where a turn runs.
 package main
 
 import (
@@ -65,7 +63,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The actions the driver answers a prompt with, and the signals it sends outside a prompt.
 const (
 	actionSilent       = "silent"
 	actionRefuse       = "refuse"
@@ -75,12 +72,8 @@ const (
 	signalNoTurnResult = "no-turn-result"
 )
 
-// refusal is the error a refused prompt carries. It carries no code: Oh My Pi's one code for a
-// prompt is session_busy, and this agent is not busy when it refuses.
 const refusal = "the scripted agent refuses this prompt"
 
-// callBound is how long one call to the daemon, the rig or the driver may take, beside the calls
-// the driver holds open for as long as it wants: a prompt's action, a turn's end and a signal.
 const callBound = 30 * time.Second
 
 func main() {
@@ -90,7 +83,6 @@ func main() {
 	}
 }
 
-// agent is one process: what it read of its launch, its connection to the shim, and its turn.
 type agent struct {
 	control, rig, daemon string
 	issue, role          string
@@ -98,10 +90,6 @@ type agent struct {
 	client               *http.Client
 	out                  *shimwire.Writer
 
-	// mu guards what the prompt goroutine, the signal goroutine and the frame reader share: the
-	// scripted turn running (nil when none), how many prompts are held unanswered, an own turn the
-	// driver signalled while one was held, and the request id of the prompt last answered silent,
-	// which no turn or result has completed since ("" when none).
 	mu         sync.Mutex
 	turn       *turn
 	held       int
@@ -109,10 +97,8 @@ type agent struct {
 	acked      string
 }
 
-// turn is a scripted turn: the request id of the prompt it is the turn of, "" for an own turn.
 type turn struct{ prompt string }
 
-// session is the session a process runs: its id, its file, and whether the launch resumed it.
 type session struct {
 	id, file string
 	resumed  bool
@@ -191,10 +177,6 @@ func run() error {
 	return a.read(prompts)
 }
 
-// readSession is the session this launch runs. A resume names the session's file, or its id, whose
-// file is the one under sessions that a new session of that id writes; either way the id is read
-// back from the file, whose first line a new session wrote. A new session takes the id named, or
-// one of its own, and writes its file.
 func readSession(sessions, resume, named, issue, role string) (session, error) {
 	if resume != "" {
 		file := resume
@@ -234,9 +216,6 @@ func readSession(sessions, resume, named, issue, role string) (session, error) {
 	return session{id: id, file: file}, nil
 }
 
-// register registers the session with the daemon on this daemon's contract, with the boot token its
-// launch wrote. A call the daemon did not answer is made again for a while: the pod's launcher
-// starts the shim, and the shim this process, as soon as the daemon has acknowledged the shim.
 func (a *agent) register(s session) (claim.RegisterResponse, error) {
 	path := os.Getenv("LEGION_BOOT_TOKEN_FILE")
 	token, err := os.ReadFile(path)
@@ -259,9 +238,6 @@ func (a *agent) register(s session) (claim.RegisterResponse, error) {
 	}
 }
 
-// read takes the shim's frames until its stdin ends, answering each at once but a prompt, which
-// goes to the prompt goroutine (answer) so that a get_state the daemon asks meanwhile is still
-// answered.
 func (a *agent) read(prompts chan<- shimwire.Prompt) error {
 	in := shimwire.NewReader(os.Stdin)
 	for {
@@ -302,7 +278,6 @@ func (a *agent) read(prompts chan<- shimwire.Prompt) error {
 	}
 }
 
-// answer answers each prompt, in the order the shim forwarded them, with the driver's action for it.
 func (a *agent) answer(prompts <-chan shimwire.Prompt) {
 	for p := range prompts {
 		if err := a.answerOne(p); err != nil {
@@ -312,9 +287,6 @@ func (a *agent) answer(prompts <-chan shimwire.Prompt) {
 	}
 }
 
-// answerOne answers p with the driver's action for it, which the driver gives when it has read
-// what it reads at the prompt's arrival, so the call has no bound of its own. The prompt is answered
-// before a turn starts, and an own turn the driver signalled while it was held starts once it is.
 func (a *agent) answerOne(p shimwire.Prompt) error {
 	var action struct{ Action string }
 	if err := a.postUnder(context.Background(), 0, a.control+"/agent/prompt", map[string]any{
@@ -353,8 +325,6 @@ func (a *agent) answerOne(p shimwire.Prompt) error {
 	return nil
 }
 
-// signals waits on the driver's signals for this process for as long as it runs, and acts on each:
-// own-turn (ownTurn), late-turn (lateTurn) and no-turn-result (noTurnResult).
 func (a *agent) signals() {
 	for {
 		var signal struct{ Signal string }
@@ -379,8 +349,6 @@ func (a *agent) signals() {
 	}
 }
 
-// ownTurn starts a turn of the process's own at once where it holds no prompt and runs no turn,
-// and once the held prompt is answered where it holds one (answerOne).
 func (a *agent) ownTurn() error {
 	a.mu.Lock()
 	start := false
@@ -400,9 +368,6 @@ func (a *agent) ownTurn() error {
 	return a.runTurn()
 }
 
-// lateTurn starts the turn of the prompt the process last answered silent (agent.acked), as Oh My
-// Pi starts an admitted prompt's turn once its pre-turn work is over, however long after the
-// acknowledgement: that prompt's result follows the turn's end (runTurn).
 func (a *agent) lateTurn() error {
 	a.mu.Lock()
 	prompt := a.acked
@@ -418,11 +383,6 @@ func (a *agent) lateTurn() error {
 	return a.runTurn()
 }
 
-// noTurnResult completes the prompt the process last answered silent (agent.acked) with its
-// prompt_result, agentInvoked false and status completed: Oh My Pi's word that the admitted prompt
-// finished locally, an extension's command that started no turn (omp://rpc.md, the prompt
-// payload). The shim ends its record of the delivery on that result (shimwire.Dedupe), so the
-// daemon's next send of the task reaches this process again.
 func (a *agent) noTurnResult() error {
 	a.mu.Lock()
 	prompt := a.acked
@@ -438,10 +398,6 @@ func (a *agent) noTurnResult() error {
 	return a.out.WriteFrame(shimwire.PromptResult{ID: prompt, AgentInvoked: false, Status: shimwire.PromptStatusCompleted})
 }
 
-// runTurn runs the scripted turn the caller set: agent_start, then, once the driver ends it,
-// agent_end and, for a prompt's turn, that prompt's result. The caller sets the turn just before
-// agent_start and this clears it just before agent_end, so get_state reads the agent as streaming
-// for that turn and at no other time.
 func (a *agent) runTurn() error {
 	a.mu.Lock()
 	t := a.turn
@@ -466,7 +422,6 @@ func (a *agent) runTurn() error {
 	return a.out.WriteFrame(shimwire.PromptResult{ID: t.prompt, AgentInvoked: true})
 }
 
-// statusError is an answer of status 300 or above.
 type statusError struct {
 	path   string
 	status int
@@ -479,8 +434,6 @@ func (a *agent) post(target string, body, answer any) error {
 	return a.postUnder(context.Background(), callBound, target, body, answer)
 }
 
-// postUnder posts body to target and decodes the answer into answer, where it is not nil, within
-// bound, or with no bound of its own where bound is 0.
 func (a *agent) postUnder(ctx context.Context, bound time.Duration, target string, body, answer any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {

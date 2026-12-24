@@ -5,21 +5,11 @@ import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 export interface ColumnsMenuProps<TData> {
-  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
-   *  draws the menu, quiet. A menu outside any bar is given none and keeps `PanelTrigger`'s own
-   *  look. */
   readonly appearance?: PanelTriggerAppearance;
-  /** The table's leaf columns, in the order the menu lists them; the ones the reader may not
-   *  hide are left out. */
   readonly columns: readonly Column<TData, unknown>[];
   readonly size?: ControlSize;
 }
 
-/**
- * The one columns menu: a trigger and the panel of tick boxes that says which of a table's
- * columns are shown. It is drawn in the page's control row (`ControlRow`), beside the View menu
- * and, on the project List, the Filters trigger, and keeps its own open state.
- */
 export function ColumnsMenu<TData>({
   appearance,
   columns,

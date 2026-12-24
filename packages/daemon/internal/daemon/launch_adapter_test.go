@@ -17,17 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlaunch"
 )
 
-// The pod root and the real legion the launch adapter's tests rewrite a command with: host paths
-// outside the four prefixes the rule moves, as a driver's are.
 const (
 	launchAdapterRoot   = "/tmp/legion-e2e-relaunch/roots/r1"
 	launchAdapterLegion = "/tmp/legion-e2e-relaunch/bin/legion"
 )
 
-// launchAdapterFrame is the start command the Sandbox runtime rendered for shape, as the runtime's
-// TestCaptureLaunchAdapterFrames captured it into testdata/launch-adapter/<shape>.json: its argv,
-// whose first word is the `legion` the runtime was configured with, which the launcher starts and
-// a real-process proof makes the adapter, and its environment.
 func launchAdapterFrame(t *testing.T, shape string) testlaunch.Command {
 	t.Helper()
 	path := filepath.Join("testdata", "launch-adapter", shape+".json")
@@ -50,8 +44,6 @@ func launchAdapterFrame(t *testing.T, shape string) testlaunch.Command {
 	return frame.Command
 }
 
-// launchAdapterScript is the index of command's start script, the word after `/bin/sh -c`, and -1
-// where it has none.
 func launchAdapterScript(command testlaunch.Command) int {
 	for i := 2; i < len(command.Argv); i++ {
 		if command.Argv[i-2] == "/bin/sh" && command.Argv[i-1] == "-c" {
@@ -61,7 +53,6 @@ func launchAdapterScript(command testlaunch.Command) int {
 	return -1
 }
 
-// launchAdapterEnvAt is the place of name's entry in command's environment, as an offence names it.
 func launchAdapterEnvAt(t *testing.T, command testlaunch.Command, name string) string {
 	t.Helper()
 	at := slices.IndexFunc(command.Env, func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
@@ -71,7 +62,6 @@ func launchAdapterEnvAt(t *testing.T, command testlaunch.Command, name string) s
 	return fmt.Sprintf("env[%d] (%s)", at, name)
 }
 
-// launchAdapterArgAt is the index of word in command's argv.
 func launchAdapterArgAt(t *testing.T, command testlaunch.Command, word string) int {
 	t.Helper()
 	at := slices.Index(command.Argv, word)
@@ -81,11 +71,6 @@ func launchAdapterArgAt(t *testing.T, command testlaunch.Command, word string) i
 	return at
 }
 
-// checkTheRuleAlone holds rewritten to original by the rule, read here apart from the adapter's own
-// comparison: argv[0] is the real legion; each argument and each environment value that is a pod
-// path has the root in front of it and every other is as it was; and the start script, with each
-// root it holds taken out again, is the original's, every root in it standing in front of a pod
-// path, scriptMoves of them.
 func checkTheRuleAlone(t *testing.T, original, rewritten testlaunch.Command, scriptMoves int) {
 	t.Helper()
 	if len(rewritten.Argv) != len(original.Argv) || len(rewritten.Env) != len(original.Env) {
@@ -142,12 +127,9 @@ func checkTheRuleAlone(t *testing.T, original, rewritten testlaunch.Command, scr
 func TestTheLaunchAdapterRewritesOnlyThePodPathPrefixes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		shape string
-		// moved and kept are words of the argv; movedEnv and keptEnv names of the environment;
-		// movedScript and keptScript words of the start script, of an installing shape.
+		shape                                                   string
 		moved, kept, movedEnv, keptEnv, movedScript, keptScript []string
-		// scriptMoves is how many pod paths the start script names.
-		scriptMoves int
+		scriptMoves                                             int
 	}{
 		{
 			shape: "no-plugins",
@@ -259,9 +241,8 @@ func TestTheLaunchAdapterRewritesOnlyThePodPathPrefixes(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		original testlaunch.Command
-		// change makes the refused command out of the original's correct rewrite.
-		change func(rewritten testlaunch.Command) testlaunch.Command
-		want   testlaunch.Offence
+		change   func(rewritten testlaunch.Command) testlaunch.Command
+		want     testlaunch.Offence
 	}{
 		{
 			name: "the worker stream's URL changed", original: plain,
@@ -371,9 +352,6 @@ func TestTheLaunchAdapterRewritesOnlyThePodPathPrefixes(t *testing.T) {
 	}
 }
 
-// launchAdapterScriptWord is the index of word among the words and delimiters of script, as the
-// comparison cuts a start script (testlaunch's scriptWords): a word is a run of what is no blank,
-// quote, operator, `=` or `:`, and each of those is a word of its own.
 func launchAdapterScriptWord(t *testing.T, script, word string) int {
 	t.Helper()
 	at := strings.Index(script, word)
@@ -406,8 +384,6 @@ func launchAdapterScriptWord(t *testing.T, script, word string) int {
 // joined to the flag. The diff still says what the rewrite moved.
 func TestTheLaunchAdapterDiffHoldsNoCredential(t *testing.T) {
 	t.Parallel()
-	// Each credential is made at run time of random bytes, so no credential-shaped value stands in
-	// the source; the database's URL is built by net/url.
 	var (
 		ghToken     = "ghs_" + randomSuffix(t) + randomSuffix(t) + randomSuffix(t)
 		envoyToken  = "evt_" + randomSuffix(t)

@@ -28,14 +28,6 @@ type scopedToken struct {
 // ErrNoChecksWrite means the installation has not granted the merge window Checks write.
 var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 
-// ErrNoContentsWrite means the installation has not granted Contents write.
-var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
-
-// RepositoryContentsWriteToken is the repository-scoped staging writer's token.
-func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
-}
-
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
 func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read", nil)
@@ -47,19 +39,6 @@ func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) 
 	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
 }
 
-// ScopedMintError is a repository-scoped token mint that failed once GitHub had named the
-// installation covering the repository: InstallationID is that installation, and Err why the mint
-// failed, whose text the error keeps. A mint whose installation lookup fails answers that failure
-// alone, since no installation is known then.
-type ScopedMintError struct {
-	InstallationID int64
-	Err            error
-}
-
-func (e *ScopedMintError) Error() string { return e.Err.Error() }
-
-func (e *ScopedMintError) Unwrap() error { return e.Err }
-
 // RepositoryInstallation resolves the repository's installation without minting a token.
 // It shares the scoped token mint's installation cache.
 func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string) (int64, error) {
@@ -70,18 +49,13 @@ func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string)
 }
 
 // repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
-// installation that covers the repository. Each failure after that installation is known is a
-// *ScopedMintError naming it.
+// installation that covers the repository.
 func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
 	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	token, expires, err := c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
-	if err != nil {
-		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
-	}
-	return token, expires, nil
+	return c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
 }
 
 // installationScopedToken is repositoryScopedToken's mint on installation id.
@@ -178,10 +152,15 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	// The mint's repository list is optional. When it omits the list, read the
 	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
+	// remember registers the token, and tells the counter of its installation, the App and the
+	// account the repository is on (githubrate.Counter.SeeInstallation): an installation no list of
+	// the process names, such as the merge-group cancel App's, is in its github_rate set from then.
 	remember := func() {
 		c.mu.Lock()
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
 		c.mu.Unlock()
+		owner, _, _ := strings.Cut(repository, "/")
+		c.rate.SeeInstallation(c.rateApp, strconv.FormatInt(id, 10), owner)
 	}
 	forget := func() {
 		c.mu.Lock()

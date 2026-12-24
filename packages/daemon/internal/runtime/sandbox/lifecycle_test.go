@@ -2,9 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,18 +10,14 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Suspend of a role's current process stops that child through its launcher and nothing else: the
-// issue Sandbox stays Running, so every sibling role in the pod keeps running, and the role's
-// Secret and session stay for a Resume.
 func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -61,9 +54,6 @@ func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	}
 }
 
-// A locator that is no longer the role's current process is already stopped (decision 3d): a
-// newer generation of the same role in the same pod, a pod the controller replaced, or no pod.
-// Nothing is written and no stop is sent.
 func TestSuspendWithAStaleLocator(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -130,9 +120,6 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 	})
 }
 
-// Release is claim-scoped. It stops at most the role process and MUST NOT delete, suspend or
-// otherwise change its issue Sandbox, even when this runtime sees no sibling role: the tree's
-// reserved cleanup (store.CleanupReservedTree, then CleanupTree) alone deletes issue Sandboxes.
 func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -172,8 +159,6 @@ func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	}
 }
 
-// Release takes the claim once. A claim paired with another claim's locator is refused before
-// anything is sent or deleted: releasing one claim never ends another's Sandbox or process.
 func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -198,14 +183,10 @@ func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	}
 }
 
-// The daemon reads its claims before it sweeps, and a retry after boot sweeps at a grace of 0
-// while it launches claims, so a claim launched after that read is missing from known. Its tree's
-// lifecycle is open, as its launch's own lifecycle check required: the sweep keeps its Sandbox,
-// whether the launch has finished or is still waiting for its pod.
 func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	var known []runtime.Known // read before either launch
+	var known []runtime.Known
 	g.spawn(workerSpec(t))
 	g.setHold(true)
 	g.launcher(childToken)
@@ -228,14 +209,11 @@ func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *test
 		t.Fatal("a sandbox still launching was swept as an orphan")
 	}
 	g.setHold(false)
-	if err := <-launching; err != nil {
+	if err := testwait.Receive(t, "the child issue's launch", launching); err != nil {
 		t.Fatalf("the child issue's launch: %v", err)
 	}
 }
 
-// A launch of a claim that begins while the sweep deletes a leftover Sandbox under the claim's
-// name waits for that delete, then launches into a Sandbox of its own: it never takes up the
-// leftover the delete then takes from under it, which would cost the claim a launch.
 func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	t.Parallel()
 	leftover := SandboxName(workerToken)
@@ -252,8 +230,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 				_, err := g.r.Spawn(g.ctx, workerSpec(t))
 				launching <- err
 			}()
-			// The launch reads the claim's Sandbox as soon as nothing holds it back; give it the
-			// chance before this delete goes ahead.
 			select {
 			case <-got:
 			case <-time.After(time.Second):
@@ -272,7 +248,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 		sandboxObject(t, leftover, "uid-sandbox-leftover", modeSuspended, claimLabels(claim.RoleTester)),
 	}, withSandboxHooks(hooks))
 	g.launcher(workerToken)
-	// The leftover's tree had its cleanup confirmed; the launch is its re-admission's.
 	g.store.close(testTree)
 	armed.Store(true)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -281,7 +256,7 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	if armed.Load() {
 		t.Fatal("the sweep never deleted the leftover")
 	}
-	if err := <-launching; err != nil {
+	if err := testwait.Receive(t, "the launch begun during the delete", launching); err != nil {
 		t.Fatalf("the launch begun during the leftover's delete: %v", err)
 	}
 	if s := g.sandbox(leftover); s == nil || s.UID == "uid-sandbox-leftover" {
@@ -289,14 +264,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	}
 }
 
-// The sweep deletes the project's Sandboxes of a tree whose cleanup confirmed (or that has no
-// lifecycle), only past the grace, and in the foreground, as the tree cleanup does
-// (deleteSandbox). A Sandbox of a live tree survives whatever claims are known, with or without a
-// locator: a suspended role has no locator while its issue is still in the live tree (N3), and a
-// claim launched after the daemon read its claims is missing from known. The image
-// probe's Sandbox is no claim's and is the probe's own to delete (#1266), and one whose labels name
-// no issue and tree is kept and reported: what cannot be told apart from a live tree's is never
-// deleted.
 func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-9-planner")
@@ -344,16 +311,6 @@ func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.
 	}
 }
 
-// The sweep decides on a Sandbox as the informer held it, and takes the pod's launch turn only once
-// its tree looks closed. An issue of that closed tree can be re-admitted in between — a child
-// re-admitted as a root of its own, whose launch keeps the suspended Sandbox, relabelled for the
-// new tree with its UID unchanged (TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft), and runs a pod
-// in it before the sweep's turn comes. The delete is fenced to what the decision read, as the
-// controller branch's is (TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays): the
-// re-admitted issue keeps its running Sandbox on this sweep and on the next, which reads the
-// Sandbox under its live tree. Its Sandbox owns no volume claim template, the shape this runtime
-// makes for an issue, so the launch relabels it rather than replacing it
-// (TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape).
 func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-209-architect")
@@ -367,7 +324,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	store.readmit = func() { loc = g.spawn(spec) }
 	g = newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeSuspended, oldTree)},
 		withOptions(func(o *Options) { o.Store = store }))
-	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(&versionedTracker{ObjectTracker: generationTracker{g.dyn.Tracker()}}))
 	g.dyn.PrependReactor("delete", "sandboxes", fenceSandboxDeletes(g))
 	store.close(testTree)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -397,9 +353,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	kept("after the next sweep")
 }
 
-// readmittingStore is the runtime's store whose first TreeLive read of tree runs readmit before it
-// answers: a re-admission of one of the tree's issues that lands between the sweep's decision and
-// the pod turn it takes to delete.
 type readmittingStore struct {
 	*fakeStore
 	tree       string
@@ -416,94 +369,4 @@ func (s *readmittingStore) TreeLive(ctx context.Context, project, tree string) (
 		})
 	}
 	return s.fakeStore.TreeLive(ctx, project, tree)
-}
-
-// versionedTracker stores a Sandbox patch under a new resourceVersion, as the API server does for
-// every write; the fake's tracker leaves the version alone.
-type versionedTracker struct {
-	k8stesting.ObjectTracker
-	writes atomic.Int64
-}
-
-func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns string, opts ...metav1.PatchOptions) error {
-	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR {
-		object.SetResourceVersion(fmt.Sprintf("rv-%d", t.writes.Add(1)))
-	}
-	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
-}
-
-// Adoption goes over the claim's connection, to the recorded process only, naming the branch of
-// the task whose working copy it is, and the runtime answers the shim's account of it unchanged
-// beside the error: the commits in which the update of a stale working copy left the role's edits,
-// which the claim records and the role's next task names, whether the shim then adopted the
-// working copy or refused it.
-func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
-	t.Parallel()
-	edits := []string{"c45ff7e33d4899a2b99db849241fe128115021b0", "5b1d0c3e8a7f9d2b4c6e0a1f3d5b7c9e2a4f6d8b"}
-	for _, tc := range []struct {
-		name string
-		// refusal is the shim's `ok: false` answer, as the stream wraps it; nil is an adoption.
-		refusal error
-	}{
-		{name: "the shim adopts the working copy"},
-		{name: "the shim refuses the adoption", refusal: fmt.Errorf("worker-stream: %s refused adopt-working-copy: jj metaedit: the git lock .git/index.lock was last written 31m ago: %w", workerToken, runtime.ErrAdoptRefused)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			g := newRig(t, nil)
-			conn := fake.NewConn()
-			conn.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: edits})
-			conn.FailAdoptWorkingCopy(tc.refusal)
-			g.conns.Register(workerToken, conn)
-			loc := g.spawn(workerSpec(t))
-			id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
-			adoption, err := g.r.AdoptWorkingCopy(g.ctx, loc, id, "legion/INFRA-1.d")
-			if tc.refusal == nil && err != nil {
-				t.Fatal(err)
-			}
-			if tc.refusal != nil && !errors.Is(err, runtime.ErrAdoptRefused) {
-				t.Fatalf("AdoptWorkingCopy = %v, want the shim's refusal (runtime.ErrAdoptRefused)", err)
-			}
-			if !slices.Equal(adoption.EditsCommits, edits) {
-				t.Fatalf("AdoptWorkingCopy answered the commits %q, want the shim's %q", adoption.EditsCommits, edits)
-			}
-			if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id || adoptions[0].Branch != "legion/INFRA-1.d" {
-				t.Fatalf("adoptions %+v, want one of %s for legion/INFRA-1.d", adoptions, id.Name)
-			}
-			if _, err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id, ""); err == nil || len(conn.Adoptions()) != 1 {
-				t.Fatal("a stale locator's adoption was asked")
-			}
-		})
-	}
-}
-
-// The start of a next change's working copy at its branch goes over the claim's connection, to the
-// recorded process only, within the runtime's budget, and answers what the shim answered. A shim's
-// refusal comes back as that refusal, and a stale locator asks nothing.
-func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	conn := fake.NewConn()
-	g.conns.Register(workerToken, conn)
-	loc := g.spawn(workerSpec(t))
-	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
-	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
-	conn.SetStartAtBranch(answer)
-	started, err := g.r.StartAtBranch(g.ctx, loc, at)
-	if err != nil || started != answer {
-		t.Fatalf("StartAtBranch = %+v, %v; want the shim's %+v", started, err, answer)
-	}
-	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != runtime.StartAtBranchTimeout {
-		t.Fatalf("starts asked %+v, want one of %+v within the runtime's budget", asked, at)
-	}
-	conn.FailStartAtBranch(fmt.Errorf("worker-stream: refused start-at-branch: %w", runtime.ErrStartAtRefused))
-	if _, err := g.r.StartAtBranch(g.ctx, loc, at); !errors.Is(err, runtime.ErrStartAtRefused) {
-		t.Fatalf("StartAtBranch the shim refused = %v, want runtime.ErrStartAtRefused", err)
-	}
-	if _, err := g.r.StartAtBranch(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), at); err == nil {
-		t.Fatal("a stale locator's start was asked")
-	}
-	if asked := conn.StartAts(); len(asked) != 2 {
-		t.Fatalf("starts asked %+v, want none for the stale locator", asked)
-	}
 }

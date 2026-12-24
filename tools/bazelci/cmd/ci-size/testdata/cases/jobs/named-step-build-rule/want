@@ -1,0 +1,3 @@
+exit 1
+jobs	merge_group	2
+FAIL	ci.yaml:test-rig/Build this leg's assigned targets	--target_pattern_file="$RUNNER_TEMP/ci-targets/build-parts/1.txt"	runs Bazel on targets that the read cannot resolve

@@ -61,23 +61,19 @@ func Refusal(serverVersion string) error {
 	return fmt.Errorf("the NATS server is nats-server %s, which is not a release whose scan of a consumer's stored messages reads every filter: from v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, a consumer filtering on a wildcard and a literal at the same token can skip a message; Envoy needs nats-server %s", serverVersion, FixedReleases)
 }
 
-// fixed is whether a version is at or after the first fixed release of its line, a prerelease
-// counting as before the release it leads to: 2.11.12 on 2.11, 2.12.4 on 2.12, 2.14.0 on 2.14,
-// every release of a later line, and 2.13, which has no release. Every 2.10 and every line before
-// it is not.
 func fixed(major, minor, patch int, prerelease bool) bool {
 	if major != 2 {
 		return major > 2
 	}
 	at := func(first int) bool { return patch > first || (patch == first && !prerelease) }
-	switch {
-	case minor == 11:
+	switch minor {
+	case 11:
 		return at(12)
-	case minor == 12:
+	case 12:
 		return at(4)
-	case minor == 13:
+	case 13:
 		return true
-	case minor == 14:
+	case 14:
 		return at(0)
 	default:
 		return minor > 14
@@ -111,8 +107,6 @@ func Parse(version string) (major, minor, patch int, prerelease, ok bool) {
 	return major, minor, patch, prerelease, true
 }
 
-// component reads one of a version's three numbers, and is false unless text is ASCII digits,
-// with no sign and no leading zero but a lone 0, of a number an int holds.
 func component(text string) (int, bool) {
 	if text == "" || (len(text) > 1 && text[0] == '0') {
 		return 0, false
@@ -128,8 +122,6 @@ func component(text string) (int, bool) {
 	return number, true
 }
 
-// identifiers is whether text is one or more dot-separated identifiers, each one or more of
-// [0-9A-Za-z-], as a version's prerelease and its build metadata are.
 func identifiers(text string) bool {
 	for {
 		identifier, rest, more := strings.Cut(text, ".")
@@ -152,7 +144,6 @@ func identifiers(text string) bool {
 // sets a nearer one, its 30 s bootTimeout, the same bound its stream lookup after this has.
 const VersionWait = time.Minute
 
-// reconnectPoll is how often ConnectedVersion looks again at a connection that reports no version.
 const reconnectPoll = 20 * time.Millisecond
 
 // ConnectedVersion is the version conn's server reports, read only once the connection reports
@@ -183,8 +174,12 @@ func ConnectedRefusal(ctx context.Context, conn *nats.Conn) error {
 	return connectedRefusal(ctx, conn)
 }
 
-// serverConn is what ConnectedVersion reads of a connection, the seam its tests reach a reconnect
-// between two reads through.
+// ErrNotConnected is what ConnectedVersion and ConnectedRefusal answer, wrapped, when the
+// connection reported no server version within the wait: it was cut, or is reconnecting, and was
+// not back in time. A caller may wait that out, as against a closed connection or a refused
+// version.
+var ErrNotConnected = errors.New("the NATS connection is not connected")
+
 type serverConn interface {
 	ConnectedServerVersion() string
 	IsClosed() bool
@@ -210,7 +205,7 @@ func connectedVersion(ctx context.Context, conn serverConn) (string, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("the NATS connection is not connected: it reported no server version within the wait (%w)", ctx.Err())
+			return "", fmt.Errorf("%w: it reported no server version within the wait (%w)", ErrNotConnected, ctx.Err())
 		case <-time.After(reconnectPoll):
 		}
 	}

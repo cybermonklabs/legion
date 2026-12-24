@@ -12,7 +12,7 @@ The worker image packs on its own, as the release does:
 bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
 envoy=$(scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/pack/pi-envoy")
 legion=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion")
-older=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion-older" --daemon-contract "$((contract - 1))")
+older=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion-older" --daemon-contract "$(($(bash scripts/daemon-contract.sh) - 1))")
 ```
 
 The first argument is the package's directory under `packages/`, `pi-envoy` or `pi-legion`;
@@ -22,10 +22,9 @@ A checkout without the root's `node_modules` or the package's own, the two `bun 
 the prepack's build would otherwise fail on each import it cannot resolve.
 Stdout is exactly one line, the tarball's path; every step's own output goes to stderr.
 
-`--daemon-contract <n>`, after the two arguments, makes the packed `pi-legion` declare `n` as its `legion.daemonApiVersion` in place of the tree's contract, so its bundle, which inlines that manifest, registers `n`.
-`relaunch-plugin-contract.sh` packs the `pi-legion` of the contract before the tree's this way, the plugin an older worker image carries.
-The option is refused with exit 2 and a line that says why, before anything is made, for `pi-envoy`, which speaks no contract, and for a value that is not a positive integer.
-Without it the pack is the release's, and every other caller passes the two arguments alone.
+`--daemon-contract <n>`, after the two arguments, makes the packed `pi-legion` declare `n` as its `legion.daemonApiVersion` in place of the tree's contract, so its bundle, which inlines that manifest, registers `n`: the plugin a worker image of another contract carries.
+It is refused with exit 2 and a line that names the option, before anything is made, for `pi-envoy`, which speaks no contract, and for a value that is not a positive integer.
+Without it the pack is the release's.
 
 The steps are the release's, run in a staged copy of the checkout under the run's `mktemp -d` directory, never in the checkout itself:
 a test of this checkout that reads the committed manifest while a pack runs beside it (`bun test --parallel`, where a skill-scenario rig row builds a profile from this checkout) would otherwise read the rewrite, as `packages/pi-legion/src/daemon-api-version.test.ts` did in two merge groups.
@@ -51,6 +50,5 @@ A staging step that fails (the stage's `mkdir`, an `ln` or a `cp`) first lists t
 the run still ends with that step's own status, and the stage is removed as on every other way out.
 Nothing is written inside the checkout, so `jj status` is as it was before the run, and two runs in one checkout need no lock.
 `packages/pi-legion/scripts/prepack.test.ts`'s row "packs from a copy" holds the checkout's manifest to its bytes and its change time across a pack.
-Its row "refuses a checkout missing the root's or the package's node_modules" holds the refusal to its exit status, its empty standard output and the words of its first line, and to nothing staged;
-the usage line after that one names the script's options, and the row does not compare it.
-Its row "`--daemon-contract 7` packs a pi-legion whose package.json and bundle both declare contract 7" reads both out of the tarball, and its row "refuses `--daemon-contract` for pi-envoy and a value that is not a positive integer" holds `abc`, `0` and `pi-envoy --daemon-contract 7` each to exit 2, its first line's words and no `<out dir>` made.
+Its row "refuses a checkout missing the root's or the package's node_modules" holds the refusal to its exit status and its words, and to nothing staged.
+Its row "--daemon-contract 7 packs a pi-legion whose package.json and bundle both declare contract 7" reads both out of the tarball, and its rows "refuses --daemon-contract for …" hold `abc`, `0` and `pi-envoy` each to exit 2, a first line that names the option and no `<out dir>` made.

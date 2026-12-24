@@ -1,22 +1,11 @@
 package supervise
 
-// A worker whose process dies in a turn of its task is relaunched as the same session, and Oh My Pi
-// does not continue an interrupted turn on resume, so the task goes back to waiting for the
-// relaunched agent (interrupted). These tests pin what that take-back keeps, what it changes, and
-// what a write that fails leaves behind.
-
 import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A worker whose process dies mid-turn is relaunched as the same session, and Oh My Pi does not
-// continue an interrupted turn on resume. So the task goes back to waiting: unconfirmed, under its
-// id, which the new process's shim has no record of, and re-sent when the relaunched agent is
-// ready, behind the one sentence that says its turn was interrupted — once, however often that
-// happens, and never written into the task text, which stays the workflow's. The task is not
-// retired and its run is not marked served until a turn of it ends.
 func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -60,10 +49,6 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 	}
 }
 
-// The note names the end that cut the task's last turn off, so it goes when a later end of the
-// same task was something else: interrupted writes OutOfMemory on every take-back, true or false,
-// rather than only when true. A task left marked would tell an agent its pod ran out of memory
-// after a turn that ended for an unrelated reason, and send it to the worker guide for nothing.
 func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -95,10 +80,6 @@ func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
 	}
 }
 
-// The interrupted turn ran, so the agent read its task, and the task keeps that read mark while it
-// waits for the relaunch: for a claim that has served no run, it is what attributes a completion
-// reported before the re-send's acknowledgement to the task's run (ServingRun), where a task that
-// lost it would have that completion refused.
 func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -117,8 +98,6 @@ func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
 	}
 }
 
-// A task acknowledged and not yet begun when the process died was never run, so the relaunched
-// agent is sent it as it was: nothing was interrupted.
 func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -134,9 +113,6 @@ func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 	}
 }
 
-// The re-sent task keeps the read mark the interrupted turn earned, and the relaunched agent's
-// acknowledgement takes that mark over: a refusal of the re-sent prompt is judged against it, so
-// the task goes back unread, charged nothing, as for any prompt its agent refused.
 func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -155,14 +131,6 @@ func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.
 	}
 }
 
-// Taking an interrupted task back is one delivery write, and a write that fails leaves the task as
-// it was, confirmed. Were it left taken back in memory only, the next death would find nothing to
-// take back and relaunch with the store still holding the confirmed delivery, and a restart before
-// the re-send's acknowledgement would retire it as served: the stranded phase this exists to stop.
-//
-// The death is the next report's to charge, since the report that could not write the take-back
-// charged nothing (died): one dead process is one death, and this one costs the claim a death
-// and a launch failure rather than nothing at all.
 func TestAnInterruptedTaskWhoseWriteFailedIsTakenBackAtTheNextDeath(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

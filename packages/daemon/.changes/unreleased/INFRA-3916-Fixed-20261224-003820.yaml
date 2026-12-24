@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The stale-plugin gate of a pending task now writes one Info line the first time it holds a
+  delivery, naming the claim, the delivery, the plugin contract the claim's process registered on
+  and the daemon's own, and no line again for that delivery at the sweeps that hold it after. A
+  task held until the refresh lane relaunches its claim onto the daemon's contract can now be
+  read in the log; before, the gate held it with no line at all.
+time: 2026-12-24T00:38:20Z
+custom:
+  Issue: INFRA-3916

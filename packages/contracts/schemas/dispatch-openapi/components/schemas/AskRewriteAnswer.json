@@ -4,7 +4,7 @@
       "type": "string"
     },
     "rewrite": {
-      "$ref": "#/components/schemas/TextRewrite"
+      "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
     "started": {
       "type": "boolean"

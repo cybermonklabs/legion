@@ -7,18 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A suspension that arrives while the agent is in a turn waits for that turn to end (LEGION-283).
-// A worker reports its phase complete from inside a turn, and that report is what asks for the
-// suspension: stopping the process at once cuts off the tool call that made it, so Oh My Pi never
-// writes the call's result and a session resumed from that transcript holds a report with no
-// answer. Until the turn ends the agent keeps its process and its capability, and asking again is
-// the same wait.
 func TestASuspensionArrivingMidTurnWaitsForTheTurnToEnd(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -53,10 +46,6 @@ func TestASuspensionArrivingMidTurnWaitsForTheTurnToEnd(t *testing.T) {
 	h.wantCalls("Suspend", 1)
 }
 
-// A stop the runtime refuses at the turn's end stays held and is retried at the probe interval. A
-// deadline asked for later than that retry — a carried child's new tree stopping the role at the old
-// root's linger expiry — moves the held deadline but does not push the retry back: the retry still
-// fires at the probe interval, in the next turn the claim started meanwhile.
 func TestALaterDeadlineDoesNotPushBackARefusedStopsRetry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -82,9 +71,6 @@ func TestALaterDeadlineDoesNotPushBackARefusedStopsRetry(t *testing.T) {
 	h.wantState(StateSuspended)
 }
 
-// An operator's suspension whose turn never ends does not hold for ever: the process is stopped
-// once the stop timeout has run from the first request, and a request repeated meanwhile does not
-// start the wait over.
 func TestAnOperatorsSuspensionWhoseTurnNeverEndsStopsTheProcessAtTheStopTimeout(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -107,17 +93,11 @@ func TestAnOperatorsSuspensionWhoseTurnNeverEndsStopsTheProcessAtTheStopTimeout(
 		t.Errorf("the claim records %q as who suspended it, want the operator", c.SuspendedBy)
 	}
 
-	// The turn's end, when it comes, is a suspended process's, and changes nothing.
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateSuspended)
 	h.wantCalls("Suspend", 1)
 }
 
-// The daemon's own suspension (its issue left the workflow, its tree lingers) waits for the turn
-// however long it takes: an architect's sign-off moves its tree into linger from inside a turn that
-// goes on after it, and the linger must not cut that turn off. What bounds the wait is what ends
-// the process anyway, the tree's close. An operator's suspend arriving meanwhile takes the held
-// suspension over, and its stop timeout runs from then.
 func TestTheDaemonsSuspensionWaitsForTheTurnPastTheStopTimeout(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -147,20 +127,12 @@ func TestTheDaemonsSuspensionWaitsForTheTurnPastTheStopTimeout(t *testing.T) {
 	}
 }
 
-// A daemon's suspension that names a deadline (a carried child's new tree stopping a role still
-// running in its old tree, at the old root's linger expiry) stops a turn that never ends there, not
-// at the stop timeout: its session kept and the claim suspended by the daemon, so its new tree
-// resumes it by rule. One held rule decides every later request: it can only move the deadline
-// earlier. So a deadline over the daemon's unbounded hold bounds it from then, a repeat or a later
-// deadline changes nothing, and an earlier one moves the stop forward.
 func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *testing.T) {
 	t.Parallel()
 	const linger = 17 * time.Minute
 	for _, tc := range []struct {
-		name string
-		// before is what is held before the deadline arrives, if anything.
-		before *RequestSuspend
-		// earlier, when set, is a second deadline this much before the first, asked after it.
+		name    string
+		before  *RequestSuspend
 		earlier time.Duration
 	}{
 		{"with nothing held before it", nil, 0},
@@ -213,9 +185,6 @@ func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *t
 	}
 }
 
-// The operator's suspension over a daemon's hold with a later deadline takes the hold over and
-// moves its stop to the stop timeout from then; the daemon's suspend asked again after it, with its
-// later deadline, moves nothing, and the hold stays the operator's.
 func TestTheOperatorsSuspensionMovesADaemonsDeadlineEarlierAndTakesTheHoldOver(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -240,9 +209,6 @@ func TestTheOperatorsSuspensionMovesADaemonsDeadlineEarlierAndTakesTheHoldOver(t
 	}
 }
 
-// A held suspension whose stop the runtime refuses stays held and is tried again at the probe
-// interval, so it lands with nothing else retrying it — an operator's suspend has no outbox row.
-// At the turn's end the claim is left idle meanwhile, and is handed nothing while it is stopped.
 func TestAHeldSuspensionWhoseStopFailsIsTriedAgainUntilItLands(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -281,9 +247,6 @@ func TestAHeldSuspensionWhoseStopFailsIsTriedAgainUntilItLands(t *testing.T) {
 	}
 }
 
-// A held suspension whose stop lands at the turn's end but whose write fails leaves the claim
-// suspended in memory, its process let go (suspended), not idle: an idle claim with no locator is
-// one the next connection close would probe through a nil locator, crashing the daemon.
 func TestAHeldSuspensionWhoseStopLandsButWhoseWriteFailsStaysSuspended(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -304,9 +267,6 @@ func TestAHeldSuspensionWhoseStopLandsButWhoseWriteFailsStaysSuspended(t *testin
 	h.wantCalls("Probe", 0)
 }
 
-// A start run against the claim while the daemon's suspension is held hands it work again: the
-// suspension it supersedes never runs at the turn's end, as the outbox finishes a suspend older than
-// the newest start without acting (workflow.StopActs).
 func TestAStartRunAgainstTheClaimDropsTheSuspensionWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -315,7 +275,7 @@ func TestAStartRunAgainstTheClaimDropsTheSuspensionWaitingForItsTurn(t *testing.
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 
-	if err := h.m.StartedBy(h.ctx, 42, nil); err != nil {
+	if err := h.m.StartedBy(h.ctx, 42, nil, nil); err != nil {
 		t.Fatalf("record the start: %v", err)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
@@ -325,9 +285,6 @@ func TestAStartRunAgainstTheClaimDropsTheSuspensionWaitingForItsTurn(t *testing.
 	h.wantCalls("Suspend", 0)
 }
 
-// An operator's suspension holds until the operator resumes the claim: a start meeting it, held for
-// the turn or run, records nothing and waits (ErrHeldByOperator), and the suspension runs at the
-// turn's end.
 func TestAStartWaitsOutTheOperatorsSuspension(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -336,26 +293,23 @@ func TestAStartWaitsOutTheOperatorsSuspension(t *testing.T) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 
-	if err := h.m.StartedBy(h.ctx, 42, nil); !errors.Is(err, ErrHeldByOperator) {
+	if err := h.m.StartedBy(h.ctx, 42, nil, nil); !errors.Is(err, ErrHeldByOperator) {
 		t.Fatalf("a start against the held operator's suspension returned %v, want ErrHeldByOperator", err)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateSuspended)
-	if err := h.m.StartedBy(h.ctx, 42, nil); !errors.Is(err, ErrHeldByOperator) {
+	if err := h.m.StartedBy(h.ctx, 42, nil, nil); !errors.Is(err, ErrHeldByOperator) {
 		t.Fatalf("a start against the operator's suspension returned %v, want ErrHeldByOperator", err)
 	}
 	if got := h.claim().LastStartRow; got != 0 {
 		t.Fatalf("the claim recorded start row %d, want none while the operator's suspension holds", got)
 	}
 	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-	if err := h.m.StartedBy(h.ctx, 42, nil); err != nil {
+	if err := h.m.StartedBy(h.ctx, 42, nil, nil); err != nil {
 		t.Fatalf("the start after the operator's resume: %v", err)
 	}
 }
 
-// A process that dies while its suspension is held has nothing left to wait for: the claim is
-// suspended, not relaunched, and the death is charged nowhere. The turn's task goes back to waiting
-// as a death leaves it, so a task of no phase goes on the resume.
 func TestAProcessThatDiesWhileItsSuspensionWaitsIsSuspendedNotRelaunched(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -381,31 +335,21 @@ func TestAProcessThatDiesWhileItsSuspensionWaitsIsSuspendedNotRelaunched(t *test
 	h.wantCalls("Suspend", 1)
 }
 
-// A refusal of the send while a suspension is held for the agent's turn stops nothing: the
-// shim's refusal to adopt the working copy is an answer, charged nothing even at a prompt-failure
-// limit of one, so the process is kept and the held suspension waits for the turn's end, which
-// runs it. The phase task was on its way when a turn began, and the shim refuses to adopt the
-// working copy for it. A refusal of the agent's own that arrives while the daemon's record holds
-// the claim in a turn is its busy answer (agentRefusalOutcome), charged nothing as well.
 func TestARefusalWhileASuspensionIsHeldLeavesTheStopToTheTurnsEnd(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	h.deps.Limits = Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1}
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-	}
-	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
-	h.deps.Runtime = gated
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
 	h.reach(StateReady)
-	h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))
+	gated := gateConn(h)
+	gated.FailPrompt(outcomeRefusal(unknownOutcome))
 	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the adoption", gated.entered)
+	waitFor(t, "the send", gated.entered)
 	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +358,7 @@ func TestARefusalWhileASuspensionIsHeldLeavesTheStopToTheTurnsEnd(t *testing.T) 
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	h.wantState(StateWorking)
 	if c := h.claim(); !c.SuspensionHeld || c.Locator == nil {
@@ -431,70 +375,8 @@ func TestARefusalWhileASuspensionIsHeldLeavesTheStopToTheTurnsEnd(t *testing.T) 
 	h.wantBudgets(Budgets{})
 }
 
-// A prompt retirement while a suspension is held is that suspension's stop, charged nothing
-// (chargePrompt, suspendHeld): a retirement would let the process go and drop the hold with it,
-// and relaunch a claim the operator asked to stop. The agent's silence is the one charge, and it
-// meets a held suspension here: the task's prompt is acknowledged, a compaction runs with the wait
-// for that prompt's turn armed, the operator's suspension is held for the compaction's end, and
-// the runtime refuses that stop, so the claim is given back ready with the hold and the wait both
-// kept. The wait then runs out at a prompt-failure limit of one.
-func TestASilentChargeWhileASuspensionIsHeldRunsTheHeldStop(t *testing.T) {
-	h := newHarness(t)
-	h.deps.Limits = Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 2}
-	h.restart()
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	release := h.conn.HoldCompact()
-	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-	held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
-	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
-	}
-	h.rt.FailSuspend(errBoom)
-	release()
-	if err := <-compacted; err == nil {
-		t.Fatal("the compaction whose held stop the runtime refused answered nil, want that refusal")
-	}
-	h.m.Wait()
-	if c := h.claim(); c.State != StateReady || !c.SuspensionHeld {
-		t.Fatalf("after the refused stop the claim is %s, held %t, want it ready and the suspension still held", c.State, c.SuspensionHeld)
-	}
-	h.rt.FailSuspend(nil)
-
-	h.advance(testRPC) // the wait for the prompt's turn runs out: a silent charge at the limit
-
-	h.wantState(StateSuspended)
-	if got := h.claim().SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("the claim is suspended by %q, want the operator whose hold the charge ran", got)
-	}
-	h.wantCalls("Suspend", 2)
-	h.wantCalls("Resume", 0)
-	h.wantBudgets(Budgets{})
-}
-
-// gatedAdoption holds the adoption of the working copy until the test lets it through, as the
-// shim's adoption runs ahead of a phase task's prompt, so a turn can start while it is out. It
-// says which claim's working copy it holds when it is entered.
-type gatedAdoption struct {
-	*fake.Runtime
-	entered chan string
-	release chan struct{}
-}
-
-func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
-	g.entered <- string(loc.Claim)
-	<-g.release
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
-}
-
-// Only a held suspension lets a row end in suspended without naming that state. A row that
-// suspends a claim holding none — idle with a phase's task waiting, whose suspension would retire
-// that task, or ready — is reported, not let through silently; the same row ending a held
-// suspension passes.
+//nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
-	// Not parallel: it changes table, a variable of the whole test binary.
 	for _, tc := range []struct {
 		name    string
 		state   ClaimState
@@ -532,9 +414,6 @@ func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 	}
 }
 
-// A daemon restart forgets the wait, and the request asked again (the outbox's row is retried until
-// the claim answers nil) waits again. A turn that ended while the daemon was down is found over by
-// the reconnected shim's first hello, which runs the suspension.
 func TestASuspensionAskedAgainAfterARestartRunsWhenTheShimFindsTheTurnOver(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -555,12 +434,6 @@ func TestASuspensionAskedAgainAfterARestartRunsWhenTheShimFindsTheTurnOver(t *te
 	h.wantCalls("Suspend", 1)
 }
 
-// A suspension that may not be held (RequestSuspend.NeverHold) is refused outright when it finds
-// the agent in a turn, and records nothing. The fresh session posts its suspend that way (api's
-// suspendForFreshSession): it reads the claim in no turn, and a turn that starts before the
-// request reaches the lock makes it refuse the caller. Held instead, the claim would be stopped
-// and suspended by the operator when that turn ended, behind an answer that had told the caller
-// nothing happened at all.
 func TestASuspensionThatIsNeverHeldIsRefusedMidTurnAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

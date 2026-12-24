@@ -81,7 +81,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846128621Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:37577"}
 {"time":"2026-11-22T18:14:08.846143554Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:40407"}
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
-{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
 {"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
@@ -324,6 +324,8 @@ projects: -
 lease_expires_at: 2026-10-11T01:51:13Z
 source: the broker AGENT_SECRETS_URL names (memory)
 grant: f81251ab-6552-450c-9eca-12a793a29f4c (request 86237327-1f78-4c79-82a5-4f71174e71c5, expires 2026-10-11T01:38:14Z)
+  session: -
+  reason: -
 ```
 
 Two minutes later that grant releases nothing (`GRANT_NOT_LIVE`), `self` no longer lists it, and
@@ -355,10 +357,11 @@ standard output stays one row per login or grant for a script.
 `machine list` shows your own machines' logins and your pods' logins alone; Dispatch's
 machine-login page also lists every service's. `agent-secrets grant revoke <grant id>` ends a
 grant there, and `agent-secrets machine revoke <credential id>` one of your logins.
-`grant revoke` run in a session's shell is the session's own revoke, as `agent-secrets revoke`
-is: it ends only a grant given to the broker identity (enrollment) the session signs as. Run
-there, `machine list`, `machine revoke` and `grant list` are refused `IN_SESSION`, so the
-session's own commands cannot act as you:
+When a launcher key or the helper identifies a session, or `OMP_SESSION_ID`, `ENVOY_SESSION_ID`,
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty, `grant revoke` uses the same route as
+`agent-secrets revoke`. That route ends a grant only for the same enrollment and, when known, the
+same session. Inside the helper's registered process tree, `machine list`, `machine revoke`
+and `grant list` are refused `IN_SESSION`:
 
 ```console
 $ agent-secrets machine list

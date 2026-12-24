@@ -16,39 +16,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlaunch"
 )
 
-// launchAdapterFramesVariable names the directory TestCaptureLaunchAdapterFrames writes its frames
-// into, and launchAdapterHeadVariable the commit of the code that rendered them, which each frame's
-// header names. Both are LEGION_TEST_ variables, the prefix TestMain's fixtureenv.MustGuard keeps.
-// A run that sets neither writes nothing.
 const (
 	launchAdapterFramesVariable = "LEGION_TEST_LAUNCH_ADAPTER_FRAMES"
 	launchAdapterHeadVariable   = "LEGION_TEST_LAUNCH_ADAPTER_HEAD"
 )
 
-// launchAdapterCapture is the command that writes the frames, which each frame's header names.
 const launchAdapterCapture = "cd packages/daemon && " + launchAdapterFramesVariable + "=$PWD/internal/daemon/testdata/launch-adapter " +
 	launchAdapterHeadVariable + "=<commit> go test -count=1 -v ./internal/runtime/sandbox/ -run '^TestCaptureLaunchAdapterFrames$'"
 
-// launchAdapterRedaction is what a frame's header says of the values it replaced.
 const launchAdapterRedaction = "The value of each environment variable whose name holds TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY, " +
 	"and the argument after each flag whose name holds one of them, is " + testlaunch.Redacted + " where it is no absolute path; " +
 	"a path to a credential's file is kept. The credentials the start command's files carry are no part of a frame. " +
 	"The runtime is the package's test runtime (goldenOptions), so every value is a fixture's."
 
-// launchAdapterShape is one start command the launch adapter's tests take: the name of its fixture
-// file, what it is, and the launch that renders it.
 type launchAdapterShape struct {
 	name, shape string
 	spec        func(t *testing.T) runtime.SpawnSpec
-	// check holds the rendered command to the shape it is named for, so a frame written under
-	// that name is that shape.
-	check func(t *testing.T, start shimwire.LauncherStart)
+	check       func(t *testing.T, start shimwire.LauncherStart)
 }
 
-// launchAdapterShapes are the four start commands the launch adapter rewrites in the real-process
-// proofs that run it (packages/daemon/internal/daemon/testdata/launch-adapter/main.go): a launch
-// with no plugins of its own, launches that install a pair from tarball paths and from exact
-// versions, and a Resume of a recorded session.
 func launchAdapterShapes() []launchAdapterShape {
 	return []launchAdapterShape{
 		{
@@ -94,9 +80,6 @@ func launchAdapterShapes() []launchAdapterShape {
 				spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
 				return spec
 			},
-			// The runtime renders the resume as `--resume <id>` where the launch resumes by the
-			// session's id and as `--resume=<file>` where it resumes by the recorded file
-			// (agentArgv); either is the Resume's word.
 			check: func(t *testing.T, start shimwire.LauncherStart) {
 				agent := agentOfStart(t, start)
 				resumes := slices.IndexFunc(agent, func(word string) bool {
@@ -116,7 +99,6 @@ func launchAdapterShapes() []launchAdapterShape {
 	}
 }
 
-// agentOfStart is the agent's command in start: every word of its argv after the shim's `--`.
 func agentOfStart(t *testing.T, start shimwire.LauncherStart) []string {
 	t.Helper()
 	at := slices.Index(start.Argv, "--")
@@ -126,9 +108,6 @@ func agentOfStart(t *testing.T, start shimwire.LauncherStart) []string {
 	return start.Argv[at+1:]
 }
 
-// checkInstallingStart holds start to an installing launch's shape: `/bin/sh -c <script>
-// legion-start 0 <agent argv…>`, whose script hands bun both sources and whose agent argv names the
-// two installed roots under the generation's directory of the role's state home.
 func checkInstallingStart(t *testing.T, start shimwire.LauncherStart, legion, envoy string) {
 	t.Helper()
 	agent := agentOfStart(t, start)
@@ -146,15 +125,10 @@ func checkInstallingStart(t *testing.T, start shimwire.LauncherStart, legion, en
 	}
 }
 
-// credentialFlag is whether word is a flag, with no value joined to it, whose name names a
-// credential (testlaunch.CredentialName): the argument after it is its value.
 func credentialFlag(word string) bool {
 	return strings.HasPrefix(word, "-") && !strings.Contains(word, "=") && testlaunch.CredentialName(word)
 }
 
-// redactFrameValue is value, or testlaunch.Redacted where it is no absolute path: a frame keeps the
-// path of a credential's file, which the launch adapter rewrites, and drops a value that could be
-// the credential itself.
 func redactFrameValue(value string) string {
 	if strings.HasPrefix(value, "/") {
 		return value
@@ -162,7 +136,6 @@ func redactFrameValue(value string) string {
 	return testlaunch.Redacted
 }
 
-// redactFrame is start's argv and environment with launchAdapterRedaction applied.
 func redactFrame(start shimwire.LauncherStart) testlaunch.Command {
 	argv := slices.Clone(start.Argv)
 	for i := 1; i < len(argv); i++ {
@@ -210,8 +183,6 @@ func TestCaptureLaunchAdapterFrames(t *testing.T) {
 				Header:  testlaunch.FrameHeader{Shape: shape.shape, Capture: launchAdapterCapture, Head: head, Redacted: launchAdapterRedaction},
 				Command: redactFrame(start),
 			}
-			// Written as checkGolden writes a golden: indented, and with `&`, `<` and `>` as
-			// themselves, so the frame reads as the command it is.
 			var encoded bytes.Buffer
 			encoder := json.NewEncoder(&encoded)
 			encoder.SetEscapeHTML(false)

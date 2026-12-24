@@ -2,7 +2,7 @@
   "header": {
     "shape": "a Spawn that carries no plugin pair: the agent's argv names the image's two plugin roots",
     "capture": "cd packages/daemon && LEGION_TEST_LAUNCH_ADAPTER_FRAMES=$PWD/internal/daemon/testdata/launch-adapter LEGION_TEST_LAUNCH_ADAPTER_HEAD=<commit> go test -count=1 -v ./internal/runtime/sandbox/ -run '^TestCaptureLaunchAdapterFrames$'",
-    "head": "d960de607f0001ce3085233ee187a2c192ef119c",
+    "head": "912923ee77bc38eec0557f74ef23c3336e50a299",
     "redacted": "The value of each environment variable whose name holds TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY, and the argument after each flag whose name holds one of them, is <redacted> where it is no absolute path; a path to a credential's file is kept. The credentials the start command's files carry are no part of a frame. The runtime is the package's test runtime (goldenOptions), so every value is a fixture's."
   },
   "argv": [

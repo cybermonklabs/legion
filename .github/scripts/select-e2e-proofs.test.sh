@@ -541,10 +541,11 @@ for name in $every_hosted_script; do
   check "  with every key the matrix reads" \
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
-    adoption-delivery.sh | claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | long-hold-told.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | relaunch-plugin-contract.sh | role-prompt-rule.sh | shared-review-kind.sh | turn-hold-delivery.sh) omp=true ;;
+    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
     first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;
     first-message-receipt.sh | first-message-removed.sh | first-message-revalidate.sh | first-message-reviewer-wait.sh) omp=true ;;
     first-message-scope.sh | first-message-stopped.sh | first-message-suspension.sh | first-message-unkept.sh) omp=true ;;
+    missed-turn-end.sh | relaunch-plugin-contract.sh) omp=true ;;
     *) omp=false ;;
   esac
   check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"

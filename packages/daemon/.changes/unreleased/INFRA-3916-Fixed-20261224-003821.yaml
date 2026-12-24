@@ -1,0 +1,16 @@
+kind: Fixed
+body: >-
+  A live worker is no longer stopped for prompt failures. A prompt that failed with an answer is
+  charged nothing and ends the claim's run of silent prompt failures: the agent refusing the
+  prompt before or after acknowledging it, with a code or with none, Oh My Pi running no turn for
+  it, and the busy form of each. Only a prompt the agent acknowledged and then started no turn for
+  and never answered is charged, as before. The count of retirements counts those silent runs and
+  resets only when a turn starts, the agent's own turn included, so a claim whose silent runs
+  reach `prompt_retire_limit` is still failed, answers between them or not. Every answered failure
+  is counted on the pending task (`sendFailures`, `lastSendFailureAt`, `lastSendError`), and when
+  a task's answered failures, counted since it was queued or a turn last took it, reach
+  `prompt_failure_limit`, the issue's architect gets one `worker-stalled` notice naming the claim,
+  the task and the last answer.
+time: 2026-12-24T00:38:21Z
+custom:
+  Issue: INFRA-3916

@@ -54,11 +54,6 @@ type FrameHeader struct {
 	Redacted string `json:"redacted"`
 }
 
-// podPrefixes are the directories of a pod whose paths the adapter moves under the pod root: the
-// issue's volume (sandbox.TreeRoot), the worker image's own Legion files (its plugins,
-// /opt/legion/pi-envoy and /opt/legion/pi-legion), and the launcher's run directory
-// (launcher.FixedRoot, which holds the role's private directory). podBun is the one file it moves
-// by itself, the bun a plugin install runs (installBlock, runtime/sandbox/plugins.go).
 var podPrefixes = []string{"/legion/", "/opt/legion/", "/var/run/legion/"}
 
 const podBun = "/usr/local/bin/bun"
@@ -74,20 +69,12 @@ func PodPath(word string) bool {
 	return word == podBun || slices.ContainsFunc(podPrefixes, func(prefix string) bool { return strings.HasPrefix(word, prefix) })
 }
 
-// scriptAt is whether argv[i] is the text of a start script: the word after `/bin/sh -c`, which
-// the runtime's start wrapper is (startArgv, runtime/sandbox/plugins.go).
 func scriptAt(argv []string, i int) bool {
 	return i >= 2 && argv[i-2] == "/bin/sh" && argv[i-1] == "-c"
 }
 
-// scriptDelimiters are the characters a start script's words end at: blanks, both quotes, the
-// shell's operators and expansions, `=` and `:`. Each path the runtime writes into a script is
-// quoted (shellprefix.Literal), so a pod path there is a whole word between delimiters.
 const scriptDelimiters = " \t\n'\"`=:;()|&<>{}$\\"
 
-// scriptWords is script cut into its words and delimiters, in order: each run of characters that
-// are no delimiter is one word, and each delimiter is a word of its own, so joining them gives the
-// script back.
 func scriptWords(script string) []string {
 	var words []string
 	start := 0
@@ -106,7 +93,6 @@ func scriptWords(script string) []string {
 	return words
 }
 
-// moved is word with root in front of it where it is a pod path, and word as it is otherwise.
 func moved(word, root string) string {
 	if PodPath(word) {
 		return root + word
@@ -114,7 +100,6 @@ func moved(word, root string) string {
 	return word
 }
 
-// rewriteScript is script with root in front of each of its words that is a pod path.
 func rewriteScript(script, root string) string {
 	var b strings.Builder
 	for _, word := range scriptWords(script) {
@@ -213,8 +198,6 @@ func Compare(original, rewritten Command, root, legion string) error {
 	return nil
 }
 
-// keeps is nil where r is o, or o with root in front of it where o is a pod path, and a Changed
-// offence at at otherwise.
 func keeps(o, r, root, at string) *Offence {
 	if r == o || (PodPath(o) && r == root+o) {
 		return nil
@@ -222,12 +205,6 @@ func keeps(o, r, root, at string) *Offence {
 	return &Offence{At: at, Kind: Changed}
 }
 
-// compareTokens compares o with r, the original's tokens with the rewritten's, pair by pair: check
-// answers the offence of the pair at o[i] and r[j], or nil, and at names the place of r[j]. At the
-// first pair check refuses, a list one token shorter or longer than the other whose rest pairs up
-// once that one token is left out answers Dropped or Added there; any other answers check's
-// offence. Lists whose every pair holds and of which one is longer answer Dropped or Added at the
-// first token past the shorter.
 func compareTokens(o, r []string, check func(i, j int, o, r string) *Offence, at func(j int) string) *Offence {
 	holds := func(oFrom, rFrom int) bool {
 		if len(o)-oFrom != len(r)-rFrom {
@@ -259,8 +236,6 @@ func compareTokens(o, r []string, check func(i, j int, o, r string) *Offence, at
 	return nil
 }
 
-// cmpKind is Dropped where the original holds more tokens than the rewritten command, and Added
-// otherwise.
 func cmpKind(original, rewritten int) string {
 	if original > rewritten {
 		return Dropped
@@ -277,17 +252,10 @@ var credentialName = regexp.MustCompile(`(?i)TOKEN|SECRET|PASSWORD|CREDENTIAL|KE
 // SECRET, PASSWORD, CREDENTIAL or KEY, in any case.
 func CredentialName(name string) bool { return credentialName.MatchString(name) }
 
-// credentialFlag is whether word is a flag whose name names a credential, with no value joined to
-// it, so the argument after it is its value.
 func credentialFlag(word string) bool {
 	return strings.HasPrefix(word, "-") && !strings.Contains(word, "=") && CredentialName(word)
 }
 
-// redactCommand is command with every credential replaced: the value of each variable whose name
-// names a credential (CredentialName), the argument after each flag whose name names one and the
-// value joined to such a flag by `=` become Redacted, and every other argument and value is written
-// by the daemon's rule for a URL's credentials (redact.URLCredentials), which takes the userinfo and
-// the query out of each URL in it, a database's DSN among them.
 func redactCommand(command Command) Command {
 	argv := slices.Clone(command.Argv)
 	for i, word := range argv {
@@ -439,10 +407,6 @@ func (m *Mapping) Put(pod Pod) {
 	m.Pods = append(m.Pods, pod)
 }
 
-// validate refuses a mapping the adapter cannot use as it is: a path that is not absolute and clean,
-// an issue or a role that is empty or not one file name (a diff's file is named by both), a root
-// that is the file system's own or that holds a script delimiter (a root put in front of a script's
-// word must leave it one word), and a second entry of one issue and role.
 func (m Mapping) validate() error {
 	for _, field := range [][2]string{{"legion", m.Legion}, {"diffs", m.Diffs}} {
 		if !absoluteClean(field[1]) {
