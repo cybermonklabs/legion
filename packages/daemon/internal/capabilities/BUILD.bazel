@@ -34,6 +34,7 @@ go_test(
         "overlays_test.go",
         "paneuser_bound_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/capabilities/capabilities_test.tsv",
     data = [
         "//:.claude-code-pin",  # keep
         "//packages/contracts:fixtures/capability-redaction.json",  # keep

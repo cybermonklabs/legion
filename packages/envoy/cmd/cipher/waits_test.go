@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const waitMargin = testwait.Margin
+func waitMargin() time.Duration { return testwait.Margin() }
 
 func waitsGaveUp(t *testing.T) bool {
 	if testwait.UntilGiveUp(t) > 0 {
