@@ -14,7 +14,7 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-const margin = 30 * time.Second
+const marginCeiling = 30 * time.Second
 
 const pace = 10 * time.Millisecond
 
@@ -220,7 +220,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(giveUpMargin()), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -292,8 +292,8 @@ func ReceiveInCleanup[T any](t testing.TB, what string, ch <-chan T) {
 		Receive(t, what, ch)
 		return
 	}
-	if _, answered := Within(ch, CleanupShare); !answered {
-		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare)
+	if _, answered := Within(ch, CleanupShare()); !answered {
+		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare())
 	}
 }
 
@@ -381,24 +381,24 @@ func MainDeadline() (time.Time, bool) {
 }
 
 func DeadlineGivingUpAt(end time.Time) time.Time {
-	return end.Add(giveUpMargin())
+	return end.Add(Margin())
 }
 
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-giveUpMargin()), true
+	return deadline.Add(-Margin()), true
 }
 
-// giveUpMargin is how long before the test binary's deadline a wait gives up: margin, or a quarter
-// of the binary's -test.timeout where that is shorter, so a binary of a 60-second test keeps three
-// quarters of its time for its waits and a quarter for its cleanup to report.
-func giveUpMargin() time.Duration {
-	if span, ok := timeoutFlag(); ok && span/4 < margin {
+// Margin is how long before the test binary's deadline a wait gives up, and so what its test keeps
+// for its cleanup to end and report: 30 s, or a quarter of the binary's -test.timeout where that is
+// shorter, so a 60-second test's binary keeps three quarters of its time for its waits.
+func Margin() time.Duration {
+	if span, ok := timeoutFlag(); ok && span/4 < marginCeiling {
 		return span / 4
 	}
-	return margin
+	return marginCeiling
 }
 
 func flagDeadline() (time.Time, bool) {
@@ -431,7 +431,7 @@ func timeoutFlag() (time.Duration, bool) {
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
 func beforeTheDeadline() string {
-	return fmt.Sprintf("%s before the test binary's deadline", giveUpMargin())
+	return fmt.Sprintf("%s before the test binary's deadline", Margin())
 }
 
 const afterTheMinute = "after Eventually's one minute"
@@ -451,5 +451,5 @@ func announce(name, what, when string, reading func() string) string {
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, beforeTheDeadline(), reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(giveUpMargin())})
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(Margin())})
 }
