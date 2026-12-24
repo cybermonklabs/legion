@@ -79,7 +79,7 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 	}
 	c := &countingLandReads{reads: map[string]int{}}
 	counting := false
-	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		if counting {
 			c.count("issue")
 		}

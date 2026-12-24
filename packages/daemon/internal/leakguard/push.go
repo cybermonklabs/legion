@@ -166,10 +166,11 @@ func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pu
 }
 
 type pushRead struct {
-	tips    []string
-	not     string
-	objects []string
-	updates [][]pushCommit
+	missing   []string
+	not       string
+	objects   []string
+	updates   [][]pushCommit
+	inventory bool
 }
 
 func (r *pushRead) held() map[string]bool {
@@ -183,25 +184,69 @@ func (r *pushRead) held() map[string]bool {
 func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string) (*pushRead, error) {
 	read := &pushRead{}
 	var parent parentHistory
+	var destination parentHistory
 	if req.addsObjects() {
-		var err error
-		if read.tips, read.not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
+		tips, fetchable, err := g.advertised(ctx, req)
+		if err != nil {
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
+		var refs parentRefs
 		if slug != "" {
-			parent = g.readParent(ctx, req, slug)
+			refs = g.readParentRefs(ctx, req, slug)
+		}
+		if len(tips) > 0 || len(refs.ids) > 0 {
+			read.inventory, err = g.preferTipInventory(ctx, req.Dir)
+			if err != nil {
+				return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+			}
+		}
+		verified, verifiedParent, err := g.readLocalTips(ctx, req.Dir, tips, refs.ids, read.inventory)
+		if err != nil {
+			return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+		}
+		if verified.err != nil {
+			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: verified.err}
+		}
+		read.not, read.objects, read.missing = verified.not, verified.objects, verified.missing
+		// A push to a large forge lacks most advertised tips. Fetch only the
+		// default branch and the branches updated by this push; a failure to
+		// verify any other missing tip must not hide a new commit.
+		var missing []string
+		for _, id := range read.missing {
+			if fetchable[id] {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			scratch, not, err := g.missingDestinationHistory(ctx, req, missing)
+			if scratch != "" {
+				defer g.removeParentScratch(ctx, req, scratch)
+			}
+			if err != nil {
+				g.noteLine(ctx, req, "the destination's missing branch tips could not be fetched; only tips present locally count as held", err)
+			} else {
+				destination.scratch, destination.not = scratch, not
+				destination.env = g.historyObjects(scratch)
+			}
+		}
+		if slug != "" {
+			parent = g.readParent(ctx, req, refs, verifiedParent)
 			if parent.scratch != "" {
 				defer g.removeParentScratch(ctx, req, parent.scratch)
 			}
 		}
 	}
-	not := read.not
+	not := read.not + destination.not
+	fallback := parentHistory{env: destination.env}
+	if destination.scratch != "" {
+		parent.env = g.historyObjects(parent.scratch, destination.scratch)
+	}
 	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
 	case errors.As(err, &walk):
 		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
-		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
+		updates, err = g.pushCommits(ctx, req, not, fallback)
 	case parent.readErr != nil:
 		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
 	}
@@ -213,10 +258,21 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 }
 
 func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead) error {
-	not, objects, _, err := g.commitTips(ctx, req.Dir, read.tips, fetchesNothing)
-	if err != nil || not == read.not {
+	if len(read.missing) == 0 {
+		return nil
+	}
+	verified, _, err := g.readLocalTips(ctx, req.Dir, read.missing, nil, read.inventory && len(read.missing) >= inventoryRelistThreshold)
+	if err != nil {
 		return err
 	}
+	if verified.err != nil {
+		return verified.err
+	}
+	read.objects = append(read.objects, verified.objects...)
+	if verified.not == "" {
+		return nil
+	}
+	not := read.not + verified.not
 	for i, update := range req.Updates {
 		if update.deletion() || len(read.updates[i]) == 0 {
 			continue
@@ -239,7 +295,7 @@ func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead)
 		}
 		read.updates[i] = slices.DeleteFunc(listed, func(commit pushCommit) bool { return !first[commit.id] })
 	}
-	read.not, read.objects = not, objects
+	read.not = not
 	return nil
 }
 
@@ -443,7 +499,7 @@ func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update
 	}
 	out, err := g.gitFed(ctx, child{
 		dir:   req.Dir,
-		env:   parent.env,
+		env:   slices.Concat(parent.env, untranslated),
 		stdin: io.MultiReader(strings.NewReader(fed), strings.NewReader(not), strings.NewReader(parent.not)),
 	}, nil, "rev-list", "--reverse", "--parents", "--stdin")
 	if err != nil {
@@ -591,7 +647,7 @@ func short(commit string) string {
 }
 
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitWith(ctx, dir, nil, args...)
+	return g.gitFed(ctx, child{dir: dir}, nil, args...)
 }
 
 var prepushRefReadBound = 5 * time.Second
@@ -630,10 +686,6 @@ func (g *Guard) DefaultBranchRef(ctx context.Context, dir, remote string, sameRe
 	return "", nil
 }
 
-func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
-	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
-}
-
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	c.argv = gitArgv(args...)
 	return g.gitRun(ctx, c, stdout)
@@ -641,54 +693,4 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 
 func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
-}
-
-func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {
-	var stderr bytes.Buffer
-	if c.stderr == nil {
-		c.stderr = &stderr
-	} else {
-		c.stderr = io.MultiWriter(&stderr, c.stderr)
-	}
-	var status int
-	var out string
-	var err error
-	if stdout == nil {
-		status, out, err = g.run(ctx, c)
-	} else {
-		status, err = g.readOutput(ctx, c, stdout)
-	}
-	if err != nil {
-		return "", procgroup.Said(err, gitSaid(stderr.String()))
-	}
-	if status != 0 {
-		return "", gitExited("git "+gitCommand(c.argv[1:]), status, stderr.String())
-	}
-	return out, nil
-}
-
-func gitCommand(args []string) string {
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "-c":
-			i++
-		case !strings.HasPrefix(args[i], "-"):
-			return args[i]
-		}
-	}
-	return ""
-}
-
-func gitExited(what string, status int, stderr string) error {
-	return fmt.Errorf("%s exited %d: %s", what, status, gitSaid(stderr))
-}
-
-const gitErrorBytes = 4096
-
-func gitSaid(stderr string) string {
-	said, cut := redact.Tail(strings.TrimSpace(stderr), gitErrorBytes)
-	if cut == 0 {
-		return said
-	}
-	return fmt.Sprintf("(%d bytes left out) …%s", cut, said)
 }

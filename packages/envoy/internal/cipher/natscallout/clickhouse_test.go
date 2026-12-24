@@ -79,14 +79,14 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.Equal(t, natsgrant.ClickHouse(), decision.Grant)
 		require.Equal(t, "clickhouse/"+userPublic, decision.Name)
 		require.Equal(t, expires.Unix(), decision.Expires.Unix())
-		user, refused := admit(config.GlobalNATSAccount, req, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, req, now, decision, nil)
 		require.Nil(t, refused)
 		require.Equal(t, config.GlobalNATSAccount, user.Audience)
 		require.ElementsMatch(t, natsgrant.ClickHouse().Publish, []string(user.Pub.Allow))
 		require.ElementsMatch(t, natsgrant.ClickHouse().Subscribe, []string(user.Sub.Allow))
 		require.Empty(t, user.Pub.Deny)
 		require.Empty(t, user.Sub.Deny)
-		require.Equal(t, expires.Unix(), user.Expires)
+		require.Equal(t, now.Add(userLife).Unix(), user.Expires)
 	})
 
 	t.Run("the hub", func(t *testing.T) {

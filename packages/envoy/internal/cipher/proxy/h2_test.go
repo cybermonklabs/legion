@@ -1105,7 +1105,16 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watches of both streams", 2)
+	due := fake.Now().Add(watchInterval)
+	watches := 0
+	for _, at := range fake.AwaitArmedAt(t, "the watch of the grant both streams depend on", due) {
+		if at.Equal(due) {
+			watches++
+		}
+	}
+	if watches != 1 {
+		t.Fatalf("%d watches are armed at %s for the grant both streams depend on; want one", watches, due)
+	}
 	fake.Advance(watchInterval)
 	switch f := c.readFrame("RST_STREAM on the worker stream, whose grant no longer carries it").(type) {
 	case *http2.RSTStreamFrame:

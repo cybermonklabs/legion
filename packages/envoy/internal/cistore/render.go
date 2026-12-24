@@ -1,12 +1,9 @@
 package cistore
 
 import (
-	"cmp"
-	"maps"
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -81,6 +78,7 @@ type Summary struct {
 	Number               string            `json:"number"`
 	SHA                  string            `json:"sha"`
 	CheckRuns            []CheckRunRef     `json:"check_runs"`
+	CheckRunsByApp       []CheckRunRef     `json:"check_runs_by_app,omitempty"`
 	Generation           uint64            `json:"generation"`
 	Snapshot             string            `json:"snapshot"`
 	SupersededSettlement string            `json:"superseded_settlement,omitempty"`
@@ -93,7 +91,6 @@ type Summary struct {
 	FailingChecks        []FailingCheck    `json:"failing_checks"`
 	Statuses             []StatusRef       `json:"statuses,omitempty"`
 	ConcludedRuns        []ConcludedRunRef `json:"concluded_runs,omitempty"`
-	CheckRunsByApp       []CheckRunRef     `json:"check_runs_by_app,omitempty"`
 }
 
 type ConcludedRunRef struct {
@@ -111,50 +108,14 @@ type CheckRunRef struct {
 }
 
 func checkAppID(check Check) uint64 {
-	return appIDNumber(check.AppID)
-}
-
-func appIDNumber(app string) uint64 {
-	if !contracts.IsGithubAppID(app) {
+	if !contracts.IsGithubAppID(check.AppID) {
 		return 0
 	}
-	id, err := strconv.ParseUint(app, 10, 64)
+	id, err := strconv.ParseUint(check.AppID, 10, 64)
 	if err != nil {
 		return 0
 	}
 	return id
-}
-
-func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
-	if len(s.ChecksByApp) == 0 {
-		return nil
-	}
-	type key struct {
-		name string
-		app  uint64
-	}
-	newest := make(map[key]CheckRunRef, len(runs))
-	keep := func(ref CheckRunRef) {
-		if held, found := newest[key{ref.Name, ref.AppID}]; !found || ref.ID > held.ID {
-			newest[key{ref.Name, ref.AppID}] = ref
-		}
-	}
-	for _, ref := range runs {
-		keep(ref)
-	}
-	for name, byApp := range s.ChecksByApp {
-		for app, run := range byApp {
-			keep(CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, AppID: appIDNumber(app)})
-		}
-	}
-	if len(newest) == len(runs) {
-		return nil
-	}
-	refs := slices.Collect(maps.Values(newest))
-	slices.SortFunc(refs, func(a, b CheckRunRef) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID))
-	})
-	return refs
 }
 
 type StatusRef struct {
@@ -200,23 +161,23 @@ func SummaryOf(s State) Summary {
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
 	sum := Summary{
-		Kind:          "checks",
-		Repo:          s.Owner + "/" + s.Repo,
-		Number:        s.Number,
-		SHA:           s.SHA,
-		CheckRuns:     checkRuns,
-		Generation:    s.Generation,
-		Snapshot:      s.Hash(),
-		Failed:        failed,
-		Running:       group(groups[catRunning]),
-		Passed:        group(groups[catPassed]),
-		Queued:        group(groups[catQueued]),
-		Cancelled:     group(groups[catCancelled]),
-		Skipped:       group(groups[catSkipped]),
-		FailingChecks: failingChecks,
-		ConcludedRuns: concludedRuns,
+		Kind:           "checks",
+		Repo:           s.Owner + "/" + s.Repo,
+		Number:         s.Number,
+		SHA:            s.SHA,
+		CheckRuns:      checkRuns,
+		CheckRunsByApp: s.summaryAppRuns(checkRuns),
+		Generation:     s.Generation,
+		Snapshot:       s.Hash(),
+		Failed:         failed,
+		Running:        group(groups[catRunning]),
+		Passed:         group(groups[catPassed]),
+		Queued:         group(groups[catQueued]),
+		Cancelled:      group(groups[catCancelled]),
+		Skipped:        group(groups[catSkipped]),
+		FailingChecks:  failingChecks,
+		ConcludedRuns:  concludedRuns,
 	}
-	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {

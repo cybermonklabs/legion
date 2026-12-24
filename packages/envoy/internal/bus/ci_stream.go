@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -111,4 +112,39 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 	}
 	return published, found, nil
+}
+
+// NotificationSequenceMissing asks the stream leader for exactly seq. Only
+// JetStream's MessageNotFound response is evidence of absence, not an
+// independent check of the broker's storage health.
+func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (bool, error) {
+	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
+	request = append(request, `,"no_hdr":true}`...)
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+Stream, request)
+	if err != nil {
+		return false, fmt.Errorf("bus: read notification sequence %d: %w", seq, err)
+	}
+	var response struct {
+		Type    string `json:"type"`
+		Message *struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return false, fmt.Errorf("bus: decode notification sequence %d: %w", seq, err)
+	}
+	if response.Type != "io.nats.jetstream.api.v1.stream_msg_get_response" {
+		return false, fmt.Errorf("bus: unexpected response type %q for notification sequence %d", response.Type, seq)
+	}
+	if response.Error != nil {
+		if response.Message == nil && response.Error.Code == 404 && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
+			return true, nil
+		}
+		return false, fmt.Errorf("bus: read notification sequence %d: %w", seq, response.Error)
+	}
+	if response.Message == nil || response.Message.Sequence != seq {
+		return false, fmt.Errorf("bus: response did not name requested notification sequence %d", seq)
+	}
+	return false, nil
 }

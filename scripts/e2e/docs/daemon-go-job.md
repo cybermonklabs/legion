@@ -162,7 +162,6 @@ The run's own inputs (its pack, tools, configuration and patch) and its outputs 
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
 The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
-Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork whose release the nats-hub image (`//bazel/images/nats-hub`) runs.
 A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
 `lib/daemon-go-job-run.sh`'s `daemon_go_nats_build` builds the server with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `CGO_ENABLED=0`, `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
@@ -173,7 +172,7 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER`, `LEGION_TEST_IMAGE_HELPER_ABSENT` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -228,15 +227,19 @@ The Job records one disposition per skip in `run.json` under `database_skip_chec
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that skipped: `VERDICT skip tests=<comma-separated names>`.
-If CI-only tests did not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
+If tests could not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
 
 When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the client names the missing file once and says the Envoy database skip rule is not applied.
 The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
 
 The runner reads the top-level test events from `go test -json`.
-For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
+For a named step, the runner reports the worst result among packages that emitted a result: fail, then missing, then not run, then skip, then pass.
 A name with no terminal event is missing unless it was CI-only.
 `verdict.tsv` records CI-only names as `NOT_RUN`.
+With `--no-nats`, a daemon test or subtest that needs the missing NATS image helper marks itself as not run.
+A reported test with that mark is `NOT_RUN` only if its parent test finished without a failure.
+A failed test or subtest still makes the verdict fail.
+A mark does not count as a terminal event for an unfinished parent.
 A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -18,7 +19,7 @@ func TestANewSessionBucketOutlivesTheGoneHorizon(t *testing.T) {
 	t.Cleanup(registry.StopWatch)
 	want := GoneHorizon + time.Hour
 
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

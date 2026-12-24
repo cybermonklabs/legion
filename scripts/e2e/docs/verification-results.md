@@ -149,8 +149,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   the before-merge check naming the head of every pull request of the issue, open and merged, each with its number and the time Dispatch learned it.
   Each result stands at its own pull request's head, which is this case's control:
   a read that named one head alone would leave the result at A2 at another commit and fail here.
-  The after-merge check names `release/old` and `main`, and its result stands at `main`, the branch that carries it, named;
-  the default-branch check names `main` alone.
+  Both branch checks name only `main` at the pull request that landed `release/old`; the after-merge result stands there.
   With a commit named, to the command or to the API, every check of the issue compares with that commit and nothing else, the result at A2 reads at another commit, and a named commit no result is at leaves every result there.
   After the event the basis names A3 at the event's own update time, as the pull request's update time and not as a read.
   The unreadable repository is reported as that, with no pass standing, and never as nothing to compare with

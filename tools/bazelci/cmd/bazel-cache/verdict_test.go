@@ -787,8 +787,6 @@ func TestNativeVerdictRejectsInvalidCommand(t *testing.T) {
 	}
 }
 
-// TestVerdictTestWork exercises the CLI against captured BEPs with synthetic changes to
-// their result payloads. The expected totals are independent of the reader.
 func TestVerdictTestWork(t *testing.T) {
 	cold := nativeFixture(t, "cold")
 	timing := alterNative(t, cold, func(e map[string]any) bool {

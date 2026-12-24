@@ -169,17 +169,3 @@ type consumerRequest struct {
 	Config any    `json:"config"`
 	Action string `json:"action"`
 }
-
-type ConsumerNames bool
-
-const (
-	FixedNames ConsumerNames = false
-	FreshNames ConsumerNames = true
-)
-
-func (m ConsumerNames) String() string {
-	if m == FreshNames {
-		return "fresh"
-	}
-	return "fixed"
-}

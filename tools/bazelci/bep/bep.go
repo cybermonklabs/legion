@@ -1,16 +1,3 @@
-// Package bep reads Bazel's newline-delimited JSON build-event stream (--build_event_json_file)
-// and validates captured invocation artifacts: the results directory's manifest.json and its
-// report associations (artifact.go).
-//
-// The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
-// (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
-// in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, the "command
-// options" of the StructuredCommandLine labelled canonical, each Configuration's output directory
-// and CPU, TargetConfigured, TargetCompleted (or its Aborted payload) with its failure detail and
-// the failed actions it names as its root causes, each ActionExecuted (Bazel posts one for each
-// failed action), each TestResult whole (its full BuildEventId.TestResultId and every
-// testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
-// the event's line in the stream, from 0.
 package bep
 
 import (
@@ -27,7 +14,6 @@ import (
 	"time"
 )
 
-// Stream is what a build-event stream holds.
 type Stream struct {
 	Events           int
 	Started          *Started
@@ -47,7 +33,6 @@ type Stream struct {
 	actionAt         map[ActionID]int
 }
 
-// Started is BuildStarted.
 type Started struct {
 	Event            int
 	UUID             string
@@ -55,21 +40,16 @@ type Started struct {
 	BuildToolVersion string
 }
 
-// CommandLine is UnstructuredCommandLine.
 type CommandLine struct {
 	Event int
 	Args  []string
 }
 
-// CanonicalCommandLine is the "command options" section of a StructuredCommandLine: each
-// option's combinedForm, in the event's order.
 type CanonicalCommandLine struct {
 	Event   int
 	Options []string
 }
 
-// Configuration is a Configuration event: an opaque configuration id, its mnemonic (the output
-// directory bazel-out/<mnemonic>/ that its files are under) and the CPU it builds for.
 type Configuration struct {
 	Event    int
 	ID       string
@@ -77,7 +57,6 @@ type Configuration struct {
 	CPU      string
 }
 
-// Configured is TargetConfigured.
 type Configured struct {
 	Event      int
 	Label      string
@@ -87,26 +66,17 @@ type Configured struct {
 	Tags       []string
 }
 
-// Aborted is the payload of an event whose action did not complete.
 type Aborted struct {
 	Reason      string
 	Description string
 }
 
-// TargetID identifies the build of a target or aspect in one configuration.
 type TargetID struct {
 	Label         string
 	Configuration string
 	Aspect        string
 }
 
-// FailureDetail is failure_details.FailureDetail (Bazel 8.9.0's src/main/protobuf/failure_details.proto):
-// its message, for people, and its category, the one field of its category oneof the event sets,
-// by its proto3 JSON name (spawn, remoteExecution, execution, ...), with that category's code, the
-// name of its enum value. Code is empty where the category gives none: proto3 JSON leaves out an
-// enum's zero value, each category's own UNKNOWN code. SpawnExitCode is the spawn category's
-// spawn_exit_code, the exit status of the spawn's process: 128 plus the signal's number for a
-// process a signal ended (137 for SIGKILL), 0 where the detail gives none.
 type FailureDetail struct {
 	Message       string
 	Category      string
@@ -114,17 +84,12 @@ type FailureDetail struct {
 	SpawnExitCode int32
 }
 
-// ActionID is BuildEventId.ActionCompletedId: an action by its primary output, its owner's label
-// and the id of its configuration.
 type ActionID struct {
 	PrimaryOutput string
 	Label         string
 	Configuration string
 }
 
-// Action is ActionExecuted: an action that ran, its exit code, its stderr reference and why it
-// failed. Bazel 8.9.0 writes a failed action's stderr to bazel-out/_tmp/actions of the output base,
-// which the next command of that output base empties.
 type Action struct {
 	Event         int
 	ID            ActionID
@@ -135,10 +100,6 @@ type Action struct {
 	FailureDetail *FailureDetail
 }
 
-// Completed is TargetCompleted: Success, or Aborted when the target did not complete. A failed
-// target carries Bazel's failure detail and the failed actions its event announces as its root
-// causes, which may be a dependency's, and Stderr, the stderr reference of the first of them, in
-// the order announced, whose ActionExecuted the stream holds with one.
 type Completed struct {
 	Event              int
 	Label              string
@@ -154,7 +115,6 @@ type Completed struct {
 	Tags               []string
 }
 
-// TestSummary is TestSummary.
 type TestSummary struct {
 	Event          int
 	Label          string
@@ -169,7 +129,6 @@ type TestSummary struct {
 	Aborted        *Aborted
 }
 
-// Finished is BuildFinished.
 type Finished struct {
 	Event          int
 	OverallSuccess bool
@@ -178,8 +137,6 @@ type Finished struct {
 	HasExitCode    bool
 }
 
-// ResultID is BuildEventId.TestResultId whole: Bazel's own run, shard and attempt numbers (from
-// 1), not a GitHub attempt or matrix index, and the opaque configuration id.
 type ResultID struct {
 	Label         string `json:"label"`
 	Configuration string `json:"configuration"`
@@ -188,7 +145,6 @@ type ResultID struct {
 	Attempt       int32  `json:"attempt"`
 }
 
-// ExecutionInfo is TestResult.ExecutionInfo.
 type ExecutionInfo struct {
 	Strategy       string
 	CachedRemotely bool
@@ -197,7 +153,6 @@ type ExecutionInfo struct {
 	TimeoutSeconds int32
 }
 
-// TestResult is one TestResult event: one run, shard and attempt of a test.
 type TestResult struct {
 	Event         int
 	ID            ResultID
@@ -214,10 +169,8 @@ type TestResult struct {
 	Warnings      []string
 }
 
-// FileKind is which of File's file fields a reference sets.
 type FileKind string
 
-// The kinds of File.
 const (
 	FileNone     FileKind = ""
 	FileURI      FileKind = "uri"
@@ -225,9 +178,6 @@ const (
 	FileSymlink  FileKind = "symlink"
 )
 
-// File is a reference to a file (build_event_stream.proto's File): its name, its path prefix,
-// one of a URI, inline contents and an unresolved symlink's target, and the digest and length
-// Bazel supplies. Its JSON form is the build-event stream's.
 type File struct {
 	Name              string
 	PathPrefix        []string
@@ -239,7 +189,6 @@ type File struct {
 	Length            int64
 }
 
-// Equal says f and g are the same reference, field for field.
 func (f File) Equal(g File) bool {
 	return f.Name == g.Name && slices.Equal(f.PathPrefix, g.PathPrefix) && f.Kind == g.Kind && f.URI == g.URI &&
 		bytes.Equal(f.Contents, g.Contents) && f.SymlinkTargetPath == g.SymlinkTargetPath && f.Digest == g.Digest && f.Length == g.Length
@@ -255,7 +204,6 @@ type fileJSON struct {
 	Length            int64Text `json:"length,omitempty"`
 }
 
-// MarshalJSON writes the reference as the build-event stream does (proto3 JSON).
 func (f File) MarshalJSON() ([]byte, error) {
 	j := fileJSON{Name: f.Name, PathPrefix: f.PathPrefix, Digest: f.Digest, Length: int64Text(f.Length)}
 	switch f.Kind {
@@ -276,7 +224,6 @@ func (f File) MarshalJSON() ([]byte, error) {
 	return json.Marshal(j)
 }
 
-// UnmarshalJSON reads the build-event stream's form of a reference.
 func (f *File) UnmarshalJSON(data []byte) error {
 	var j fileJSON
 	if err := json.Unmarshal(data, &j); err != nil {
@@ -510,7 +457,6 @@ type eventJSON struct {
 	LastMessage bool `json:"lastMessage"`
 }
 
-// ReadFile reads the build-event stream at path.
 func ReadFile(path string) (*Stream, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -524,7 +470,6 @@ func ReadFile(path string) (*Stream, error) {
 	return s, nil
 }
 
-// Read reads a build-event stream: one JSON event per line. On any error it returns no Stream.
 func Read(r io.Reader) (*Stream, error) {
 	s, err := ReadPrefix(r)
 	if err != nil {
@@ -533,16 +478,10 @@ func Read(r io.Reader) (*Stream, error) {
 	return s, nil
 }
 
-// ReadPrefix returns the fully validated events before the first parse or read error,
-// together with that error. It never skips a bad event. EOF after a complete final JSON
-// object needs no newline. A nil error alone does not establish a complete invocation.
 func ReadPrefix(r io.Reader) (*Stream, error) {
 	return ReadPrefixObserved(r, nil)
 }
 
-// ReadPrefixObserved is ReadPrefix with an observer called after each event has been
-// validated and counted. The observer may inspect the Stream read-only during the call.
-// Its error stops reading, retains that event in the prefix, and is returned unchanged.
 func ReadPrefixObserved(r io.Reader, observe func(*Stream) error) (*Stream, error) {
 	s := &Stream{}
 	in := bufio.NewReader(r)

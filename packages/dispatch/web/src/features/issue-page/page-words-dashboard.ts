@@ -9,6 +9,7 @@ import {
   ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
+  REWRITE_INSTRUCTIONS_WORDS,
 } from "../ask-body/ask-body-words";
 import {
   DECISION_ACT_WORDS,
@@ -119,6 +120,7 @@ const ASK_BODY_ANSWERS = freeze({
     stopped: answerStopped,
   },
   hand_on: { failed: handOnFailed, handing_on },
+  instructions: REWRITE_INSTRUCTIONS_WORDS,
   menu: { hand_on_refused, rewrite_refused },
 } as const);
 

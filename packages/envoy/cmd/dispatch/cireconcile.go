@@ -1,6 +1,5 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7179
 //envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7179
 //envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
 package main
@@ -8,10 +7,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -22,29 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
 )
-
-func verdictAppID(env settingValues, logger *slog.Logger) (string, error) {
-	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return "", nil
-	}
-	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
-		return strconv.FormatUint(id, 10), nil
-	}
-	if name == "DISPATCH_REVIEWER_APP_ID" {
-		logger.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
-		return raw, nil
-	}
-	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
-}
 
 type registeredInstance struct{ id atomic.Pointer[string] }
 
@@ -88,7 +66,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
-		CIResults:    delivery.NewCIResults(database.Pool, github),
 	}, nil
 }
 
@@ -98,8 +75,6 @@ func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader)
 
 type ciRecordStamps struct{ records *cistore.ClientReader }
 
-// Stamp is the verification stamp of the head's record: the API's own type, so Dispatch's API
-// reaches the listener's record through this composition alone.
 func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
 	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
 	if err != nil || !found {

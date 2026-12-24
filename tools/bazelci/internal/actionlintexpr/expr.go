@@ -2,8 +2,6 @@ package actionlintexpr
 
 import "fmt"
 
-// ExprError is an error type caused by lexing/parsing expression syntax. For more details, see
-// https://docs.github.com/en/actions/learn-github-actions/expressions
 type ExprError struct {
 	Message string
 	Offset  int

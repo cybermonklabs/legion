@@ -64,9 +64,14 @@ type testServer struct {
 	machine       *requests.Machine
 	uiToken       string
 	ServiceLogins map[string]enroll.ServiceLogin
-	registry      *metrics.Registry
-	sessions      *oauthstore.Store
-	handler       http.Handler
+
+	registry *metrics.Registry
+
+	sessions *oauthstore.Store
+
+	handler http.Handler
+
+	deps api.Deps
 }
 
 const podAudience = "legion-broker-pod"
@@ -180,7 +185,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }
@@ -1049,10 +1054,10 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 func TestAFailedMintIs502MintFailed(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{}, fmt.Errorf("%w: Google login needs a new sign-in: invalid_grant (invalid_rapt)", secrets.ErrMintRefused)
-			},
+			}},
 		}
 	})
 	const canary = "refresh-not-a-secret-canary-4e1d"

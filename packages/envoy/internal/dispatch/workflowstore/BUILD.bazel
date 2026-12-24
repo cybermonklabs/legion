@@ -37,6 +37,7 @@ go_test(
         "plans_signal_test.go",
         "plans_test.go",
         "pull_request_acceptance_test.go",
+        "pull_request_attestations_test.go",
         "pull_request_test.go",
         "rating_test.go",
         "record_fields_test.go",
