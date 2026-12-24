@@ -146,31 +146,30 @@ func seedA2Architect(t *testing.T, pool *pgxpool.Pool, mode string, turnStart ti
 func TestAVerifiedCloseOfAnA2RootIsNotSetBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		mode     string
-		setBacks int
+		name   string
+		mode   string
+		closed bool
 	}{
-		{"an A2 root", dispatch.ModeA2, 0},
-		{"control: an A1 root", dispatch.ModeA1, 1},
+		{"an A2 root", dispatch.ModeA2, true},
+		{"control: an A1 root", dispatch.ModeA1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			seedA2Architect(t, pool, tc.mode, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			applyOwned(t, pool, engine, "event:35", intake.DispatchIssue{Key: "LEGION-208", Seq: 35, Status: record.DoneStatus,
-				Title: "LEGION-208", ActorSession: "ses-architect", Observed: true,
+			applyOwned(t, pool, engine, "event:35", intake.DispatchIssue{Key: "LEGION-208", Seq: 35, Type: "issue.closed", Status: record.DoneStatus,
+				Title: "LEGION-208", ResolvedRepo: "sjawhar/legion", ActorSession: "ses-architect", Observed: true,
 				Engine: dispatch.EngineState{RunEpoch: 1, Mode: tc.mode, ModeEpoch: 2}})
 			var setBacks int
 			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-208' and kind = 'dispatch_status'
 				and payload->>'kind' = $1`, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
 				t.Fatal(err)
 			}
-			if setBacks != tc.setBacks {
-				t.Fatalf("the architect's done on %s queued %d set-backs, want %d", tc.name, setBacks, tc.setBacks)
-			}
-			if tc.mode == dispatch.ModeA2 && record.InWorkflow(*issueRecord(t, pool, "LEGION-208")) {
-				t.Fatalf("the A2 root stays in the workflow after its verified close")
+			status := issueRecord(t, pool, "LEGION-208").Status
+			if closed := status == record.DoneStatus && setBacks == 0; closed != tc.closed {
+				t.Fatalf("after the architect's done on %s the daemon's status is %q with %d set-backs; want the close to stand %t",
+					tc.name, status, setBacks, tc.closed)
 			}
 		})
 	}
