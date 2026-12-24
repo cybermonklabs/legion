@@ -1208,8 +1208,11 @@ database holds them: the first boot on this corpus takes hours. A run that fails
 second dump keeps the dump before the boot.
 With `LOADTEST_CORPUS_DUMP_IN=<path>`, such a dump is restored into the new database
 (`pg_restore -j`, log `$LOADTEST_ROOT/logs/corpus-restore.log`) in place of steps 1 and 2, and
-step 3's boot migrates it to the selected build's schema and runs that build's boot passes and
-fills over it, as a deploy onto a database of that size does. Either is refused without
+each job builds its indexes with `max_parallel_maintenance_workers = 0`: a `pg_textsearch` BM25
+index build fails when it can launch no parallel worker, and with one job for each CPU the other
+jobs' parallel builds hold all eight of the server's worker slots. Then step 3's boot migrates the
+restored database to the selected build's schema and runs that build's boot passes and fills
+over it, as a deploy onto a database of that size does. Either is refused without
 `--corpus dispatch-seed`, and the two together. `seed.meta.json`'s `corpus_dump_in` is the
 restored dump's record (null for a corpus this seed made), and the seed's log says how long the
 first boot on the corpus took (`the first boot on the corpus reported /healthz ok after N s`).
