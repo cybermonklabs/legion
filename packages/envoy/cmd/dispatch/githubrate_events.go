@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -34,6 +35,7 @@ var dispatchGitHubCallers = []string{
 	string(githubreads.CIReconcile),
 	cievents.RepairCaller,
 	delivery.CIResultsRepairCaller,
+	specresults.DefaultRepositoryIDsFillCaller,
 	string(githubreads.WebhookRedelivery),
 	cireconcile.VerifyCaller,
 	delivery.ParentPullRequestsCaller,

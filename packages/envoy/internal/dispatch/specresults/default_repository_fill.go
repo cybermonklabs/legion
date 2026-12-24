@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const DefaultRepositoryIDsFillCaller = "default_repository_ids_fill"
+
 const (
 	defaultRepositoryReadAttempts = 3
 	defaultRepositoryReadBackoff  = 200 * time.Millisecond
@@ -110,7 +112,7 @@ func RefreshDefaultRepositoryIDs(ctx context.Context, db *store.Pool, client *gi
 	if client == nil || (!change.EveryRepository && len(change.RepositoryIDs) == 0 && len(change.Repositories) == 0) {
 		return
 	}
-	ctx = githubrate.WithCaller(ctx, "default_repository_ids_fill")
+	ctx = githubrate.WithCaller(ctx, DefaultRepositoryIDsFillCaller)
 	pending, err := ProjectsOwingRepositoryIDs(ctx, db, change)
 	if err != nil {
 		log.Warn("dispatch: could not list unconfirmed default repositories", "error", err)
