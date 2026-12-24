@@ -660,60 +660,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.setup.outputs.image == 'true'\`")"
 
-echo "case: the same-commit release source keeps the production push's coverage"
-root=$(fixture called-release-pin)
-callers "$root"
-release="$root/.github/workflows/release.yaml"
-mv "$root/.github/workflows/caller.yaml" "$release"
-cat > "$root/.github/workflows/release-tree-tested.yaml" <<'YAML'
-name: Release source
-on: workflow_call
-jobs: {}
-YAML
-sed -i '/^  image:$/,$d' "$release"
-cat >> "$release" <<'YAML'
-  tree_tested:
-    uses: ./.github/workflows/release-tree-tested.yaml
-    permissions: {actions: read, contents: read}
-  worker_image_attest:
-    needs: [tree_tested, worker_image, publish]
-    if: >-
-      always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != '' &&
-      needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != '' &&
-      (needs.publish.result == 'success' || needs.publish.result == 'failure')
-    uses: ./.github/workflows/image.yaml
-  worker_image:
-    runs-on: ubuntu-24.04
-    outputs:
-      digest: ${{ steps.digest.outputs.value }}
-    steps:
-      - id: digest
-        run: echo 'value=fixture' >> "$GITHUB_OUTPUT"
-  publish:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo publish
-YAML
-run_check "$root"
-check "pin and full push coverage pass together" "$(is "$status" 0)"
-check "the main push still owes the build's inputs" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest)')"
-check "the digest conjunct is still used" \
-  "$(has_line "$out" "listed in PINNED_IMAGE_GATES: .github/workflows/release.yaml: jobs.worker_image_attest if: \`needs.worker_image.outputs.digest != ''\`")"
-sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$release"
-run_check "$root"
-check "the pin does not excuse missing inputs" "$(is "$status" 1)"
-check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest) does not cover')"
-sed -i 's|^      - "docker/\*\*"$|      - "**"|' "$release"
-for permissions in 'actions: write, contents: read' \
-  'actions: read, contents: write' \
-  'actions: read' \
-  'actions: read, contents: read, statuses: read'; do
-  sed -i "s|^    permissions: .*|    permissions: {$permissions}|" "$release"
-  run_check "$root"
-  check "release intake with {$permissions} is not trusted" "$(is "$status" 1)"
-  check "names the rejected pin condition" "$(contains "$out" "jobs.worker_image_attest builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
-done
-
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
 
 root=$(fixture call-mode-green)

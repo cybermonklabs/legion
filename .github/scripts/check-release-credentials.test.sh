@@ -9,8 +9,7 @@
 # step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
 # refused, never read;
-# Main pushes and dispatches share the production queue and pass the source to both publishers. The
-# source job checks the exact ref before its API read and uses no checkout, cache, or artifacts.
+# Main pushes and dispatches share the production queue and pass the event SHA to both publishers.
 # A downstream job condition calls `always()` and tests the result of every job whose outputs it reads.
 # The workflow_run promoter checks out nothing and admits only a dispatch on another branch of this
 # repository. The check is a tripwire over named patterns (the commands,
@@ -34,7 +33,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-# fixture <name>: a tree with the script and its two modules linked in and the six green workflows
+# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
 # written. Echoes its root.
 fixture() {
   local root="$work/$1"
@@ -89,7 +88,6 @@ LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
-TREE=.github/workflows/release-tree-tested.yaml
 
 # write_green <workflows dir>: workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
@@ -118,11 +116,9 @@ name: Release Packages
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 permissions: {}
 concurrency:
-  group: >-
-    ${{ github.ref == 'refs/heads/main' && 'release-production' || format('release-ignored-{0}', github.run_id) }}
+  group: release
   cancel-in-progress: false
 jobs:
   pi_envoy_build:
@@ -281,64 +277,25 @@ jobs:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
-  tree_tested:
-    uses: ./.github/workflows/release-tree-tested.yaml
-    permissions:
-      actions: read
-      contents: read
   listener:
-    needs: tree_tested
-    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     uses: ./.github/workflows/release-envoy-listener.yaml
     permissions:
-      actions: write
-      attestations: write
       contents: write
-      id-token: write
       packages: write
-    with:
-      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
-    secrets:
-      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      id-token: write
+      attestations: write
   infra:
-    needs: tree_tested
-    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
-      attestations: write
       contents: write
-      id-token: write
       packages: write
-    with:
-      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
-    secrets:
-      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-YAML
-  cat > "$dir/release-tree-tested.yaml" <<'YAML'
-name: Release source
-on: workflow_call
-permissions: {}
-jobs:
-  check:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    cache-mode: none
-    steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - id: coverage
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs"
+      id-token: write
+      attestations: write
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
 on:
   workflow_call:
-  workflow_dispatch:
 permissions: {}
 jobs:
   ref:
@@ -476,6 +433,39 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v1" assets/*.tar.gz
 YAML
+  cat > "$dir/worker-image.yaml" <<'YAML'
+name: Sign the worker release
+on:
+  workflow_call:
+jobs:
+  attest:
+    runs-on: ubuntu-24.04
+    permissions:
+      attestations: write
+      id-token: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          subject-name: ghcr.io/example/worker
+          subject-digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+YAML
+  cat > "$dir/worker-image-build.yaml" <<'YAML'
+name: Build a test worker
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    cache-mode: none
+    steps:
+      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          tags: ghcr.io/example/worker:test-commit
+          push: true
+YAML
   cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
 name: Backfill the Dispatch grant
 on:
@@ -568,7 +558,7 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
-          docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
+          docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:candidate-$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
 YAML
 }
 
@@ -586,9 +576,10 @@ add_run_step() {
 echo "case: production, candidate and backfill workflows hold their credential boundaries"
 root=$(fixture green)
 run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 9 credentialed job(s) and 4 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)
@@ -999,7 +990,7 @@ mutate "$root/$RELEASE" $'  push:\n    branches: [main]\n' \
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "forbids CI completion as a production trigger" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push, workflow_dispatch$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push$")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: cancel a running production release"
@@ -1007,14 +998,14 @@ root=$(fixture cancel-true)
 mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "refuses cancellation of production" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default pending slot')"
+check "refuses cancellation of production" "$(contains "$out" 'production concurrency must use release with cancel-in-progress: false and the default queue')"
 
-echo "case: change production to a multi-entry queue"
+echo "case: stop a newer arrival from replacing a waiting release"
 root=$(fixture queue-max)
 mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: false\n  queue: max\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "holds the default pending slot" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default pending slot')"
+check "keeps the newest waiter in the default production queue" "$(contains "$out" 'production concurrency must use release with cancel-in-progress: false and the default queue')"
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)
@@ -1023,119 +1014,37 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses a producer that bypasses the group" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
 
-echo "case: pass an unchecked source to the listener publisher"
-root=$(fixture listener-unchecked)
-mutate "$root/$RELEASE" 'release_sha: ${{ needs.tree_tested.outputs.release_sha }}' 'release_sha: ${{ github.sha }}' 1
+echo "case: the listener signer accepts a manual trigger"
+root=$(fixture listener-dispatch)
+mutate "$root/$LISTENER" $'  workflow_call:\n' $'  workflow_call:\n  workflow_dispatch:\n'
 run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "requires the intake pin" "$(contains "$out" "job 'listener' must pass the verified release_sha")"
+check "rejects a manually dispatched signer" "$(is "$status" 1)"
+check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
 
-listener_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-infra_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
-secrets_message="must pass its publisher exactly the release Environment secrets its jobs read, each by its own name"
-
-echo "case: call both publishers with no secrets, though their names and publish jobs read the release Environment's"
-root=$(fixture publishers-no-secrets)
-mutate "$root/$RELEASE" "$listener_secrets" ''
-mutate "$root/$RELEASE" "$infra_secrets" ''
+echo "case: the production workflow passes secrets to a signing call"
+root=$(fixture signer-secret)
+mutate "$root/$RELEASE" $'    uses: ./.github/workflows/release-envoy-listener.yaml\n' \
+  $'    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets: inherit\n'
 run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the listener call and both secrets it must pass" \
-  "$(contains "$out" "job 'listener' $secrets_message (DEPLOY_KEY: [\$]{{ secrets.DEPLOY_KEY }}, PRIVATE_NAME_TERMS: [\$]{{ secrets.PRIVATE_NAME_TERMS }})")"
-check "names the infra call and the deploy key" \
-  "$(contains "$out" "job 'infra' $secrets_message (DEPLOY_KEY: [\$]{{ secrets.DEPLOY_KEY }})")"
+check "rejects inherited publishing secrets" "$(is "$status" 1)"
+check "names the signer scope" "$(contains "$out" "job 'listener' must call the signer from its production workflow with publishing scopes only")"
 
-echo "case: pass every secret to the infrastructure publisher"
-root=$(fixture infra-inherit)
-mutate "$root/$RELEASE" "$infra_secrets" $'    secrets: inherit\n' 2
+echo "case: another workflow calls the production signer"
+root=$(fixture signer-other-caller)
+cat > "$root/.github/workflows/development.yaml" <<'YAML'
+name: Development
+on:
+  workflow_dispatch:
+jobs:
+  sign:
+    uses: ./.github/workflows/worker-image.yaml
+    permissions:
+      attestations: write
+      id-token: write
+YAML
 run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses inherit" "$(contains "$out" "job 'infra' $secrets_message")"
-check "and not the listener call, which names its secrets" "$(is "$(contains "$out" "job 'listener' $secrets_message")" false)"
-
-echo "case: pass the listener publisher a secret its jobs do not read"
-root=$(fixture listener-extra-secret)
-mutate "$root/$RELEASE" "$listener_secrets" "$listener_secrets"$'      EXTRA_KEY: ${{ secrets.EXTRA_KEY }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses the extra secret" "$(contains "$out" "job 'listener' $secrets_message")"
-
-echo "case: give the production intake an Environment"
-root=$(fixture intake-environment)
-mutate "$root/$TREE" $'  check:\n' $'  check:\n    environment: release\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses the Environment on intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
-
-echo "case: enable cache reads in the production intake"
-root=$(fixture intake-cache-read)
-mutate "$root/$TREE" $'    cache-mode: none\n' $'    cache-mode: read\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses cache access in the intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
-
-echo "case: give the production intake access to write or to repository secrets"
-root=$(fixture intake-write)
-mutate "$root/$TREE" 'actions: read' 'actions: write'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses write scope" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
-root=$(fixture intake-secret)
-mutate "$root/$TREE" 'GH_TOKEN: ${{ github.token }}' 'GH_TOKEN: ${{ secrets.DEPLOY_KEY }}'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses repository secrets" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
-
-echo "case: add a checkout, cache restore, or artifact download to the intake"
-for action in checkout cache/restore download-artifact; do
-  root=$(fixture "intake-${action//\//-}")
-  mutate "$root/$TREE" $'      - id: coverage\n' "      - uses: actions/$action@$SHA"$'\n      - id: coverage\n'
-  run_check "$root"
-  check "actions/$action: exits 1" "$(is "$status" 1)"
-  check "refuses actions/$action" "$(contains "$out" 'production intake must not use actions, including checkout, cache, or artifacts')"
-done
-
-echo "case: call the API before checking the exact ref"
-root=$(fixture intake-api-first)
-ref_check=$'      - run: \'[ "$GITHUB_REF" = refs/heads/main ]\'\n'
-mutate "$root/$TREE" "$ref_check" ''
-mutate "$root/$TREE" $'        run: gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs"\n' \
-  $'        run: gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs"\n'"$ref_check"
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "requires an exact-main-ref check before the API read" \
-  "$(contains "$out" 'production intake must check the exact main ref before any API command')"
-
-echo "case: tolerate a failed exact-ref check"
-root=$(fixture intake-ignore-ref-failure)
-mutate "$root/$TREE" "$ref_check" "$ref_check"$'        continue-on-error: true\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses to tolerate a failed ref check" \
-  "$(contains "$out" 'production intake must check the exact main ref before any API command')"
-
-echo "case: print the exact-ref check instead of running it"
-root=$(fixture intake-print-ref-check)
-mutate "$root/$TREE" "$ref_check" "$ref_check"$'        shell: \'cat {0}\'\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "requires a shell that runs the ref check" \
-  "$(contains "$out" 'production intake must check the exact main ref before any API command')"
-
-echo "case: call the API even when the ref check fails"
-root=$(fixture intake-api-after-failure)
-mutate "$root/$TREE" $'      - id: coverage\n' $'      - id: coverage\n        if: always()\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "refuses an API command that can run after a failed ref check" \
-  "$(contains "$out" 'production intake steps must depend on a successful ref check')"
-
-echo "case: no release_publish"
-root=$(fixture no-release-publish)
-mutate "$root/$LISTENER" $'  release_publish:\n' $'  publish:\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^jobs:$'): no job 'release_publish'")"
+check "rejects a signer call outside release.yaml" "$(is "$status" 1)"
+check "names the non-production caller" "$(contains "$out" "development\\.yaml:[0-9][0-9]*: job 'sign' must call the signer")"
 
 candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
 candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'

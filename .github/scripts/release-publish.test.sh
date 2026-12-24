@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/bin" "$work/package"
+printf '{"name":"example","version":"1.2.3"}\n' > "$work/package/package.json"
+tar -czf "$work/example.tgz" -C "$work" package
+printf 'Both unreleased fragments\n' > "$work/notes"
+provider=envoy-infra-aws-v1.2.3-infra8591.1
+mkdir -p "$work/held"
+printf 'new archive\n' > "$work/package/provider"
+tar -czf "$work/new.tar.gz" -C "$work" package
+cp "$work/new.tar.gz" "$work/new-original.tar.gz"
+printf 'published bytes\n' > "$work/package/provider"
+tar -czf "$work/held/old.tar.gz" -C "$work" package
+printf 'different rebuilt bytes\n' > "$work/package/provider"
+tar -czf "$work/old.tar.gz" -C "$work" package
+old_sha=$(sha256sum < "$work/held/old.tar.gz")
+new_sha=$(sha256sum < "$work/new.tar.gz")
+printf '%s  old.tar.gz\n%s  new.tar.gz\n' "${old_sha%% *}" "${new_sha%% *}" > "$work/held/SHA256SUMS"
+cat > "$work/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+case "$1 $2" in
+  'api repos/example/project/releases/tags/widget-v1.2.3')
+    if [ "${3:-}" = --jq ] && [[ "$STATE" =~ ^(published|incomplete)$ ]]; then
+      echo false
+      exit
+    fi
+    case "$STATE" in
+      published) printf '{"draft":false,"assets":[{"name":"example.tgz"}]}\n' ;;
+      incomplete) printf '{"draft":false,"assets":[]}\n' ;;
+      missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      offline) echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1 ;;
+    esac ;;
+  "api repos/example/project/releases/tags/$PROVIDER")
+    case "$STATE" in
+      provider-missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      provider-no-sums) printf '{"draft":false,"assets":[{"name":"old.tar.gz"}]}\n' ;;
+      provider-partial|provider-mismatch) printf '{"draft":false,"assets":[{"name":"old.tar.gz"},{"name":"SHA256SUMS"}]}\n' ;;
+    esac ;;
+  'release download')
+    mkdir -p "$7"
+    for ((i=9; i<=$#; i+=2)); do cp "$HELD/${!i}" "$7/"; done ;;
+  'release upload')
+    [ "$5" = "$PROVIDER" ] || exit 2
+    for asset in "${@:6}"; do
+      if [ "${asset##*/}" = SHA256SUMS ]; then cp "$asset" "$COPIED_SUMS"; fi
+    done ;;
+  'release create')
+    if [ "$3" = "$PROVIDER" ]; then
+      for asset in "${@:4}"; do
+        if [ "${asset##*/}" = SHA256SUMS ]; then cp "$asset" "$COPIED_SUMS"; fi
+      done
+    fi ;;
+  *) exit 2 ;;
+esac
+SH
+cat > "$work/bin/git" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = ls-remote ] || exit 2
+case $STATE in published|incomplete) printf '%s\trefs/tags/widget-v1.2.3\n' "$GITHUB_SHA" ;; esac
+case $STATE in provider-*)
+  [ "$STATE" = provider-missing ] || printf '%s\trefs/tags/%s\n' "$GITHUB_SHA" "$PROVIDER"
+esac
+SH
+cat > "$work/bin/npm" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+case "$1 $2" in
+  'view --json')
+    case "$STATE" in
+      published|different)
+        case "$5" in
+          version) echo '"1.2.3"' ;;
+          dist.integrity)
+            if [ "$STATE" = published ]; then printf '"%s"\n' "$INTEGRITY"; else echo '"sha512-different"'; fi ;;
+          *) exit 2 ;;
+        esac ;;
+      missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+      offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+    esac ;;
+  'publish --ignore-scripts') ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$work/bin/"*
+sha=8888888888888888888888888888888888888888
+integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
+run() {
+  local script=$1
+  shift
+  env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
+    RELEASE_PUSH_LEAK_ENGINE=/bin/true STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
+    PROVIDER="$provider" HELD="$work/held" COPIED_SUMS="$work/copied-sums" \
+    bash "$script_dir/$script" "$@"
+}
+for state in missing published offline; do
+  : > "$work/calls"
+  case $state in
+    missing|published)
+      run release-publish-npm.sh example 1.2.3 "$work/example.tgz"
+      run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz" ;;
+    offline)
+      ! run release-publish-npm.sh example 1.2.3 "$work/example.tgz" || exit 1
+      ! run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz" || exit 1 ;;
+  esac
+  if [ "$state" = missing ]; then
+    grep -Fx "publish --ignore-scripts --access public --provenance $work/example.tgz" "$work/calls"
+    grep -Fx "release create widget-v1.2.3 --repo example/project --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" "$work/calls"
+  else
+    ! grep -qE '^(release create|publish) ' "$work/calls" || exit 1
+  fi
+done
+state=different
+: > "$work/calls"
+! run release-publish-npm.sh example 1.2.3 "$work/example.tgz" || exit 1
+! grep -q '^publish ' "$work/calls" || exit 1
+state=incomplete
+: > "$work/calls"
+! run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz" || exit 1
+! grep -q '^release create ' "$work/calls" || exit 1
+state='provider-partial'
+: > "$work/calls"
+run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
+grep -Fx "release upload --repo example/project $provider $work/new.tar.gz" "$work/calls"
+state='provider-mismatch'
+: > "$work/calls"
+cp "$work/old.tar.gz" "$work/new.tar.gz"
+if out=$(run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz" 2>&1); then
+  exit 1
+fi
+grep -Fx "Release $provider has a different or missing checksum for new.tar.gz; no assets were uploaded." <<< "$out"
+! grep -q '^release upload ' "$work/calls" || exit 1
+cp "$work/new-original.tar.gz" "$work/new.tar.gz"
+state='provider-no-sums'
+: > "$work/calls"
+run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
+cmp "$work/held/SHA256SUMS" "$work/copied-sums"
+# A failed archive upload must leave no public checksum for an archive that never arrived.
+mapfile -t uploads < <(grep '^release upload ' "$work/calls")
+[ "${#uploads[@]}" -eq 2 ]
+[ "${uploads[0]}" = "release upload --repo example/project $provider $work/new.tar.gz" ]
+[[ ${uploads[1]} == "release upload --repo example/project $provider "*"/SHA256SUMS" ]]
+! grep -q -E '^(release create|release upload.*(clobber|old.tar.gz))' "$work/calls" || exit 1
+state='provider-missing'
+: > "$work/calls"
+run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
+grep -qF "release create $provider --repo example/project --target $sha" "$work/calls"
+(cd "$work" && sha256sum -- old.tar.gz new.tar.gz) | cmp - "$work/copied-sums"
+printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
