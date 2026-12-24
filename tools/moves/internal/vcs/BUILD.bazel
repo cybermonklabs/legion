@@ -35,4 +35,5 @@ go_test(
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/vcs/vcs_test.tsv",
 )
