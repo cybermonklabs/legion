@@ -1482,6 +1482,7 @@ private theorem canRetry (s : RuleRunner.State) (id : Nat) (row : Issue) {limits
   · rw [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial,
       RuleRunner.Rules.permitsEpochZero Original _ _ rfl, Or.inl native, noClaim⟩
+    all_goals intro _ impossible; cases impossible
   · rw [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro issue ⟨kind, addr⟩ effect captured
@@ -1591,8 +1592,8 @@ private theorem retryCycleFresh (merge : OpaqueMerge.State) (n id : Nat) (unused
     obtain ⟨noAttempt, noStart, noResult⟩ := prior (by omega)
     have different : id ≠ n+4 := by omega
     change put (put _ (n+4) _) (n+4) _ id = none ∧ put _ (n+4) _ id = none ∧ put _ (n+4) _ id = none
-    simp [put, different, noAttempt, noStart, noResult]
-
+    simp only [put, different, ite_false]
+    exact ⟨noAttempt, noStart, noResult⟩
 private abbrev retrySetup (s : RuleRunner.State) (merge : OpaqueMerge.State) : Prop :=
   let seed := clearedAnswered merge
   s.native.limits = some {} ∧ s.native.pendingInput = none ∧ s.gap = none ∧ s.modeIssue = none ∧
@@ -1603,18 +1604,14 @@ private abbrev retrySetup (s : RuleRunner.State) (merge : OpaqueMerge.State) : P
   (fleet s).grantReplies = (fleet seed).grantReplies ∧
   s.native.drain.control = seed.native.drain.control
 
-private theorem retryRetainsReleaseDebt (s : RuleRunner.State) (id : Nat) {limits : Limits}
-    (configured : s.native.limits = some limits)
-    (empty : ∀ ep key, ¬ s.native.releaseDebt.architect ep key) :
-    (retryState s id).native.releaseDebt = s.native.releaseDebt := by
-  change (match s.native.limits with
-    | none => s.native.releaseDebt
-    | some _ => {s.native.releaseDebt with issued := fun j => s.native.releaseDebt.issued j ∨
-        j = id ∧ ∃ ep, s.fleet.fleet.release = Fleet.Release.ready ep ∧ s.native.releaseDebt.architect ep root}) = _
-  rw [configured]
-  have same : (fun j => s.native.releaseDebt.issued j ∨
-      j = id ∧ ∃ ep, s.fleet.fleet.release = .ready ep ∧ s.native.releaseDebt.architect ep root) =
-      s.native.releaseDebt.issued := by
+private theorem retryCaptureRelease (native : RuleRunner.NativeState) (f : TimedFleet.State)
+    (id : Nat) {limits : Limits} (configured : native.limits = some limits)
+    (empty : ∀ ep key, ¬ native.releaseDebt.architect ep key) :
+    (native.captureFleet f (.start root id) (retryFleet f id)).releasePending = native.releasePending ∧
+    (native.captureFleet f (.start root id) (retryFleet f id)).releaseDebt = native.releaseDebt := by
+  have same : (fun j => native.releaseDebt.issued j ∨
+      j = id ∧ ∃ ep, f.fleet.release = .ready ep ∧ native.releaseDebt.architect ep root) =
+      native.releaseDebt.issued := by
     funext j
     apply propext
     constructor
@@ -1622,10 +1619,20 @@ private theorem retryRetainsReleaseDebt (s : RuleRunner.State) (id : Nat) {limit
       · exact prior
       · exact (empty ep root owed).elim
     · exact Or.inl
-  rw [same]
-  cases s.native.releaseDebt
-  rfl
+  cases native
+  cases configured
+  constructor
+  · rfl
+  · change {(_ : RuleRunner.ReleaseDebt) with issued := _} = _
+    rw [same]
+    rfl
 
+private theorem retryReleaseFields (s : RuleRunner.State) (id : Nat) {limits : Limits}
+    (configured : s.native.limits = some limits)
+    (empty : ∀ ep key, ¬ s.native.releaseDebt.architect ep key) :
+    (retryState s id).native.releasePending = s.native.releasePending ∧
+    (retryState s id).native.releaseDebt = s.native.releaseDebt :=
+  retryCaptureRelease s.native s.fleet id configured empty
 private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
     retrySetup (retryCycle merge n) merge := by
   induction n with
@@ -1638,15 +1645,18 @@ private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
       change ((retryCycle merge n).native.pendingRelease.bind _ : Option _) = none
       rw [release]
       rfl
-    · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.releasePending = _
-      simpa [retryState, RuleRunner.NativeState.captureFleet, retryDueState, clockSample, limits] using pending
-    · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.releaseDebt = _
-      rw [retryRetainsReleaseDebt _ _ limits (by
+    · have stable := retryReleaseFields (retryDueState (retryCycle merge n)) (n+4) limits (by
         intro ep key
         change ¬ (retryCycle merge n).native.releaseDebt.architect ep key
         rw [debt]
-        exact id)]
-      exact debt
+        exact id)
+      exact stable.1.trans pending
+    · have stable := retryReleaseFields (retryDueState (retryCycle merge n)) (n+4) limits (by
+        intro ep key
+        change ¬ (retryCycle merge n).native.releaseDebt.architect ep key
+        rw [debt]
+        exact id)
+      exact stable.2.trans debt
     · let s := retryCycle merge n
       let ready := retryDueState s
       let fleet := retryFleet ready.fleet (n+4)
@@ -1656,6 +1666,7 @@ private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
       rw [limits]
       exact control
 
+set_option maxHeartbeats 1400000 in
 private theorem retryCycleFreshEffect (merge : OpaqueMerge.State) (n id : Nat) (unused : n+4 ≤ id) :
     ((retryCycle merge n).native.drain.rows 0).effects (.start, id) = none := by
   induction n with
@@ -1701,8 +1712,12 @@ private theorem retryDueAtChosenCut (merge : OpaqueMerge.State) (n : Nat) :
   | zero => exact Nat.zero_le _
   | succ n =>
     obtain ⟨_, _, _, _, _, _, _, cap, _, _, _, _, _, _, _⟩ := retryCycleSetup merge n
-    change ((put _ root (some (Retry.failed _ _ (retryCycle merge n).fleet.backoffCap)) root).getD {}).nextAt ≤
-      (expiryDueState (retryCycle merge n) (n+4)).fleet.now + 1
+    let s := retryCycle merge n
+    let before := expiryDueState s (n+4)
+    change ((put (fleet s).engine.retries root
+        (some (((fleet s).engine.retries root).getD {}).failed before.fleet.now s.fleet.backoffCap) root).getD {}).nextAt
+      ≤ before.fleet.now + 1
+    change s.fleet.backoffCap = 1 at cap
     rw [cap]
     simp [put, Retry.failed, Nat.min_eq_left (Nat.succ_le_succ (Nat.zero_le _))]
 
@@ -1785,15 +1800,23 @@ private theorem retryCycleServesExpiry (merge : OpaqueMerge.State) (n : Nat) :
     rw [sends]
     change put (fun _ => none) 3 (some ()) id = none
     simp [put, show id ≠ 3 by dsimp [id]; omega]
-  · constructor
+  · have frame := retryReleaseFields ready id limits (by
+      intro ep key
+      change ¬ s.native.releaseDebt.architect ep key
+      rw [debt]
+      exact id)
+    constructor
     · change (retryState ready id).native.releasePending id = none
-      have same := pending
-      change s.native.releasePending = _ at same
-      simp [retryState, RuleRunner.NativeState.captureFleet, limits, same]
-    · change ¬ s.native.releaseDebt.issued id
+      rw [frame.1]
+      change s.native.releasePending id = none
+      rw [pending]
+      rfl
+    · change ¬ (retryState ready id).native.releaseDebt.issued id
+      rw [frame.2]
+      change ¬ s.native.releaseDebt.issued id
       rw [debt]
       intro issued
-      cases issued
+      rcases issued with never | ⟨_, _, _, never⟩ <;> exact never
   · exact ⟨finalRow, issue, rfl, Or.inl rfl⟩
   · exact expiryAtChosenCut s id
 
@@ -1821,8 +1844,9 @@ private theorem retryCycleTick (merge : OpaqueMerge.State) (n : Nat) :
     RuleRunner.Step Original (retryCycle merge n) .daemon (.fleet .tick)
       (retryDueState (retryCycle merge n)) := by
   obtain ⟨limits, quiet, gap, mode, release, _⟩ := retryCycleSetup merge n
-  simpa only [clockSampleZero] using
-    clockStep (retryCycle merge n) 0 limits quiet release gap mode (retryCycleNoWorker merge n)
+  have step := clockStep (retryCycle merge n) 0 limits quiet release gap mode (retryCycleNoWorker merge n)
+  rw [clockSampleZero] at step
+  exact step
 
 private theorem pendingRetryTick (merge : OpaqueMerge.State) (n : Nat) :
     RuleRunner.Step Original (retryState (retryDueState (retryCycle merge n)) (n+4))
@@ -1899,12 +1923,11 @@ private def retryTail (merge : OpaqueMerge.State) : Runner Original where
   senderEvent _ := none
   valid n := by
     have urgent : RuleRunner.NativeUrgency.permits Original (retrySample merge n) (retryLabel n) := by
-      have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
-      have allowed : Original.allowsNormal (retryCycle merge (n/4)).native := by
-        unfold RuleRunner.Rules.allowsNormal
-        rw [(retryCycleSetup merge (n/4)).2.1]
-        trivial
-      rcases stages with s | s | s | s <;> exact Or.inr (Or.inl allowed)
+      have quiet : (retrySample merge n).native.pendingInput = none := by
+        have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+        rcases stages with s | s | s | s <;> simp only [retrySample, s] <;>
+          exact (retryCycleSetup merge (n/4)).2.1
+      exact Or.inr (Or.inl (by simp only [RuleRunner.Rules.allowsNormal, quiet]; trivial))
     simpa only [Nat.not_lt_zero, ite_false] using
       (show ComposedStep Original (retrySample merge n) received .daemon (retryLabel n) none
         (retrySample merge (n+1)) received from ⟨retryTailStep merge n, rfl, urgent⟩)
@@ -1991,14 +2014,18 @@ private theorem retrySampleStatic (merge : OpaqueMerge.State) (n : Nat) :
     · change ((retryCycle merge (n/4)).native.pendingRelease.bind _) = none
       rw [release]
       rfl
-    · change (retryState _ _).native.releasePending = _
-      simpa [retryState, RuleRunner.NativeState.captureFleet, limits] using tracked
-    · rw [retryRetainsReleaseDebt _ _ limits (by
+    · have stable := retryReleaseFields (retryDueState (retryCycle merge (n/4))) (n/4+4) limits (by
         intro ep key
         change ¬ (retryCycle merge (n/4)).native.releaseDebt.architect ep key
         rw [debt]
-        exact id)]
-      exact debt
+        exact id)
+      exact stable.1.trans tracked
+    · have stable := retryReleaseFields (retryDueState (retryCycle merge (n/4))) (n/4+4) limits (by
+        intro ep key
+        change ¬ (retryCycle merge (n/4)).native.releaseDebt.architect ep key
+        rw [debt]
+        exact id)
+      exact stable.2.trans debt
     · let s := retryCycle merge (n/4)
       let ready := retryDueState s
       let fleet := retryFleet ready.fleet (n/4+4)
@@ -2147,12 +2174,15 @@ private theorem retryNoEngine (merge : OpaqueMerge.State) (n : Nat) {part action
   let seed := clearedAnswered merge
   have keep := retrySameFleetFrame merge n
   have dispatch := (retrySampleStatic merge n).1
-  have agents : (world s).agents = (world seed).agents :=
-    congrArg (fun f : Fleet.State => f.engine.world.agents) keep
+  have agents : (world s).agents = (world seed).agents := by
+    have eq := congrArg (fun f : Fleet.State => f.engine.world.agents) keep
+    exact eq
   have noParent (key : ParentDutyKey) : ¬ key.current (world s) := by
     intro live
-    rw [dispatch] at live
-    exact absent (tailParentsEmpty merge 0 _) live.1
+    have parent := live.1
+    change (world (retrySample merge n)).dispatch.parents key.child.issue = some key.parent.issue at parent
+    rw [dispatch] at parent
+    exact absent (tailParentsEmpty merge 0 _) parent
   cases move <;> simp [TimedNeed, DaemonHandler, DispatchHandler] at need
   case engine =>
     cases ‹Move _ _ _ _› <;> try solve | simp at need
@@ -2192,8 +2222,9 @@ private theorem retryTimedSelects (merge : OpaqueMerge.State) (n : Nat) {part ac
   let s := retrySample merge n
   have keep := retrySameFleetFrame merge n
   have dispatch := (retrySampleStatic merge n).1
-  have agents : (world s).agents = (world (clearedAnswered merge)).agents :=
-    congrArg (fun f : Fleet.State => f.engine.world.agents) keep
+  have agents : (world s).agents = (world (clearedAnswered merge)).agents := by
+    have eq := congrArg (fun f : Fleet.State => f.engine.world.agents) keep
+    exact eq
   cases move <;> try solve | simp [TimedNeed, DaemonHandler, DispatchHandler] at need
   case base =>
     cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [TimedNeed, DaemonHandler, DispatchHandler] at need
@@ -2206,10 +2237,12 @@ private theorem retryTimedSelects (merge : OpaqueMerge.State) (n : Nat) {part ac
         cases duty with
         | deliver report =>
           obtain ⟨_, _, present, _⟩ := ‹(DispatchDuty.deliver report).effect.ready _›
+          change (world s).agents.reports report = some _ at present
           rw [agents] at present
           cases present
         | commit obligation decision =>
           obtain ⟨_, _, _, _, _, _, authored, _⟩ := ‹(DispatchDuty.commit obligation decision).effect.ready _›
+          change (world s).agents.decisions obligation = some decision at authored
           rw [agents] at authored
           cases authored
       all_goals
@@ -2325,25 +2358,34 @@ private theorem retryNativeService (merge : OpaqueMerge.State) {part selects}
       RuleRunner.Step Original (retrySample merge m) part e t :=
     atCut (4*(id+n)) (by omega)
   have impossible (id m : Nat) (later : 4*(id+n) ≤ m) (eq : id = m/4+4) : False := by omega
-  cases need with
-  | daemonTimed event tagged =>
+  cases need
+  case daemonTimed event tagged =>
     have refute (id : Nat) (same : event = .send id ∨ event = .timeout id ∨ event = .retire id) : False := by
       obtain ⟨m, later, e, t, selected, actual⟩ := late id
       rcases retryTimedLabel merge m (Or.inl tagged) selected actual with ⟨j, bad⟩ | sent | timeout | retired
       · rw [bad] at tagged; cases tagged
-      all_goals
-        rcases same with eq | eq | eq <;>
-          first | exact impossible id m later (by simpa [eq] using (by assumption : event = _)) | contradiction
+      · rcases same with eq | eq | eq
+        · exact impossible id m later (TimedFleet.Event.send.inj (eq.symm.trans sent))
+        · cases eq.symm.trans sent
+        · cases eq.symm.trans sent
+      · rcases same with eq | eq | eq
+        · cases eq.symm.trans timeout
+        · exact impossible id m later (TimedFleet.Event.timeout.inj (eq.symm.trans timeout))
+        · cases eq.symm.trans timeout
+      · rcases same with eq | eq | eq
+        · cases eq.symm.trans retired
+        · cases eq.symm.trans retired
+        · exact impossible id m later (TimedFleet.Event.retire.inj (eq.symm.trans retired))
     obtain ⟨m, _, e, t, selected, actual⟩ := atCut n (Nat.le_refl _)
     rcases retryTimedLabel merge m (Or.inl tagged) selected actual with ⟨id, rfl⟩ | same | same | same
     · cases tagged
     · exact (refute _ (Or.inl same)).elim
     · exact (refute _ (Or.inr (Or.inl same))).elim
     · exact (refute _ (Or.inr (Or.inr same))).elim
-  | dispatchTimed event tagged =>
+  case dispatchTimed event tagged =>
     obtain ⟨m, _, e, t, selected, actual⟩ := atCut n (Nat.le_refl _)
     rcases retryTimedLabel merge m (Or.inr (Or.inl tagged)) selected actual with ⟨id, rfl⟩ | rfl | rfl | rfl <;> cases tagged
-  | start key =>
+  case start key =>
     obtain ⟨m, _, e, t, ⟨id, picked⟩, actual⟩ := atCut n (Nat.le_refl _)
     rcases retryTimedLabel merge m (Or.inr (Or.inr (Or.inl ⟨key, id, rfl⟩))) picked actual with
       ⟨fresh, same⟩ | bad | bad | bad
@@ -2353,15 +2395,15 @@ private theorem retryNativeService (merge : OpaqueMerge.State) {part selects}
         simp [retryLabel, show (4*n+1)%4 = 1 by omega, show (4*n+1)/4 = n by omega]
         rfl⟩
     all_goals cases bad
-  | enqueue duty =>
+  case enqueue duty =>
     obtain ⟨m, _, e, t, ⟨id, label⟩, actual⟩ := atCut n (Nat.le_refl _)
     rcases retryTimedLabel merge m (Or.inr (Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩)))) label actual with
       ⟨_, bad⟩ | bad | bad | bad <;> cases bad
-  | commitAsk id =>
+  case commitAsk id =>
     obtain ⟨m, _, e, t, selected, actual⟩ := atCut n (Nat.le_refl _)
     rcases retryTimedLabel merge m (Or.inr (Or.inr (Or.inr (Or.inl ⟨id, rfl⟩)))) selected actual with
       ⟨_, bad⟩ | bad | bad | bad <;> cases bad
-  | expire id =>
+  case expire id =>
     obtain ⟨m, later, e, t, rfl, actual⟩ := late id
     obtain ⟨_, _, pending, _, _, _⟩ := actual.queueExpiry
     exact (impossible id m later (retrySamplePendingId merge m id _ pending)).elim
@@ -2481,6 +2523,7 @@ private theorem retryTailFair (merge : OpaqueMerge.State) : Temporal (retryTail 
       · obtain ⟨_, _, phase⟩ := drainGuard actual.drainEffect
         exact (retryHasNoDrain merge m issue phase).elim
       · obtain ⟨_, _, _, absent, _⟩ := (retrySampleStatic merge m).2.2
+        change (retrySample merge m).modeIssue = some issue at attached
         rw [absent] at attached
         cases attached
     | nativeDisposition issue epoch address source =>
@@ -2489,6 +2532,7 @@ private theorem retryTailFair (merge : OpaqueMerge.State) : Temporal (retryTail 
     | attachedDisposition issue epoch source =>
       obtain ⟨_, _, _, absent, _⟩ := (retrySampleStatic merge m).2.2
       have attached := chosen.1
+      change (retrySample merge m).modeIssue = some issue at attached
       rw [absent] at attached
       cases attached
     | dutyDisposition issue epoch duty =>
@@ -2500,6 +2544,7 @@ private theorem retryTailFair (merge : OpaqueMerge.State) : Temporal (retryTail 
     | rejectDecision obligation decision =>
       have read := chosen.1.2.1
       have agents := congrArg (fun f : Fleet.State => f.engine.world.agents) (retrySameFleetFrame merge m)
+      change (world (retrySample merge m)).agents = (world (clearedAnswered merge)).agents at agents
       change (world (retrySample merge m)).agents.decisions _ = some _ at read
       rw [agents] at read
       cases read
@@ -2552,6 +2597,7 @@ private theorem retryTailFair (merge : OpaqueMerge.State) : Temporal (retryTail 
     exact Nat.le_trans (Nat.le_add_left ..) (advances _)
   · intro n episode active _
     obtain ⟨_, _, _, _, _, ready, _⟩ := (retrySampleStatic merge n).2.2
+    change (fleet (retrySample merge n)).release = .active episode at active
     rw [ready] at active
     cases active
 
@@ -2567,7 +2613,12 @@ private theorem noWaitTailAt (merge : OpaqueMerge.State) (n : Nat) (later : 34 �
   have owner := (noWaitPrefix merge).joinOwnerAtTail (retryTail merge) rfl rfl rfl d
   have event := (noWaitPrefix merge).joinEventAtTail (retryTail merge) rfl rfl rfl d
   have sender := (noWaitPrefix merge).joinSenderEventAtTail (retryTail merge) rfl rfl rfl d
-  simpa only [Nat.add_sub_cancel_left] using And.intro start (And.intro owner (And.intro event sender))
+  unfold noWaitRun
+  refine ⟨?_, owner, ?_, sender⟩
+  · rw [Nat.add_sub_cancel_left]
+    exact start
+  · rw [Nat.add_sub_cancel_left]
+    exact event
 
 private theorem noWaitCausalBoundary (merge : OpaqueMerge.State) (n : Nat) :
     BoundaryFacts n ((noWaitRun merge).owner n) ((noWaitRun merge).event n) ((noWaitRun merge).senderEvent n) := by
@@ -2575,6 +2626,7 @@ private theorem noWaitCausalBoundary (merge : OpaqueMerge.State) (n : Nat) :
   · obtain ⟨op, action, sender⟩ := (noWaitBefore merge).2 n (by omega)
     obtain ⟨old, event, tag⟩ := (joinedPrefix merge).2 n (by omega)
     have boundary := tapeBoundary merge n
+    unfold reverseRun at boundary
     rw [old, event, tag] at boundary
     unfold noWaitRun
     rw [op, action, sender]
@@ -2592,6 +2644,9 @@ private theorem noWaitCausalBoundary (merge : OpaqueMerge.State) (n : Nat) :
     constructor <;> simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
   · change BoundaryFacts 32 .daemon (.sender (.arrive grantRef)) (some (.arrive grantRef))
     constructor <;> simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
+    intro i native accepted
+    cases accepted
+    cases native
   · change BoundaryFacts 33 .daemon (.sender (.receive grantRef)) (some (.receive grantRef))
     constructor <;> simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
 
@@ -2658,6 +2713,7 @@ private theorem sameStateUntilWake (merge : OpaqueMerge.State) (n : Nat) (early 
   have same := ((noWaitBefore merge).1 n (by omega)).1
   unfold noWaitRun
   rw [same, runStateBefore merge n (by omega)]
+  change noWaitTapeState merge n = tapeState merge n
   simp only [noWaitTapeState, early, ite_true]
 
 private theorem sameEventBeforeWakeSucc (merge : OpaqueMerge.State) (n : Nat) (early : n < 31) :
@@ -2665,6 +2721,7 @@ private theorem sameEventBeforeWakeSucc (merge : OpaqueMerge.State) (n : Nat) (e
   have same := ((noWaitBefore merge).2 n (by omega)).2.1
   unfold noWaitRun
   rw [same, runEventBefore merge n (by omega)]
+  change noWaitTapeEvent n = tapeEvent n
   simp only [noWaitTapeEvent, show ¬ 31 ≤ n by omega, ite_false]
 
 private theorem noWaitLaterEvents (merge : OpaqueMerge.State) (n : Nat) (later : 31 ≤ n) :
@@ -2676,9 +2733,9 @@ private theorem noWaitLaterEvents (merge : OpaqueMerge.State) (n : Nat) (later :
   · rw [(noWaitTailAt merge n tail).2.2.1]
     have stages : (n-34)%4 = 0 ∨ (n-34)%4 = 1 ∨ (n-34)%4 = 2 ∨ (n-34)%4 = 3 := by omega
     rcases stages with s | s | s | s <;> simp only [retryLabel, s]
-    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inl trivial)
     · exact Or.inr (Or.inr (Or.inl ⟨_, rfl⟩))
-    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inl trivial)
     · exact Or.inr (Or.inr (Or.inr ⟨_, rfl⟩))
   have cases : n = 31 ∨ n = 32 ∨ n = 33 := by omega
   rcases cases with rfl | rfl | rfl <;> exact Or.inl ⟨_, rfl⟩
@@ -2749,14 +2806,15 @@ private theorem noWaitNoWorkEvents (merge : OpaqueMerge.State) (n : Nat) :
   · rw [sameEventBeforeWakeSucc merge n early]
     exact noWorkNineEvents merge n
   rcases noWaitLaterEvents merge n (by omega) with ⟨_, eq⟩ | eq | ⟨_, eq⟩ | ⟨_, eq⟩ <;>
-    rw [eq] <;> exact ⟨fun _ bad => by cases bad, fun _ _ bad => by cases bad⟩
+    rw [eq] <;> exact ⟨(fun _ bad => by cases bad), (fun _ _ bad => by cases bad)⟩
 
 private theorem noWaitNoDeparture (merge : OpaqueMerge.State) :
     ¬ DepartedDuty (noWaitRun merge) (project (noWaitRun merge) (noWaitInputs merge)) 28 root (.work 9) 3 := by
   rintro ⟨leave, after, gone, unread, opened, clock, immediate | deferred⟩
   all_goals
     have eq : leave = 28 := by
-      by_contra later
+      apply Classical.byContradiction
+      intro later
       exact noWaitReaderLost merge leave (by omega) 3 gone.1
     subst leave
   · rcases immediate with owes | ⟨fresh, _, running⟩ | ⟨askId, registered, unanswered, _, _⟩
