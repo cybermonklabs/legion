@@ -8,7 +8,6 @@
 ```sh
 bash scripts/e2e/stale-plugin-no-install-kind.sh     # → "stale plugin no-install kind e2e: PASS in <n>s", exit 0
 bash scripts/e2e/stale-plugin-no-install-kind.sh --old-commit <rev>     # exactly this older commit, whose image the registry must hold
-gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-no-install-kind     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
 An automatic plugin-contract refresh waits for the background work a role reports before it replaces the role's process.
@@ -16,11 +15,11 @@ A claim whose launch installs no plugin keeps the policy it had before that wait
 `TestAClaudeCodeClaimOnAnotherContractKeepsItsPod` (`internal/daemon/podupdate_drift_kinds_test.go`) holds that over a fake runtime.
 This control holds it with a real Claude Code, the claude-envoy of an older worker image, that commit's own daemon for launch, and HEAD's whole daemon after the upgrade on a real cluster.
 
-Runs on an amd64 (x86_64) Linux host only, whose `HEAD` is pushed to cybermonklabs/legion, with `docker`, `go`, `git`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`;
-it installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`), unless `LEGION_E2E_KIND` names a kind, whose own default node image it then takes.
+Run on amd64 Linux, from a checkout whose `HEAD` is pushed to cybermonklabs/legion, with `docker`, `go`, `git`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+The proof verifies kind v0.33.0 by SHA-256 and runs its digest-pinned node image ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`).
+If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 Its cluster is the lib's, `legion-stale-no-install-<pid>`, and its Postgres and its NATS server, on [`lib/nats-image.sh`](./lib/nats-image.md#libnats-imagesh)'s image, are containers of its own on the kind network; each is deleted on any exit.
-`.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh)'s reason, with `head_worker_image`:
-e2e.yaml runs it on a `workflow_dispatch` at a branch, whose checkout is the branch's head, after its `head-worker-image` job has built that head's image.
+Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows privileged containers.
 
 The run takes two worker images.
 The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`.
@@ -29,7 +28,6 @@ The script fetches the head's history and main's without blobs for that, as `wor
 A merge-queue group lands each of its pull requests as one first-parent commit and publishes an image only for the last of them, because its newer pushes cancel the release runs of the older ones, so the newest older image can be a whole group back.
 With `--old-commit <rev>` the older one is exactly that commit instead, an ancestor of `HEAD` whose tree does not hold the repair's contract entry yet, as [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_before_repair` and `stale_plugin_ancestor` hold it, and the step fails where the registry holds no `sha-<12 hex>` image of it; an empty value or any other argument is refused with exit 2 before anything runs.
 Either commit still fails at the driver's seed, after its build, where its store lacks a column HEAD's seed writes or reads (below).
-`e2e.yaml` passes no argument, so a run with `--old-commit` is a run by hand.
 A branch's head gets an image from a dispatch of `worker-image.yaml` on that branch.
 Each side's contract is what `scripts/daemon-contract.sh <commit>` prints for its commit, the number a build of that tree speaks.
 The step fails where the two contracts are one, since the worker would then be no stale claim, and the driver fails where the head's contract is not the one it speaks itself.

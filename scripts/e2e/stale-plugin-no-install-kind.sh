@@ -49,11 +49,10 @@
 # installs kind v0.33.0 by sha256 and makes the cluster on that release's node image
 # (lib/kind-sandbox.sh's kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary.
 # The head's image is LEGION_E2E_IMAGE, by digest, or, where it is unset, the digest of
-# ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>, which e2e.yaml's
-# head-worker-image job builds before the proof starts. .github/e2e-scripts.json marks it
-# dispatch_only for shared-clone-kind.sh's reason: `gh workflow run e2e.yaml --ref <branch> -f
-# script=stale-plugin-no-install-kind`. It fetches main's history and the head's, without blobs,
-# for the merge base and the contracts, then fetches the older tree's blobs to build its binary.
+# ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>, which a dispatch of
+# worker-image.yaml on the branch publishes. It fetches main's history and the head's,
+# without blobs, for the merge base and the contracts, then fetches the older tree's blobs to
+# build its binary.
 # The older build archives the whole tree for the daemon module's ../envoy replacement and uses
 # Go alone with the commit's contract-order stamp; its own version --contracts must agree.
 # The cluster, the Postgres and the NATS server are the

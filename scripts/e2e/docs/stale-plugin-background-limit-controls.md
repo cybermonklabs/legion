@@ -32,7 +32,7 @@ Each `--arm <arm>` names one arm of the table below, and the run makes only the 
 An `--arm` that names no arm of the table, one named twice or one with an empty value is refused with exit 2 before anything runs.
 Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
 
-`.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
+It runs by hand from a checkout with what the main script needs, or in an external build Job.
 Give a run of every arm 175 minutes: 1.5 times the measured container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
 The passing job of run 49702646624, every arm biting at its own check, took 6,898 seconds, and 1.5 times 6,898 seconds is 10,347 seconds, 172.45 minutes, rounded up to 175.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
