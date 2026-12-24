@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +9,7 @@ import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
@@ -42,6 +43,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const stub of stubs) stub.mockRestore();
+});
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
 });
 
 const PLAN_DOCUMENT = artifact("artifact-plan", "plan-md");
