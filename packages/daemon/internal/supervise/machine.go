@@ -120,6 +120,7 @@ type Claim struct {
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
 	RetirementMark               int64 `json:"-"`
+	RetireNoStop                 bool  `json:"-"`
 	SessionAgent                 plan.AgentID
 	StepSuspended                bool
 	Abandoned                    AbandonedSession
@@ -405,6 +406,7 @@ type Store interface {
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	CheckLaunch(ctx context.Context, c Claim) error
 	PutClaim(ctx context.Context, c Claim) error
+	StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error)
 	NextRetirementMark(ctx context.Context) (int64, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
@@ -478,6 +480,7 @@ type Deps struct {
 	RefreshGate             RefreshAdmitter
 	PodStarts               *PodStarts
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
+	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
 	Secrets                 Enroller
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
@@ -2735,6 +2738,36 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	return nil
 }
 
+func (m *Machine) retiresWhileChildrenWait(ctx context.Context) bool {
+	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController ||
+		m.held != nil || m.deps.WaitsOnChildren == nil {
+		return false
+	}
+	waits, err := m.deps.WaitsOnChildren(ctx, m.claim)
+	if err != nil {
+		m.log.Warn("supervise: the read of whether the claim's issue waits on its open children failed; deciding the end as for an issue that does not wait", "error", err)
+		return false
+	}
+	if !waits {
+		return false
+	}
+	holds, err := m.pendingWorkHolds(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the read of whether the task the claim holds is still its issue's work failed; deciding the end as for an issue that does not wait", "error", err)
+		return false
+	}
+	return !holds
+}
+
+func (m *Machine) retireWhileChildrenWait(ctx context.Context) (bool, error) {
+	if !m.retiresWhileChildrenWait(ctx) {
+		return false, nil
+	}
+	m.log.Info("supervise: the claim's process ended while its issue waits on its open children, and the claim works none of the issue's running steps; the claim is retired with its session kept, nothing charged")
+	m.claim.RetireNoStop = true
+	return true, m.retire(ctx, noEnd, releaseOwed, 0)
+}
+
 func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
@@ -2753,6 +2786,9 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	}
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
+	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
 	}
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
 	if m.claim.DeathCharged {
@@ -2803,6 +2839,9 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the recorded death already has its relaunch, or a held suspension that its report ends; the boot raises nothing",
 			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
 		return nil
+	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
 	}
 	relaunching()
 	if outside {
@@ -3615,6 +3654,9 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.State != StateSuspended && c.StepSuspended {
 		c.StepSuspended, changed = false, true
+	}
+	if c.State != StateRetired {
+		c.RetireNoStop = false
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
 		c.Start, changed = StartWork{}, true

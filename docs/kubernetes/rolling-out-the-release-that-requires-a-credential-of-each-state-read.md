@@ -27,8 +27,8 @@ Roll it out in this order:
    The stale-plugin lane relaunches an Oh My Pi role onto this release's plugin, because the role registered with a contract below this release's.
    No relaunch reaches a Claude Code role's plugin, which is the claude-envoy of the worker image its pod was made from, so this release raises the daemon API floor to its own contract entry (`DaemonAPIFloor`, [Contract discipline](contract-discipline.md#contract-discipline)).
    Every issue pod made before this release records a contract below the floor, or none, so its drift read gives it the floor kind, which breaks, and the orphan sweep opens an update round over it, whatever backend its roles run on.
-   The rounds open as fast as `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` allow, and a project's pause holds an opening.
-   Each round asks the pod's roles to push their work and answer, and replaces the pod once every role it asks has answered, no turn runs and no role reports running background work, or at the round's bound, `pod_update_grace_minutes` (30 by default) after it opened, whatever the roles did.
+   The two pod update limits, the project's pause, and repository cache readiness can hold an opening.
+   The bound limits the wait for the roles, not the wait for the replacement's repository cache ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
    The floor kind breaks the pod, so work a role has not pushed by then goes with the pod's disk, unless that disk is a kept volume ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
    The pod that replaces it is made from `runtime.kubernetes.image` and records this release's contract, and its roles resume their sessions on this release's plugin, a Claude Code role on that image's claude-envoy.
    A Claude Code role therefore completes no step from the daemon release until its pod's round has replaced its pod.

@@ -69,15 +69,8 @@ func outageIssueProjects(value string) ([]string, error) {
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	problems.judge(env, "DISPATCH_VERDICT_APP_ID", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_VERDICT_APP_ID")) != "" {
-			boot.VerdictAppID, err = verdictAppID(view, problems.logger)
-			return err
-		}
-		view.fact("DISPATCH_REVIEWER_APP_ID", nil)
-		unrecorded := view
-		unrecorded.view = nil
-		boot.VerdictAppID, _ = verdictAppID(unrecorded, problems.logger)
-		return nil
+		boot.VerdictAppID, err = verdictAppID(view)
+		return err
 	})
 	problems.judge(env, "DISPATCH_REDELIVERY_HOOK", "invalid", func(view settingValues) (err error) {
 		boot.RedeliveryHook, err = redeliveryHook(view)
