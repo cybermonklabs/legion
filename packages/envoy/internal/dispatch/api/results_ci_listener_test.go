@@ -375,6 +375,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 		{"readers", "failure", model.PassStandsNo, model.PassStandsNo},
 		{"settler", "failure", model.PassStandsNo, model.PassStandsNo},
 		{"write", "failure", "", model.PassStandsNo},
+		{"keyed_write", "failure", "", model.PassStandsNo},
 		{"dry_run", "failure", "", model.PassStandsYes},
 		{"settler", "success", model.PassStandsYes, model.PassStandsYes},
 		{"rerun", "success", model.PassStandsYes, model.PassStandsNo},
@@ -448,6 +449,19 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				case "write":
 					if response := post(); response.Code != http.StatusConflict {
 						t.Fatalf("write over a live Actions failure: %d %s", response.Code, response.Body.String())
+					}
+				case "keyed_write":
+					const key = "ci-supersession-refusal"
+					request := newDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results",
+						resultBody("fixture", "pass", headCommit, nil), "alice")
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+						t.Fatalf("keyed write over a live Actions failure: %d %s", response.Code, response.Body.String())
+					}
+					if committedAt(t, database, key) {
+						t.Fatal("recording CI evidence marked the refused agent write committed")
 					}
 				case "dry_run":
 					response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run",

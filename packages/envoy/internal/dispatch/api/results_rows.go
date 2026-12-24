@@ -142,11 +142,16 @@ func readCISupersession(ctx context.Context, q queryer, check *displaymodel.Chec
 }
 
 func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {
-	versions, err := equivalentFallbackVersions(ctx, pool, check, repo, sha)
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("begin CI supersession for check %s: %w", check.BlockID, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	versions, err := equivalentFallbackVersions(ctx, tx, check, repo, sha)
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `with marked as (
+	_, err = tx.Exec(ctx, `with marked as (
 		update check_results set ci_superseded = $8, ci_superseding_run_id = $9 where `+fallbackSupersessionScope+`
 			and ($9 > ci_superseding_run_id or ($9 = ci_superseding_run_id and
 				(ci_superseded = 0 or (ci_superseded = 1 and $8 in (2, 3)) or (ci_superseded = 3 and $8 = 2))))
@@ -157,5 +162,5 @@ func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	return nil
+	return tx.Commit(ctx)
 }
