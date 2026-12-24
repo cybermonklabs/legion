@@ -9,7 +9,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 # module version patch...
 modules=(
-  'github.com/anthropics/anthropic-sdk-go v1.84.0'
+  'github.com/anthropics/anthropic-sdk-go v1.84.0 anthropic-sdk-go-encoder-pool.patch'
   'github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3 grafana-ai-sdk-anthropic-request-capture.patch'
 )
 
