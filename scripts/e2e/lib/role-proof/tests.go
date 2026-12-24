@@ -120,6 +120,7 @@ func (r *runner) testInventory(changes []change) []testEntry {
 	r.altered = map[string]map[string]bool{}
 	r.alteredSpecs, r.alteredLits = map[string]map[string]bool{}, map[string]map[string]bool{}
 	r.changedPkgs, r.changedTests = map[string]bool{}, map[string]bool{}
+	r.diffPaths = map[string]bool{}
 	changed := func(file string) {
 		if strings.HasSuffix(file, "_test.go") {
 			r.changedTests[path.Dir(file)] = true
@@ -130,6 +131,10 @@ func (r *runner) testInventory(changes []change) []testEntry {
 	headDirs := map[string]bool{}
 	var headChanged []string
 	for _, c := range changes {
+		r.diffPaths[c.path] = true
+		if c.old != "" {
+			r.diffPaths[c.old] = true
+		}
 		if old := c.old; c.status[0] == 'D' || c.status[0] == 'R' {
 			if c.status[0] == 'D' {
 				old = c.path
@@ -161,6 +166,7 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		changedRoots[mod][dir] = importPathOf(mod, dir)
 	}
 	fileBuilds := r.testFileBuilds()
+	r.declared = fileBuilds
 	var entries []testEntry
 	for _, mod := range r.tree.modules {
 		builds := slices.SortedFunc(maps.Keys(fileBuilds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
@@ -244,7 +250,12 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	for _, importPath := range roots {
 		rootIDs[importPath] = true
 	}
-	l.reportErrors(rootIDs)
+	declared := r.declared[l.mod][l.build]
+	problems := l.listProblems(rootIDs)
+	if declared == nil {
+		l.report(problems)
+		problems = nil
+	}
 	logicRoots := map[string]string{}
 	for dir, importPath := range roots {
 		if r.wanted != nil || len(r.changedLinks(l, l.pkgs[importPath+".test"])) > 0 {
@@ -286,6 +297,9 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 				seen[name] = true
 				files = append(files, testFile{dir, importPath, t, f})
 			}
+			for _, name := range t.unparsed {
+				seen[name] = true
+			}
 		}
 		checked++
 		activity.advance(checked)
@@ -295,9 +309,13 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 			l.incomplete("%s: the build that satisfies its constraint does not compile it either", file)
 		}
 	}
-	l.reportTypeErrors(rootIDs)
 	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
 	activity.end()
+	if declared != nil && r.incompleteAtBase(l, rootIDs, declared, problems) {
+		return nil
+	}
+	l.report(problems)
+	l.reportTypeErrors(rootIDs)
 	started = time.Now()
 	building := r.activity("ssa", l.where(), 0)
 	p := newProgram(l)

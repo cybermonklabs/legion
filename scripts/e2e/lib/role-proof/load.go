@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"go/build/constraint"
 	"go/importer"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"io"
@@ -137,11 +139,20 @@ type typedPkg struct {
 	types     *types.Package
 	info      *types.Info
 	errs      []string
+	located   []typeError
+	unparsed  []string
 	undefined map[string][]string
+}
+
+type typeError struct {
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Message string `json:"message"`
 }
 
 type parsedFile struct {
 	file *ast.File
+	name string
 	err  error
 }
 
@@ -282,30 +293,65 @@ func buildWhere(mod module, build goBuild) string {
 	return where
 }
 
-func (l *listing) reportErrors(roots map[string]bool) {
+type listProblem struct {
+	text string
+	// compiled is the package whose compiler output the problem is: for a package that does not
+	// compile, go list -export gives an Error holding that output under a line "# <package>".
+	compiled string
+}
+
+func (l *listing) report(problems []listProblem) {
+	for _, p := range problems {
+		l.incomplete("%s", p.text)
+	}
+}
+
+func (l *listing) listProblems(roots map[string]bool) []listProblem {
+	var problems []listProblem
+	add := func(text, err string) {
+		p := listProblem{text: text}
+		if header, _, ok := strings.Cut(err, "\n"); ok {
+			if id, ok := strings.CutPrefix(header, "# "); ok {
+				p.compiled = id
+			}
+		}
+		problems = append(problems, p)
+	}
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
 		if l.pkgs[root] == nil {
-			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.logs, l.mod, "err"))
+			add(fmt.Sprintf("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.logs, l.mod, "err")), "")
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(l.linked(roots))) {
 		pkg := l.pkgs[id]
 		if pkg == nil {
-			l.incomplete("go list gave no answer for %s (logs/%s)", id, l.r.logName(l.logs, l.mod, "err"))
+			add(fmt.Sprintf("go list gave no answer for %s (logs/%s)", id, l.r.logName(l.logs, l.mod, "err")), "")
 			continue
 		}
 		if pkg.Error != nil && !(roots[id] && strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files")) {
-			l.incomplete("go list: %s: %s", id, pkg.Error.Err)
+			add(fmt.Sprintf("go list: %s: %s", id, pkg.Error.Err), pkg.Error.Err)
 		}
 		if roots[id] {
 			for _, dep := range pkg.DepsErrors {
-				l.incomplete("go list: a dependency of %s: %s", id, dep.Err)
+				add(fmt.Sprintf("go list: a dependency of %s: %s", id, dep.Err), dep.Err)
 			}
 		}
 		if pkg.Incomplete && pkg.Error == nil && len(pkg.DepsErrors) == 0 {
-			l.incomplete("go list: %s: its dependency listing is incomplete", id)
+			add(fmt.Sprintf("go list: %s: its dependency listing is incomplete", id), "")
 		}
 	}
+	return problems
+}
+
+// otherProblem is the first problem that is not the compiler's failure of a package in which the
+// type checker finds errors too, and so says more than its type errors do.
+func (l *listing) otherProblem(problems []listProblem) (string, bool) {
+	for _, p := range problems {
+		if t := l.typed[p.compiled]; p.compiled == "" || t == nil || len(t.errs) == 0 {
+			return p.text, true
+		}
+	}
+	return "", false
 }
 
 func (l *listing) linked(roots map[string]bool) map[string]bool {
@@ -355,6 +401,14 @@ func (l *listing) check(id string) *typedPkg {
 		parsed := l.r.parse(file)
 		if parsed.err != nil {
 			t.errs = append(t.errs, parsed.err.Error())
+			t.unparsed = append(t.unparsed, parsed.name)
+			var list scanner.ErrorList
+			if !errors.As(parsed.err, &list) {
+				t.located = append(t.located, typeError{File: parsed.name, Message: parsed.err.Error()})
+			}
+			for _, e := range list {
+				t.located = append(t.located, typeError{File: e.Pos.Filename, Line: e.Pos.Line, Message: e.Msg})
+			}
 			continue
 		}
 		t.files = append(t.files, parsed.file)
@@ -381,14 +435,15 @@ func (l *listing) check(id string) *typedPkg {
 		}),
 		Error: func(err error) {
 			t.errs = append(t.errs, err.Error())
-			if te, ok := err.(types.Error); ok {
-				name, undefined := strings.CutPrefix(te.Msg, "undefined: ")
-				if undefined && token.IsIdentifier(name) && strings.HasSuffix(te.Fset.Position(te.Pos).Filename, "_test.go") {
-					if t.undefined == nil {
-						t.undefined = map[string][]string{}
-					}
-					t.undefined[name] = append(t.undefined[name], err.Error())
+			te := err.(types.Error)
+			at := te.Fset.PositionFor(te.Pos, false)
+			t.located = append(t.located, typeError{File: at.Filename, Line: at.Line, Message: te.Msg})
+			name, undefined := strings.CutPrefix(te.Msg, "undefined: ")
+			if undefined && token.IsIdentifier(name) && strings.HasSuffix(te.Fset.Position(te.Pos).Filename, "_test.go") {
+				if t.undefined == nil {
+					t.undefined = map[string][]string{}
 				}
+				t.undefined[name] = append(t.undefined[name], err.Error())
 			}
 		},
 	}
@@ -421,6 +476,20 @@ func (l *listing) reportTypeErrors(roots map[string]bool) {
 		}
 		l.incomplete("%s does not type-check: %s%s", id, strings.Join(shown, "; "), more)
 	}
+}
+
+func (l *listing) typeErrors(roots map[string]bool) []typeError {
+	linked := l.linked(roots)
+	var errs []typeError
+	for id, t := range l.typed {
+		if linked[id] {
+			errs = append(errs, t.located...)
+		}
+	}
+	slices.SortFunc(errs, func(a, b typeError) int {
+		return cmp.Or(strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), strings.Compare(a.Message, b.Message))
+	})
+	return errs
 }
 
 func (l *listing) testsReadCleanly(importPath string) bool {
@@ -560,12 +629,12 @@ func (r *runner) parse(file string) parsedFile {
 	if rel, err := filepath.Rel(r.headTree, file); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
 		name = filepath.ToSlash(rel)
 	}
-	var parsed parsedFile
+	parsed := parsedFile{name: name}
 	src, err := os.ReadFile(file)
 	if err != nil {
 		parsed.err = fmt.Errorf("cannot read %s: %w", name, err)
 	} else {
-		parsed.file, parsed.err = parser.ParseFile(r.fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
+		parsed.file, parsed.err = parser.ParseFile(r.fset, name, src, parser.ParseComments|parser.SkipObjectResolution|parser.AllErrors)
 	}
 	r.parsed[file] = parsed
 	return parsed
@@ -654,22 +723,7 @@ func buildFor(expr constraint.Expr, nameTags []string) (goBuild, bool) {
 	for _, p := range platforms {
 		for size := 0; size <= len(custom); size++ {
 			for _, tags := range subsets(custom, size) {
-				ok := func(tag string) bool {
-					switch {
-					case slices.Contains(tags, tag), tag == p.goos, tag == p.goarch, tag == "gc":
-						return true
-					case tag == "unix":
-						return slices.Contains(unixOS, p.goos)
-					case tag == "linux":
-						return p.goos == "android"
-					case tag == "darwin":
-						return p.goos == "ios"
-					case tag == "solaris":
-						return p.goos == "illumos"
-					}
-					return releaseTag(tag)
-				}
-				if !slices.ContainsFunc(nameTags, func(tag string) bool { return !ok(tag) }) && (expr == nil || expr.Eval(ok)) {
+				if satisfies(expr, nameTags, tags, p.goos, p.goarch) {
 					b := goBuild{tags: strings.Join(tags, ",")}
 					if p.goos != goos {
 						b.goos = p.goos
@@ -683,6 +737,33 @@ func buildFor(expr constraint.Expr, nameTags []string) (goBuild, bool) {
 		}
 	}
 	return goBuild{}, false
+}
+
+func satisfies(expr constraint.Expr, nameTags, tags []string, goos, goarch string) bool {
+	ok := func(tag string) bool {
+		switch {
+		case slices.Contains(tags, tag), tag == goos, tag == goarch, tag == "gc":
+			return true
+		case tag == "unix":
+			return slices.Contains(unixOS, goos)
+		case tag == "linux":
+			return goos == "android"
+		case tag == "darwin":
+			return goos == "ios"
+		case tag == "solaris":
+			return goos == "illumos"
+		}
+		return releaseTag(tag)
+	}
+	return !slices.ContainsFunc(nameTags, func(tag string) bool { return !ok(tag) }) && (expr == nil || expr.Eval(ok))
+}
+
+func readByDefault(line, name string) bool {
+	var expr constraint.Expr
+	if line != "" {
+		expr, _ = constraint.Parse("//go:build " + line)
+	}
+	return satisfies(expr, fileNameTags(name), nil, defaultGOOS(), defaultGOARCH())
 }
 
 func platformTag(tag string) bool {
@@ -743,6 +824,14 @@ func readFileBuild(file, rel string) (fileBuild, error) {
 		return fileBuild{}, err
 	}
 	return fileBuildOf(header, path.Base(rel)), nil
+}
+
+func (r *runner) defaultExcludes(file string) bool {
+	if !filepath.IsLocal(filepath.FromSlash(file)) {
+		return false
+	}
+	fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
+	return err == nil && !readByDefault(fb.line, path.Base(file))
 }
 
 func fileBuildOf(file *ast.File, name string) fileBuild {

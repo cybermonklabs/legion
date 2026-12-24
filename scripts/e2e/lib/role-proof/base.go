@@ -362,6 +362,112 @@ func (r *runner) recordBaseModules(b *runner) {
 	})
 }
 
+type preexistingBuild struct {
+	Module     string      `json:"module"`
+	Build      string      `json:"build"`
+	Declaring  []string    `json:"declaring_files"`
+	HeadErrors []typeError `json:"head_type_errors"`
+	BaseErrors []typeError `json:"base_type_errors"`
+}
+
+func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, declared map[string][]string, problems []listProblem) bool {
+	head := l.typeErrors(roots)
+	if len(head) == 0 {
+		return false
+	}
+	where := l.where()
+	not := func(format string, args ...any) bool {
+		r.progress("pre-existing incomplete %s: no, %s", where, fmt.Sprintf(format, args...))
+		return false
+	}
+	if l.broken {
+		return not("its inventory is incomplete otherwise: %s", l.problem)
+	}
+	if problem, ok := l.otherProblem(problems); ok {
+		return not("its listing fails otherwise: %s", problem)
+	}
+	var declaring []string
+	for _, files := range declared {
+		declaring = append(declaring, files...)
+	}
+	slices.Sort(declaring)
+	for _, file := range declaring {
+		if r.diffPaths[file] {
+			return not("the range changes %s, which declares the build", file)
+		}
+	}
+	files := map[string]bool{}
+	for _, e := range head {
+		files[e.File] = true
+	}
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		if !r.defaultExcludes(file) {
+			return not("%q holds a type error and is no file of the tree that the default build leaves out", file)
+		}
+	}
+	b, err := r.baseComparer()
+	if err != nil {
+		return not("the base's tree cannot be read: %v", err)
+	}
+	defer func() { b.parsed = map[string]parsedFile{} }()
+	if !slices.Contains(b.tree.modules, l.mod) {
+		return not("the base holds no module %s in %s", l.mod.path, l.mod.dir)
+	}
+	for _, file := range slices.Sorted(maps.Keys(r.diffPaths)) {
+		if mod, build, ok := b.declaredBuild(file); ok && mod == l.mod && build == l.build {
+			return not("the range changes %s, which declares the build at the base", file)
+		}
+	}
+	importPaths := slices.Sorted(maps.Keys(roots))
+	bl := b.list(l.mod, l.build, "deps", importPaths)
+	for _, importPath := range importPaths {
+		for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+			if bl.pkgs[id] != nil {
+				bl.check(id)
+			}
+		}
+	}
+	if bl.broken {
+		return not("its listing at the base fails: %s", bl.problem)
+	}
+	if problem, ok := bl.otherProblem(bl.listProblems(roots)); ok {
+		return not("its listing at the base fails otherwise: %s", problem)
+	}
+	base := bl.typeErrors(roots)
+	if !slices.Equal(head, base) {
+		return not("the base's type errors are not the head's: the base has %s, the head %s", count(len(base), "type error", "type errors"), count(len(head), "type error", "type errors"))
+	}
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		if !b.defaultExcludes(file) {
+			return not("%q holds a type error and is no file of the base's tree that the default build leaves out", file)
+		}
+	}
+	r.preexistingBuilds = append(r.preexistingBuilds, preexistingBuild{Module: l.mod.dir, Build: l.build.String(), Declaring: declaring, HeadErrors: head, BaseErrors: base})
+	for _, row := range []string{"boundary", "clock"} {
+		r.preexisting[row] = append(r.preexisting[row], fmt.Sprintf("%s: the test inventory is incomplete at the base as at the head, with the same %s, each in a file the default build leaves out, and the range changes no file that declares the build, so none of its tests is judged", where, count(len(head), "type error", "type errors")))
+	}
+	r.progress("pre-existing incomplete %s: yes, the same %s at the base and the head", where, count(len(head), "type error", "type errors"))
+	return true
+}
+
+// baseComparer is the runner that lists the base's builds for incompleteAtBase alone, so none of
+// its listings makes a module and build one whose base cannot be read, and its logs and
+// forced-order-prepare.sh workspaces are its own.
+func (r *runner) baseComparer() (*runner, error) {
+	if r.compareBase != nil {
+		return r.compareBase, nil
+	}
+	tree, err := indexTree(r.baseTree)
+	if err != nil {
+		return nil, err
+	}
+	r.placePrepareScript()
+	b := newRunner(r.baseTree)
+	b.out, b.side, b.logPrefix, b.treeMark, b.tree = r.out, "base", "base-compare-", "<base>", tree
+	r.compareBase = b
+	return b, nil
+}
+
 func keep(held map[string]map[string][]string, unit string, rec testRecord) {
 	keys := held[unit]
 	if keys == nil {
