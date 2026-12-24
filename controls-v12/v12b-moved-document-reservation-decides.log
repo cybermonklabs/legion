@@ -1,0 +1,250 @@
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 1ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 24ms
+--- FAIL: TestReferencedByCountIsTheRowsItsPagesHold (202.06s)
+    referenced_by_test.go:253: storetest: dispatch_test_e2e390dac75b7335 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 978ms
+    referenced_by_test.go:253: storetest: dispatch_test_5ce9e066126c0ebc cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 763ms
+    referenced_by_test.go:253: storetest: dispatch_test_f0521a10ee026243 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 1.079s
+    referenced_by_test.go:267: storetest: dispatch_test_f81a0d6733745b23 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 673ms
+    referenced_by_test.go:267: storetest: dispatch_test_83e0c7140100bdd1 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 715ms
+    referenced_by_test.go:267: storetest: dispatch_test_806a915c64a57dad cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 624ms
+    referenced_by_test.go:267: storetest: dispatch_test_9bf07246b5e4e75c cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 766ms
+    referenced_by_test.go:267: storetest: dispatch_test_37d047dc5bf905a6 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 668ms
+    referenced_by_test.go:267: storetest: dispatch_test_21d15401a0cb4f30 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 531ms
+    referenced_by_test.go:267: storetest: dispatch_test_2217dc9045534103 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 475ms
+    referenced_by_test.go:267: storetest: dispatch_test_48a341d44a0d7e31 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 561ms
+    referenced_by_test.go:267: storetest: dispatch_test_09166d11fe1e3fd2 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 436ms
+    referenced_by_test.go:267: storetest: dispatch_test_334f1e90d1c5e2a5 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 443ms
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/every_kind (0.15s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/fewer_edge_kinds (0.13s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/no_depends_on (0.19s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/every_kind (0.16s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/fewer_edge_kinds (0.31s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/no_depends_on (0.28s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/every_kind (0.28s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/fewer_edge_kinds (0.16s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/no_depends_on (0.14s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/every_kind (0.09s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/fewer_edge_kinds (0.07s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/no_depends_on (0.10s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/every_kind (0.12s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/fewer_edge_kinds (0.15s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/no_depends_on (0.10s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/every_kind (0.11s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/fewer_edge_kinds (0.14s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/no_depends_on (0.14s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/every_kind (0.11s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/fewer_edge_kinds (0.12s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/no_depends_on (0.09s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/every_kind (0.08s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/fewer_edge_kinds (0.07s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByCountIsTheRowsItsPagesHold/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/no_depends_on (0.08s)
+        referenced_by_test.go:314: the count is 0; the pages hold 0 rows and the whole read's list 1: [mentions block/MOV-1/moved#b1 03:35]
+--- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead (344.85s)
+    referenced_by_moved_test.go:283: storetest: dispatch_test_27ec2310655defd1 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 965ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_fedeb00476108d05 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 688ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_c00529e271fd869f cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 755ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_8d5d82da84a20d1c cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 1.073s
+    referenced_by_moved_test.go:283: storetest: dispatch_test_92f180b1cf36ea57 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 596ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_2f13baccf022b268 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 701ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_c33458fbdb556116 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 659ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_fbad54f8c3ab2cd9 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 758ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_a8f01204d66ec07a cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 670ms
+    referenced_by_moved_test.go:283: storetest: dispatch_test_c5a5009cf5dff335 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 665ms
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/every_kind/20 (0.16s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/every_kind/3 (0.29s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/every_kind/1 (0.14s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/no_depends_on/20 (0.26s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/no_depends_on/3 (0.32s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_who_does_not_read_PRIV/no_depends_on/1 (0.30s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/every_kind/20 (0.32s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/every_kind/3 (0.28s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/no_depends_on/20 (0.21s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_names_PRIV/no_depends_on/3 (0.13s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/every_kind/20 (0.15s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/every_kind/3 (0.09s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/no_depends_on/20 (0.13s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/a_proven_session_whose_list_does_not_name_PRIV/no_depends_on/3 (0.17s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/every_kind/20 (0.11s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/every_kind/3 (0.12s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/no_depends_on/20 (0.10s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/header/bob,_whose_viewer_reads_every_row/no_depends_on/3 (0.08s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/every_kind/20 (0.10s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/every_kind/3 (0.12s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/no_depends_on/20 (0.10s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_who_does_not_read_PRIV/no_depends_on/3 (0.12s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/every_kind/20 (0.10s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/every_kind/3 (0.09s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/no_depends_on/20 (0.13s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_names_PRIV/no_depends_on/3 (0.09s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/every_kind/20 (0.11s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/every_kind/3 (0.17s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/no_depends_on/20 (0.11s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/a_proven_session_whose_list_does_not_name_PRIV/no_depends_on/3 (0.11s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/every_kind/20 (0.06s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/every_kind/3 (0.07s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/no_depends_on/20 (0.06s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+    --- FAIL: TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead/a_block_of_the_moved_document_beside_a_block_of_a_document_reserved_for_alice/details/bob,_whose_viewer_reads_every_row/no_depends_on/3 (0.06s)
+        referenced_by_moved_test.go:308: the pages joined hold
+              []
+            the whole read's list is
+              [mentions block/MOV-1/moved#b1 03:35]
+FAIL
+storetest clones: n=23 wait_s=0.060 wait_max_s=0.048 create_s=16.181 create_max_s=1.079 open_s=0.363 in_progress_s=10.946 tests_s=344.850
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	346.074s
+FAIL
