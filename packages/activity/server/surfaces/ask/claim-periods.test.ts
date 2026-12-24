@@ -36,7 +36,7 @@ function fixture(): SurfaceDependencies {
   models.push(model);
   const { db } = model;
   db.run(
-    "UPDATE generation SET id = 'gen-now', start_at = ?, end_at = ?, observed_at = ?, published_at = ?, session_spans_generation_id = 'gen-now'",
+    "UPDATE generation SET id = 'gen-now', start_at = ?, end_at = ?, observed_at = ?, published_at = ?, session_spans_generation_id = 'gen-now', membership_claims_generation_id = 'gen-now'",
     [from, to, to + 10_000, to + 10_000]
   );
   for (const key of recordedTreeKeys)

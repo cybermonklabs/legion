@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
 import { start } from "../../index";
+import { processRow } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
 import { createReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -68,64 +69,67 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
 
 // Fails if Ask's question runs on the service's event loop, if cancel leaves the question's
 // process holding its store request open, or if the store read carries no query ID or limit.
-test("while an Ask store read is in flight the preview and Timeline answer within 300 ms, and cancel hangs up that read", async () => {
-  const asked = Promise.withResolvers<URL>();
-  const hungUp = Promise.withResolvers<number>();
-  const { service, store, at, selection } = await startAsk(async (request) => {
-    const query = String((await request.formData()).get("query") ?? "");
-    if (!query.includes("activity.ask.pulls")) return new Response("");
-    asked.resolve(new URL(request.url));
-    const closed = Promise.withResolvers<void>();
-    request.signal.addEventListener("abort", () => closed.resolve(), { once: true });
-    await closed.promise;
-    hungUp.resolve(performance.now());
-    return new Response("");
-  });
-  try {
-    await service.ready;
-    const started = await timed(at(`/api/ask?${selection}`), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: "Merged pull request number 999999999" }),
+processRow(
+  "while an Ask store read is in flight the preview and Timeline answer within 300 ms, and cancel hangs up that read",
+  async () => {
+    const asked = Promise.withResolvers<URL>();
+    const hungUp = Promise.withResolvers<number>();
+    const { service, store, at, selection } = await startAsk(async (request) => {
+      const query = String((await request.formData()).get("query") ?? "");
+      if (!query.includes("activity.ask.pulls")) return new Response("");
+      asked.resolve(new URL(request.url));
+      const closed = Promise.withResolvers<void>();
+      request.signal.addEventListener("abort", () => closed.resolve(), { once: true });
+      await closed.promise;
+      hungUp.resolve(performance.now());
+      return new Response("");
     });
-    expect(started.status).toBe(200);
-    expect(started.ms).toBeLessThan(300);
-    const { id } = askJobSchema.parse(started.body);
-    const read = await asked.promise;
-    expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
-    const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
-    expect(limit).toBeGreaterThanOrEqual(1);
-    expect(limit).toBeLessThanOrEqual(90);
+    try {
+      await service.ready;
+      const started = await timed(at(`/api/ask?${selection}`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "Merged pull request number 999999999" }),
+      });
+      expect(started.status).toBe(200);
+      expect(started.ms).toBeLessThan(300);
+      const { id } = askJobSchema.parse(started.body);
+      const read = await asked.promise;
+      expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
+      const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
+      expect(limit).toBeGreaterThanOrEqual(1);
+      expect(limit).toBeLessThanOrEqual(90);
 
-    // The real service, not a handler built in the test, must serve the agent guide at GET /api.
-    const guide = await fetch(at("/api"), { headers });
-    expect(guide.headers.get("content-type")).toStartWith("text/markdown");
-    expect(await guide.text()).toContain("# Activity for agents");
+      // The real service, not a handler built in the test, must serve the agent guide at GET /api.
+      const guide = await fetch(at("/api"), { headers });
+      expect(guide.headers.get("content-type")).toStartWith("text/markdown");
+      expect(await guide.text()).toContain("# Activity for agents");
 
-    const preview = await timed(at("/api/preview"));
-    const timeline = await timed(at(`/api/timeline/summary?${selection}`));
-    expect(preview.status).toBe(200);
-    expect(timeline.status).toBe(200);
-    expect(preview.ms).toBeLessThan(300);
-    expect(timeline.ms).toBeLessThan(300);
-    expect((await timed(at(`/api/ask/status?id=${id}`))).body.status).toBe("reading");
+      const preview = await timed(at("/api/preview"));
+      const timeline = await timed(at(`/api/timeline/summary?${selection}`));
+      expect(preview.status).toBe(200);
+      expect(timeline.status).toBe(200);
+      expect(preview.ms).toBeLessThan(300);
+      expect(timeline.ms).toBeLessThan(300);
+      expect((await timed(at(`/api/ask/status?id=${id}`))).body.status).toBe("reading");
 
-    const cancelledAt = performance.now();
-    const cancelled = await timed(at(`/api/ask/cancel?id=${id}`), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-    });
-    expect(cancelled.body.status).toBe("cancelled");
-    expect((await hungUp.promise) - cancelledAt).toBeLessThan(5_000);
-  } finally {
-    await service.stop();
-    await store.stop(true);
+      const cancelledAt = performance.now();
+      const cancelled = await timed(at(`/api/ask/cancel?id=${id}`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      expect(cancelled.body.status).toBe("cancelled");
+      expect((await hungUp.promise) - cancelledAt).toBeLessThan(5_000);
+    } finally {
+      await service.stop();
+      await store.stop(true);
+    }
   }
-}, 30_000);
+);
 
 // Fails if Ask depends on a read worker: while every read worker is kept stopped, the service
 // reports itself not ready, but an Ask question runs in its own process and must still answer.
-test("an Ask question answers while every read worker is kept stopped", async () => {
+processRow("an Ask question answers while every read worker is kept stopped", async () => {
   const { service, store, at, selection } = await startAsk(() => new Response(""));
   const stopWorkers = () => {
     const workers = childProcesses(process.pid)
@@ -167,4 +171,4 @@ test("an Ask question answers while every read worker is kept stopped", async ()
     await service.stop();
     await store.stop(true);
   }
-}, 30_000);
+});
