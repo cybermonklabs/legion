@@ -116,7 +116,7 @@ func ConsumerRepairs() []string {
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
 // no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
-// and the read of the stream's consumer names (migrationNames), with which a start that owns the
+// and the read of the stream's consumer names (bus.StreamConsumerNamesSubject), with which a start that owns the
 // stream lists its consumers before it moves the role lanes off a stream an older listener made
 // with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
 // connects as Dispatch's user, so Dispatch holds that read too.
@@ -136,16 +136,14 @@ func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
-	grant.Publish = append(grant.Publish, migrationNames)
+	// Not in listenerGrant, which Host is built on: a host's sessions share Host's user and list no
+	// consumer.
+	grant.Publish = append(grant.Publish, bus.StreamConsumerNamesSubject)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return grant
 }
-
-// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
-// on: a host's sessions share Host's user and list no consumer.
-const migrationNames = bus.StreamConsumerNamesSubject
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
 // machineID. It takes Listener's set, which already includes the session consumers' calls, then
@@ -291,7 +289,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
 //
-// It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
+// It holds no read of the stream's consumer names (bus.StreamConsumerNamesSubject), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
 // one and lists no consumer.
 //
@@ -390,7 +388,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, bus.StreamConsumerNamesSubject)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -714,11 +712,11 @@ func DispatchReservedDurables() []string {
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
 // merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
 // session's agent stream control subject, the document-room subjects, and last the read of the
-// stream's consumer names (migrationNames), with which the start of the listener beside
+// stream's consumer names (bus.StreamConsumerNamesSubject), with which the start of the listener beside
 // envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes;
-// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
-// its listener's, so that start is refused the read of the first other consumer it lists, and
-// returns the refusal.
+// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables,
+// its listener's and the ClickHouse durable's info, so that start is refused the read of the first
+// other consumer it lists, and returns the refusal.
 // Subscribe: every session's agent stream frames, and the document-room subjects.
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
@@ -794,7 +792,7 @@ func Dispatch(machineID string) Permissions {
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", bus.StreamConsumerNamesSubject)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

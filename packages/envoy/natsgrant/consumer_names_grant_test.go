@@ -134,7 +134,7 @@ func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who 
 }
 
 // Under the Dispatch grant, which reads the stream's consumer names and still reads no consumer but
-// Dispatch's durables and its listener's, the owning start of the listener beside envoy-dispatch
+// Dispatch's durables, its listener's and the ClickHouse durable's info, the owning start of the listener beside envoy-dispatch
 // against a stream an older listener made, whose one subject still takes the role lanes, lists the
 // stream's consumers and returns the refusal of the info of another service's consumer it listed to
 // its caller, naming that consumer, rather than reading a list it may not take as one with no
