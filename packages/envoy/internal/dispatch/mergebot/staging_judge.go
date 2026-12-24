@@ -82,7 +82,6 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 	return failures.StagingCause(changes, base), nil
 }
 
-// StagingCause applies the staging job policy and the base comparison to one run.
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {
 	if slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
 		// The cached listing stays whole: drop setup-only jobs from a copy.

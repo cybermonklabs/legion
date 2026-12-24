@@ -94,7 +94,6 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
-// StagingRunsAt finds the recorded runs of every staging built at sha.
 func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error) {
 	rows, err := s.pool.Query(ctx, `select distinct p.run
  from merge_bot_stagings s join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id

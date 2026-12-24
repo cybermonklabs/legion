@@ -1,21 +1,3 @@
-// Package regexguard holds the rule that every regular expression of package
-// internal/dispatch/specform is built through its guard, wordRegexp
-// (internal/dispatch/specform/rules.go).
-//
-// The reference rules of the spec form read each form of a name as a whole word, and a word only
-// as wordClass reads one: a letter, a mark, a decimal digit or connector punctuation of any script.
-// The notions of a word of the regular expressions themselves (\w, \b, [:word:]) read ASCII only,
-// so a form that held one would join "x" to an ASCII word and not to a word of another script.
-// wordRegexp refuses a pattern that holds such a notion; a pattern built anywhere else is never
-// read by it. So no non-test file of specform calls, or names as a value, a function of package
-// regexp that takes a pattern (Compile, CompilePOSIX, MustCompile, MustCompilePOSIX, Match,
-// MatchReader, MatchString) outside wordRegexp, and none imports regexp into its own names (a dot
-// import), since a call through it names no package. A function of regexp that takes text and
-// makes no pattern, such as QuoteMeta, is not one. A file is read by the name it gives the
-// package: regexp, or the name its import declares.
-//
-// wordRegexp itself must call one, or the rule reads no guard: a package whose wordRegexp calls
-// none, or that has no wordRegexp, is reported too.
 package regexguard
 
 import (
@@ -29,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each use of a function of package regexp that takes a pattern outside
-// wordRegexp in a non-test file of specform, each dot import of regexp there, and a wordRegexp
-// that calls none.
 var Analyzer = &analysis.Analyzer{
 	Name: "regexguard",
 	Doc:  "reports, in a non-test file of internal/dispatch/specform, a use of a function of regexp that takes a pattern outside wordRegexp, a dot import of regexp, and a wordRegexp that builds no pattern",

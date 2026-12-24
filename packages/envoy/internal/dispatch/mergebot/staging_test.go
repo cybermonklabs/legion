@@ -51,13 +51,13 @@ type stagingReads struct {
 	builder         *stagingBuilder
 	jobs            map[int64][]mergebot.RunJob
 	failures        map[int64]mergebot.RunFailures
-	runs            []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
-	noRuns          bool                  // the run listing shows no run
+	runs            []mergebot.StagingRun
+	noRuns          bool
 	keepHeads       bool
 	onJobs          func(int64)
 	pull            map[int]mergebot.PullRequestState
 	pullErr         error
-	pullErrs        map[int]error // a failed read of one pull request, beside pullErr's of every one
+	pullErrs        map[int]error
 	baseRuns        map[int64]mergebot.GroupRun
 	mainBaseSHA     string
 	mainRuns        []mergebot.StagingRun

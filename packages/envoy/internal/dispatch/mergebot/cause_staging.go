@@ -8,14 +8,11 @@ import (
 	"strings"
 )
 
-// BaseRun pins the attempt whose failed-target evidence was compared. A rerun
-// cannot replace this evidence when a verdict is audited.
 type BaseRun struct {
 	Run     int64 `json:"run"`
 	Attempt int   `json:"attempt"`
 }
 
-// BaseFile is one failed leg's file from an existing run of the exact base.
 type BaseFile struct {
 	Run     int64
 	Attempt int
@@ -23,7 +20,6 @@ type BaseFile struct {
 	File    *FailedTargetsFile
 }
 
-// OmittedTarget records a failure left out of the verdict because the base already shows it.
 type OmittedTarget struct {
 	Job      string
 	Label    string

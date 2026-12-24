@@ -1,43 +1,4 @@
 #!/usr/bin/env bash
-# The driver of the check c-stores-moved-staging. It reads one completed run of the deployment
-# repository's staging workflow, staging.yaml, whose staging test moved the priority store and the
-# workflow store of a staging database into the graph store. It checks the machine-readable
-# clauses in the run's answer, jobs and artifact staging-test-stores-moved-<STAGING_RUN_ID>.
-#
-# It starts no run, waits for none and writes nothing. Its only remote reads are `gh api` reads, as
-# the account gh is signed in with: the run, the run's jobs and artifacts (100 to a page) and the
-# artifact's zip. It reads nothing of staging's cloud project and names no repository, address or
-# credential of its own: the inputs name the run.
-#
-# Inputs, each required; an unset or malformed one exits 2 before any read:
-#   STAGING_REPOSITORY      owner/name of the repository whose staging.yaml ran the test
-#   STAGING_TEST_NAME       exactly stores-moved, the one test this verifier serves
-#   STAGING_RUN_ID          the id of a completed run of that workflow that ran the test
-#   CANDIDATE_SHA           this head, the source commit of the candidate image
-#   CANDIDATE_IMAGE_DIGEST  sha256:<64 hex digits>, the digest of the image built from this head
-#   BASELINE_SHA            the source commit of the baseline build the tester recorded
-#
-# Two inputs that only a negative control sets each replace one live read, after that read ran:
-#   STAGING_RUN_FILE        the run as `gh api repos/<repository>/actions/runs/<id>` answers it,
-#                           with one key added, `jobs`: the `jobs` arrays of the pages of
-#                           `gh api repos/<repository>/actions/runs/<id>/jobs`, joined in order. Its
-#                           id, run_attempt and head_sha must be those of the live run.
-#   STAGING_EVIDENCE_DIR    the files of the artifact's zip
-# e2e/acceptance/README.md says how a control makes both copies and which field each control
-# changes, and lists what each section requires.
-#
-# Each section prints the values it reads; each clause that holds prints `PASS: <section> <what>`,
-# and the first that does not prints `FAIL: <section> <what>: <what it read>` and exits 1. No line
-# it prints starts with SKIP.
-#
-# Three readings it never makes. The run's head_sha is the commit of the workflow's main: it is not
-# the deployment pull request's head, which the artifact's top-level `commit` names, and not
-# CANDIDATE_SHA, which the candidate's own /healthz serves. The tester's own Dispatch record of the
-# production build it observed is the authority on the baseline: the run carries a copy, which
-# this driver prints and checks for form and binding, and which the tester compares with that
-# record before it records a result; this driver does not read the record. And an original run
-# whose objects a later recovery removed publishes no artifact under the final name: an artifact
-# that records a recovery fails.
 
 # shellcheck disable=SC2016 # each single-quoted jq filter names jq's variables, not the shell's
 set -euo pipefail
@@ -83,15 +44,11 @@ trap 'rm -rf "$work"' EXIT
 
 readonly api="repos/$STAGING_REPOSITORY/actions"
 readonly artifact_name="staging-test-$STAGING_TEST_NAME-$STAGING_RUN_ID"
-# Every filter below reads the inputs as these jq variables; the run section adds $run_head.
 common=(--arg run "$STAGING_RUN_ID" --arg test "$STAGING_TEST_NAME" --arg repository "$STAGING_REPOSITORY"
   --arg candidate_sha "$CANDIDATE_SHA" --arg candidate_digest "$CANDIDATE_IMAGE_DIGEST"
   --arg baseline_sha "$BASELINE_SHA")
 current=""
 
-# The jq definitions every filter below starts with. A clause's filter prints "ok", or the
-# observation that breaks it: verdict(COND; MESSAGE) is "ok" where COND is true, and MESSAGE where
-# COND is false, absent or unreadable; first_fault is the first of a list that is not "ok".
 defs="$(
   cat <<'JQ'
 def is(c): [try c catch false] as $v | ($v | length) > 0 and all($v[]; . == true);
@@ -199,11 +156,6 @@ def fixture_faults($postmove):
 JQ
 )"
 
-# The candidate boot in output.txt, read as kubectl writes a pod's log (`[pod/<pod>/<container>] `
-# before each line) and as the server's slog text handler writes a line (msg="..."): the one
-# container whose log holds the end of the move, its lines from the start of the migrations to
-# that end, the census before the drop and the duration of the move. It prints one object; its
-# `fault`, or its first `faults`, is what breaks the clause.
 boot_program="$(
   cat <<'JQ'
 def comparison:
@@ -276,9 +228,6 @@ section() {
   printf '\n== %s\n' "$1"
 }
 
-# holds FILE SECTION WHAT [JQ-OPTION...]: the filter on stdin, after the definitions above, run over
-# FILE with the inputs as jq variables, prints "ok", or the observation that breaks WHAT, which
-# fails the run.
 holds() {
   local file=$1 section=$2 what=$3 filter got
   shift 3
@@ -289,7 +238,6 @@ $filter" "$file" 2>&1)" || fail "$section" "$what" "the read of $(basename "$fil
   pass "$section" "$what"
 }
 
-# show FILE LABEL FILTER [JQ-OPTION...]: prints LABEL and what FILTER reads in FILE.
 show() {
   local file=$1 label=$2 filter=$3 got
   shift 3
@@ -298,14 +246,11 @@ $filter" "$file" 2>&1)" || fail "$current" "print $label" "the read of $(basenam
   printf '  %s: %s\n' "$label" "$got"
 }
 
-# gh_read SECTION PATH FILE: one `gh api` read of PATH into FILE.
 gh_read() {
   gh api "$2" >"$3" 2>"$work/gh" </dev/null ||
     fail "$1" "read $2" "gh api failed: $(head -c 600 "$work/gh")"
 }
 
-# gh_pages SECTION PATH KEY FILE: gh follows every page, 100 entries per page. Validate each
-# response and its total_count before joining its KEY arrays in response order.
 gh_pages() {
   local section=$1 path=$2 key=$3 file=$4
   gh api --paginate --slurp "$path?per_page=100" >"$work/pages.json" 2>"$work/gh" </dev/null ||

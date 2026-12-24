@@ -6,8 +6,6 @@ import (
 	"slices"
 )
 
-// baseFiles reads existing evidence only. An unreadable or unfinished base run
-// cannot clear a failure and does not delay the group's verdict.
 func (b *Bot) baseFiles(ctx context.Context, repo, sha string, cache *causeCache) []BaseFile {
 	if sha == "" {
 		return nil
@@ -57,7 +55,6 @@ func (b *Bot) baseFiles(ctx context.Context, repo, sha string, cache *causeCache
 	return files
 }
 
-// BaseFilesOf binds each readable job artifact to the run attempt that produced it.
 func BaseFilesOf(run BaseRun, jobs []FailedJob) []BaseFile {
 	var files []BaseFile
 	for _, job := range jobs {

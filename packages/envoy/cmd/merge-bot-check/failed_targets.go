@@ -382,7 +382,6 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
 	}
-	// Optional evidence must not displace targets or change completeness.
 	copied := false
 	if slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
 		return len(t.Records) != 0 || len(t.NamedPaths) != 0

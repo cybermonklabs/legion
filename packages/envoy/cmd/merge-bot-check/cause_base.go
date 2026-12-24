@@ -67,8 +67,6 @@ func filesForRecordedBase(refs []mergebot.BaseRun, raw []archivedBaseFile) ([]me
 	return files, nil
 }
 
-// goalBaseFailures uses the goal collector's budgeted client and the shared
-// failed-job rule. It only reads the named attempt's legs and artifacts.
 func (c *apiClient) goalBaseFailures(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	jobs, err := pageList[runJob](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs", repo, run.ID, run.Attempt), "jobs")
 	if err != nil {
@@ -98,7 +96,6 @@ func (c *apiClient) goalBaseFailures(ctx context.Context, repo string, run merge
 	}, func(name string) (mergebot.FailedTargetEvidence, error) {
 		a := byName[name]
 		if a.ID <= 0 || name == runner.BazelBEPArtifact {
-			// One-job BEP files have no whole-tree records and do not identify an attempt's leg.
 			return mergebot.FailedTargetEvidence{}, nil
 		}
 		data, err := c.artifactFile(ctx, repo, a, mergebot.FailedTargetsName)
@@ -109,8 +106,6 @@ func (c *apiClient) goalBaseFailures(ctx context.Context, repo string, run merge
 	})
 }
 
-// unmatchedRecordedBase reports a recorded attempt that could not be checked,
-// including an artifact that has a different job or Bazel options.
 func unmatchedRecordedBase(expected, compared []mergebot.BaseRun) error {
 	for _, ref := range expected {
 		if !slices.Contains(compared, ref) {

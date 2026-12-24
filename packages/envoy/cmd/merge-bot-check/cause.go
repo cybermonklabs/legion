@@ -75,7 +75,7 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		return fmt.Errorf("run %d does not identify a staging push", o.run)
 	}
 	id, ordinal, _ := strings.Cut(strings.TrimPrefix(run.HeadBranch, "automation/merge-bot/"), "/")
-	pushNumber, _ := strconv.Atoi(ordinal) // stagingRef matched a positive ordinal.
+	pushNumber, _ := strconv.Atoi(ordinal)
 	stagingID, err := uuid.Parse(id)
 	if err != nil {
 		return err
@@ -102,8 +102,6 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		if owner+"/"+name != o.repo || c.githubToken == "" {
 			return "", 0, time.Time{}, fmt.Errorf("GH_TOKEN is required for the GitHub reads of %s", o.repo)
 		}
-		// This client only serves this command and this repository. Its scope
-		// keys the client's local token bookkeeping, not an App installation.
 		return c.githubToken, 1, time.Now().Add(requestTimeout), nil
 	}, githubapp.WithHTTPClient(c.http))
 	if err != nil {
@@ -135,8 +133,6 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 }
 
 func (c *apiClient) causeStaging(ctx context.Context, repo, id string, run workflowRun, created time.Time) (stagingRead, error) {
-	// The UUID marks when the bot chose the group; the database records the
-	// staging when it inserts the row, possibly on the next UTC day.
 	for day := 0; day <= 1; day++ {
 		var stages stagingDay
 		date := created.AddDate(0, 0, day).Format(time.DateOnly)

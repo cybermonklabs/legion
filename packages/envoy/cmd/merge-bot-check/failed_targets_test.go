@@ -424,7 +424,6 @@ func TestFailedTargetsLimitedDiscardsRecordsBeforeTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Four maximum-size logs fill the reader budget before the JSON and inputs.
 	log := strings.Repeat("x", failedTargetLogLimit)
 	for i := range file.Targets {
 		file.Targets[i].Records = []string{log}

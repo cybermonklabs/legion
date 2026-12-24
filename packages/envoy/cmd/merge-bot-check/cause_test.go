@@ -103,7 +103,6 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 				_, _ = fmt.Fprint(w, `{"stagings":[]}`)
 				return
 			case "2026-12-24":
-				// The staging row was inserted the day after the UUID was minted.
 			default:
 				t.Errorf("staging query: %s", req.URL)
 			}

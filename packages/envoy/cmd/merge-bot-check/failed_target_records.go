@@ -33,7 +33,6 @@ func readWholeTreeLabels(name string) map[string]bool {
 	return labels
 }
 
-// Map labels to the stem of their log files. Two files claiming the same label are ambiguous.
 func indexFailedTargetOutputs(dir string) map[string]string {
 	if dir == "" {
 		return nil
@@ -65,12 +64,9 @@ func indexFailedTargetOutputs(dir string) map[string]string {
 	return byLabel
 }
 
-// Do not let a path prefix cross a delimiter into the next absolute path in
-// a PATH list, error message or source line.
 const runnerPathChar = `[^/:=,;|&(){}\[\]<>[:space:]"']`
 
 var (
-	// Preserve the path within the checkout or execution root, not the local disk layout.
 	executionRoot = regexp.MustCompile(`/(?:` + runnerPathChar + `+/)*execroot/(?:_main|legion)/`)
 	runnerRoot    = regexp.MustCompile(`/home/runner` + runnerPathChar + `*/work/(?:_temp/|` + runnerPathChar + `+/` + runnerPathChar + `+/)`)
 )
@@ -100,8 +96,6 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 		text = strings.ReplaceAll(text, filepath.Clean(workspace)+"/", "<workspace>/")
 	}
 	text = runnerRoot.ReplaceAllLiteralString(text, "<runner>/")
-	// Remove the final line terminator before splitting, not after removing a
-	// console footer whose preceding newline already marks the log boundary.
 	lines := unframeBazelLog(label, strings.Split(strings.TrimSuffix(text, "\n"), "\n"))
 	switch {
 	case label == "//:gazelle_test":
@@ -122,7 +116,6 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 
 var omittedBazelConsoleLog = regexp.MustCompile(`^Test log too large \([0-9]+ > [0-9]+\), skipping\.\.\.$`)
 
-// A test.log has Bazel's pager preamble; the same log shown in a job has the Test output frame.
 func unframeBazelLog(label string, lines []string) []string {
 	const pager = `exec ${PAGER:-/usr/bin/less} "$0" || exit 1`
 	const rule = "-----------------------------------------------------------------------------"
@@ -151,7 +144,6 @@ func unframeBazelLog(label string, lines []string) []string {
 				return nil
 			}
 			lines = lines[:len(lines)-1]
-			// This is Bazel's message in place of the log, not test output.
 			if len(lines) == 1 && omittedBazelConsoleLog.MatchString(lines[0]) {
 				return nil
 			}
@@ -170,8 +162,6 @@ func namedFailurePath(name string) bool {
 
 var gazelleHunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@(?: .*)?$`)
 
-// Gazelle emits unified diff parts. Validate both line counts so a partial hunk or a stray line
-// cannot stand for an existing failure. Keep the file and coordinates in every record.
 func gazelleFailureRecords(lines []string) (records, paths []string) {
 	file, fileHadHunk := "", false
 	for i := 0; i < len(lines); {
@@ -349,8 +339,6 @@ var (
 	goPackageSummary = regexp.MustCompile(`^FAIL\t[-._/[:alnum:]]+\t[0-9]+(?:\.[0-9]+)?s$`)
 )
 
-// Legion wraps some Go tests in a shell or service rule. The Go runtime's
-// test2json frame identifies their output even when the rule class is not go_test.
 func hasGoTestFrame(lines []string) bool {
 	for _, line := range lines {
 		if strings.TrimSpace(line) != "" {
@@ -366,8 +354,6 @@ func goFailureRecords(lines []string, marked bool) (records []string) {
 	for _, line := range lines {
 		frame := !marked
 		if marked {
-			// -test.v=test2json marks harness events with ^V. Go 1.27 also surrounds
-			// T.Error output with ^O and ^N, which can span multiple lines.
 			line, frame = strings.CutPrefix(line, "\x16")
 			if frame && inError {
 				return nil
@@ -393,7 +379,6 @@ func goFailureRecords(lines []string, marked bool) (records []string) {
 		case frame && !failed && line == "FAIL":
 			failed = true
 		case failed && !summary && goPackageSummary.MatchString(line):
-			// The go test driver can append its package summary after the test binary's FAIL.
 			summary = true
 		case frame && strings.HasPrefix(line, "=== ") && !failed:
 			m := goProgress.FindStringSubmatch(line)
