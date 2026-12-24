@@ -16,7 +16,7 @@ private def rootRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def childRow : Issue := { row := ⟨.todo, true, ⟨0, 0⟩⟩ }
 private def secondParentRow : Issue := { row := ⟨.todo, false, ⟨0, 0⟩⟩ }
 private def changedChild : Issue := { childRow with row := childRow.row.edit .todo false }
-def movedDuty : ParentDutyKey := ⟨root, child, .childOverdue, 0⟩
+def movedDuty : ParentDutyKey := ⟨root, child, .childOverdue, 0, 0⟩
 private abbrev duty := movedDuty
 private def record : ParentDuty := ⟨1, 2⟩
 private def choice : ParentChoice := ⟨0, 3, 0, .takeWork⟩
@@ -129,14 +129,12 @@ private def chosen (merge : OpaqueMerge.State) :=
 def movedAfterDecision (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := chosen merge
   let w := world s
-  update s (.engine (.reparented 1)) { engine s with world := { w with dispatch := { w.dispatch with
-    parents := put w.dispatch.parents 1 (some 2)
-    issues := put w.dispatch.issues 1 (some changedChild) } } }
+  update s (.engine (.reparented 1)) { engine s with world := { w with dispatch := w.dispatch.reparentIssue 1 2 childRow } }
 
 private theorem parentCurrent (merge : OpaqueMerge.State) : duty.current (world (advanced merge)) :=
   ⟨rfl, rootRow, childRow, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ held => by
     change (1 : IssueId) ∈ [0] at held
-    simp at held⟩
+    simp at held, rfl⟩
 
 private theorem roster (merge : OpaqueMerge.State) : (fleet (advanced merge)).hasAdmittedSlot root :=
   ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
@@ -208,10 +206,12 @@ theorem parentForkPrefix (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (wit
       (.overdueChild _ duty 0 1 1 2 rfl current rfl available (by decide) (Or.inl rfl) rfl) trivial trivial)
         trivial trivial)) rfl rfl ⟨trivial, ?_⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl),
       rfl, parentOrdinary bad rfl⟩
-    intro entry _ found
-    have same : record = entry := Option.some.inj found
-    subst entry
-    exact ⟨⟨current, roster merge, Or.inl rfl, 0, rfl, Nat.le_refl 1⟩, rfl, rfl⟩
+    cases bad
+    all_goals
+      intro entry _ found
+      have same : record = entry := Option.some.inj found
+      subst entry
+      exact ⟨⟨current, roster merge, Or.inl rfl, 0, rfl, Nat.le_refl 1⟩, rfl, rfl⟩
   · exact ⟨liftParent .commit (.native (.base _ _ _ _ (.engine _ _ _ _
       (.commitDuty _ duty record rfl (parentCurrent merge) rfl rfl) trivial trivial) trivial trivial))
       rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl),
@@ -268,7 +268,7 @@ theorem movedParentExactFork (merge : OpaqueMerge.State) :
   have stale : ¬ duty.current (world s) := fun current => moved current.1
   refine ⟨rfl, rfl, rfl, ?_, rfl, ?_, rfl⟩
   · exact liftParent .cancel (.native (.base _ _ _ _ (.engine _ _ _ _
-      (.cancelParentChoice _ duty .childMoved rfl stale moved rfl rfl) trivial trivial) trivial trivial))
+      (.cancelParentChoice _ duty .childMoved rfl stale (Or.inl moved) rfl rfl) trivial trivial) trivial trivial))
       rfl rfl ⟨trivial, trivial⟩ rfl rfl (constantModes rfl)
   · exact liftParent .apply (.staleParentEffect _ duty choice rootRow changedChild rfl rfl rfl
       ⟨2, rfl, by decide⟩ rfl rfl rfl rfl (Or.inl rfl) (by change (1 : IssueId) ∉ [0]; simp)
