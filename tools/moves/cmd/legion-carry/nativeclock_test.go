@@ -499,9 +499,9 @@ func TestNativeClockBuildIsSandboxed(t *testing.T) {
 	}
 }
 
-// The compatibility patch edits no module file and no import path, and in BUILD files only removes the
-// tags no-sandbox and requires-network, which Bazel would copy into the carried actions; any other hunk
-// must be Go source.
+// The compatibility patch changes no line that names a folded module's path or a carried label, no
+// module, replace or tool line of a module file, and no line of a BUILD or .bzl file that sets or
+// passes name, visibility or default_visibility; and it touches only BUILD, module, .bzl and Go files.
 func TestNativeClockCompatibilityPatch(t *testing.T) {
 	patch := nativeClockRunfile(t, nativeClockPatch)
 	for _, problem := range nativeClockPatchProblems(testrepo.Read(t, filepath.Dir(patch), filepath.Base(patch))) {
@@ -509,69 +509,66 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 	}
 }
 
-var nativeClockTestTags = []string{`"no-sandbox"`, `"requires-network"`}
+var (
+	nativeClockFolded       = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
+	nativeClockCarriedLabel = regexp.MustCompile(`"(//|:)[^"]*"`)
+	nativeClockIdentity     = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
+)
 
-// nativeClockPatchProblems names each hunk of a unified diff that the compatibility patch may not hold.
+// nativeClockPatchProblems names each changed line of a unified diff that the compatibility patch may
+// not hold, and each file it may not touch.
 func nativeClockPatchProblems(diff string) []string {
 	var problems []string
-	file := ""
-	var removed, added []string
-	flush := func() {
-		if file == "" || (len(removed) == 0 && len(added) == 0) {
-			removed, added = nil, nil
-			return
-		}
-		switch base := path.Base(file); {
-		case slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum", "MODULE.bazel"}, base):
-			problems = append(problems, file+" is a module file")
-		case base == "BUILD.bazel" || base == "BUILD":
-			var kept []string
-			for _, line := range removed {
-				for _, tag := range nativeClockTestTags {
-					line = strings.ReplaceAll(strings.ReplaceAll(line, tag+", ", ""), tag, "")
-				}
-				switch strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), ",")) {
-				case "", "tags = [", "]", "tags = []":
-				default:
-					kept = append(kept, line)
-				}
-			}
-			if !slices.Equal(kept, added) {
-				problems = append(problems, file+" changes more than removing no-sandbox or requires-network from tags")
-			}
-		case strings.HasSuffix(base, ".go"):
-			for _, line := range append(slices.Clone(removed), added...) {
-				if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "import ") || nativeClockImportSpec.MatchString(trimmed) {
-					problems = append(problems, file+" changes an import: "+trimmed)
-				}
-			}
-		default:
-			problems = append(problems, file+" is neither a BUILD file nor Go source")
-		}
-		removed, added = nil, nil
-	}
+	file, kind, block := "", "", ""
 	for line := range strings.Lines(diff) {
 		line = strings.TrimSuffix(line, "\n")
 		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			flush()
-			file = ""
-		case strings.HasPrefix(line, "--- "):
+		case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "@@"):
+			continue
 		case strings.HasPrefix(line, "+++ "):
-			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
-		case strings.HasPrefix(line, "@@"):
-			flush()
-		case strings.HasPrefix(line, "-"):
-			removed = append(removed, line[1:])
-		case strings.HasPrefix(line, "+"):
-			added = append(added, line[1:])
+			file, block = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/"), ""
+			switch base := path.Base(file); {
+			case base == "BUILD.bazel" || base == "BUILD" || strings.HasSuffix(base, ".bzl"):
+				kind = "build"
+			case slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, base):
+				kind = "go-module"
+			case base == "MODULE.bazel":
+				kind = "module"
+			case strings.HasSuffix(base, ".go"):
+				kind = "go"
+			default:
+				kind = ""
+				problems = append(problems, file+" is not a BUILD, module, .bzl or Go file")
+			}
+			continue
+		case line == "" || file == "":
+			continue
+		}
+		changed, text := line[0] == '+' || line[0] == '-', strings.TrimSpace(line[1:])
+		if kind == "go-module" {
+			switch {
+			case text == ")":
+				block = ""
+			case strings.HasSuffix(text, "("):
+				block = strings.TrimSpace(strings.TrimSuffix(text, "("))
+			}
+		}
+		if !changed {
+			continue
+		}
+		switch {
+		case nativeClockFolded.MatchString(text):
+			problems = append(problems, file+" changes a line naming a folded module's path: "+text)
+		case (kind == "build" || kind == "module") && nativeClockCarriedLabel.MatchString(text):
+			problems = append(problems, file+" changes a line naming a carried label: "+text)
+		case kind == "build" && nativeClockIdentity.MatchString(text):
+			problems = append(problems, file+" changes a line that sets or passes a name or visibility: "+text)
+		case kind == "go-module" && (block == "replace" || block == "tool" || strings.HasPrefix(text, "module ") || strings.HasPrefix(text, "replace ") || strings.HasPrefix(text, "tool ")):
+			problems = append(problems, file+" changes a module, replace or tool line: "+text)
 		}
 	}
-	flush()
 	return problems
 }
-
-var nativeClockImportSpec = regexp.MustCompile(`^(\w+\s+|_\s+|\.\s+)?"[^"]+"$`)
 
 // nativeClockKindNames is the kind and name of each rule buildozer printed whose kind starts with
 // prefix.

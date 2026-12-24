@@ -69,6 +69,13 @@ def _native_clock_inputs_impl(rctx):
     list_repository_cache(rctx, _WHAT)
     for path in _SUMS:
         rctx.file("sums/fixture/" + path, _blob(rctx, git, path), executable = False)
+    patch = rctx.read(Label("//tools/moves/cmd/legion-carry:native_clock_compatibility.diff"))
+    if patch:
+        rctx.file("compatibility.diff", patch, executable = False)
+        result = rctx.execute([git, "apply", "--directory=sums/fixture"] + ["--include=sums/fixture/" + path for path in _SUMS] + ["compatibility.diff"], environment = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+        if result.return_code != 0:
+            fail("%s: git apply the compatibility patch to the sums: %s" % (_WHAT, result.stderr))
+        rctx.delete("compatibility.diff")
     rctx.file("sums/gazelle/go.sum", cache.gazelle_sum, executable = False)
 
     _git(rctx, git, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-f", "-q")
