@@ -435,6 +435,11 @@ func TestTreeRootCommentWindows(t *testing.T) {
 	if len(empty.Nodes) != 0 || empty.Cursor != nil || empty.Remaining != nil || empty.CommentsBefore != nil {
 		t.Fatalf("an issued cutoff with no remaining visible roots must return an empty page: %+v", empty)
 	}
+	invalid := dispatchRequest(t, handler, http.MethodGet, path+"?comments_before=not-a-cutoff", nil, "alice")
+	code, _ := refusalOf(t, invalid)
+	if invalid.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+		t.Fatalf("a malformed cutoff must still be refused: %d %s", invalid.Code, invalid.Body.String())
+	}
 }
 
 func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
