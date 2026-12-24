@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -482,8 +483,6 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 		{name: "another session", route: waitRoute, h: h, status: claim.SameAgentRefusal.Status, token: worker.token,
 			names: `reason="` + claim.SameAgentRefusal.Message + `"`,
 			body:  WaitRequest{ClaimToken: worker.token, SessionID: "another-session", Secret: worker.secret, WaitingOn: "the check", WakeAt: wake}},
-		{name: "a claim that works no stored run", route: waitRoute, h: h, status: http.StatusConflict, token: idle.token, names: "code=WAIT_NOT_OPEN_PHASE",
-			body: WaitRequest{ClaimToken: idle.token, SessionID: idle.session, Secret: idle.secret, WaitingOn: "the check", WakeAt: wake}},
 		{name: "a daemon that runs no workflow", route: waitRoute, h: plain, status: http.StatusInternalServerError, token: alone.token,
 			names: "code=FACTS_UNAVAILABLE",
 			body:  WaitRequest{ClaimToken: alone.token, SessionID: alone.session, Secret: alone.secret, WaitingOn: "the check", WakeAt: wake}},
@@ -500,6 +499,13 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 		if lines := tc.h.serverLog.lines(`msg="api: refused a wait request"`, "route="+tc.route+" ", "claim="+string(tc.token)+" ", tc.names); len(lines) != 1 {
 			t.Fatalf("%s logged %q, want one line naming %s; the whole log is %s", tc.name, lines, tc.names, tc.h.serverLog.String())
 		}
+	}
+	stepless := h.request(http.MethodPost, waitRoute, WaitRequest{ClaimToken: idle.token, SessionID: idle.session, Secret: idle.secret,
+		WaitingOn: "the check", WakeAt: wake}, nil)
+	var answered WaitResponse
+	if err := json.Unmarshal(stepless.Body.Bytes(), &answered); stepless.Code != http.StatusOK || err != nil || answered.Wait == nil ||
+		answered.Wait.Claim != idle.token || answered.Wait.Generation != 0 {
+		t.Fatalf("a claim that works no stored run = %d: %s, want its wait stored on the claim", stepless.Code, stepless.Body)
 	}
 	for _, logged := range []string{h.serverLog.String(), plain.serverLog.String()} {
 		if strings.Contains(logged, worker.secret) || strings.Contains(logged, idle.secret) || strings.Contains(logged, alone.secret) {
