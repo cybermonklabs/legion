@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Codex `dispatch` tool runs `dispatch config` to read and change Dispatch settings. The
+  retired `dispatch project-update` is no longer offered.
+time: 2026-12-22T06:30:31Z
+custom:
+  Issue: pr11919

@@ -1,9 +1,9 @@
 diff --git a/parser/BUILD.bazel b/parser/BUILD.bazel
 new file mode 100644
-index 0000000..9c632eb
+index 0000000..53a3807
 --- /dev/null
 +++ b/parser/BUILD.bazel
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +load("@io_bazel_rules_go//go:def.bzl", "go_library")
 +load("@rules_cc//cc:defs.bzl", "cc_library")
 +
@@ -34,7 +34,14 @@ index 0000000..9c632eb
 +        ],
 +        exclude = ["build_cgo.go"],
 +    ),
-+    cdeps = [":headers"],
++    # A platform with cgo off, as each rules_go platform a release command is cross-built for is
++    # (.github/scripts/families/release.bzl), compiles none of the package's C, and Bazel finds no
++    # C toolchain for one that is not the host's: there the library has no cdeps, as rules_go itself
++    # resolves no C toolchain for it.
++    cdeps = select({
++        "@io_bazel_rules_go//go/toolchain:cgo_off": [],
++        "//conditions:default": [":headers"],
++    }),
 +    cgo = True,
 +    copts = [
 +        "-g",

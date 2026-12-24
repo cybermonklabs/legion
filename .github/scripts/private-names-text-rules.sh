@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 # Decides whether .github/workflows/private-names.yaml's text step applies the deployment's list
-# alone (check-pr-text.sh's list-only mode) to an edit of a pull request's title or body, writes
-# `list_only=yes` or `list_only=no` to GITHUB_OUTPUT, and prints one line that says why.
 #
-# On such an edit pr-title.yaml's job applies the title rule and rules 1 to 3 of
 # check-private-names.sh, with the copies of pr-title.yaml, check-pr-text.sh,
-# check-private-names.sh and gh-read.sh in the pull request's merge commit. So the list alone is
-# enough only where the edit changes no base, those copies are main's and that job runs for the edit:
-#   * the edit changes the title or the body and not the base: an edit that also changes the base
-#     into main runs every rule, since a stacked pull request meets main's rules first when it is
-#     retargeted to main;
+#     runs every rule, since it moves the base, and the comparison with main below establishes the
+#     companion's copies only when the base is main;
+#   * the pull request's base is main, the event's default branch (main where the event names
+#     none): for a pull request into another branch, a legion/<KEY> join branch say, the merge
+#     commit takes its copies from that branch and the head together, so the comparison with main
+#     below does not establish which copies the companion runs;
 #   * the pull request changes none of the four against its merge base with main: each path's git
-#     tree entry, its mode and its blob, is the same at the head as at the merge base. A head
-#     behind main that changes none of them passes, since its merge commit takes main's copy of
-#     each. A symlink, a changed mode, a deleted file, and a read or a fetch that fails each count
-#     as a change;
+#     tree entry, its mode and its blob, is the same at the head as at the merge base. A pull
+#     request into main whose head is behind main and changes none of them passes, since its merge
+#     commit takes main's copy of each. A symlink, a changed mode, a deleted file, and a read or a
+#     fetch that fails each count as a change;
 #   * GitHub starts a pull_request run for the edit: the pull request's mergeable state, read now,
 #     is MERGEABLE, since GitHub runs no pull_request workflow for a pull request with a merge
 #     conflict (https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request),
@@ -61,6 +59,15 @@ decide() {
 
 if jq -e '.changes.base' "$event" > /dev/null; then
   decide no "the edit of #$number changes its base"
+fi
+if ! jq -e '.changes.title' "$event" > /dev/null; then
+  decide no "the edit of #$number leaves its title unchanged and pr-title.yaml skips its job"
+fi
+
+default_branch=$(jq -r '.repository.default_branch // "main"' "$event")
+base_ref=$(jq -r '.pull_request.base.ref // ""' "$event")
+if [ "$base_ref" != "$default_branch" ]; then
+  decide no "the base of #$number is ${base_ref:-unnamed in the event}, not $default_branch: the comparison with main does not establish the companion run's copies of the four files"
 fi
 
 if ! merge_base=$(gh api "repos/$repository/compare/$main_sha...$head?per_page=1" \

@@ -1,0 +1,18 @@
+on: pull_request
+jobs:
+  two-builds:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Browser-test each build's page against the other build's server
+        env:
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
+        run: |
+          DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
+            bun run e2e:multiprocess:run -- a.e2e.ts
+        working-directory: packages/dispatch
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Browser-test the multiprocess rows
+        run: bun run e2e:multiprocess:run -- b.e2e.ts
+        working-directory: packages/dispatch
