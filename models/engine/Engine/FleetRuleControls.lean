@@ -933,11 +933,16 @@ private def workDecided : State :=
   let w := liveAnswered.fleet.engine.world
   withWorld liveAnswered { w with agents := { w.agents with decisions := put w.agents.decisions 7 (some workDecision) } }
 private def workRecord : V3.WorkRecord := put (workDecided.fleet.engine.world.dispatch.work 0) workReq (some workBody)
+private def workQueued : State :=
+  { workDecided with fleet := { workDecided.fleet with
+    workRequests := put workDecided.fleet.workRequests 1 (some (.commit 7 workDecision)) } }
 private def workCommitted : State :=
-  let w := workDecided.fleet.engine.world
-  withWorld workDecided { w with dispatch := { w.dispatch with
-    work := fun i => if i = liveOwed.key.issue then workRecord else w.dispatch.work i
-    decided := put w.dispatch.decided 7 (some workDecision.work) } }
+  let w := workQueued.fleet.engine.world
+  { workQueued with fleet := { workQueued.fleet with
+    workReplies := put workQueued.fleet.workReplies 1 (some .committed)
+    engine := { workQueued.fleet.engine with world := { w with dispatch := { w.dispatch with
+      work := fun i => if i = liveOwed.key.issue then workRecord else w.dispatch.work i
+      decided := put w.dispatch.decided 7 (some workDecision.work) } } } } }
 
 private def startWorker (s : State) (id : SessionId) : State :=
   { s with
@@ -992,14 +997,20 @@ theorem configuredBootWorkerRetry :
   have decideStep : Step liveAnswered .agent (.base (.engine (.engine (.workDecided 7)))) workDecided :=
     liftWorld (.decideWork _ 7 liveOwed active workDecision rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl)
       rfl trivial trivial trivial trivial
-  have commitWork :
-      Step workDecided .dispatch (.base (.engine (.engine (.workCommitted 7 workDecision)))) workCommitted :=
-    liftWorld (.commitWork _ 7 workDecision liveOwed active workRecord rfl rfl rfl rfl
-      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ found => by cases found⟩ rfl rfl)
-      rfl trivial trivial trivial trivial
+  have enqueueWork :
+      Step workDecided .daemon (.base (.work (.enqueue 1 (.commit 7 workDecision)))) workQueued :=
+    .base _ .daemon _ _ (.work _ .daemon _ _ (.enqueue workDecided.fleet.work 1 (.commit 7 workDecision)
+      ⟨liveOwed, active, workRecord, rfl, rfl, rfl, rfl,
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ found => by cases found⟩, rfl, rfl⟩
+      rfl rfl (fun _ found => by cases found)) trivial) trivial trivial
+  have commitWork : Step workQueued .dispatch (.base (.work (.answer 1))) workCommitted :=
+    .base _ .dispatch _ _ (.work _ .dispatch _ _ (.execute workQueued.fleet.work 1 (.commit 7 workDecision) _
+      rfl rfl (.commitWork _ 7 workDecision liveOwed active workRecord rfl rfl rfl rfl
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ found => by cases found⟩ rfl rfl)) trivial)
+      trivial trivial
   have committed2 : BootedAt 2 (two workCommitted) :=
-    ((((running2.next (lift2 author rfl)).next (lift2 commitAsk rfl)).next (lift2 answer rfl)).next
-      (lift2 decideStep rfl)).next (lift2 commitWork rfl)
+    (((((running2.next (lift2 author rfl)).next (lift2 commitAsk rfl)).next (lift2 answer rfl)).next
+      (lift2 decideStep rfl)).next (lift2 enqueueWork rfl)).next (lift2 commitWork rfl)
   obtain ⟨_, reservation, held, same, _, _, _, _, grant⟩ := grantWanted
   have intent : Step (two workCommitted) .daemon (.worker root 9) (startWorker (two workCommitted) 9) :=
     .worker _ root 9 _ (.engine _ _ _ _ (.workerIntent _ root 9 active workReq workBody rfl rfl (Or.inl rfl)
