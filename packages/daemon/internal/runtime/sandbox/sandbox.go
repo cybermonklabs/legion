@@ -61,57 +61,55 @@ type Runtime struct {
 	rulesPreviewMu              sync.Mutex
 	rulesPreviewAfter           string
 
-	probeRun                       string
-	volumeSize                     resource.Quantity
-	scheduling                     Scheduling
-	sandboxConfig                  SandboxConfig
-	resources                      PodResources
-	streamURL, daemonURL, envoyURL string
-	dispatchURL                    string
-	dispatch                       DispatchCredential
-	listenerBroker                 bool
-	natsURLs                       []string
-	tools                          Tools
-	pod                            Pod
-	issueRoles                     []claim.Role
-	roleApps                       appauth.RoleApps
-	roleConfigFiles                map[claim.Role][]string
-	experimentVariants             []runtime.Variant
-	variantFiles                   []string
-	providerKeys                   map[string]string
-	providersSecrets               []string
-	natsUser                       string
-	sessionStore                   ompsessions.Store
-	captureSessionEvidence         bool
-	agentSecrets                   *AgentSecrets
-	controllerSlackChannels        []string
-	agent                          []string
-	setup                          []string
-	testPostgres                   bool
-	bootTimeout                    time.Duration
-	registrationIntervals          int
-	busyBackoff                    time.Duration
-	markRowBound                   time.Duration
-	provisionBound                 time.Duration
-	launchBound                    time.Duration
-	terminationGrace               time.Duration
-	probeInterval                  time.Duration
-	slowCommandTimeout             time.Duration
-	tokens                         ProvisionTokens
-	newGitHubBundles               func() *appauth.Bundles
-	controllerCredential           runtime.ControllerCredential
-	gitHubDirs                     func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	store                          Store
-	conns                          runtime.Conns
-	launchers                      *launchers
-	launcherAuth                   launcherCredentials
-	projectReleaseHolds            func() bool
-	now                            func() time.Time
-	log                            *slog.Logger
-	launchedMu                     sync.Mutex
-	slotFences                     map[slotKey]*slotFence
-	// narrowed is the last answer of each narrowed-GitHub slot's owner read, which the pod-update
-	// walk's drift reads take instead of reading the slot's Secret (narrowedOwners).
+	probeRun                                 string
+	volumeSize                               resource.Quantity
+	scheduling                               Scheduling
+	sandboxConfig                            SandboxConfig
+	resources                                PodResources
+	streamURL, daemonURL, envoyURL           string
+	dispatchURL                              string
+	dispatch                                 DispatchCredential
+	listenerBroker                           bool
+	natsURLs                                 []string
+	tools                                    Tools
+	pod                                      Pod
+	issueRoles                               []claim.Role
+	roleApps                                 appauth.RoleApps
+	roleConfigFiles                          map[claim.Role][]string
+	experimentVariants                       []runtime.Variant
+	variantFiles                             []string
+	providerKeys                             map[string]string
+	providersSecrets                         []string
+	natsUser                                 string
+	sessionStore                             ompsessions.Store
+	captureSessionEvidence                   bool
+	agentSecrets                             *AgentSecrets
+	controllerSlackChannels                  []string
+	agent                                    []string
+	setup                                    []string
+	testPostgres                             bool
+	bootTimeout                              time.Duration
+	registrationIntervals                    int
+	busyBackoff                              time.Duration
+	markRowBound                             time.Duration
+	provisionBound                           time.Duration
+	launchBound                              time.Duration
+	terminationGrace                         time.Duration
+	probeInterval                            time.Duration
+	slowCommandTimeout                       time.Duration
+	tokens                                   ProvisionTokens
+	newGitHubBundles                         func() *appauth.Bundles
+	controllerCredential                     runtime.ControllerCredential
+	gitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	store                                    Store
+	conns                                    runtime.Conns
+	launchers                                *launchers
+	launcherAuth                             launcherCredentials
+	projectReleaseHolds                      func() bool
+	now                                      func() time.Time
+	log                                      *slog.Logger
+	launchedMu                               sync.Mutex
+	slotFences                               map[slotKey]*slotFence
 	narrowed                                 narrowedReads
 	testPostgresDisk                         *resource.Quantity
 	prepushRepositories                      string

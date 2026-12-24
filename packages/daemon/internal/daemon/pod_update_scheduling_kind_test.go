@@ -13,23 +13,16 @@ const schedulingProject = "SCHED"
 
 var schedulingRepository = ghrepo.MustParse("octocat/Hello-World")
 
-// schedulingRepositoryHead is the commit the stand-in GitHub names for the repository's default
-// branch, its master head on GitHub; only the launch's read of the role file uses it.
 const schedulingRepositoryHead = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
 
 var schedulingRoles = struct{ A, B, C claim.Role }{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester}
 
-// Two issue pods and the cache fit beside kind's control plane on a hosted runner. The stub
-// agents do not call models; git and jj provisioning are the substantial work in these pods.
 const schedulingResources = `    resources:
       issue: {cpu: 1, cpu_request: 100m, memory: 2Gi, memory_request: 512Mi, ephemeral_storage: 4Gi, ephemeral_storage_request: 1Gi}
     repository_cache:
       resources: {cpu: 1, cpu_request: 100m, memory: 1Gi, memory_request: 512Mi, ephemeral_storage: 2Gi, ephemeral_storage_request: 1Gi}
 `
 
-// The real worker-shim wraps this agent stand-in inside the real gVisor pod. Registration,
-// readiness, answers and settled reports use the daemon's HTTP routes. Turn boundaries and
-// probes use the same stdio protocol as Oh My Pi. The control server never drives reconciliation.
 func schedulingAgent(control string, contract int) []string {
 	return []string{"bun", "-e", schedulingAgentSource, control, strconv.Itoa(contract)}
 }

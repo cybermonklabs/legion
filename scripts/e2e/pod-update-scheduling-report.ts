@@ -1,6 +1,4 @@
 #!/usr/bin/env bun
-// Read-only named-cohort report. Input selection is a claim/state snapshot, NEVER an enqueue.
-// No database, network, history service or production write is made by this command.
 import { readFile, stat } from "node:fs/promises";
 
 const TWO_MINUTES = 120_000;
@@ -193,7 +191,6 @@ export function evaluate(input: ObjectValue): Report {
       continue;
     }
     report.counts.eligible++;
-    // A replacement hold on ANOTHER claim never removes this ready claim from the ask population.
     const eligibility = Math.max(opened, ready);
     const deadline = eligibility + TWO_MINUTES;
     const enqueues = list(c.enqueues).filter(

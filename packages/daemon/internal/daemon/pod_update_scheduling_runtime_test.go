@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// These names are the production log contract consumed by this proof and the bounded report.
-// In particular, neither a runtime call nor a completed replacement is a scheduling decision.
 const (
 	schedulingEnqueueLog   = "supervise: pod update ask enqueued"
 	schedulingDecisionLog  = "supervise: pod update replacement decided"
@@ -48,13 +46,6 @@ func newSchedulingBarrier() *schedulingBarrier {
 
 func (b *schedulingBarrier) letGo() { b.letOnce.Do(func() { close(b.release) }) }
 
-// schedulingRuntime preserves the real Sandbox runtime's optional reading interfaces. ReadAct is
-// the real read, under the pod's launch turn, for every issue but the standing-records case's two
-// (failAct), whose reads it fails or holds without taking that turn: hiding the read, or taking
-// the turn in this wrapper, would hide recovery incorrectly forgetting a replacement whose call
-// has not reached that turn yet.
-// The type deliberately has no ReplaceIssuePod method; schedulingIssueRuntime adds it for the
-// fallback arm. A no-process hold must test absence of that capability, not a failing method.
 type schedulingRuntime struct {
 	runtime.Runtime
 	real         *sandbox.Runtime
@@ -66,11 +57,6 @@ type schedulingRuntime struct {
 	orphan       *schedulingBarrier
 	replacements map[string]*schedulingBarrier
 	awaiting     map[claim.Token]runtime.Locator
-	// failReplace, failAct and actHeldUntil make the slow-recovery case's standing records: a
-	// replacement call of a failReplace issue fails before it reaches the cluster, so its record
-	// stands, and each read of a failAct issue's acts fails, so the record stands again. A read
-	// fails at once, or, while actHeldUntil is ahead, at that time, as reads of an API server that
-	// does not answer would.
 	failReplace  map[string]bool
 	failAct      map[string]bool
 	actHeldUntil time.Time
@@ -87,8 +73,6 @@ func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (
 }
 
 func (r *schedulingRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	// The agent stand-in has no session store. This is the launcher's normal missing-session
-	// answer, not a fabricated successful resume; supervision must take its real fresh path.
 	return runtime.Locator{}, runtime.ErrSessionFileMissing
 }
 
@@ -128,8 +112,6 @@ func (r *schedulingRuntime) ReconcileOrphans(ctx context.Context, known []runtim
 			return ctx.Err()
 		}
 	}
-	// Only the split fixture substitutes process identity. The real runtime still reconciles
-	// and observes the actual physical process, never a fabricated locator.
 	actual := known
 	r.rig.mu.Lock()
 	if len(r.rig.aliases) > 0 {
@@ -162,10 +144,6 @@ func (r *schedulingRuntime) ReplacePod(ctx context.Context, k runtime.Known, due
 	}
 	if b != nil {
 		b.once.Do(func() { close(b.entered) })
-		// The actual call is normally bounded to one sweep interval. The proof's barrier is
-		// longer on purpose and ignores THAT context, not the rig's lifetime. Delegate with
-		// the original context after release: an expired call must fail and a later ordinary
-		// scheduling retry must finish. Do not take the real runtime's pod turn here.
 		select {
 		case <-b.release:
 		case <-r.rig.ctx.Done():

@@ -234,11 +234,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		}
 	})
 
-	// The pod-update scheduler runs apart from the sweep: neither its ask-only pass
-	// (settlePodUpdateAsks) nor its walk asks a role of a round open over its pod while the release
-	// holds, since the release asks the pod's roles itself, under its own round. The first pass
-	// after the mark is clear asks it. Either pass without its read of the mark asks the
-	// implementer while the release holds.
 	t.Run("the pod-update scheduler", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 		release := &projectRelease{}

@@ -23,7 +23,6 @@ func schedulingEntered(b *schedulingBarrier) bool {
 	}
 }
 
-// firstCall is the start of the issue's first runtime replacement call since opened.
 func (r *schedulingRig) firstCall(issue string, opened time.Time) (time.Time, bool) {
 	var first time.Time
 	for _, call := range r.replacementCalls(issue) {
@@ -34,10 +33,6 @@ func (r *schedulingRig) firstCall(issue string, opened time.Time) (time.Time, bo
 	return first, !first.IsZero()
 }
 
-// decidedAt is when the daemon first decided the issue's replacement in round, as the proof sees
-// it: the earlier of its first decision line and its first runtime replacement call since opened.
-// A build that writes no decision line makes that call as it decides, so a control is judged on
-// this time against the deadline, never on whether the line exists.
 func (r *schedulingRig) decidedAt(issue, round string, opened time.Time) (time.Time, bool) {
 	first, found := r.firstCall(issue, opened)
 	for _, line := range r.logLines(schedulingDecisionLog, round) {
@@ -48,7 +43,6 @@ func (r *schedulingRig) decidedAt(issue, round string, opened time.Time) (time.T
 	return first, found
 }
 
-// firstAskRow is the commit time of the first ask row of role in round.
 func (r *schedulingRig) firstAskRow(issue, round string, role claim.Role) (time.Time, bool) {
 	var first time.Time
 	for _, row := range r.askRows(issue, round, role) {
@@ -59,7 +53,6 @@ func (r *schedulingRig) firstAskRow(issue, round string, role claim.Role) (time.
 	return first, !first.IsZero()
 }
 
-// standingRecords is how many replacement records of the issue stand in the store.
 func (r *schedulingRig) standingRecords(issue string) int {
 	var n int
 	if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from pod_replacements where issue=$1`, issue).Scan(&n); err != nil {
@@ -76,7 +69,6 @@ func schedulingSeen(at time.Time, ok bool) string {
 }
 
 func TestPodUpdateSchedulingLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment and this proof measures wall-clock deadlines.
 	fixtureenv.Live(t)
 	const p = "SCHED-1"
 	const q = "SCHED-2"
@@ -144,8 +136,6 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	}
 	heldAt := time.Now().UTC()
 	fmt.Printf("ORPHAN-HELD at=%s\n", heldAt.Format(time.RFC3339Nano))
-	// All checkpoints below belong to this one wall-clock loop. No wait for P reaching its call,
-	// its ask or its decision can postpone Q's independent resume or omit Q's bound observation.
 	qCheckpoint := qo.Add(5 * time.Minute)
 	pResumed, qResumed, pEligible, qEligible, pEnded, qEnded := false, false, false, false, false, false
 	pAnswered, pAskChecked, qAskChecked, pDecisionChecked, qDecisionChecked := false, false, false, false, false
@@ -193,7 +183,6 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		if pEligible && !pEnded {
 			bc := r.stored(r.token(p, b))
 			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled && r.stored(r.token(p, c)).UpdateTaskedAt != nil {
-				// C may answer only AFTER B ended and reported. Its own turn then ends and reports.
 				r.tell(r.token(p, c), schedulingPlan{Answer: pr, Report: true})
 				pEnded = true
 			}
@@ -302,9 +291,6 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		return false
 	})
 	r.checkDurations(p, qb.Add(schedulingLimit))
-	// P's held call outlives its own deadline, so where it fails, P's round is decided again after
-	// its bound: the round was not over at its bound, and its in-flight replacement held it
-	// (finish records that operation as a hold).
 	for _, line := range r.logLines(schedulingDecisionLog, pr) {
 		if at, ok := schedulingLineTime(line, "decidedAt"); ok && at.After(pb) {
 			delete(pRow, "endedBeforeBound")
@@ -325,7 +311,6 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 // the control built from the change before its finish of standing records left the walk's turn:
 // it must miss C's ask and Q's runtime call by at least 30 s.
 func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment and this proof measures wall-clock deadlines.
 	fixtureenv.Live(t)
 	const q, r1, r2 = "SCHED-40", "SCHED-41", "SCHED-42"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
@@ -368,8 +353,6 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		t.Fatalf("setup: the replacement calls of %v failed with their records standing at %v, want each", standing, failedAt)
 	}
 
-	// B keeps a turn open as the main case's setup barrier, so Q's round cannot end while its
-	// released C has no process: a released claim holds no round, and A and B alone answer.
 	for _, role := range []claim.Role{a, b} {
 		r.tell(r.token(q, role), schedulingPlan{Turn: "open"})
 	}
@@ -427,7 +410,6 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		if cRow != nil && !cEnded {
 			bc := r.stored(r.token(q, b))
 			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled && r.stored(cToken).UpdateTaskedAt != nil {
-				// C ends its turn without answering and reports, as Q's C does in the main case.
 				r.tell(cToken, schedulingPlan{Report: true})
 				cEnded = true
 			}
@@ -490,9 +472,6 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 				startedAt.Before(qb) && !completedAt.Before(held.Add(-2*time.Second))
 		}
 		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, its end, and seconds within one second of the time between them, across the held read")
-		// No decision of any round of the standing issue, and no runtime replacement call for it,
-		// after the failed call that left its record standing: every read of its act fails, so the
-		// record stands to the end of the case.
 		var late []string
 		for _, line := range r.logLines(schedulingDecisionLog, "") {
 			if line["issue"] != issue {
@@ -537,9 +516,6 @@ func (r *schedulingRig) completed(row map[string]any) bool {
 	return read && "pod:"+pod != row["round"]
 }
 
-// recordCompletions sets row's completions to every replacement call of its issue that ended
-// without an error, and answers how many there are. A read of an act replaces nothing, so it is no
-// completion.
 func (r *schedulingRig) recordCompletions(row map[string]any) int {
 	var completions []map[string]any
 	for _, call := range r.replacementCalls(row["issue"].(string)) {
@@ -551,7 +527,6 @@ func (r *schedulingRig) recordCompletions(row map[string]any) int {
 	return len(completions)
 }
 
-// replacementCalls is every runtime call that replaces the issue's pod, by process or by issue.
 func (r *schedulingRig) replacementCalls(issue string) []schedulingCall {
 	return slices.DeleteFunc(r.calls(issue), func(call schedulingCall) bool {
 		return call.Method != "ReplacePod" && call.Method != "ReplaceIssuePod"
@@ -586,8 +561,6 @@ func (r *schedulingRig) checkUnanswered(line map[string]any, token claim.Token) 
 	r.require("Q-unanswered-C", found && len(rows) == 1, "C must be the only unanswered claim")
 }
 
-// schedulingPassSteps is, for each mode of a completed scheduling pass, whether the pass logs the
-// duration of each step: a pass logs its own mode's steps and none of the other mode's.
 var schedulingPassSteps = map[string]map[string]bool{
 	"walk": {"claimsSeconds": true, "walkSeconds": true, "asksSeconds": false, "dispatchSeconds": true},
 	"asks": {"claimsSeconds": true, "walkSeconds": false, "asksSeconds": true, "dispatchSeconds": false},

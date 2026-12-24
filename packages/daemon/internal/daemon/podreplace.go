@@ -354,9 +354,6 @@ type standingWalk struct {
 }
 
 func (s *supervision) standingReplacements(ctx context.Context, claims []supervise.Claim) (standingWalk, error) {
-	// Take this snapshot before reading records. An operation can finish and post its end beside
-	// this pass; an issue active at this read stays excluded for the whole pass, even if its
-	// goroutine has returned by the time the pass reaches its record.
 	active, marked := s.podOperationMarks()
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
@@ -429,7 +426,6 @@ func (s *supervision) decideStanding(ctx context.Context, f standingRecords, rea
 	holds := false
 	var h handOn
 	went := map[string]bool{}
-	// read is each act this finish has read.
 	read := map[runtime.RecordedAct]bool{}
 	for i, r := range f.records {
 		if ctx.Err() != nil {
@@ -482,8 +478,6 @@ func (s *supervision) decideStanding(ctx context.Context, f standingRecords, rea
 	return h, holds
 }
 
-// finishRecord is decideStanding's read of r's act, and what that read decides of r and of each
-// record its finish takes: it answers whether r stands after it.
 func (s *supervision) finishRecord(ctx context.Context, f standingRecords, r standingRecord, keys []actKey, went map[string]bool, attrs []any) bool {
 	state, err := s.readAct(ctx, r.PodReplacement)
 	switch {
@@ -518,26 +512,10 @@ func (s *supervision) finishRecord(ctx context.Context, f standingRecords, r sta
 	return true
 }
 
-// holdsRound is decideStanding's rule for r, a record that stands or stands unread and is not the
-// walk's: whether it records a round of its issue that is not over over the walk's claims.
 func (s *supervision) holdsRound(f standingRecords, r standingRecord) bool {
 	return r.rec.Round != "" && !s.roundOver(f.issue, f.claims, r.rec.Round)
 }
 
-// finishStanding finishes one issue's standing records, reading each act (decideStanding), on a
-// goroutine of its own that the walk registered active, so no walk decides the issue and the
-// controller's request opens no round over its pod until it returns: a round there must neither
-// read a pod its replacement took again, nor keep it, nor end as a pod that went without its
-// round (GPT-6.1 Sol's point 1 at 0259f8af). Each finish logs how long it took, which is how long
-// the issue stayed out of the walk's decisions and the controller's requests.
-//
-// It answers whether a record it leaves standing holds the issue's round (decideStanding's rule),
-// from what it did to each record and with no new read of the store. Where none holds, the walk
-// decides the issue at once (endPodOperation), as it did when it finished the records itself
-// before deciding its issues, so a round whose failed call took nothing is tried again, and told
-// to the controller past its bound, at the walk after the finish and not a sweep later, and a
-// record of no round that the runtime cannot read keeps no round of the issue from opening or
-// being decided.
 func (s *supervision) finishStanding(ctx context.Context, f standingRecords) bool {
 	started := time.Now().UTC()
 	defer func() {

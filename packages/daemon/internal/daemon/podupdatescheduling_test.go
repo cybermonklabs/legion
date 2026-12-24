@@ -57,8 +57,6 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 		t.Fatalf("active records = %+v, error %v, want one before the runtime turn", standing, err)
 	}
 
-	// The released claim already records the round. Its new ready session is still owed an
-	// ask while the operation waits outside the launch turn, but no PodUpdateOpen may race an end.
 	rig.wakesInto(claim.RoleTester, podUpdatePod)
 	for range 2 {
 		if operations := rig.s.walkPodUpdates(rig.ctx, rig.snapshot(), true); len(operations) != 0 {
@@ -115,7 +113,6 @@ func TestPodUpdateAskSettleDoesNotOpenOrReopenRounds(t *testing.T) {
 	}
 	release()
 	rig.awaitClaim(claim.RoleImplementer, "the pending end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	// Even a stale tick's input must reread the now-ended machine and must never post an open.
 	rig.s.settlePodUpdateAsks(rig.ctx, claims)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
@@ -177,8 +174,6 @@ func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {
 	rig := newPodUpdateRig(t, delivered, unmarked)
 	rig.settleAll()
 	rig.clockAt(podUpdateBound)
-	// A row with neither claim nor role makes the real queued-ask read fail to scan its NULL
-	// recipient. Other store reads and writes remain available, including the fresh hold gates.
 	enqueueOutbox(t, rig.pool, rig.records, record.OutboxRow{
 		Kind: record.OutboxKindUpdateAsk, Issue: podUpdateIssue, NextAt: rig.clock.Now(),
 		Payload: []byte(`{"round":"` + podUpdateRound + `"}`),
@@ -231,10 +226,6 @@ func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {
 	})
 }
 
-// staleDriftRuntime answers each claim's first drift read under stored reads with the error the
-// claim's read cached while the API server did not answer, as the sandbox runtime answers a slot's
-// last answer and starts its next read. The API server answers again, so that read refreshes the
-// claim's answer, and the claim's next stored read is fresh.
 type staleDriftRuntime struct {
 	*fake.Runtime
 	mu    sync.Mutex
@@ -319,7 +310,7 @@ func (r *blockedSchedulingRuntime) ReconcileOrphans(ctx context.Context, _ []run
 func (r *blockedSchedulingRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
 	if k.Claim == r.held {
 		r.callOnce.Do(func() { close(r.callEntered) })
-		<-r.release // Deliberately outside the fake's pod turn, as the live proof's runtime barrier is.
+		<-r.release
 	}
 	return r.Runtime.ReplacePod(ctx, k, due)
 }
@@ -342,7 +333,6 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
 	testwait.Receive(t, "orphan work to block", blocked.orphanEntered)
 	testwait.Receive(t, "the first replacement to block independently of orphan work", blocked.callEntered)
-	// Require a later walk to decide the second round, rather than dispatching both together.
 	rig.clock.advance(podUpdateGrace + time.Minute)
 	testwait.Eventually(t, "the other issue to replace while both calls stay blocked", func() bool {
 		for _, call := range rig.rt.CallsOf("ReplacePod") {
@@ -365,9 +355,6 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	}
 }
 
-// slowActRuntime fails the replacement call of one claim, so the round's record stands, and holds
-// every read of that issue's acts (ReadAct) until the test releases it, as an API server that does
-// not answer would hold the sandbox runtime's two reads.
 type slowActRuntime struct {
 	*fake.Runtime
 	failed  claim.Token
@@ -450,18 +437,12 @@ func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.
 	}
 }
 
-// seamStore is the machines' store with the claim writes and reads of one claim failed or changed,
-// as a database that loses its connection, refuses a row, or answers a read of the row with another
-// process than memory holds does. Until token is set it changes nothing.
 type seamStore struct {
 	supervise.Store
-	mu    sync.Mutex
-	token claim.Token
-	// putErr fails each PutClaim of token while it is set, and only the next one where putOnce.
-	putErr  error
-	putOnce bool
-	// otherProcess answers token's next ReadClaim with the row's process under another
-	// incarnation, once.
+	mu           sync.Mutex
+	token        claim.Token
+	putErr       error
+	putOnce      bool
 	otherProcess bool
 	reads        int
 }
@@ -512,12 +493,6 @@ func (s *seamStore) readCount() int {
 	return s.reads
 }
 
-// seamRuntime is the rig's runtime with the reads one seam holds. Every drift read of unread's
-// pod fails, as an API server that does not answer for that pod fails it. pending's drift read
-// stands in for a narrowed pod's read of its slots' Secrets: under runtime.StoredReads it answers
-// runtime.ErrReadPending until answer, and outside them it waits for release. The read of
-// repoHeld's pod's repository outside stored reads, a controller request's, waits for its context
-// or release.
 type seamRuntime struct {
 	*fake.Runtime
 	unread, pending, repoHeld claim.Token
@@ -567,8 +542,6 @@ func (r *seamRuntime) PodRepository(ctx context.Context, k runtime.Known) (strin
 	return r.Runtime.PodRepository(ctx, k)
 }
 
-// answer lands pending's read: later stored reads answer its drift, and the reading that found it
-// pending is called back (landed), as the sandbox runtime calls it once a slot's first read lands.
 func (r *seamRuntime) answer() {
 	r.mu.Lock()
 	r.answered = true
@@ -579,7 +552,6 @@ func (r *seamRuntime) answer() {
 	}
 }
 
-// seamCase is one row's rig: issues A, B and C, an architect each, A's or C's holding the seam.
 type seamCase struct {
 	t       *testing.T
 	rig     *fleetRig
@@ -591,7 +563,6 @@ type seamCase struct {
 	reread  chan struct{}
 }
 
-// updateStalledOf is the issue of every update-stalled notice the walks queued, oldest first.
 func (sc *seamCase) updateStalledOf() []string {
 	sc.t.Helper()
 	var issues []string
@@ -607,8 +578,6 @@ func (sc *seamCase) updateStalledOf() []string {
 	return issues
 }
 
-// toldMarkLands walks until A's architect carries the told mark: each walk past A's bound tells
-// A's round again while no claim of it carries one.
 func (sc *seamCase) toldMarkLands(what string) {
 	sc.t.Helper()
 	testwait.Eventually(sc.t, what, func() bool {
@@ -652,18 +621,12 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 	t.Parallel()
 	const fleetIssueC = "LEGION-421"
 	for _, row := range []struct {
-		name string
-		// beforeBound runs before C drifts and before the clock passes the bounds of A's and B's
-		// rounds, which the first walk opened.
+		name        string
 		beforeBound func(sc *seamCase)
-		// seam holds the row's seam and answers its release.
-		seam func(sc *seamCase) func()
-		// tells is whether the walk past the bounds tells the controller of A's round.
-		tells bool
-		// held checks what the row requires while its seam still holds.
-		held func(sc *seamCase)
-		// after checks what the seam owes once released.
-		after func(sc *seamCase)
+		seam        func(sc *seamCase) func()
+		tells       bool
+		held        func(sc *seamCase)
+		after       func(sc *seamCase)
 	}{
 		{
 			name:  "lock",
@@ -728,8 +691,6 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 			},
 			after: func(sc *seamCase) {
 				testwait.Receive(sc.t, "A's machine to end its rebuild once the runtime stopped the process its row does not record", sc.reread)
-				// A read after a refused write holds the claim's writes back for one probe interval
-				// (supervise's writesWaitUntil), which a walk's mark meets as busy.
 				sc.rig.clock.advance(time.Second)
 				sc.toldMarkLands("a walk after A's machine rebuilt over its row to write the told mark")
 			},
@@ -846,8 +807,6 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 				t.Fatalf("read the claims for the walk: %v", err)
 			}
 
-			// Cleanups run last first, so the wait for the walk is registered before the release a
-			// failed row's walk may still wait on.
 			walked, started := make(chan struct{}), false
 			t.Cleanup(func() {
 				if started {
@@ -893,11 +852,6 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 	}
 }
 
-// sideBySideReads holds a connection of the store's pool, under the context the scheduler gave the
-// operation of holder's issue, while it reads that issue's act, and reads the other issue's act only
-// once that connection is held, as two operations of one walk take connections side by side. Each
-// act reads not made, so each read forgets its record through the store under its own operation's
-// context.
 type sideBySideReads struct {
 	*fake.Runtime
 	pool      *pg.Pool
@@ -1010,9 +964,6 @@ func TestPodUpdateSchedulerWalksAgainOnceAFinishClearsItsIssue(t *testing.T) {
 	}
 }
 
-// staggeredActs answers every read of the acts of the issues it holds uncertain, as the sandbox
-// runtime answers a Suspended Sandbox's volume act, and holds each issue's first read until the
-// test lets it go (letGo), so two finishes end apart; every later read answers at once.
 type staggeredActs struct {
 	*fake.Runtime
 	mu      sync.Mutex
@@ -1097,8 +1048,6 @@ func TestPodUpdateTwoIssuesWhoseLaunchRecordsReadUncertainDoNotKeepTheSchedulerW
 		}
 		return n
 	}
-	// The periodic walks come at 20 s and 40 s: the window below, which opens once the walk B's
-	// finish asks for has passed, closes long before the second periodic walk.
 	rig.s.plan.orphanSweep = 20 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(1)

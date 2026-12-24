@@ -9,13 +9,6 @@ import (
 	"testing"
 )
 
-// The daemon of this tree refuses dispatch_url on the shared dispatch_token_file bearer
-// (sharedBearerRefusal), so its proof daemon is on dispatch_token_broker as every kind proof's
-// is: runtime.kubernetes.agent_secrets is the run's kind broker (lib/kind-broker.sh), whose
-// exchange every pod carries; the daemon trades its own Dispatch token at the package's broker
-// (bootEnviron); and the Dispatch stand-in answers the calls only such a daemon makes. Under
-// kubernetes no launch carries a Dispatch token, so the file drops the bearer's file, which the
-// loader refuses beside the broker.
 func init() {
 	schedulingBroker = func(t *testing.T, path string) func(http.Handler) http.Handler {
 		t.Helper()

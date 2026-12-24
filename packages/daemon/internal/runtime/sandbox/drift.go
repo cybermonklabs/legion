@@ -240,9 +240,6 @@ func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles
 	return r.drift(ctx, name, podUID, roles, issue)
 }
 
-// A stored reading visits every slot before it answers a failure, so each slot starts its next
-// read in the same walk; a live read answers its first failure at once, since the later slots
-// would change nothing it answers and wait up to apiTimeout each.
 func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
@@ -324,8 +321,6 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	return drifted, nil
 }
 
-// podSlotHolders reads the stored claims of pod's issue once, at its first call, for every slot of
-// pod that asks (slotHolders).
 func (r *Runtime) podSlotHolders(ctx context.Context, pod *corev1.Pod) func() (map[slotKey]slotHolder, error) {
 	var holders map[slotKey]slotHolder
 	return func() (map[slotKey]slotHolder, error) {
@@ -342,17 +337,6 @@ func (r *Runtime) podSlotHolders(ctx context.Context, pod *corev1.Pod) func() (m
 	}
 }
 
-// narrowedOwners is narrowedGhOwners for drift. Its read of the slot's Secret is a live read of the
-// API server, which waits up to apiTimeout, so a reading that waits on no such read
-// (runtime.StoredReads), the pod-update walk's, which decides every issue after the one it reads,
-// takes the slot's last completed answer instead (narrowedReads), and starts the slot's next read
-// where none is in flight. A walk that skips the issue, as it does while a replacement of its pod
-// or the finish of one runs, starts no read, so the first answer a walk takes after such a skip is
-// not necessarily fresh. A slot with no answer yet is runtime.ErrReadPending, and only its first
-// answer calls the reading's landed, so the walk reads it again then rather than a walk later; a
-// read that refreshes a held answer calls nothing. A read that fails is an answer too, its error,
-// so a slot is pending only until its first read ends. uid is the Sandbox's, which the slot's
-// Secret must name as its owner; answers and reads are kept by the pod's own uid (narrowedSlot).
 func (r *Runtime) narrowedOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
 	holders func() (map[slotKey]slotHolder, error)) (movedAddress, bool, error) {
 	landed, stored := runtime.StoredReads(ctx)
@@ -369,28 +353,19 @@ func (r *Runtime) narrowedOwners(ctx context.Context, pod *corev1.Pod, uid types
 	return answer.moved, answer.lacks, answer.err
 }
 
-// narrowedAnswerLife is how long a slot's answer stays unasked before it goes, so a pod that is
-// gone leaves nothing behind.
 const narrowedAnswerLife = time.Hour
 
-// narrowedReads is the last answer narrowedGhOwners gave each slot of each pod, read off the
-// pod-update walk's path (narrowedOwners), and which slots such a read runs for now: one at a time
-// for each slot.
 type narrowedReads struct {
 	mu      sync.Mutex
 	answers map[narrowedSlot]narrowedAnswer
 	reading map[narrowedSlot]bool
 }
 
-// narrowedSlot is one slot of one pod, by the uid of the pod itself rather than of its Sandbox: a
-// pod the Sandbox makes again is built from the template as it stands then, so neither an answer
-// nor a read of the pod before it says anything of its projection.
 type narrowedSlot struct {
 	pod  types.UID
 	role claim.Role
 }
 
-// narrowedAnswer is one answer of narrowedGhOwners, and when a reading last asked for it.
 type narrowedAnswer struct {
 	moved movedAddress
 	lacks bool
@@ -398,9 +373,6 @@ type narrowedAnswer struct {
 	asked time.Time
 }
 
-// take answers slot's last answer, and whether there is one, and starts read for slot on a
-// goroutine of its own where none runs, under lifetime, the runtime's, and apiTimeout, so no pass
-// of the walk cuts it off. Where slot had no answer, landed is called once read's answer is held.
 func (n *narrowedReads) take(slot narrowedSlot, now time.Time, lifetime context.Context, landed func(),
 	read func(context.Context) narrowedAnswer) (narrowedAnswer, bool) {
 	n.mu.Lock()

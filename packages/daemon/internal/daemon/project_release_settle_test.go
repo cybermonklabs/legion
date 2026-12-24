@@ -110,17 +110,12 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
 	next := r.restart()
-	// The next boot is another process, whose release mark is clear: a release leaves its mark set
-	// until its own process ends, and restart copies the first daemon's plan.
 	next.s.plan.release = &projectRelease{}
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
 	claims, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims at the next boot: %v", err)
 	}
-	// The scheduler's walk reads the standing records and finishes them (standingReplacements,
-	// finishStanding), as the next boot's first walk pass does. Its read is held until it is seen,
-	// so a walk that reads no record fails here instead of finding no notice.
 	letGo := next.holdRecords(recordReads)
 	walked := make(chan struct{})
 	go func() {

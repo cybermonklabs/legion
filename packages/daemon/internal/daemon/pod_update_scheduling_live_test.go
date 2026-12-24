@@ -42,10 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The daemon, Postgres, Sandbox runtime, launchers, shims and gVisor pods are real.
-// Only agents and external APIs are stand-ins. No case calls a reconcile/walk helper manually.
-// The nil-default boot seams retain the configured factory's launch hooks. The probe seam stands in
-// for the image probe on that concrete runtime: the roles run the stub agent, never Oh My Pi.
 type schedulingRig struct {
 	t               *testing.T
 	ctx             context.Context
@@ -93,11 +89,6 @@ func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owne
 	return (outboxTokens{}).ReadToken(ctx, app, owner)
 }
 
-// schedulingBroker puts the daemon on dispatch_token_broker over the run's kind broker: it edits
-// the legion.yaml at path before the load and answers the wrapper of the Dispatch stand-in. Only a
-// tree whose daemon refuses dispatch_url on the shared bearer sets it
-// (pod_update_scheduling_broker_test.go); a historical control's daemon boots on that bearer, and
-// its tree has no broker stand-in, so the script copies that file into no control's tree.
 var schedulingBroker func(t *testing.T, path string) func(http.Handler) http.Handler
 
 func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim.Role) *schedulingRig {
@@ -118,9 +109,6 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	r.logger = slog.New(slog.NewJSONHandler(r.log, nil))
 	dir := filepath.Join(r.work, "configuration")
 	host := os.Getenv("LEGION_E2E_STREAM_HOST")
-	// startDaemonLoggingFor reads /healthz on loopback, so the daemon listens on every address;
-	// pods reach the worker stream at advertise_host and the HTTP API at daemon_url, both the
-	// driver's kind-network address. The loader validates the final file, bind rewrite included.
 	path := writeBurstableLiveConfig(t, dir, schedulingProject, host, os.Getenv("LEGION_E2E_IMAGE"),
 		os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT"), schedulingResources+"advertise_host: "+host+"\n")
 	written, err := os.ReadFile(path)
@@ -153,9 +141,6 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		cfg.WorkerWakesPerMinute = 1
 	}
 	if os.Getenv("LEGION_E2E_CASE") == "noprocess" {
-		// Every role of the no-process case is suspended with no process for longer than the idle
-		// period, and the idle release would then delete the pod the case holds readable, ending the
-		// round as a gone pod. The release is not what the case observes, so it is off here.
 		cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
 	}
 	cfg.ControllerWakeInterval = time.Hour
@@ -177,8 +162,6 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		t.Fatal(err)
 	}
 	r.board = newLiveDispatch(t, cfg.Project)
-	// This board's shared default repository is not cloned: translate its wire value to the
-	// same small public repository all the kind proof's actual pods provision.
 	boardServer := httptest.NewServer(board(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		recorder := httptest.NewRecorder()
 		r.board.ServeHTTP(recorder, req)
@@ -205,11 +188,8 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		if strings.HasPrefix(req.URL.Path, "/repos/") && req.Method == http.MethodGet {
 			switch rest := strings.TrimPrefix(req.URL.Path, "/repos/"+schedulingRepository.String()); {
 			case rest == "/git/ref/heads/master":
-				// A launch reads the repository's role file at the commit its default branch
-				// stands at (repositoryRoles.fetch): that commit first, then the file.
 				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/master", "object": map[string]string{"sha": schedulingRepositoryHead}})
 			case strings.HasPrefix(rest, "/contents/"):
-				// The repository holds no Legion role file, so each launch composes Legion's own.
 				w.WriteHeader(http.StatusNotFound)
 			default:
 				_ = json.NewEncoder(w).Encode(map[string]any{"full_name": schedulingRepository.String(), "default_branch": "master"})
@@ -229,8 +209,6 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		t.Fatal(err)
 	}
 	recordOutboxWrites(t, r.st.Pool())
-	// created_at is the row's own, which the head's daemon writes into an ask's publish key; the
-	// capture's clock reading is a later instant.
 	for _, statement := range []string{
 		`alter table outbox_written add column captured_at timestamptz not null default clock_timestamp(), add column created_at timestamptz`,
 		`create or replace function record_outbox_write() returns trigger language plpgsql as $$
@@ -328,8 +306,6 @@ func (r *schedulingRig) serveControl(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		r.listener.holds(string(ready.Claim), ready.Session)
-		// Registration completed, but the agent has not yet sent ready. Preserve the independent
-		// unasked/unanswered identity snapshot before readiness can wake scheduling.
 		candidate := r.stored(ready.Claim)
 		r.mu.Lock()
 		r.candidates[ready.Claim] = candidate
@@ -389,8 +365,6 @@ func (r *schedulingRig) boot() {
 				return bootprobe.ImageReport{}, fmt.Errorf("the image probe stand-in was handed %T, not the *sandbox.Runtime boot built", built)
 			}
 			r.logger.Info("scheduling proof: the image probe is stood in for; roles run the stub agent and no Oh My Pi")
-			// The script requires this line in every case's driver log: r.logger reaches the
-			// evidence only when the case finishes, so a case that fails earlier would show no run.
 			fmt.Printf("IMAGE-PROBE-STAND-IN runtime=%T\n", built)
 			return bootprobe.ImageReport{}, nil
 		},
@@ -472,9 +446,6 @@ func (r *schedulingRig) tell(token claim.Token, plan schedulingPlan) {
 	r.mu.Unlock()
 }
 
-// quietAgents is an explicit fixture restart protocol, not a retry of failed HTTP requests.
-// Each live agent acknowledges only after its earlier daemon posts have completed. Unexpected
-// transport errors and non-2xx responses still fail the agent instead of being hidden.
 func (r *schedulingRig) quietAgents() {
 	var sessions []string
 	r.mu.Lock()
@@ -523,9 +494,6 @@ func (r *schedulingRig) action(token claim.Token, verb string) {
 	}
 }
 
-// suspendBy suspends token's claim as by. A claim whose agent is in a turn, such as the phase task
-// a relaunched worker is given at its registration, holds the suspension until that turn ends
-// (supervise.ErrSuspendHeld), so the claim is waited for either way.
 func (r *schedulingRig) suspendBy(token claim.Token, by supervise.SuspendSource) {
 	machine, ok := r.sup.Machine(token)
 	if !ok {
@@ -617,8 +585,6 @@ func schedulingLineTime(line map[string]any, key string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// sameSchedulingTime compares a live machine's nanosecond timestamp with the independently
-// persisted timestamptz snapshot at PostgreSQL's microsecond precision. Deadlines are not rounded.
 func sameSchedulingTime(live, stored time.Time) bool {
 	return live.Truncate(time.Microsecond).Equal(stored.Truncate(time.Microsecond))
 }
@@ -678,10 +644,6 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	}
 	r.require("enqueue-log/"+string(token), len(enqueues) == 1, "one matching structured production enqueue line required")
 	row["enqueues"] = enqueues
-	// A publication is this claim's ask when its key names one of the claim's ask rows, whatever
-	// its topic (namesAskRow): the control trees' daemons key it with the row's id last, the head's
-	// with the row's id and then its created_at. So an ask sent to another topic is listed here,
-	// and the report counts it as a wrong topic.
 	asks := map[string]string{}
 	for _, written := range rows {
 		asks[written["rowId"].(string)] = strconv.FormatInt(written["rowCreatedAt"].(time.Time).UnixMicro(), 10)
@@ -782,7 +744,6 @@ func (r *schedulingRig) finish() {
 	bundle := map[string]any{"schema": 1, "source": "fixture", "observedAt": time.Now().UTC(), "observationStarted": r.started,
 		"clockKnown": true, "provenance": map[string]any{"revision": os.Getenv("LEGION_E2E_REVISION"), "image": os.Getenv("LEGION_E2E_IMAGE"), "configuration": api.SettingsOf(r.cfg)},
 		"claims": r.selected, "rounds": r.rounds, "slowSteps": r.slowSteps, "snapshots": r.snapshots, "runtimeCalls": r.rt.observations(), "failures": failed}
-	// JSON arrays stay arrays even when the base control produces no event.
 	for _, key := range []string{"claims", "rounds", "slowSteps", "snapshots"} {
 		if bundle[key] == nil {
 			bundle[key] = []any{}
@@ -804,21 +765,6 @@ func (r *schedulingRig) finish() {
 	}
 }
 
-// fillRound gives row, once observation ends, what its round did over the whole run: every
-// decision line of the round, every completion of its issue's replacement, and, as a hold, each
-// replacement operation of the round that a later decision of the round follows, so the report
-// judges a decision made while that replacement was in flight as one that crossed it. The
-// deadline checks of each case read the lines at their own moment; a decision after them, such as
-// one after a replacement call failed, is in the row all the same.
-//
-// The hold starts at the operation's first runtime replacement call, which follows the operation's
-// own decision: the operation line's startedAt precedes that decision, and the report reads times
-// to the millisecond, so a hold from startedAt would cross the decision that made it. An operation
-// that made no call replaced nothing, and holds nothing. The hold ends where the issue stopped
-// being held for that replacement: the operation line's completedAt, or, where its record stood
-// past it, the completedAt of the last finish of the issue's standing records before the round's
-// next decision. A hold that ends after the round's bound is its last hold cleared, from which the
-// report counts the decision deadline.
 func (r *schedulingRig) fillRound(row map[string]any) {
 	round, issue := row["round"].(string), row["issue"].(string)
 	decisions := r.logLines(schedulingDecisionLog, round)
@@ -873,7 +819,6 @@ func (r *schedulingRig) fillRound(row map[string]any) {
 	row["holds"] = holds
 }
 
-// assertPod checks the API server, not the stub or the fake runtime, for the pod's gVisor class.
 func (r *schedulingRig) assertPod(token claim.Token) {
 	c := r.stored(token)
 	if c.Locator == nil || c.Locator.Sandbox == nil {

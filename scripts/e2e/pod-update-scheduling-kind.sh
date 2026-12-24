@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Real wall-clock pod-update scheduling proof. Run on an amd64 Linux host with Docker privilege,
-# never in an issue pod. See docs/pod-update-scheduling-kind.md. All arms/cases are collected even
-# when the checkout is expected red; a setup error is never accepted as a negative control.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${TMPDIR:-${RUNNER_TEMP:?set TMPDIR to a scratch directory}}
@@ -27,8 +24,6 @@ pg=$cluster-pg
 nats=$cluster-nats
 driver=$cluster-driver
 base=b7563a8277b6f7c0f422231635dc920d5f053ce0
-# standing is this change before its finish of standing replacement records left the walk's turn:
-# the control of the standing-records case, which needs no seam laid over it.
 standing=9b6ba5cb924b896dee803de008261bf209a4629a
 head_revision=$(git -C "$root" rev-parse HEAD)
 image=${LEGION_E2E_IMAGE:-}
@@ -37,15 +32,11 @@ check=prerequisites
 started=$SECONDS
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 export GOCACHE=$work/cache/go-build GOMODCACHE=$work/cache/go-mod
-# The EXIT trap removes $work; Go otherwise makes its module cache read-only.
 export GOFLAGS=-modcacherw
 mkdir -p "$GOCACHE" "$GOMODCACHE"
 note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 begin() { check=$1; printf '== %s\n' "$check"; }
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement, which the failed accumulator's exit stands
-# before. A run a signal ended reads FAIL, and the teardown keeps the cluster's evidence for it.
 cleanup() {
   local status=$?
   docker rm -f -v "$driver" "$nats" "$pg" >/dev/null 2>&1 || true
@@ -87,27 +78,14 @@ done
 mkdir "$work/base" "$work/partial" "$work/holdgate" "$work/standing"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
 git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
-# Only current fixture files are laid over the exact base and standing trees; no scheduling fix is copied.
-# The broker file is the head tree's alone: those trees' daemons boot on the shared Dispatch bearer.
 for fixture in "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go; do
   [ "${fixture##*/}" = pod_update_scheduling_broker_test.go ] && continue
   cp "$fixture" "$work/base/packages/daemon/internal/daemon/"
   cp "$fixture" "$work/standing/packages/daemon/internal/daemon/"
 done
 cp -a "$work/base/." "$work/partial/"
-# The hold-gate mutant is a copy of the checkout's working source, the scheduler fix included.
-# Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
 tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
 
-# Mutations are restricted to scratch trees. Base/partial receive only three nil-default test
-# seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
-# and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
-# has. Their copied holds fixture's one pause-hold read is adapted to the base store's older
-# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The standing
-# tree's copied live fixture is adapted to its token source, whose ReadToken still takes a
-# repository list. The partial-fix loop deliberately leaves runtime replacements inline in
-# unchanged reconcilePodUpdates. The H mutant bypasses the preserved suspension gate shared by the
-# new scheduling entry point; the runtime's final check stays real.
 bun - "$work/base" "$work/partial" "$work/holdgate" "$work/standing" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
 const [base,partial,holdgate,standing]=process.argv.slice(2);
@@ -212,10 +190,6 @@ run_case() {
   mkdir -p "$dir/home" "$dir/tmp"
   docker exec "$pg" createdb -U postgres "$db"
   (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/%s?sslmode=disable\n' "$pg" "$db" >"$work/driver.env")
-  # The worker image has the real git/jj the whole daemon's boot needs; busybox alone does not.
-  # It has no `ip` (no iproute2, and its busybox installs no applet links), so the driver reads
-  # its IPv4 address on the kind network from the /etc/hosts entry Docker writes for its hostname,
-  # through getent, which the essential libc-bin package installs.
   # shellcheck disable=SC2016
   docker run --rm --name "$driver" --network kind --cpus 2 --memory 3g --user "$(id -u):$(id -g)" \
     --entrypoint /bin/bash -v "$work:$work" -v "$evidence:$evidence" \
@@ -228,8 +202,6 @@ run_case() {
     --env-file "$work/driver.env" "$image" -c \
     'LEGION_E2E_STREAM_HOST=$(getent ahostsv4 "$(cat /etc/hostname)" | awk "NR==1{print \$1}"); [ -n "$LEGION_E2E_STREAM_HOST" ] || { echo "the driver container has no IPv4 address for its hostname $(cat /etc/hostname)" >&2; exit 1; }; export LEGION_E2E_STREAM_HOST; exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
     scheduling-driver "$work/$arm.test" "$test" 2>&1 | tee "$dir/driver.log" || status=$?
-  # Every arm's daemon boots past the image probe only through the driver's stand-in, which prints
-  # this marker to the driver log the moment it runs, even when the case fails afterwards.
   grep -Fq 'IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime' "$dir/driver.log" ||
     { note "$arm-$variant: the driver log shows no run of the image-probe stand-in"; failed=1; }
   if [ "$arm" = head ]; then
@@ -242,8 +214,6 @@ run_case() {
     if [ "$status" -eq 0 ] || ! grep -Fq 'OBSERVATIONS-COMPLETE' "$dir/driver.log"; then
       note "$arm control failed to reach its assertion boundary (status $status)"; failed=1
     fi
-    # A control is judged on the times it reached: a committed ask row, a runtime replacement
-    # call or a decision line against its deadline, never a log line an old build does not write.
     case $arm in
       holdgate)
         grep -Fq 'FAIL hold-crossed/holding:' "$dir/driver.log" || { note 'hold control did not reject crossing H'; failed=1; }
@@ -263,14 +233,10 @@ run_case() {
         ;;
     esac
   fi
-  # Each next case starts with its own database, NATS reset and no Sandbox from the previous case.
   kind_k -n legion delete sandboxes --all --wait=true --timeout=300s
   kind_k -n legion delete persistentvolumeclaims --all --wait=true --timeout=300s
 }
 
-# The head cases run before the controls, head-main and then the others shortest first, so a setup
-# fault that every case shares shows in the first case's log; the controls' expected failures come
-# last.
 run_case head main TestPodUpdateSchedulingLive
 run_case head records TestPodUpdateSchedulingRecordsLive
 for variant in gone fallback restart nearbound holding noprocess unread split pause; do

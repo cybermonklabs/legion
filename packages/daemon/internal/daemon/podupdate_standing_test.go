@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// actAnswer is how actReads answers the read of an act.
 type actAnswer int
 
 const (
@@ -26,12 +25,6 @@ const (
 	readMade
 )
 
-// actReads answers the read of each act whose target answers names as it says, as the sandbox
-// runtime answers a Suspended Sandbox's volume act (uncertain), an API server that refuses the read
-// (fails), a turn another holds (busy), a target still in use (not made) and a target gone (made);
-// every other read is the fake's. delay runs before each read it answers, so a test can make each
-// read take time on the rig's clock, and first runs before the first read it answers, so a test can
-// have another act's finish take records while that read is under way.
 type actReads struct {
 	*fake.Runtime
 	answers map[string]actAnswer
@@ -64,8 +57,6 @@ func (r *actReads) ReadAct(ctx context.Context, issue string, act runtime.Record
 	return decide(ctx, runtime.ActMade)
 }
 
-// The targets the records of the table take: the round's pod, another pod of the issue, and three
-// Sandboxes' volumes.
 const (
 	standingOtherPod = "7c1e9d2a-55b0-4f6e-a0d4-3b8f2c6e9a11"
 	standingVolume   = "uid-sandbox-standing"
@@ -73,10 +64,8 @@ const (
 	standingVolume3  = "uid-sandbox-standing-3"
 )
 
-// standingFixture writes one standing record of a replacement of the issue's pod, and answers it.
 type standingFixture func(t *testing.T, rig *podUpdateRig) store.PodReplacement
 
-// writeStanding writes r as a record a call or a daemon left standing.
 func writeStanding(t *testing.T, rig *podUpdateRig, r store.PodReplacement, err error) store.PodReplacement {
 	t.Helper()
 	if err == nil {
@@ -88,9 +77,6 @@ func writeStanding(t *testing.T, rig *podUpdateRig, r store.PodReplacement, err 
 	return r
 }
 
-// ownRecord is the record of the open round's replacement of its pod by issue, over a read that
-// found a commit no branch holds; via is viaLaunch for a launch's replacement as the round's own,
-// which this daemon remembers (replacedAtLaunch).
 func ownRecord(by roundReplacer) standingFixture {
 	return func(t *testing.T, rig *podUpdateRig) store.PodReplacement {
 		read := workspaceRead{round: podUpdateRound, by: by, at: rig.clock.Now(), work: roundUnpushed}
@@ -104,20 +90,16 @@ func ownRecord(by roundReplacer) standingFixture {
 	}
 }
 
-// overRecord is the record of a round of the issue that is over: no claim records it.
 func overRecord(t *testing.T, rig *podUpdateRig) store.PodReplacement {
 	read := workspaceRead{round: "pod:" + standingOtherPod, by: viaIssue, at: rig.clock.Now(), work: roundUnpushed}
 	recorded, err := roundRecordOf(podUpdateIssue, standingOtherPod, read, podUpdateDrift)
 	return writeStanding(t, rig, recorded, err)
 }
 
-// launchRecord is a launch's own record of no round, of an act on act's target; withPod is a
-// delete of the issue's Sandbox and its volume over the live round's pod.
 func launchRecord(act runtime.RecordedAct, withPod bool) standingFixture {
 	return launchRecordAs(fmt.Sprintf("launch-%s-%t", act.Target, withPod), act, withPod)
 }
 
-// launchRecordAs is launchRecord under operation, so two launches can record one act.
 func launchRecordAs(operation string, act runtime.RecordedAct, withPod bool) standingFixture {
 	return func(t *testing.T, rig *podUpdateRig) store.PodReplacement {
 		taken := runtime.TakenPod{Operation: operation, Claim: rig.tokens[claim.RoleImplementer],
@@ -130,9 +112,6 @@ func launchRecordAs(operation string, act runtime.RecordedAct, withPod bool) sta
 	}
 }
 
-// takenByLaunch records a launch's act on act's target and finishes its record as that launch's
-// own finish does (store.Store.FinishPodReplacement), taking every record of what the act takes,
-// and posts no round's end: another act's finish that has not posted its end yet.
 func takenByLaunch(t *testing.T, rig *podUpdateRig, act runtime.RecordedAct) {
 	t.Helper()
 	recorded := launchRecordAs("launch-taking-"+act.Target, act, false)(t, rig)
@@ -141,21 +120,16 @@ func takenByLaunch(t *testing.T, rig *podUpdateRig, act runtime.RecordedAct) {
 	}
 }
 
-// unreadableRecord is a record whose encoding this daemon cannot read.
 func unreadableRecord(t *testing.T, rig *podUpdateRig) store.PodReplacement {
 	return writeStanding(t, rig, store.PodReplacement{Operation: "unreadable", Issue: podUpdateIssue, PodUID: standingOtherPod,
 		Act: runtime.PodAct(standingOtherPod), Record: []byte(`[]`)}, nil)
 }
 
-// walkVerdict is what a walk takes from the issue's standing records (standingReplacements).
 type walkVerdict int
 
 const (
-	// walkFree: the walk decides the issue, and hands nothing on.
 	walkFree walkVerdict = iota
-	// walkHeld: the walk decides nothing of the issue, and hands its records to a finish.
 	walkHeld
-	// walkDecidesFirst: the walk decides the issue, then hands its records to a finish.
 	walkDecidesFirst
 )
 
@@ -163,9 +137,6 @@ func (v walkVerdict) String() string {
 	return [...]string{"free", "held", "decides first"}[v]
 }
 
-// standingWant is what the three modes of the one loop decide of a row: the walk's hand-on, the
-// finish's answer (holds, where the walk hands records on), and the walk that finish asks for
-// where nothing holds (marked).
 type standingWant struct {
 	walk         walkVerdict
 	holds        bool
@@ -174,12 +145,6 @@ type standingWant struct {
 	recordsAfter int
 }
 
-// standingRow is one case of the loop: the records that stand, written oldest first, how the
-// runtime answers each act's read, and what the loop decides, for that order and for the reverse
-// one (reversed, where it differs). afterFinish is written after the finish and before the walk it
-// asks for, as a launch can record its act between the two. taken, where it names a target, is a
-// launch's act whose finish takes records while the finish's first read is under way
-// (takenByLaunch).
 type standingRow struct {
 	name        string
 	noRound     bool
@@ -293,8 +258,6 @@ func TestTheStandingRecordsLoop(t *testing.T) {
 	}
 }
 
-// standingRig is a rig whose one issue records an update round over podUpdatePod, before its bound,
-// unless noRound.
 func standingRig(t *testing.T, noRound bool) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -306,10 +269,6 @@ func standingRig(t *testing.T, noRound bool) *podUpdateRig {
 	return rig
 }
 
-// loopDecides holds the three modes of the loop over the rig's standing records to want; open is
-// whether the rig's issue records a round, and afterFinish writes what the row writes between the
-// finish and the walk it asks for. The walk's read of the records (standingReplacements) changes
-// nothing; the walk and the finish it starts then run as the scheduler runs them (walkAndStart).
 func (r *podUpdateRig) loopDecides(t *testing.T, want standingWant, open bool, afterFinish func()) {
 	t.Helper()
 	standing, err := r.s.standingReplacements(r.ctx, r.snapshot())

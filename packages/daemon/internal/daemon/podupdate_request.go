@@ -63,42 +63,20 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 }
 
-// podOperationInFlight is decideRequestedPodUpdate's decision on an issue with no round open over
-// its pod whose replacement, or finish of standing records, is in flight (podOperationEnd): no
-// answer yet, and the end to wait for before the request decides again (postRequestedPodUpdate).
 type podOperationInFlight struct{ end <-chan struct{} }
 
 func (podOperationInFlight) Error() string { return "an operation on the issue's pod is in flight" }
 
-// refuseBusyPodUpdate refuses the controller's request as busy (api.PodUpdateBusy) where its wait,
-// for the walk's turn or for an operation in flight, ended before it could decide. message takes,
-// in this order, what ended the wait, the issue, the bound and the wait it asks for.
 func (s *supervision) refuseBusyPodUpdate(ctx context.Context, issue string, bound time.Duration, message string) (api.PodUpdateResponse, []claim.Token, error) {
 	ended := "the request's wait for it passed its bound"
 	if err := ctx.Err(); err != nil {
 		ended = fmt.Sprintf("the request ended (%v)", err)
 	}
-	// One sweep interval (plan.orphanSweep, a minute in a deployment) is the wait the answer asks
-	// for. Only the sweep's walk holds the turn this long, one walk at a time and one a sweep
-	// interval, so a walk that outlived the request's whole wait is one running long. Asked again
-	// sooner, the request queues behind that same walk; asked a sweep interval later, it comes
-	// after the time the sweep itself gives that walk before it walks again. An operation in
-	// flight ends on its own goroutine, and a request asked again waits for it again.
 	retry := s.plan.orphanSweep
 	return api.PodUpdateResponse{}, nil, &api.PodUpdateRefused{Refusal: api.PodUpdateBusy, RetryAfter: retry, Message: fmt.Sprintf(message, ended, issue, bound, retry)}
 }
 
-// decideRequestedPodUpdate is postRequestedPodUpdate's decision on issue, made holding the walk's
-// turn: an answer of requestPodUpdate's list, or podOperationInFlight where the request waits. Its
-// reads of a project's pause's holds and of the pod's repository run under waits, the request's
-// bound, so the request gives the turn back when either outlasts it. Once it decides to open, the
-// open, its posts and its writes run under no cancel of ctx, so a bound or a request that ends
-// there leaves no round half applied: a round is posted and charged, or nothing is.
 func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
-	// The route refuses the request while the project release holds the project, but the release
-	// can set its mark after that read: while this request waited for the turn, or for an
-	// operation's end. Read under the turn, the mark either refuses it here, or the release waits
-	// for this turn before it records anything (awaitPodUpdates).
 	if s.plan.release.held() {
 		return refusePodUpdate(api.PodUpdateReleased, "the pod update of %s refused: %s", issue, api.ProjectReleaseHeldSentence)
 	}

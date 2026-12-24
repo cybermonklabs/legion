@@ -185,8 +185,6 @@ func UnreadUpdateTask(round, reasons string, endsAt time.Time) string {
 	return updateTask(round, reasons, endsAt, unreadRead, heldToRelaunchOrKeep)
 }
 
-// The pieces of the ask's text that tell what the end of the round does with the pod (UpdateTask,
-// UnreadUpdateTask), and what the daemon holds the role's next task until.
 const (
 	keepingRead = "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
@@ -203,8 +201,6 @@ const (
 	heldToRelaunchOrKeep = "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
 )
 
-// updateTask is the ask's text over read and held, the pieces that differ by what the round's end
-// does with the pod.
 func updateTask(round, reasons string, endsAt time.Time, read, held string) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
 	return "The daemon must replace the pod that runs this issue's roles. " +

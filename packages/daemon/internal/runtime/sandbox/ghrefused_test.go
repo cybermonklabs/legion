@@ -605,15 +605,11 @@ func TestOwnerDriftReportsFailureToReadTheCurrentSlotsPlanRole(t *testing.T) {
 	}
 }
 
-// walkDrift is IssuePodDrift of the rig's issue pod podUID for roles under reading, a reading that
-// waits on no read of the API server (runtime.WithStoredReads).
 func walkDrift(t *testing.T, g *rig, reading context.Context, podUID string, roles ...claim.Role) (runtime.DriftReasons, error) {
 	t.Helper()
 	return awaitDrift(t, func() (runtime.DriftReasons, error) { return g.r.IssuePodDrift(reading, testTree, podUID, roles) })
 }
 
-// awaitDrift runs read on a goroutine of its own, so a read that waits fails the test by name
-// rather than hanging it.
 func awaitDrift(t *testing.T, read func() (runtime.DriftReasons, error)) (runtime.DriftReasons, error) {
 	t.Helper()
 	type answer struct {
@@ -629,7 +625,6 @@ func awaitDrift(t *testing.T, read func() (runtime.DriftReasons, error)) (runtim
 	return got.reasons, got.err
 }
 
-// ghReasonsOf is each of reasons that names role's gh volume.
 func ghReasonsOf(reasons runtime.DriftReasons, role claim.Role) runtime.DriftReasons {
 	name := roleVolume(claim.SlotVolumeGH, role)
 	return slices.DeleteFunc(slices.Clone(reasons), func(reason runtime.DriftReason) bool {

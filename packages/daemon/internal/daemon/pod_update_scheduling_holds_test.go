@@ -22,8 +22,6 @@ import (
 
 const schedulingHoldIssue = "SCHED-10"
 
-// schedulingHold is the round a hold variant opens over SCHED-10's real pod, with its row of the
-// cohort.
 type schedulingHold struct {
 	round         string
 	opened, bound time.Time
@@ -31,7 +29,6 @@ type schedulingHold struct {
 }
 
 func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live changes the process environment; fixed holds measure real wall-clock bounds.
 	fixtureenv.Live(t)
 	variant := os.Getenv("LEGION_E2E_CASE")
 	run, known := map[string]func(*testing.T){
@@ -51,8 +48,6 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 	run(t)
 }
 
-// newSchedulingHoldRig seeds SCHED-10 with A, B and more, and waits until each is ready in the
-// issue's real gVisor pod.
 func newSchedulingHoldRig(t *testing.T, issueReplacer bool, more ...claim.Role) *schedulingRig {
 	roles := append([]claim.Role{schedulingRoles.A, schedulingRoles.B}, more...)
 	r := newSchedulingRig(t, issueReplacer, map[string][]claim.Role{schedulingHoldIssue: roles})
@@ -71,7 +66,6 @@ func (r *schedulingRig) openHold() schedulingHold {
 	return schedulingHold{round: round, opened: opened, bound: bound, row: r.newRoundRow(schedulingHoldIssue, round, opened, bound)}
 }
 
-// askA requires A's ask, has A answer it and report settled, and returns A's row of the cohort.
 func (r *schedulingRig) askA(h schedulingHold) map[string]any {
 	token := r.token(schedulingHoldIssue, schedulingRoles.A)
 	row := r.selectClaim(token, h.round, h.opened, h.bound)
@@ -80,9 +74,6 @@ func (r *schedulingRig) askA(h schedulingHold) map[string]any {
 	return row
 }
 
-// openAsked opens the round while B holds a turn open, and has A answer its ask. The open turn is
-// only a setup barrier: each variant establishes its named hold before that turn ends, and its
-// state checks refuse unrelated holds after that.
 func (r *schedulingRig) openAsked() schedulingHold {
 	r.tell(r.token(schedulingHoldIssue, schedulingRoles.B), schedulingPlan{Turn: "open"})
 	h := r.openHold()
@@ -96,10 +87,6 @@ func (r *schedulingRig) setUnread(unread bool) {
 	r.rt.mu.Unlock()
 }
 
-// watchHold observes every second until the bound plus two minutes, not only at the end: a
-// decision or runtime call that crosses the hold and then recovers still fails. This is the H
-// mutant's failure boundary, never a setup timeout. A watch that starts at or after the bound
-// cannot see the hold at the bound, so it fails too. It returns when the watch started.
 func (r *schedulingRig) watchHold(h schedulingHold, kind, crossed string) time.Time {
 	start := time.Now().UTC()
 	r.require("watch-before-bound/"+kind, start.Before(h.bound), fmt.Sprintf("the watch of the %s hold must start before the bound %s; it started %s",
@@ -113,9 +100,6 @@ func (r *schedulingRig) watchHold(h schedulingHold, kind, crossed string) time.T
 	return start
 }
 
-// holdPastBound keeps the variant's hold, standing since start, through the bound plus two
-// minutes, then clears it with release and requires the decision within two minutes of the
-// clearing, with no new grace period.
 func (r *schedulingRig) holdPastBound(h schedulingHold, kind string, start time.Time, release func()) {
 	if pause, found, err := r.st.OpenPause(r.ctx, r.cfg.Project); err != nil || found {
 		r.t.Fatalf("setup: unrelated project pause %+v %v", pause, err)
@@ -133,10 +117,6 @@ func (r *schedulingRig) holdPastBound(h schedulingHold, kind string, start time.
 	r.completed(h.row)
 }
 
-// removeProcesses has B answer too, and once the round settles suspends A and B through the
-// daemon, so neither keeps a process while their real pod stays readable; it returns A's last
-// locator. The pod's read fails meanwhile: that setup barrier closes the race between the last
-// settled answer and the removal.
 func (r *schedulingRig) removeProcesses(h schedulingHold) runtime.Locator {
 	issue := schedulingHoldIssue
 	a, b := r.token(issue, schedulingRoles.A), r.token(issue, schedulingRoles.B)
@@ -211,9 +191,6 @@ func schedulingNoProcessCase(t *testing.T) {
 	a := r.token(schedulingHoldIssue, schedulingRoles.A)
 	usable := r.removeProcesses(h)
 	r.holdPastBound(h, "noprocess", time.Now().UTC(), func() {
-		// Restore the existing usable AwaitingPod path rather than changing the launch hook:
-		// an ordinary launch with no process after the bound could otherwise replace at launch,
-		// which is intentionally outside this scheduler's decision surface.
 		r.rt.mu.Lock()
 		r.rt.awaiting = map[claim.Token]runtime.Locator{a: usable}
 		r.rt.mu.Unlock()
@@ -284,8 +261,6 @@ func schedulingRestartCase(t *testing.T) {
 			r.fail("restart-round", "stored round did not survive restart")
 		}
 	}
-	// Two actual startup scheduler opportunities while publication stays blocked exercise the
-	// queued-row dedup, not just the already-delivered mark.
 	inserted := r.until(time.Now().Add(2*time.Minute), func() bool {
 		return len(r.askRows(issue, h.round, a)) != len(oldA) || len(r.askRows(issue, h.round, b)) != len(oldB)
 	})
@@ -334,19 +309,6 @@ func schedulingPauseCase(t *testing.T) {
 	h := r.openAsked()
 	issue := schedulingHoldIssue
 	b, c := r.token(issue, schedulingRoles.B), r.token(issue, schedulingRoles.C)
-	// B stays unanswered. Pause stops the agents and records the real pod hold. Its running
-	// bound moves; do not try to outwait it while the pause stands. A pause stop owes a launch
-	// only for a claim that holds a task no turn has taken (supervise's holdsTask). The round's ask
-	// rides each role's Envoy topic and is no task (record.UpdateAsk), so B and C are each given an
-	// operator's task inside an open turn of their own. B can hold one already: its phase task,
-	// given at its relaunch on the rebuilt profile, waits untaken where it arrives during B's open
-	// turn, and the deliver of an operator's task behind it is refused 409 (supervise's
-	// ErrDeliveryPending), also where that phase task lands between the read and the deliver; such
-	// a refusal leaves the claim holding a task, which the read after it requires either way. The
-	// resume lets those two held launches out one a minute (WorkerWakesPerMinute), so the first
-	// ends the hold and the second, let out after it, carries the pause clock past the hold's end,
-	// which the case must observe. No stop lands, and so no pod hold is recorded, until the roles
-	// end their turns, so the hold is read after that.
 	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
 		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
 	}
@@ -418,13 +380,10 @@ func schedulingPauseCase(t *testing.T) {
 	if status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK {
 		t.Fatalf("resume: %d %s", status, body)
 	}
-	// A, owed no launch, stays stopped through the resume.
 	for _, token := range []claim.Token{b, c} {
 		r.require("pause-letout-ready/"+string(token), r.ready(token, time.Now().Add(4*time.Minute)), "the launch the pause owed must bring the role back ready after the resume")
 		r.tell(token, schedulingPlan{Report: true})
 	}
-	// A let-out is written on a goroutine of its own, and a launch still waiting reads its let-out
-	// as the read's own now, so the final bound is read only once two reads agree on the latest one.
 	var holds []store.PausePodHold
 	var letOut time.Time
 	paced := r.until(time.Now().Add(time.Minute), func() bool {
@@ -462,7 +421,6 @@ func (r *schedulingRig) effectiveBound(issue string, opened time.Time) time.Time
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	// One fixture pause, read independently from its stored timestamps and paced let-outs.
 	bound := opened.Add(schedulingGrace)
 	for _, h := range holds {
 		start := h.HeldAt
@@ -483,7 +441,6 @@ func (r *schedulingRig) effectiveBound(issue string, opened time.Time) time.Time
 	return bound
 }
 
-// pausePodHolds reads issue's pause holds from since to now through the store's own read.
 func (r *schedulingRig) pausePodHolds(since, now time.Time, issue string) ([]store.PausePodHold, error) {
 	return r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})
 }

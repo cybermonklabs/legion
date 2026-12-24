@@ -255,21 +255,14 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	})
 }
 
-// bootRoundReasons is what a round records over drift with no mark of a kind that breaks the pod,
-// as an older daemon's round over an image change records it.
 const bootRoundReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 
-// unaskedInBootRound is role ready in the rig's round over bootRoundReasons and not asked yet: on
-// the rig's fresh daemon, a member of a round found open at the boot that no walk has read.
 func unaskedInBootRound(role claim.Role) podUpdateRole {
 	member := readyWorker(role)
 	member.round, member.reasons, member.unasked = podUpdateRound, bootRoundReasons, true
 	return member
 }
 
-// wantNoKeepPromise requires the rig's one ask to state the text of a round whose terms no walk
-// has read (supervise.UnreadUpdateTask), not the round's own, which promises that work keeps the
-// pod (supervise.UpdateTask).
 func (r *podUpdateRig) wantNoKeepPromise(what string) {
 	r.t.Helper()
 	asks := r.asks()

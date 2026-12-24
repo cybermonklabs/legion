@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A real issue Sandbox has only one current pod. As the existing in-flight split fixtures do,
-// this case seeds only the temporary claim/process identity state. BOTH pods are real Sandbox
-// pods; every drift/pod/probe read is delegated to the real physical process before its identity
-// is attributed to the in-flight claim. No split decision, successful read or scheduler is faked.
 type schedulingAlias struct {
 	physical runtime.Locator
 	logical  runtime.Locator
@@ -80,13 +76,11 @@ func schedulingSplitCase(t *testing.T) {
 	seedWorkflowTree(r.t, r.cfg.PostgresDSN, r.project, record.Issue{Key: spare, Project: r.cfg.Project, Tree: spare,
 		Repo: schedulingRepository.String(), GitHubRepo: schedulingRepository.String(), DefaultBranch: "master",
 		Title: spare, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"})
-	// Operator spawn is a real daemon launch through the configured boot runtime.
 	r.d.spawn(api.SpawnRequest{Tree: spare, Issue: spare, Role: schedulingRoles.B, Prompt: "Wait for the fixture."})
 	if !r.ready(spareToken, time.Now().Add(12*time.Minute)) {
 		r.t.Fatal("setup: second real split pod never ready")
 	}
 	r.assertPod(spareToken)
-	// Keep a short unread setup barrier until the exact in-flight state is durably seeded.
 	r.setUnread(true)
 	r.tell(b, schedulingPlan{Answer: h.round, Report: true})
 	if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, h.round, "") }) {
@@ -127,8 +121,6 @@ func schedulingSplitCase(t *testing.T) {
 		r.t.Fatal("setup: unrelated pause masks split")
 	}
 	start := r.watchHold(h, "split", "decision or replacement crossed two valid real pod records")
-	// Settle the same claim identity back to its real original process, as the in-flight
-	// replacement's claim writes would settle it. Startup scheduling, not a manual walk, decides.
 	r.quietAgents()
 	r.d.stop()
 	restored := r.stored(b)
