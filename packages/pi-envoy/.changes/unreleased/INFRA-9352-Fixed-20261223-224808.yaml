@@ -1,24 +1,22 @@
 kind: Fixed
 body: |-
-  A session the host switches to in the same Pi process no longer follows or registers the topics
-  the session it left followed, including those whose registration the listener accepted, nor the
-  topics of a role the left session wanted but did not hold, nor those of a role claim for the left
-  session that is answered after the switch. A topic the held role or a plugin's notice still needs
-  stays with the role and ends with it. Before its first registration, a session follows the
-  topics its own records hold: its session file's record, the listener's row for it on a resume or
-  a return, and, when the host returns to it in the same process, the topics and follow clocks the
-  process kept when the host left it. So a session the host returns to follows its own topics
-  again, including one the listener stored whose record write was lost, one whose row read failed
-  and one in a session file that lost every write, and none that the other session followed; a
-  frame stored on such a topic while the host was away is delivered. A row read that fails drops
-  nothing, not even the follow time of a topic only the row holds, such as one the listener stored
-  after the switch, and a later pass reads the row again and follows that topic with its time.
-  A subscribe tool called while a returning session reads its row waits for the session's relay
-  and answers its real result instead of saying the session can receive nothing. A pass the host
-  left before its listener read answered no longer closes the relay of the session the host moved
-  to. A topic the session's record holds is no longer dropped because the left session's ended role
-  held it as a plugin's notice, and a recorded topic that cannot be followed is passed over rather
-  than failing the pass's inbound opening.
+  Each session the host visits in one Pi process keeps its own follow state, and a session switch
+  only changes which session's state is active. A session the host switches to no longer follows
+  or registers anything of the session it left: neither a topic the listener accepted for it, nor
+  the topics of a role it opened, claimed or moved to after the switch, nor a plugin's notice of
+  its hold that ended, and a topic its own records hold stays followed. A session the host returns
+  to follows again exactly what it followed, starting from the follow times its relay had when it
+  closed: a frame stored on one of its topics while the host was away is delivered, even when its
+  record write was lost, its session file holds nothing or its row read fails; a topic it
+  unsubscribed stays unsubscribed, including one unsubscribed while its return was still reading
+  its row; and a frame on a topic only its task subagent followed is not handed to it. A subscribe
+  tool's topic whose answer is still due when the host leaves stays with its session: an answer
+  that comes later follows it there or drops it, and a return carries it until one does. A held
+  role's topics and notices move with a hold that continues into the next session, and a late role
+  move of the left session no longer closes the role topics of the session switched to. A pass the
+  host left writes nothing after its listener reads, the relay still opens before those reads,
+  and a recorded topic that cannot be followed is passed over rather than failing the pass's
+  inbound opening.
 time: 2026-12-23T22:48:08Z
 custom:
     Issue: INFRA-9352

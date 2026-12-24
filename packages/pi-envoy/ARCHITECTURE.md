@@ -20,14 +20,15 @@ claude-envoy is the same design for Claude Code.
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
-  A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
-  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted.
-  The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return to the session restores one only where the listener accepted it into the session's row.
-  A session's followed topics are its own and its held role's: before a visit's first registration, the visit follows only what its session's own records hold and the topics of the held role and notices that continue into it, so no pending or accepted follow of one session reaches another.
-  A session's own records are the session file's record, its listener row and, on a return in the same process, the follows and follow clocks the process kept when the host left it, whose clocks fill in what the file lost.
-  An unknown row read drops nothing: until a later pass reads the row, the relay keeps the follow clocks of the topics no registration names, and once a known read decides, the row's topics are followed with those clocks and the next registration drops the rest.
-  Recovery runs before the visit's relay opens, and a registration asked for meanwhile waits for the relay, within the pass's deadline.
-  After a switch nothing of the old visit acts on the new one: a pass checks its visit after each await before it touches the relay, the stream or the followed set, and a role claim that lands after its session was left opens none of the role's topics.
+  A subscribe tool owns its visit's registration answer; only state-only callers can move to another visit.
+
+- Each session id the process visits has one record of its follow state: the topics it follows and those it removed, its tool topics no answer has settled, its role-topic opening and plugin notices, and its delivery clocks.
+  A session switch never empties or rebuilds a record: it changes which record is active, and registration and the relay read only the active record.
+  A session's registrations carry its agent subject, its own record and the role it holds, and nothing another session follows, opens, claims or is answered.
+  A session the host returns to gets back exactly its record: the session file and the listener's row add to it, a topic it removed stays removed, and its relay starts from the clocks it had when it closed, less those of subjects it no longer follows.
+  A tool topic stays in its own session's record until an answer settles it there, whenever that answer comes: an acceptance keeps it followed, a refusal drops it, and so does a 503 once the visit that sent it has ended; until then the session's registrations carry it, on a return too.
+  A role's topics and notices live in the record of the session that holds the role, move with a hold that continues into the next session, and close with the hold only while that hold is the current one; topics a session opened for a role it does not hold close when the host leaves it.
+  A pass opens its session's relay before it reads the listener, and after each await it acts only while its visit is the open one, so a pass the host left writes nothing in another visit.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.

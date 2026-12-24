@@ -1625,31 +1625,6 @@ describe("follow filter", () => {
     restarted.delivery.receive(relay({ seq: 6, subject: ISSUE, storedAt: T0 + 6 * MINUTE }));
     expect(seqs(restarted.handed)).toEqual([5]);
   });
-
-  test("while the session's row is marked unknown, setFollowed keeps the follow time of a topic it does not name; unmarked, it forgets it", () => {
-    const { delivery, handed, clock } = setup();
-    delivery.setFollowed([ISSUE_TOPIC]);
-    clock.now = T0 + 30 * MINUTE;
-
-    delivery.markRowUnknown(true);
-    delivery.setFollowed([]);
-    const keptUnnamed = delivery.followedBefore(ISSUE_TOPIC, T0 + MINUTE);
-    delivery.receive(relay({ seq: 5, subject: ISSUE, storedAt: T0 + 5 * MINUTE }));
-    delivery.setFollowed([ISSUE_TOPIC]);
-    const keptWhenNamed = delivery.followedBefore(ISSUE_TOPIC, T0 + MINUTE);
-
-    delivery.markRowUnknown(false);
-    delivery.setFollowed([]);
-    const forgotten = !delivery.followedBefore(ISSUE_TOPIC, T0 + 40 * MINUTE);
-    delivery.receive(relay({ seq: 6, subject: ISSUE, storedAt: T0 + 6 * MINUTE }));
-
-    expect({ keptUnnamed, keptWhenNamed, forgotten, handed: seqs(handed) }).toEqual({
-      keptUnnamed: true,
-      keptWhenNamed: true,
-      forgotten: true,
-      handed: [5],
-    });
-  });
 });
 
 describe("late frames", () => {
