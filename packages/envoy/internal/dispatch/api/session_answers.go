@@ -29,6 +29,14 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
+func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		read := latency.Begin()
+		defer read.End()
+		handler(w, r)
+	}
+}
+
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {

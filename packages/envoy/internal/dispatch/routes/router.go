@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -145,6 +146,7 @@ type AppContextOptions struct {
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
+	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
@@ -163,6 +165,7 @@ type AppContextOptions struct {
 	CheckStatesCurrentHeadExpiry bool
 	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
+	AnswersLatency               *sessionanswers.Latency
 	DevSignIn                    bool
 	APIV1End                     time.Time
 	ParentStatusRule             api.ParentStatusRule
@@ -266,6 +269,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
+		PodView:                  opts.PodView,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
@@ -282,6 +286,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIRecords:                opts.CIRecords,
 		DispatchChecks:           opts.DispatchChecks,
 		Metrics:                  opts.Metrics,
+		AnswersLatency:           opts.AnswersLatency,
 		DashboardEntry:           opts.DashboardEntry,
 		BuildCommit:              opts.BuildCommit,
 		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),

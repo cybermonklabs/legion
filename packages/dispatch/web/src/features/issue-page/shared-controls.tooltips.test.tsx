@@ -79,6 +79,7 @@ import {
 interface Mount {
   readonly name: string;
   readonly node: () => ReactNode;
+  readonly stalledSeen?: number;
   readonly settle?: (view: RenderResult, user: UserEvent) => Promise<void>;
   readonly outside?: (root: HTMLElement) => readonly Element[];
 }
@@ -89,7 +90,7 @@ interface Drawn {
 }
 
 async function drawMount(mount: Mount, surface: Surface): Promise<Drawn> {
-  answerDefaults();
+  answerDefaults(mount.stalledSeen);
   const user = userEvent.setup();
   const view = draw(mount.node(), surface);
   await (mount.settle ?? settleReads)(view, user);
@@ -199,7 +200,7 @@ afterEach(() => {
 
 const originalClipboard = navigator.clipboard;
 
-function answerDefaults(): void {
+function answerDefaults(stalledSeen?: number): void {
   stubs.defineWords.mockImplementation(async (input) => definitionOf(input.words?.[0] ?? ""));
   stubs.getArchitecture.mockResolvedValue(architecture);
   stubs.getArtifact.mockImplementation(async (id) =>
@@ -258,9 +259,10 @@ function answerDefaults(): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
-    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+    stalledSeen === undefined ? stalled : { ...stalled, last_seen: stalledSeen },
   ];
   stubs.listAgents.mockResolvedValue(registry);
   stubs.listAgentStates.mockImplementation(statesOf(registry));
@@ -817,7 +819,10 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <>
         <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-        <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+        <ClaimChip
+          claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+          liveness={{ holder_state: "gone" }}
+        />
         <ClaimChip
           claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
           liveness={{
@@ -1097,10 +1102,14 @@ const agentsAsAuthors: Mount = {
 
 const claimsAtFixedInstants: Mount = {
   name: "ClaimChip, held, lapsed, unresponsive and free to take, at fixed instants",
+  stalledSeen: Date.parse(HEARD_AT),
   node: () => (
     <>
       <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-      <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+      <ClaimChip
+        claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+        liveness={{ holder_state: "gone" }}
+      />
       <ClaimChip
         claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
         liveness={{ holder_state: "unresponsive", last_seen: HEARD_AT, takeable_at: FREE_FROM }}
@@ -1538,12 +1547,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Not running",
       localTime(CLAIMED_AT),
       `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It keeps this issue until ${localTime(FREE_FROM)}, when another agent may take it.`,
-      UNRESPONSIVE_READING,
+      UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
       localTime(FREE_FROM),
       `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It kept this issue until ${localTime(FREED_AT)}, so another agent may take it now. It has not ended, and may yet answer.`,
-      UNRESPONSIVE_READING,
+      UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
     ],

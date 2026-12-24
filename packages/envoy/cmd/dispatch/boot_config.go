@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -22,100 +23,101 @@ import (
 )
 
 type bootConfig struct {
-	DatabaseURL                string
-	MigrateStep                bool
-	AgentTokens                *auth.SharedAgentTokens
-	ProjectOwnerFallback       string
-	Admins                     []string
-	AccessAccounts             []api.ServiceSubject
-	ParentStatusRuleProjects   []string
-	NewIssueLabel              string
-	NewIssueSession            string
-	SpecRoots                  string
-	EnvoyURL                   string
-	GitHubAPIBase              string
-	ResultsGitHubTokenSource   githubapp.RepositoryTokenSource
-	GitHubLink                 routes.GitHubLink
-	VerdictAppID               string
-	RedeliveryHook             string
-	ClosePullRequests          bool
-	MergeWindowRepos           []string
-	MergeWindowWorkerURL       string
-	MergeWindowQueueCaps       mergewindow.QueueCaps
-	MergeBotModes              mergebot.Modes
-	MergeBotGroupSizes         mergebot.GroupSizes
-	MergeBotStacks             mergebot.Stacks
-	MergeBotBroker             brokertokens.Config
-	MergeGroupCancels          []mergecancel.Entry
-	CancelApp                  *auth.AppConfig
-	MergeWindowApprovalCheck   mergewindow.ApprovalCheck
-	IdentityHeader             string
-	IAPAudience                string
-	IAPKeySetURL               string
-	SignInIssuer               string
-	SignInClientID             string
-	SignInClientSecret         string
-	SignInGroup                string
-	SignInDomain               string
-	NATSDisabled               bool
-	NATSReplicas               int
-	TestHooksEnabled           bool
-	TestCutoverHoldDirectory   string
-	BlockIndexTestWake         bool
-	CursorFillBatchSize        int
-	SettleDelay                time.Duration
-	SettlementResumePeriod     time.Duration
-	StreamKeepPeriod           time.Duration
-	MarkWait                   time.Duration
-	UnrecordedMarkTTL          time.Duration
-	RoomQueryDeadline          clock.Deadline
-	RouteRosterTTL             time.Duration
-	CredentialCheck            time.Duration
-	ListenerTakeoverWindow     time.Duration
-	DefineBound                time.Duration
-	GoingFrozenSearch          *api.GoingFrozenSearch
-	HorizonStallAfter          time.Duration
-	HorizonWarnEvery           time.Duration
-	EditNoticeQuiet            time.Duration
-	MigrateTestRetryBudget     time.Duration
-	CIReconcileInterval        time.Duration
-	CIReconcileAtStart         bool
-	CIReconcilePassDeadline    clock.Deadline
-	IntakeTakeDeadline         clock.Deadline
-	DeliveryShortHolds         bool
-	DeliveryStandbyReports     bool
-	RedeliveryInterval         time.Duration
-	DeliveryReconcileInterval  time.Duration
+	DatabaseURL                   string
+	MigrateStep                   bool
+	AgentTokens                   *auth.SharedAgentTokens
+	ProjectOwnerFallback          string
+	Admins                        []string
+	AccessAccounts                []api.ServiceSubject
+	ParentStatusRuleProjects      []string
+	NewIssueLabel                 string
+	NewIssueSession               string
+	SpecRoots                     string
+	EnvoyURL                      string
+	GitHubAPIBase                 string
+	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	GitHubLink                    routes.GitHubLink
+	VerdictAppID                  string
+	RedeliveryHook                string
+	ClosePullRequests             bool
+	MergeWindowRepos              []string
+	MergeWindowWorkerURL          string
+	MergeWindowQueueCaps          mergewindow.QueueCaps
+	MergeWindowCIGate             []string
+	MergeBotModes                 mergebot.Modes
+	MergeBotGroupSizes            mergebot.GroupSizes
+	MergeBotStacks                mergebot.Stacks
+	MergeBotBroker                brokertokens.Config
+	MergeGroupCancels             []mergecancel.Entry
+	CancelApp                     *auth.AppConfig
+	MergeWindowApprovalCheck      mergewindow.ApprovalCheck
+	IdentityHeader                string
+	IAPAudience                   string
+	IAPKeySetURL                  string
+	SignInIssuer                  string
+	SignInClientID                string
+	SignInClientSecret            string
+	SignInGroup                   string
+	SignInDomain                  string
+	NATSDisabled                  bool
+	NATSReplicas                  int
+	TestHooksEnabled              bool
+	TestCutoverHoldDirectory      string
+	BlockIndexTestWake            bool
+	CursorFillBatchSize           int
+	SettleDelay                   time.Duration
+	SettlementResumePeriod        time.Duration
+	StreamKeepPeriod              time.Duration
+	MarkWait                      time.Duration
+	UnrecordedMarkTTL             time.Duration
+	RoomQueryDeadline             clock.Deadline
+	RouteRosterTTL                time.Duration
+	CredentialCheck               time.Duration
+	ListenerTakeoverWindow        time.Duration
+	DefineBound                   time.Duration
+	GoingFrozenSearch             *api.GoingFrozenSearch
+	HorizonStallAfter             time.Duration
+	HorizonWarnEvery              time.Duration
+	EditNoticeQuiet               time.Duration
+	MigrateTestRetryBudget        time.Duration
+	CIReconcileInterval           time.Duration
+	CIReconcileAtStart            bool
+	CIReconcilePassDeadline       clock.Deadline
+	IntakeTakeDeadline            clock.Deadline
+	DeliveryShortHolds            bool
+	DeliveryStandbyReports        bool
+	RedeliveryInterval            time.Duration
+	DeliveryReconcileInterval     time.Duration
 	DeliveryReconcilePassDeadline clock.Deadline
-	ParentPullRequestReadEvery time.Duration
-	MaintenanceSweepInterval   time.Duration
-	HNSWFreezeThreshold        int64
-	HNSWFreezeInterval         time.Duration
-	ProcessHeartbeat           time.Duration
-	SearchFillReadTimeout      time.Duration
-	CoverageFillTimeout        time.Duration
-	CoverageFillBackoff        time.Duration
-	CoverageStatementTimeout   time.Duration
-	CoverageFillFailures       int
-	SearchFillLockTimeout      time.Duration
-	BootRepairRetry            time.Duration
-	SearchFillStandbyRetry     time.Duration
-	SearchFillShortHold        bool
-	SearchIndexBackground      bool
-	SearchIndexRetry           time.Duration
-	HTTPDrain                  time.Duration
-	ShutdownProbe              time.Duration
-	SearchFillReleaseTimeout   time.Duration
-	RateReadingBeforeReset     time.Duration
-	GitHubRatePublishPeriod    time.Duration
-	OIDCDiscoveryRetry         time.Duration
-	ListenerRosterUncached     bool
-	EmbedderOff                bool
-	CreateStaged               bool
-	ReconcileAtStart           bool
-	PoolBudget                 int
-	PoolIdle                   time.Duration
-	MigrateWaitOnce            bool
+	ParentPullRequestReadEvery    time.Duration
+	MaintenanceSweepInterval      time.Duration
+	HNSWFreezeThreshold           int64
+	HNSWFreezeInterval            time.Duration
+	ProcessHeartbeat              time.Duration
+	SearchFillReadTimeout         time.Duration
+	CoverageFillTimeout           time.Duration
+	CoverageFillBackoff           time.Duration
+	CoverageStatementTimeout      time.Duration
+	CoverageFillFailures          int
+	SearchFillLockTimeout         time.Duration
+	BootRepairRetry               time.Duration
+	SearchFillStandbyRetry        time.Duration
+	SearchFillShortHold           bool
+	SearchIndexBackground         bool
+	SearchIndexRetry              time.Duration
+	HTTPDrain                     time.Duration
+	ShutdownProbe                 time.Duration
+	SearchFillReleaseTimeout      time.Duration
+	RateReadingBeforeReset        time.Duration
+	GitHubRatePublishPeriod       time.Duration
+	OIDCDiscoveryRetry            time.Duration
+	ListenerRosterUncached        bool
+	EmbedderOff                   bool
+	CreateStaged                  bool
+	ReconcileAtStart              bool
+	PoolBudget                    int
+	PoolIdle                      time.Duration
+	MigrateWaitOnce               bool
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
@@ -167,6 +169,7 @@ type bootConfig struct {
 	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
+	PodView                   podview.Config
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

@@ -266,6 +266,8 @@ func dispatchTriggers() []triggerListing {
 	add("server_processes", "server_processes_left", "server_processes_membership_notify", "fleet")
 	add("server_build_announcements", "server_build_announcements_notify", "server_build_announcements_notify", "fleet")
 	add("search_items_queue", "search_items_queue_notify", "search_items_queue_notify", "keyword")
+	add("search_items", "search_items_bm25_terms_insert", "search_items_bm25_terms_write", "keyword")
+	add("search_items", "search_items_bm25_terms_update", "search_items_bm25_terms_write", "keyword")
 	add("artifact_versions", "task_progress_owe_versions", "task_progress_owe", "task progress")
 	add("issues", "task_progress_owe_issues", "task_progress_owe", "task progress")
 	return list

@@ -558,6 +558,7 @@ PUT /asks/{id}/followers/{session_id}
 DELETE /asks/{id}/followers/{session_id}
 PATCH /asks/{id}
 POST /asks/{id}/rewrites
+POST /asks/{id}/instructed-rewrites
 POST /broadcasts
 POST /comments/{id}/deliveries
 PUT /comments/{id}/followers/{session_id}
@@ -581,6 +582,7 @@ POST /deploys
 POST /going/requests
 POST /issues/{key}/artifacts/{slug}/premortem-convert
 PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
 POST /issues/{key}/claim
 DELETE /issues/{key}/claim
 POST /issues/{key}/constraints
@@ -663,6 +665,7 @@ PUT /asks/{id}/followers/{session_id}
 DELETE /asks/{id}/followers/{session_id}
 PATCH /asks/{id}
 POST /asks/{id}/rewrites
+POST /asks/{id}/instructed-rewrites
 POST /broadcasts
 PUT /comments/{id}/body
 POST /comments/{id}/deliveries
@@ -677,6 +680,7 @@ POST /going-requests
 POST /going-runs # going_runs, going_run_grants and the run's graph interaction node
 PUT /going-runs/{id}/state # going_runs and going_run_events
 PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
 PUT /issues/{key}/claim
 DELETE /issues/{key}/claim
 PUT /issues/{key}/decisions/{block_id}/state
