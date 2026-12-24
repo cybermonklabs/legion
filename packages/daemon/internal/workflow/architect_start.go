@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -187,7 +188,7 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
-		startChildWords+" Do not wait for that phase.",
+		coreworkflow.StartChildWords+" Do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }
 

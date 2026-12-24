@@ -30,7 +30,7 @@ func signOffHoldWords(code, issue, names, back string) string {
 		return fmt.Sprintf("%[1]s is not accepted while these roots that rest on its approval are still in the workflow: %[2]s. The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. Sign off again once each one is done or out of the workflow",
 			issue, names)
 	}
-	return fmt.Sprintf("%[1]s is not accepted while these Dispatch children of it are open: %[2]s. A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. ",
+	return fmt.Sprintf("%[1]s is not accepted while these Dispatch children of it are open: %[2]s. A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. "+StartChildWords+" ",
 		issue, names) + otherProjectChild +
 		fmt.Sprintf(" Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[2]s; otherwise sign off again. ", issue, back) +
 		ownTreeChildMover + " " + endChildrenFirst("acceptance")
@@ -46,7 +46,7 @@ func signOffWaitingWords(issue string, t Task, open []OpenChild) string {
 		return fmt.Sprintf("%s waits in awaiting_children, holding the start of %s, and no Dispatch child of it is open now: at the next admission pass it %s. It stands in no phase that sign_off acts on, so this sign_off changed nothing",
 			issue, startNamed(t, t.At), goesBackWords(t))
 	}
-	return fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, %[1]s %[3]s. Act on the children: release one that should run, or move one out from under %[1]s to an issue outside its tree or to no parent. ",
+	return fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, %[1]s %[3]s. Act on the children. "+StartChildWords+" Or move one out from under %[1]s to an issue outside its tree or to no parent. ",
 		issue, openChildNames(open), goesBackWords(t)) + otherProjectChild + " " + endChildWords
 }
 

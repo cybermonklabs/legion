@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -289,7 +290,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
 	back := returnClause(returns)
-	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent. "+startChildWords+
+	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent. "+coreworkflow.StartChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
@@ -686,7 +687,7 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	var ending string
 	if requester == claim.RoleArchitect {
-		ending = fmt.Sprintf("Act on the children. "+startChildWords+" Or move one out from under %s to an issue outside its tree or to no parent. %s %s",
+		ending = fmt.Sprintf("Act on the children. "+coreworkflow.StartChildWords+" Or move one out from under %s to an issue outside its tree or to no parent. %s %s",
 			issue.Key, otherProjectChild, endChildWords)
 	} else {
 		ending = fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", issue.Key)

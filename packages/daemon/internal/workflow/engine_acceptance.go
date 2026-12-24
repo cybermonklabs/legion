@@ -18,8 +18,6 @@ func endChildrenFirst(hold string) string {
 
 const endChildWords = record.EndChildRule + " " + record.StatusNotTakenYet
 
-const startChildWords = "For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
-
 const childrenLeave = otherProjectChild + " " + record.EndChildRule
 
 const otherProjectChild = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +

@@ -142,7 +142,7 @@ func waitingRefusalWords(s State, t Task, requester string) string {
 	}
 	ending := fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", s.Issue)
 	if requester == Architect {
-		ending = fmt.Sprintf("Act on the children. "+startChildWords+" Or move one out from under %s to an issue outside its tree or to no parent. %s %s",
+		ending = fmt.Sprintf("Act on the children. "+StartChildWords+" Or move one out from under %s to an issue outside its tree or to no parent. %s %s",
 			s.Issue, otherProjectChild, endChildWords)
 	}
 	return fmt.Sprintf("%s waits in awaiting_children on these open Dispatch children of it: %s. ", s.Issue, openChildNames(s.OpenChildren)) +

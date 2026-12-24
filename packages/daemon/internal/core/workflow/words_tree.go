@@ -33,7 +33,7 @@ const (
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	heldBeforeRetro   = "its retro"
 	heldBeforeMerge   = "its merge and its retro"
-	startChildWords   = "For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
+	StartChildWords   = "For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
 	otherProjectChild = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
 	childrenLeave     = otherProjectChild + " " + endChildRule
@@ -50,7 +50,7 @@ func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 			"The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false
 	}
 	return "these Dispatch children of it are open",
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " + startChildWords + " " +
+		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " + StartChildWords + " " +
 			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
 }
 
@@ -139,7 +139,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
-	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent. "+startChildWords+
+	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent. "+StartChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",

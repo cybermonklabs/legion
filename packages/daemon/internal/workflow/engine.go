@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -331,7 +332,7 @@ var acceptanceHolds = map[string]holdTexts{
 	signOffChildOpen: {
 		holding:    openChildHolding,
 		close:      "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that never reached todo holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
-		retro:      "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " + startChildWords + " " + otherProjectChild + " " + ownTreeChildMover,
+		retro:      "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " + coreworkflow.StartChildWords + " " + otherProjectChild + " " + ownTreeChildMover,
 		childRules: true,
 	},
 }
