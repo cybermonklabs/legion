@@ -75,6 +75,16 @@ class ArmsTest(unittest.TestCase):
         self.assertTrue(T.only_last_message_grew(body(), out))
         self.assertFalse(T.only_last_message_grew(body(), T.with_instruction(body(), 'anthropic-messages', 'x')))
 
+    def test_edit_restated_as_reminder_differs_only_in_instructions_and_reminder(self):
+        current = T.with_reminder(body(), '- Old rule A.')
+        revised_base = T.substitute(body(), 'anthropic-messages', [{'old': '- Old rule A.', 'new': '- New rule.'}])
+        revised = T.with_reminder(revised_base, '- New rule.')
+        self.assertTrue(T.only_instructions_and_reminder_differ(current, revised, 'anthropic-messages'))
+        other = T.with_reminder(T.substitute(body(user='Other task.'), 'anthropic-messages',
+                                             [{'old': '- Old rule A.', 'new': '- New rule.'}]), '- New rule.')
+        self.assertFalse(T.only_instructions_and_reminder_differ(current, other, 'anthropic-messages'))
+        self.assertFalse(T.only_instructions_and_reminder_differ(body(), revised, 'anthropic-messages'))
+
     def test_removal_takes_every_match_and_refuses_none(self):
         new, count = T.without_spans(body(), 'anthropic-messages', re.compile(r'- Old rule [AB]\.\n'))
         self.assertEqual(count, 2)

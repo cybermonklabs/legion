@@ -173,6 +173,20 @@ def only_last_message_grew(current, revised):
     return head_a == head_b and last_a['role'] == last_b['role'] and grown[:len(own)] == own and len(grown) > len(own)
 
 
+def only_instructions_and_reminder_differ(current, revised, api):
+    """Whether two requests differ only in instruction text and in a trailing system reminder of the last message."""
+    stripped = []
+    for body in (current, revised):
+        obj = _wire_object(body.decode())
+        content = obj['messages'][-1].get('content')
+        if not (isinstance(content, list) and content and content[-1].get('type') == 'text'
+                and content[-1].get('text', '').startswith('<system-reminder>')):
+            return False
+        obj['messages'][-1]['content'] = content[:-1]
+        stripped.append(obj)
+    return _masked(stripped[0], api) == _masked(stripped[1], api) and current != revised
+
+
 def without_spans(body, api, pattern):
     """Remove every match of a compiled pattern from the instruction text; refuse a request with none.
 
@@ -279,6 +293,8 @@ def plan_run(run_dir, cases, edit, samples):
             keys = case.get('setting_keys')
             if case.get('change') == 'last_message':
                 same = only_last_message_grew(body, revised)
+            elif case.get('change') == 'instructions_and_reminder':
+                same = only_instructions_and_reminder_differ(body, revised, api)
             elif keys:
                 same = only_keys_differ(body, revised, keys)
             else:
