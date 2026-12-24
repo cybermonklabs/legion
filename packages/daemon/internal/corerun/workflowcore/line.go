@@ -22,9 +22,13 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 	var reporting workflow.Task
 	for _, l := range linesOf(stored) {
 		t := l.inputTask(issue)
-		t.Line = make([]workflow.LineStep, len(l.steps))
+		t.Wait = string(l.task.StepWait)
+		t.Line = make([]workflow.LineStep, len(l.phases))
+		for i, at := range l.phases {
+			t.Line[i].Phase = workflow.Phase(at)
+		}
 		for i, step := range l.steps {
-			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation, Attests: record.AttestingStep(step)}
+			t.Line[i].Implements, t.Line[i].Attests = step.Type == plan.TypeImplementation, record.AttestingStep(step)
 		}
 		state.Tasks = append(state.Tasks, t)
 		if t.ID == task {

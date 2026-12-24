@@ -170,7 +170,14 @@ func TestSeparateMergeCanVerifyAfterTheLastNonMergingTask(t *testing.T) {
 				t.Fatalf("verification started = %v, close held = %v; effects %v", verify(got), held, kindsOf(effects))
 			}
 			got.CloseHeld = false
-			after, effects := Step(got, NewSettle(300))
+			after, effects := Step(got, NewSettle(250))
+			if verify(after) != verify(got) || slices.ContainsFunc(effects, enters) {
+				t.Fatalf("ordinary settle retried the merge without a pull request decision: %v", kindsOf(effects))
+			}
+			m := taskIn(t, got, "m")
+			pr := PullRequest{Repo: m.PullRepo, Number: m.PullNumber, Head: m.PullHead, State: PullRequestMerged}
+			after.PullRequest = pr
+			after, effects = Step(after, NewPullRequest(300, PullRequestEvent{Task: "m", PullRequest: pr}))
 			if !verify(after) || slices.ContainsFunc(effects, enters) != held ||
 				slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectTakeMerge }) {
 				t.Fatalf("verification after the hold cleared = %v; effects %v", verify(after), kindsOf(effects))
@@ -309,5 +316,58 @@ func TestSeparateMergeReadyTogetherShareClaim(t *testing.T) {
 	if !slices.Equal(started, []string{"x"}) || !slices.Equal(waited, []string{"m"}) ||
 		taskIn(t, next, "x").At != 2 || taskIn(t, next, "m").Wait != WaitAgent {
 		t.Fatalf("ready together, merger starts %v and waits %v; want one start for x and m waiting", started, waited)
+	}
+}
+
+func TestSeparateMergeLegacyGateResumesSavedStep(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []Phase{Merging, Retro} {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+			s := takeOwnState(PullRequestOpen, PullRequestOpen)
+			s.Attests = false
+			s.PullRequest = PullRequest{Task: "m", State: PullRequestOpen, Repo: "o/r", Number: 32, Head: "m1"}
+			s.Tasks[1].Pass = 2
+			s.Runs[1].Ended = true
+			role := Merger
+			if phase == Retro {
+				role = Implementer
+				s.Tasks[1].Line = append(s.Tasks[1].Line[:1:1],
+					LineStep{Phase: Retro, Role: role, Claim: s.Runs[1].Claim}, s.Tasks[1].Line[1])
+			}
+			held, effects := Step(s, NewSettle(200))
+			if m := taskIn(t, held, "m"); m.At != 1 || m.Wait != WaitAttestation || len(effects) != 0 {
+				t.Fatalf("an unfinished dependency let m leave its gate: %+v, effects %v", m, effectKindsOf(effects))
+			}
+			held.Tasks[0].State = TaskDone
+			incomplete := held
+			incomplete.Rows = nil
+			if _, effects := Step(incomplete, NewSettle(300)); len(effects) != 0 {
+				t.Fatalf("m left its gate without its saved completion: %v", effectKindsOf(effects))
+			}
+			next, effects := Step(held, NewSettle(400))
+			m := taskIn(t, next, "m")
+			var starts []Owe
+			for _, effect := range effects {
+				switch effect.Kind {
+				case EffectOweTask:
+					starts = append(starts, effect.Owe)
+				case EffectEndStep, EffectReadInputs:
+					t.Fatalf("resuming a completed step ran it again: %v", effectKindsOf(effects))
+				}
+			}
+			if m.At != 2 || m.State != TaskRunning || m.Wait != "" || m.Pass != 2 ||
+				len(starts) != 1 || starts[0].Task != "m" || starts[0].Role != role || starts[0].Phase != phase ||
+				starts[0].Report.Record != "rec-m" || starts[0].Report.Head != "m1" {
+				t.Fatalf("legacy cursor = %+v, starts = %+v; want one %s start carrying the saved implementation", m, starts, phase)
+			}
+			run, _ := entryRun(next.Runs, "m", 1, Implementer)
+			if run != s.Runs[1] || rowAt(next.Rows, "m", 1, Implementer).Completed != 90 {
+				t.Fatalf("the already completed step changed: run %+v, rows %+v", run, next.Rows)
+			}
+			if _, effects := Step(next, NewSettle(500)); len(effects) != 0 {
+				t.Fatalf("a second settle started m again: %v", effectKindsOf(effects))
+			}
+		})
 	}
 }

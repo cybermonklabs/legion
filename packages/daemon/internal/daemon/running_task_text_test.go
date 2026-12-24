@@ -151,7 +151,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			t.Helper()
 			var definition string
 			if err := r.st.Pool().QueryRow(context.Background(), `select jsonb_build_object(
-				'text', t.block_text, 'needs', t.needs, 'merges', t.merges, 'steps_by_default', t.steps_by_default,
+				'text', t.block_text, 'needs', t.needs, 'merges', t.merges, 'does_not_merge', t.does_not_merge, 'steps_by_default', t.steps_by_default,
 				'steps', (select jsonb_agg(to_jsonb(s) order by s.position) from plan_steps s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task))::text
 				from plan_tasks t where t.issue = $1 and t.task = 'b'`, r.key).Scan(&definition); err != nil {

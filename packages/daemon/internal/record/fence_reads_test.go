@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -38,6 +39,15 @@ var listedFencedReads = []string{
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
 	return map[string]readCall{
+		"store Store.ScanConversations": func(ctx context.Context, _ pgx.Tx) error {
+			now := time.Now()
+			_, err := st.ScanConversations(ctx, []store.AgentConversation{{
+				Session: "ses-fence", Project: testpg.Project, Issue: "TEST-1", Role: "tester",
+				Token: "legion-test-test-1-tester", Harness: runtime.BackendOmp, Location: "/state/sessions/ses-fence.jsonl",
+				StartedAt: now, RecordedAt: now,
+			}})
+			return err
+		},
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
 		},

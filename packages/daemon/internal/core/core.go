@@ -76,3 +76,16 @@ func CurrentAttestationPass(verdict, sourceHead, passedHead, input string, plann
 func RequiresMergedNeed(needMerges, needImplements, dependentAttestsInputs bool) bool {
 	return needMerges && !(needImplements && dependentAttestsInputs)
 }
+
+func WaitsForDelivery(task, need string, needs func(string) []string, requiresDelivery func(string) bool) bool {
+	var seen []string
+	var visit func(string) bool
+	visit = func(id string) bool {
+		if id == need || slices.Contains(seen, id) {
+			return false
+		}
+		seen = append(seen, id)
+		return requiresDelivery(id) || slices.ContainsFunc(needs(id), visit)
+	}
+	return visit(task)
+}

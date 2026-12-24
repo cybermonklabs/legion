@@ -726,8 +726,33 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 			return judgedMerge{holds: holds}, err
 		}
 	} else {
-		if err := e.coreEvents.Settle(ctx, tx, merged.Key, "settle:"+merged.Key); err != nil {
+		held, err := e.CloseHeld(ctx, tx, merged)
+		if err != nil {
 			return judgedMerge{}, err
+		}
+		if !held {
+			newest, err := e.newestMergeOfRun(ctx, tx, merged, applied)
+			if err != nil {
+				return judgedMerge{}, err
+			}
+			if newest != nil {
+				if _, err := e.keepMergeOfRun(ctx, tx, &merged, *newest, newest.Linked && newest.Task == ""); err != nil {
+					return judgedMerge{}, err
+				}
+			}
+			for i := range rows {
+				pr := &rows[i]
+				if !record.IssueMerged(pr) {
+					continue
+				}
+				s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
+				if err != nil {
+					return judgedMerge{}, err
+				}
+				if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
+					return judgedMerge{}, err
+				}
+			}
 		}
 	}
 	now, err := e.store.Issue(ctx, tx, merged.Key)

@@ -239,13 +239,13 @@ func (s *Postgres) EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey
 }
 
 func (s *Postgres) RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error) {
-	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+` where issue = $1 and generation = $2 and l.task = $3`,
+	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.task = $3`,
 		key.Issue, int64(key.Generation), key.Task), fmt.Sprintf("read the retro of task %s of %s run %d", key.Task, key.Issue, key.Generation))
 }
 
 func (s *Postgres) RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error) {
 	rows, err := queryRunRetros(ctx, tx, fmt.Sprintf("read the retro served by %s of %s run %d", agent, issue, generation),
-		taskRetroRead+` where issue = $1 and generation = $2 and l.agent = $3 limit 2`,
+		taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.agent = $3 limit 2`,
 		issue, int64(generation), string(agent))
 	if err != nil || len(rows) != 1 {
 		return nil, err
@@ -255,7 +255,7 @@ func (s *Postgres) RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, ge
 
 func (s *Postgres) RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the retros of %s run %d", issue, generation),
-		taskRetroRead+` where issue = $1 and generation = $2 order by l.task`, issue, int64(generation))
+		taskRetroRead+` where l.issue = $1 and l.generation = $2 order by l.task`, issue, int64(generation))
 }
 
 func (s *Postgres) RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error) {
@@ -281,19 +281,19 @@ func (s *Postgres) NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) 
 
 func (s *Postgres) NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
 	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+`
-		where issue = $1 order by generation desc, l.opened_at desc, l.task limit 1`, issue),
+		where l.issue = $1 order by l.generation desc, l.opened_at desc, l.task limit 1`, issue),
 		fmt.Sprintf("read the newest retro after a close of %s", issue))
 }
 
 func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
 	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+`
-		where issue = $1 and l.ended_at is null order by generation desc, l.opened_at desc, l.task limit 1`, issue),
+		where l.issue = $1 and l.ended_at is null order by l.generation desc, l.opened_at desc, l.task limit 1`, issue),
 		fmt.Sprintf("read the open retro after a close of %s", issue))
 }
 
 func (s *Postgres) OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros of %s", issue),
-		taskRetroRead+` where issue = $1 and l.ended_at is null order by generation, l.task`, issue)
+		taskRetroRead+` where l.issue = $1 and l.ended_at is null order by l.generation, l.task`, issue)
 }
 
 func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error) {

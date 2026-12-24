@@ -23,18 +23,26 @@ func (e *Engine) TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	if pr == nil {
 		return fmt.Errorf("apply merge of %s#%d to %s task %q: the pull request is not recorded", repo, number, issue.Key, task)
 	}
-	newest, err := e.newestMergeOfRun(ctx, tx, s.issue, pr)
+	newest, err := e.newestMergeOfRun(ctx, tx, s.issue, nil)
 	if err != nil {
 		return err
 	}
 	if newest == nil {
 		newest = pr
 	}
+	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, newest); err != nil {
+		return err
+	}
 	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *newest, pr.Linked && pr.Task == ""); err != nil {
 		return err
 	}
 	place, _ := s.walk.PlaceOf(phase.Merging)
 	entering := s.walk.Place != place
+	if entering {
+		if _, err := e.followsSignOff(ctx, tx, s, phase.Merging); err != nil {
+			return err
+		}
+	}
 	s.walk.Place, s.walk.State = place, record.TaskRunning
 	if entering {
 		step, ok := stepAt(s.walk, s.issue, placeNamed(place, phase.Merging))

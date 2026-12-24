@@ -24,7 +24,8 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
-	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'merges', t.merges, 'state', t.state,
+	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs,
+	'merges', t.merges, 'doesNotMerge', t.does_not_merge, 'state', t.state,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`
@@ -919,37 +920,17 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	}
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
-		GitHubRepo    string `json:"githubRepo"`
-		Repo          string `json:"repo"`
-		DefaultBranch string `json:"defaultBranch"`
-		Tasks         *[]struct {
-			Task   string    `json:"task"`
-			Branch string    `json:"branch"`
-			Needs  []string  `json:"needs"`
-			Merges *bool     `json:"merges"`
-			State  TaskState `json:"state"`
-			Place  struct {
-				Kind     string `json:"kind"`
-				Position int    `json:"position"`
-			} `json:"place"`
-		} `json:"tasks"`
+		GitHubRepo    string     `json:"githubRepo"`
+		Repo          string     `json:"repo"`
+		DefaultBranch string     `json:"defaultBranch"`
+		Tasks         []PlanTask `json:"tasks"`
 	}
 	if err := json.Unmarshal(plan, &of); err != nil {
 		return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
 	}
 	var stored *StoredPlan
 	if of.Tasks != nil {
-		tasks := make([]PlanTask, len(*of.Tasks))
-		for i, task := range *of.Tasks {
-			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
-				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
-			if task.Merges == nil {
-				tasks[i].DoesNotMerge = true
-			} else {
-				tasks[i].Merges = *task.Merges
-			}
-		}
-		stored = &StoredPlan{Tasks: tasks}
+		stored = &StoredPlan{Tasks: of.Tasks}
 	}
 	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {

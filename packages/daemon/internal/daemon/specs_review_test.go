@@ -929,7 +929,7 @@ func TestAReviewAssignmentDoesNotReplaceASiblingTasksRunPullRequest(t *testing.T
 		openOn(86, "legion/CAPTURE-1", "head-a"),
 		openOn(87, "legion/CAPTURE-1.b", "head-b"))
 	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set merges = case when task in ('a', 'b') then true end
+		_, err := tx.Exec(ctx, `update plan_tasks set merges = task in ('a', 'b'), does_not_merge = task not in ('a', 'b')
 			where issue = $1 and generation = 1`, issue)
 		return err
 	})

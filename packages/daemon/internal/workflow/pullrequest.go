@@ -795,7 +795,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	if pr.Linked && pr.Task == "" {
 		return e.takeMerge(ctx, tx, s, pr, applied)
 	}
-	if err := e.coreEvents.Settle(ctx, tx, s.issue.Key, "settle:"+s.issue.Key); err != nil {
+	if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
 		return nil, err
 	}
 	return setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, s.issue.Key)

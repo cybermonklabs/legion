@@ -132,6 +132,30 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	}
 }
 
+func TestTaskRetroCannotBeOpenedInAForeignTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
+		insert into run_retros (issue, generation, tree, started_at)
+		select key, generation, tree, now() from issues where key in ('A-1','B-1')`); err != nil {
+		t.Fatal(err)
+	}
+	const open = `insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, entry)
+		select issue, generation, 'task', tree, now(), now(), now() + interval '1 day', 'implementer', 0
+		from run_retros where issue = `
+	trees := treelock.ForTrees("A")
+	for _, test := range []fenceWrite{
+		{"own tree", &trees, []string{open + `'A-1'`}, true},
+		{"foreign tree", &trees, []string{open + `'B-1'`}, false},
+		{"same foreign row without the scope", nil, []string{open + `'B-1'`}, true},
+	} {
+		if verdict := fenceVerdict(writeUnder(ctx, st, test.scope, "", test.writes...), test.passes); verdict != "" {
+			t.Errorf("%s: %s", test.name, verdict)
+		}
+	}
+}
+
 func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

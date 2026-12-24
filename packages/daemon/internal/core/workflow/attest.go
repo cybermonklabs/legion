@@ -173,8 +173,12 @@ func defectHead(reported string, failed Task) string {
 	return onMainHead(failed)
 }
 
+func passedOwnSteps(t Task) bool {
+	return stepsPassed(t) || t.State == TaskRunning && WaitsAtMergeGate(t)
+}
+
 func revocable(t Task) bool {
-	return (stepsPassed(t) || WaitsAtMergeGate(t)) && !onMain(t)
+	return passedOwnSteps(t) && !onMain(t)
 }
 
 func standsOnMain(t Task) bool {
@@ -417,7 +421,7 @@ func attestsOtherInputs(task Task) bool {
 }
 
 func readyToAttest(task Task) bool {
-	if stepsPassed(task) || WaitsAtMergeGate(task) {
+	if passedOwnSteps(task) {
 		return true
 	}
 	step, ok := stepAt(task, task.At)
@@ -426,7 +430,7 @@ func readyToAttest(task Task) bool {
 
 func reworksHead(t Task, head string) bool {
 	return t.State == TaskRunning && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
-		head != "" && t.PassedHead == head
+		!WaitsAtMergeGate(t) && head != "" && t.PassedHead == head
 }
 
 func reworkReady(attester, input Task, fails bool) bool {
@@ -1257,6 +1261,8 @@ func attesterCovered(s State, t Task, task string) bool {
 
 func taskAttested(s State, task string) bool {
 	required := []string{task}
+	input, _ := taskOf(s.Tasks, task)
+	beforeDelivery := Merges(input) && !onMain(input)
 	for grew := true; grew; {
 		grew = false
 		for _, attester := range s.Tasks {
@@ -1270,6 +1276,9 @@ func taskAttested(s State, task string) bool {
 			if !slices.ContainsFunc(inputs, func(id string) bool { return slices.Contains(required, id) }) {
 				continue
 			}
+			if beforeDelivery && waitsForDelivery(s, attester.ID, input) {
+				continue
+			}
 			if !attesterCovered(s, attester, task) {
 				return false
 			}
@@ -1281,6 +1290,18 @@ func taskAttested(s State, task string) bool {
 		}
 	}
 	return true
+}
+
+func waitsForDelivery(s State, task string, input Task) bool {
+	inputImplements := implements(input)
+	return core.WaitsForDelivery(task, input.ID, func(id string) []string {
+		row, _ := taskOf(s.Tasks, id)
+		return row.Needs
+	}, func(id string) bool {
+		row, ok := taskOf(s.Tasks, id)
+		return ok && core.RequiresMergedNeed(true, inputImplements, s.Attests && attestsOtherInputs(row)) &&
+			(slices.Contains(row.Needs, input.ID) || slices.Contains(implementationInputs(s.Tasks, row), input.ID))
+	})
 }
 
 func containsAttestationHeads(s State, t Task) bool {

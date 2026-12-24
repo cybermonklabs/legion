@@ -20,13 +20,12 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.releaseVerifying()
 	st.settleAttestations()
-	for i := range st.s.Tasks {
-		st.takeStandingMerge(st.s.Tasks[i])
-	}
 	st.endOverRuns(nil)
 	st.returnLacking()
 	st.resumeLegacyStarts()
-	st.finishIssueAfterMerge()
+	if !allTasksSettledExcept(s.Tasks, -1) {
+		st.finishIssueAfterMerge()
+	}
 	return st.s, st.effects
 }
 

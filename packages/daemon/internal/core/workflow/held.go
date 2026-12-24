@@ -23,6 +23,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			} else {
 				st.takeStandingMerge(t)
 			}
+			st.finishIssueAfterMerge()
 		}
 		return st.s, st.effects
 	}

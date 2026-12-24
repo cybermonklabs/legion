@@ -216,7 +216,7 @@ func TestAReadOnlyDependentPassesOnceAfterItsInputMerges(t *testing.T) {
 
 func TestAnAttesterStartsWhileItsInputWaitsAtItsMergeGate(t *testing.T) {
 	t.Parallel()
-	for _, verdict := range []string{"pass", "fail"} {
+	for _, verdict := range []string{"pass", "fail", "indirect"} {
 		t.Run(verdict, func(t *testing.T) {
 			t.Parallel()
 			attesterStartsWhileInputWaitsAtMergeGate(t, verdict)
@@ -226,7 +226,8 @@ func TestAnAttesterStartsWhileItsInputWaitsAtItsMergeGate(t *testing.T) {
 
 func attesterStartsWhileInputWaitsAtMergeGate(t *testing.T, verdict string) {
 	t.Helper()
-	const key, head, delivered = "LEGION-208", "head-a", "head-d"
+	const key, head = "LEGION-208", mergedFailureHead
+	delivered := strings.Repeat("d", 40)
 	pool, engine := attestationPool(t), returnEngine()
 	root := stepRootIssue(t, pool, key, phase.Implementing, 1)
 	gen, place := root.Generation, stepPlace(1)
@@ -250,6 +251,12 @@ func attesterStartsWhileInputWaitsAtMergeGate(t *testing.T, verdict string) {
 			{Issue: key, Generation: gen, Task: "b", Position: 1, Role: "tester", Agent: "test-b", Type: plan.TypeTesting},
 			{Issue: key, Generation: gen, Task: "c", Position: 1, Role: "consume-a", Agent: "check-c", Type: plan.TypeDesign},
 			{Issue: key, Generation: gen, Task: "d", Position: 1, Role: "implementer", Agent: "impl-d", Type: plan.TypeImplementation},
+		}
+		if verdict == "indirect" {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: gen, Task: "r", PlanVersion: 1, BlockText: "Test A through C.",
+				Needs: []string{"c"}, DoesNotMerge: true, State: record.TaskWaiting})
+			steps = append(steps, record.PlanStep{Issue: key, Generation: gen, Task: "r", Position: 1, Role: "tester",
+				Agent: "test-r", Type: plan.TypeTesting})
 		}
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
@@ -277,8 +284,13 @@ func attesterStartsWhileInputWaitsAtMergeGate(t *testing.T, verdict string) {
 		return records.SetStepWait(ctx, tx, key, gen, "a", record.StepWaitAttestation, &stepClock)
 	})
 	seedTaskPRs(t, pool, key, "a", "d")
+	pullA := pullRequestsOf(t, pool, key)[44]
+	pullA.Task, pullA.Generation, pullA.Base = "a", int64(gen), root.DefaultBranch
+	pullA.HeadSHA = head
+	seedPR(t, pool, pullA)
 	pr := pullRequestsOf(t, pool, key)[45]
 	pr.Task, pr.Generation, pr.Base = "d", int64(gen), root.DefaultBranch
+	pr.HeadSHA = delivered
 	pr.State, pr.MergedAsOwn, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, true, mergedFailureHead, stepClock
 	seedPR(t, pool, pr)
 	first := seedRunAt(t, pool, key, gen, place.StepPlace("a"), agentClaim(t, key, "impl-a"),
@@ -292,60 +304,151 @@ func attesterStartsWhileInputWaitsAtMergeGate(t *testing.T, verdict string) {
 		}
 		return engine.startReady(ctx, tx, issue, stored, TriggerStepPassed, "A passed implementation")
 	})
-	settleOnce(t, pool, engine, key)
+	atGate := func(passedHead string) (record.PlanTask, map[string]string) {
+		t.Helper()
+		settleOnce(t, pool, engine, key)
+		tasks := tasksOf(t, pool, engine, key)
+		assertWaits(t, tasks, "a", place, record.StepWaitAttestation)
+		if starts := taskStarts(t, pool, key, "a"); len(starts) != 0 {
+			t.Fatalf("A started its merge line before B passed: %+v", starts)
+		}
+		assertWaits(t, tasks, "b", place, record.StepWaitNone)
+		want := map[string]string{"a": passedHead, "d": delivered}
+		if !maps.Equal(tasks["b"].JoinedInputs, want) {
+			t.Fatalf("B started with %v, want %v", tasks["b"].JoinedInputs, want)
+		}
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		assertNothingStarted(t, pool, key, "c", place)
+		onTask(t, pool, engine, key, "b", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+			if inputs, ready := s.plan.CompletionInputs("b", 1); !ready || !maps.Equal(inputs, want) {
+				t.Fatalf("B's completion would read %v, ready %t; want %v", inputs, ready, want)
+			}
+			return nil
+		})
+		return tasks["b"], want
+	}
+	report := func(passedHead, verdict string) {
+		t.Helper()
+		b, want := atGate(passedHead)
+		start := deliverStart(t, pool, key, "b", claim.RoleTester)
+		entry := taskRoleRun(t, pool, engine, key, "b", claim.RoleTester).Entry.Entry
+		id := "b-" + verdict + "-" + passedHead
+		fact := intake.HandoffComplete{Issue: key, Claim: startClaim(t, key, start), Role: claim.RoleTester, Task: "b",
+			Generation: gen, Place: 1, Entry: entry, Commit: passedHead, Verdict: verdict, Summary: "B tested A and D.",
+			HandoffRecord: id, HandoffVersion: 1, AttestationRead: &intake.AttestationRead{
+				Task: "b", Position: 1, Entry: entry, Attempt: b.JoinAttempt, Head: passedHead, Inputs: want,
+			}}
+		if verdict == "fail" {
+			fact.FailedTasks = []string{"a", "d"}
+		}
+		mustTake(t, "B's "+verdict+" attesting A and D", completeRaw(t, pool, engine, id, fact))
+		settleOnce(t, pool, engine, key)
+	}
+	checkUnaffected := func(tasks map[string]record.PlanTask) {
+		t.Helper()
+		assertTask(t, tasks, "d", record.TaskDone, merge)
+		if tasks["d"].Counts.Pass != 0 || len(taskStarts(t, pool, key, "d")) != 0 {
+			t.Fatalf("the report returned the already delivered task D: %+v", tasks["d"])
+		}
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+	}
+	current, lastEntry := head, first.Entry.Entry
+	if verdict == "fail" {
+		for i, next := range []string{strings.Repeat("a", 40), strings.Repeat("b", 40)} {
+			report(current, "fail")
+			tasks := tasksOf(t, pool, engine, key)
+			checkUnaffected(tasks)
+			assertWaits(t, tasks, "a", place, record.StepWaitNone)
+			assertWaits(t, tasks, "b", place, record.StepWaitAttestation)
+			if a := tasks["a"]; a.Counts.Pass != i+1 {
+				t.Fatalf("after failing %s, A made %d returns, want %d", current, a.Counts.Pass, i+1)
+			}
+			onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, _ record.Issue) error {
+				defects, err := engine.store.OpenDefects(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				if len(defects) != i+1 || defects[i].Kind != record.DefectKindDefect || defects[i].Role != claim.RoleTester || defects[i].Head != current {
+					t.Fatalf("after failing %s, defects = %+v; want the tester's defect for the delivered input and no defect for A", current, defects)
+				}
+				return nil
+			})
+			restarted := deliverStart(t, pool, key, "a", claim.RoleImplementer)
+			run := taskRoleRun(t, pool, engine, key, "a", claim.RoleImplementer)
+			if run.Ref.Place() != place.StepPlace("a") || run.Entry.Entry <= lastEntry || !run.Entry.MovedBack ||
+				restarted.Entry != run.Entry.Entry {
+				t.Fatalf("A restart = %+v, run %+v; want a new moved-back implementation entry after %d", restarted, run, lastEntry)
+			}
+			pullA.HeadSHA = next
+			seedPR(t, pool, pullA)
+			id := "a-repaired-" + next
+			fact := intake.HandoffComplete{Issue: key, Claim: startClaim(t, key, restarted), Role: claim.RoleImplementer,
+				Task: "a", Generation: gen, Place: 1, Entry: run.Entry.Entry, Commit: next, Summary: "Repaired A.",
+				HandoffRecord: id, HandoffVersion: 1}
+			mustTake(t, "A's repaired implementation", completeRaw(t, pool, engine, id, fact))
+			a := tasksOf(t, pool, engine, key)["a"]
+			mustTake(t, "A's repaired head read", applyFactsRaw(t, pool, engine)("read-"+id, intake.TaskJoined{
+				Issue: key, Generation: gen, Task: "a", Branch: a.BranchOf(key), Attempt: a.JoinAttempt, Head: next,
+				Inputs: map[string]string{record.HeadReadKey("a"): next}, ReadAttestations: true,
+				AttestationPosition: 1, AttestationEntry: run.Entry.Entry,
+			}))
+			current, lastEntry = next, run.Entry.Entry
+		}
+	}
+	report(current, "pass")
 	tasks := tasksOf(t, pool, engine, key)
-	assertWaits(t, tasks, "a", place, record.StepWaitAttestation)
-	if starts := taskStarts(t, pool, key, "a"); len(starts) != 0 {
-		t.Fatalf("A started its merge line before B passed: %+v", starts)
+	if a := tasks["a"]; a.StepWait != record.StepWaitNone || (a.Place.Kind != record.PlaceMerge && a.Place.Kind != record.PlaceRetro) {
+		t.Fatalf("after B passed, A = %+v; want it past the attestation gate", a)
 	}
-	assertWaits(t, tasks, "b", place, record.StepWaitNone)
-	want := map[string]string{"a": head, "d": delivered}
-	if !maps.Equal(tasks["b"].JoinedInputs, want) {
-		t.Fatalf("B started with %v, want %v", tasks["b"].JoinedInputs, want)
+	checkUnaffected(tasks)
+	if verdict != "indirect" {
+		return
 	}
-	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
-	assertNothingStarted(t, pool, key, "c", place)
-	onTask(t, pool, engine, key, "b", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-		if inputs, ready := s.plan.CompletionInputs("b", 1); !ready || !maps.Equal(inputs, want) {
-			t.Fatalf("B's completion would read %v, ready %t; want %v", inputs, ready, want)
+	assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
+	assertNothingStarted(t, pool, key, "r", place)
+	if tasks["a"].Place.Kind != record.PlaceMerge {
+		t.Fatalf("A at %+v after its direct attester passed; want the merge ready, not held for R", tasks["a"])
+	}
+	mergeHead := strings.Repeat("c", 40)
+	mustTake(t, "A's observed merge", applyFactsRaw(t, pool, engine)("a-merged", intake.PullRequestMerged{
+		Repo: pullA.Repo, Number: pullA.Number, Base: root.DefaultBranch, HeadSHA: head, MergeSHA: mergeHead, MergedAt: stepClock,
+	}))
+	tasks = tasksOf(t, pool, engine, key)
+	assertTask(t, tasks, "a", record.TaskDone, merge)
+	assertWaits(t, tasks, "c", place, record.StepWaitNone)
+	assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
+	const consumer claim.Role = "consume-a"
+	cStart := deliverStart(t, pool, key, "c", consumer)
+	cRun := taskRoleRun(t, pool, engine, key, "c", consumer)
+	mustTake(t, "C passed after A delivered", completeRaw(t, pool, engine, "c-passed", intake.HandoffComplete{
+		Issue: key, Generation: gen, Task: "c", Place: 1, Role: consumer, Claim: startClaim(t, key, cStart),
+		Entry: cRun.Entry.Entry, Commit: mergeHead, Verdict: "pass", Summary: "Read A's protected delivery.",
+	}))
+	tasks = tasksOf(t, pool, engine, key)
+	assertWaits(t, tasks, "r", place, record.StepWaitNone)
+	want := map[string]string{"a": head, "c": mergeHead}
+	if !maps.Equal(tasks["r"].JoinedInputs, want) {
+		t.Fatalf("R started with %v after C passed, want %v", tasks["r"].JoinedInputs, want)
+	}
+	rStart := deliverStart(t, pool, key, "r", claim.RoleTester)
+	rRun := taskRoleRun(t, pool, engine, key, "r", claim.RoleTester)
+	mustTake(t, "R attested A after delivery", completeRaw(t, pool, engine, "r-passed", intake.HandoffComplete{
+		Issue: key, Generation: gen, Task: "r", Place: 1, Role: claim.RoleTester, Claim: startClaim(t, key, rStart),
+		Entry: rRun.Entry.Entry, Commit: mergeHead, Verdict: "pass", Summary: "Tested A's delivery after C.",
+		HandoffRecord: "r-passed", HandoffVersion: 1, AttestationRead: &intake.AttestationRead{
+			Task: "r", Position: 1, Entry: rRun.Entry.Entry, Attempt: tasks["r"].JoinAttempt, Head: mergeHead, Inputs: want,
+		},
+	}))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		evidence, err := engine.store.Attestations(t.Context(), tx, key, gen)
+		if err != nil {
+			return err
+		}
+		if a, ok := evidenceOf(evidence, "a", "r", 1); !ok || a.Verdict != "pass" || a.SourceHead != head {
+			t.Fatalf("R's post-delivery attestation of A was not kept: %+v", evidence)
 		}
 		return nil
 	})
-	start := deliverStart(t, pool, key, "b", claim.RoleTester)
-	entry := taskRoleRun(t, pool, engine, key, "b", claim.RoleTester).Entry.Entry
-	fact := intake.HandoffComplete{Issue: key, Claim: startClaim(t, key, start), Role: claim.RoleTester, Task: "b",
-		Generation: gen, Place: 1, Entry: entry, Commit: head, Verdict: verdict, Summary: "B tested A and D.",
-		HandoffRecord: "b-result", HandoffVersion: 1, AttestationRead: &intake.AttestationRead{
-			Task: "b", Position: 1, Entry: entry, Attempt: tasks["b"].JoinAttempt, Head: head, Inputs: want,
-		}}
-	if verdict == "fail" {
-		fact.FailedTasks = []string{"a", "d"}
-	}
-	mustTake(t, "B's "+verdict+" attesting A and D", completeRaw(t, pool, engine, "b-result", fact))
-	settleOnce(t, pool, engine, key)
-	tasks = tasksOf(t, pool, engine, key)
-	if verdict == "pass" {
-		if a := tasks["a"]; a.StepWait != record.StepWaitNone || (a.Place.Kind != record.PlaceMerge && a.Place.Kind != record.PlaceRetro) {
-			t.Fatalf("after B passed, A = %+v; want it past the attestation gate", a)
-		}
-	} else {
-		assertWaits(t, tasks, "a", place, record.StepWaitNone)
-		if tasks["a"].Counts.Pass != 1 {
-			t.Fatalf("A made %d returns, want one", tasks["a"].Counts.Pass)
-		}
-		restarted := deliverStart(t, pool, key, "a", claim.RoleImplementer)
-		run := taskRoleRun(t, pool, engine, key, "a", claim.RoleImplementer)
-		if run.Ref.Place() != place.StepPlace("a") || run.Entry.Entry <= first.Entry.Entry || !run.Entry.MovedBack ||
-			restarted.Entry != run.Entry.Entry {
-			t.Fatalf("A restart = %+v, run %+v; want a new moved-back implementation entry after %d", restarted, run, first.Entry.Entry)
-		}
-		assertWaits(t, tasks, "b", place, record.StepWaitAttestation)
-	}
-	assertTask(t, tasks, "d", record.TaskDone, merge)
-	if tasks["d"].Counts.Pass != 0 || len(taskStarts(t, pool, key, "d")) != 0 {
-		t.Fatalf("the report returned the already delivered task D: %+v", tasks["d"])
-	}
-	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 }
 
 func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {

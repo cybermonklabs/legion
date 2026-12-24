@@ -913,10 +913,10 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
 	const ringSize = 40_000
 	ring := make([]dispatch.DocumentBlock, ringSize)
-	free := make([]dispatch.DocumentBlock, ringSize)
+	unresolved := make([]dispatch.DocumentBlock, ringSize)
 	for i := range ring {
 		ring[i] = needing(taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer"), fmt.Sprintf("t%05d", (i+1)%ringSize))
-		free[i] = taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer")
+		unresolved[i] = needing(taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer"), "missing")
 	}
 	longID := strings.Repeat("a", 900<<10)
 	longNeed := strings.Repeat("x", mib)
@@ -934,7 +934,7 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
 			4 * perKind, []int{steps - plan.MostReasons}, ""},
 		{"a ring of 40,000 tasks", ring, perLongKind, nil, ""},
-		{"40,000 tasks that no task needs", free, 2 * perLongKind, []int{ringSize - plan.MostReasons}, ""},
+		{"40,000 separate tasks with an unresolved need", unresolved, perLongKind, []int{ringSize - plan.MostReasons}, ""},
 		{"a task whose id is 900 KB", []dispatch.DocumentBlock{taskBlock(longID, "tester:k tester:k")},
 			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},
 		{"a task whose one need is a word of 1 MiB", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), longNeed)},

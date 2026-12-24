@@ -206,7 +206,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	if given.recorded && given.stored != nil {
-		if err := e.adjustChangedMerges(ctx, tx, *given.issue, given.stored, fact.Plan, given.taskDiff); err != nil {
+		if err := e.adjustChangedMerges(ctx, tx, *given.issue, given.stored, fact.Plan, given.taskDiff, steps); err != nil {
 			return writtenVersion{}, err
 		}
 	}
@@ -226,15 +226,29 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, before *record.StoredPlan, next plan.Plan, diff plan.TaskChanges) error {
+func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, before *record.StoredPlan, next plan.Plan, diff plan.TaskChanges, steps []record.PlanStep) error {
 	merging := plan.Merging(next.Tasks)
 	for _, task := range before.Tasks {
-		if diff.Removes(task.Task) || diff.Replaces(task.Task) || task.State == record.TaskDone || task.State == record.TaskLeft {
+		if diff.Removes(task.Task) || diff.Replaces(task.Task) || task.State == record.TaskLeft {
 			continue
 		}
 		was, will := before.TaskMerges(task.Task), slices.Contains(merging, task.Task)
 		switch {
-		case !was && will && task.State == record.TaskPassed:
+		case !was && will:
+			if task.State != record.TaskPassed {
+				held := before.Steps[task.Task]
+				if task.State != record.TaskDone || !before.Implements(task.Task) || task.Place.Kind != record.PlaceStep ||
+					task.Place.Position != len(held) || !keepsCompletedSteps(task.Task, held, steps) {
+					continue
+				}
+				pr, err := e.store.PullRequestRowOfTask(ctx, tx, task.ID)
+				if err != nil {
+					return err
+				}
+				if pr == nil || pr.State != record.PullRequestOpen {
+					continue
+				}
+			}
 			if err := e.store.MoveTask(ctx, tx, task.ID, task.Place, record.TaskRunning); err != nil {
 				return err
 			}
@@ -246,7 +260,7 @@ func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue recor
 			if err := e.endRetroBesideMerge(ctx, tx, issue, task.Task, record.RetroEndMergeMoved); err != nil {
 				return err
 			}
-			if task.Place.Kind != record.PlaceMerge && task.Place.Kind != record.PlaceRetro || task.State == record.TaskStopped {
+			if task.State == record.TaskDone || task.State == record.TaskStopped || task.Place.Kind != record.PlaceMerge && task.Place.Kind != record.PlaceRetro {
 				continue
 			}
 			if err := e.nameEnd(ctx, issue, standing{place: task.Place.StepPlace(task.Task)}, stepStopped); err != nil {
@@ -265,6 +279,25 @@ func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue recor
 		}
 	}
 	return nil
+}
+
+func keepsCompletedSteps(task string, held, next []record.PlanStep) bool {
+	i := 0
+	for _, step := range next {
+		if step.Task != task {
+			continue
+		}
+		if i == len(held) {
+			return false
+		}
+		was := held[i]
+		if step.Position != was.Position || step.Role != was.Role || step.Type != was.Type ||
+			step.AgentKey != was.AgentKey || step.Together != was.Together {
+			return false
+		}
+		i++
+	}
+	return i == len(held)
 }
 
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {

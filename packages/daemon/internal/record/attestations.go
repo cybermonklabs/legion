@@ -111,20 +111,27 @@ func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
 	return core.RequiresMergedNeed(true, p.Implements(need), attestsInputs)
 }
 
-func (p *StoredPlan) readyToAttest(need PlanTask) bool {
-	if need.State.StepsPassed() {
+func (p *StoredPlan) WaitsForDelivery(task, need string) bool {
+	return core.WaitsForDelivery(task, need, func(id string) []string {
+		row, _ := p.TaskOf(id)
+		return row.Needs
+	}, func(id string) bool {
+		row, ok := p.TaskOf(id)
+		return ok && p.RequiresMergedNeed(id, need) &&
+			(slices.Contains(row.Needs, need) || slices.Contains(p.ImplementationInputs(id), need))
+	})
+}
+
+func (p *StoredPlan) WaitsAtMergeGate(task PlanTask) bool {
+	return task.State == TaskRunning && task.StepWait == StepWaitAttestation && task.Place.Kind == PlaceStep &&
+		task.Place.Position == len(p.Steps[task.Task]) && p.TaskMerges(task.Task)
+}
+
+func (p *StoredPlan) ReadyToAttest(need PlanTask) bool {
+	if need.State.StepsPassed() || p.WaitsAtMergeGate(need) {
 		return true
 	}
-	if need.State != TaskRunning || !p.TaskMerges(need.Task) {
-		return false
-	}
-	switch need.Place.Kind {
-	case PlaceRetro, PlaceMerge:
-		return true
-	case PlaceStep:
-		return need.StepWait == StepWaitAttestation && need.Place.Position == len(p.Steps[need.Task])
-	}
-	return false
+	return need.State == TaskRunning && (need.Place.Kind == PlaceRetro || need.Place.Kind == PlaceMerge) && p.TaskMerges(need.Task)
 }
 
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
@@ -141,7 +148,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 			}
 			continue
 		}
-		if !ok || !p.readyToAttest(need) || need.PassedHead == "" {
+		if !ok || !p.ReadyToAttest(need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
@@ -177,7 +184,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !p.readyToAttest(input) {
+		if input.PassedHead == "" || id != task && !p.ReadyToAttest(input) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead
