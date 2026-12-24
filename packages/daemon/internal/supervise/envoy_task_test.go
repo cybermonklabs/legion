@@ -715,14 +715,14 @@ func TestAForgetOfARecoveredTaskReopensOneEnvoySend(t *testing.T) {
 	sent := h.tasks.all()
 	if len(sent) != 2 || sent[1].DedupeKey != first.DedupeKey || sent[1].EventID == "" ||
 		sent[1].Answer.Duplicate || sent[1].Payload["delivery_id"] != got.DeliveryID {
-		t.Fatalf("after the forget sent %+v; want one new Envoy card under %s, with a fresh key", sent, got.DeliveryID)
+		t.Fatalf("after the forget sent %+v; want one new Envoy card under %s, under its key", sent, got.DeliveryID)
 	}
 	if h.budgets() != before {
 		t.Fatalf("forget charged the worker: before %+v, after %+v", before, h.budgets())
 	}
 }
 
-func TestARefusedRecoveredTaskReopensOneEnvoySendWithAFreshKey(t *testing.T) {
+func TestARefusedRecoveredTaskReopensOneEnvoySendUnderItsKey(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	failPublishes(h, notify.ErrNoHolder)
@@ -748,7 +748,7 @@ func TestARefusedRecoveredTaskReopensOneEnvoySendWithAFreshKey(t *testing.T) {
 	sent := h.tasks.all()
 	if len(sent) != 2 || sent[1].DedupeKey != first.DedupeKey || sent[1].EventID == "" ||
 		sent[1].Answer.Duplicate || sent[1].Payload["delivery_id"] != got.DeliveryID {
-		t.Fatalf("after the refused turn sent %+v; want one new Envoy card under %s, with a fresh key", sent, got.DeliveryID)
+		t.Fatalf("after the refused turn sent %+v; want one new Envoy card under %s, under its key", sent, got.DeliveryID)
 	}
 	if h.budgets() != before {
 		t.Fatalf("republishing charged the worker: before %+v, after %+v", before, h.budgets())
