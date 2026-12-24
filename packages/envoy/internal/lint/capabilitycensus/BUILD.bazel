@@ -52,6 +52,7 @@ go_library(
         "unread_callees.go",
         "walk.go",
         "walk_rules.go",
+        "writer_reads.go",
         "writes.go",
         "writes_built.go",
         "writes_calls.go",

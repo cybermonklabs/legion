@@ -37,6 +37,7 @@ type corpusTable struct {
 	builtReads      map[corpusSite]BuiltRead
 	paramSent       map[string]ParamSent
 	callbacks       map[string]corpusCallback
+	writerReads     map[string]corpusResult
 	views           map[string][]string
 }
 
@@ -864,6 +865,15 @@ var corpusTables = map[string]corpusTable{
 		resultOnly:      frameResultOnly,
 		mappings: []corpusMapping{
 			frameNoRows,
+		},
+		writerReads: map[string]corpusResult{
+			"api.server.shownParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and keeps the " +
+				"error's own participants", code: "3be0b08ad981eab7"},
+			"api.server.throughParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
+				"answers the error as handed or a copy with no participants", code: "ae37e4489f2cab0f"},
+			"api.server.pinnedParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
+				"keeps the error's own participants", code: "0123456789abcdef"},
+			"api.server.quietParticipants": {reason: "it answers a copy of the lost edit with no participants", code: "b849145392f1eb78"},
 		},
 	},
 }

@@ -477,11 +477,13 @@ var rowIndependent = map[string]string{
 	"api.server.correctionActor":      "it resolves the writer of a correction from the request's credential and its body's actor, the caller's class",
 	"api.server.actingPerson":         "it resolves the person the request's credential acts for, the caller's class",
 	"api.server.personWithAgent":      "it resolves the credential's person through actingPerson and checks the body's actor session through actSessionFromBody, the caller's class",
-	"api.server.writeHandlerError":    "it writes the error its caller hands it: a refusal that depends on the row needs a read of the row, which the rule reports",
-	"api.writeError":                  "it writes the code and the text its caller hands it, constants at every call before a read check",
-	"api.errorf":                      "it builds an apiError of the code and the text its caller hands it",
-	"api.server.refuseKeyed":          "it writes the refusal its caller hands it, through the route's keyed refuse or as an authentication error",
-	"api.server.writeKeyInFlight":     "it refuses 409 KEY_IN_FLIGHT a request whose key a first request still holds, read off the key's own record",
+	"api.server.writeHandlerError": "it writes the error its caller hands it, and reads rows only in the functions Census.WriterReads names, each of " +
+		"whose reads refuses nothing and only narrows what the handed error names (the census reports any other read of an error writer): a " +
+		"refusal that depends on the row needs a read of the row, which the rule reports",
+	"api.writeError":              "it writes the code and the text its caller hands it, constants at every call before a read check",
+	"api.errorf":                  "it builds an apiError of the code and the text its caller hands it",
+	"api.server.refuseKeyed":      "it writes the refusal its caller hands it, through the route's keyed refuse or as an authentication error",
+	"api.server.writeKeyInFlight": "it refuses 409 KEY_IN_FLIGHT a request whose key a first request still holds, read off the key's own record",
 	"api.allowedProjectLogin": "handAskOn calls it before the read check of PATCH /api/v2/asks/{id} and PUT /api/v1/asks/{id}/asked-of: for a caller " +
 		"that is no restricted member it is allowedLogin, which reads only people for the login the body names; for a restricted member it reads the " +
 		"path's ask's project (askProject, or none where ctx marks the ask hidden, hidesID) only through projectNamedPeople, which reads the people of " +
@@ -496,6 +498,21 @@ var rowIndependent = map[string]string{
 		"not the route's",
 	"api.server.replayAnswer under api.heldRequestKey.answeredBeforeReadCheck": "under the flag the kept answer is a refusal, whose stored success " +
 		"is none, so replayAnswer reads no row (answerEndedByDelete answers at once) and writes the kept refusal again as it was",
+}
+
+var writerReads = map[string]CarryEntry{
+	"api.server.visibleLostEdit": {Code: "bd8967e5c113ff10", Reason: "it refuses nothing, and what it reads only narrows the participants of the " +
+		"*docs.ErrEditLost it is handed: where restrictedPersonViewer answers no restricted member (the request's viewer is open, or not read yet: " +
+		"cachedViewerFrom) it reads nothing and answers the error as handed; for a restricted member, of an error that names participants, it " +
+		"answers a copy with none, except that it reads the project of the edit's document (graphstore.ScopeOf) and, only where the viewer reads " +
+		"that project (viewerReads), the people the viewer may name in it (projectNamedPeople, which takes the viewer), and keeps the participants " +
+		"among them; where either read fails it logs the failure and keeps none. So a row it reads names no person of a project the viewer does " +
+		"not read, and the 409 EDIT_LOST_TO_CONCURRENT_CHANGE stays the error's"},
+	"api.server.projectStatusChangeKeys": {Code: "4b68dbe6ad26f47c", Reason: "it refuses nothing and returns nothing, and what it reads only " +
+		"blanks keys: where viewerHidesRows answers false (the request's viewer sees every row, or is not read yet) it reads nothing and leaves the " +
+		"issue and the entries it is handed as they are; otherwise it hands their parent and priority-from issue keys to projectIssueKeyFields, " +
+		"which reads which of them the viewer may not see (hiddenIssueKeys) and blanks those, and every key where that read fails. So a row it " +
+		"reads adds nothing to the answer, and the refusal writeStatusChangeRefusal writes keeps the handed error's code"},
 }
 
 var judgeStepCalls = map[string]string{

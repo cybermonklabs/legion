@@ -200,7 +200,7 @@ func uploadBodyOf(arm any) jsonArtifactUpload {
 	case jsonArtifactUpload:
 		return body
 	}
-	panic(fmt.Sprintf("an upload's body was decoded as %T, which no upload route declares", arm))
+	panic("an upload's body was decoded as a type no upload route declares")
 }
 
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
@@ -586,15 +586,10 @@ func uploadAdvice(what string) string {
 		"precondition, `{\"document\":\"sha256:…\"}`"
 }
 
-func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request, tx pgx.Tx, err error, name, artifactID string) {
+func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request, err error, name string, settled int) {
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
-		version, readErr := settledVersionNumber(r.Context(), tx, artifactID)
-		if readErr != nil {
-			s.writeHandlerError(w, r, readErr)
-			return
-		}
-		body, status := uploadPreconditionBody(r, stale, version)
+		body, status := uploadPreconditionBody(r, stale, settled)
 		WriteJSON(w, status, body)
 		return
 	}
@@ -603,6 +598,14 @@ func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+func staleUploadVersion(ctx context.Context, q queryer, err error, artifactID string) (int, error) {
+	var stale *docs.ErrPreconditionFailed
+	if !errors.As(err, &stale) {
+		return 0, nil
+	}
+	return settledVersionNumber(ctx, q, artifactID)
 }
 
 func uploadPreconditionBody(r *http.Request, stale *docs.ErrPreconditionFailed, version int) (editPreconditionError, int) {
@@ -869,7 +872,12 @@ func (s *server) storeArtifact(
 	if kind == "doc" {
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, documentPrecondition(input.precondition, input.deleteCount))
 		if err != nil {
-			s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
+			settled, readErr := staleUploadVersion(r.Context(), tx, err, artifact.ID)
+			if readErr != nil {
+				s.writeHandlerError(w, r, readErr)
+				return
+			}
+			s.writeUploadDocumentError(w, r, err, input.name, settled)
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks

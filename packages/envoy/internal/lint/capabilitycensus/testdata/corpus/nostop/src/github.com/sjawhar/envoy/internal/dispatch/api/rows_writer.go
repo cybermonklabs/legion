@@ -1,0 +1,186 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var participantsPool *pgxpool.Pool
+
+type lostEdit struct {
+	project      string
+	participants []string
+}
+
+func (e *lostEdit) Error() string { return "the edit was lost to a concurrent change" }
+
+func init() {
+	for _, writer := range []any{
+		(*server).writeLostEdit, (*server).writeShownEdit, (*server).writeUnnamedEdit, (*server).writeHelpedEdit,
+		(*server).writeReadingEdit, (*server).writeDeferredEdit, (*server).writePinnedEdit, (*server).writeQuietEdit,
+	} {
+		handlerErrorWriters[fmt.Sprintf("%p", writer)] = true
+	}
+}
+
+// corpus: writerreads/admitted-reader-beneath-a-writer
+func (s *server) writeLostEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		lost = s.shownParticipants(r, lost)
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// corpus+: writerreads/admitted-reader-beneath-a-writer
+func (s *server) shownParticipants(r *http.Request, lost *lostEdit) *lostEdit {
+	shown := &lostEdit{project: lost.project}
+	if !viewerReads(lost.project) {
+		return shown
+	}
+	rows, err := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project)
+	if err != nil {
+		return shown
+	}
+	rows.Close()
+	shown.participants = lost.participants
+	return shown
+}
+
+// corpus+: writerreads/admitted-reader-beneath-a-writer
+func (s *server) writeShownEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		lost = s.shownThrough(r, lost)
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeReadingEdit(w, r, err)
+}
+
+// corpus+: writerreads/admitted-reader-beneath-a-writer
+func (s *server) shownThrough(r *http.Request, lost *lostEdit) *lostEdit {
+	return s.throughParticipants(r, lost)
+}
+
+// corpus+: writerreads/admitted-reader-beneath-a-writer
+func (s *server) throughParticipants(r *http.Request, lost *lostEdit) *lostEdit {
+	if !viewerReads(lost.project) {
+		return &lostEdit{project: lost.project}
+	}
+	rows, err := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project)
+	if err == nil {
+		rows.Close()
+	}
+	return lost
+}
+
+// corpus: writerreads/reader-beneath-a-writer-unnamed
+func (s *server) writeUnnamedEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		lost = s.unnamedParticipants(r, lost)
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+func (s *server) unnamedParticipants(r *http.Request, lost *lostEdit) *lostEdit {
+	rows, err := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project)
+	if err != nil {
+		return &lostEdit{project: lost.project}
+	}
+	rows.Close()
+	return lost
+}
+
+// corpus: writerreads/reader-beneath-a-helper
+func (s *server) writeHelpedEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		lost = s.helpedParticipants(r, lost)
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+func (s *server) helpedParticipants(r *http.Request, lost *lostEdit) *lostEdit {
+	return s.unnamedParticipants(r, lost)
+}
+
+// corpus: writerreads/writer-reads-itself
+func (s *server) writeReadingEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		if rows, readErr := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project); readErr == nil {
+			rows.Close()
+		}
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// corpus: writerreads/writer-literal-reads
+func (s *server) writeDeferredEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		func() {
+			if rows, readErr := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project); readErr == nil {
+				rows.Close()
+			}
+		}()
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+func (s *server) writePinnedEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		lost = s.pinnedParticipants(r, lost)
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// corpus: writerreads/reader-pin-changed
+func (s *server) pinnedParticipants(r *http.Request, lost *lostEdit) *lostEdit {
+	pinned := &lostEdit{project: lost.project}
+	if !viewerReads(lost.project) {
+		return pinned
+	}
+	rows, err := participantsPool.Query(r.Context(), "select login from people where project = $1", lost.project)
+	if err != nil {
+		return pinned
+	}
+	rows.Close()
+	pinned.participants = lost.participants
+	return pinned
+}
+
+func (s *server) writeQuietEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *lostEdit
+	if errors.As(err, &lost) {
+		lost = s.quietParticipants(lost)
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// corpus: writerreads/entry-unmet
+func (s *server) quietParticipants(lost *lostEdit) *lostEdit {
+	return &lostEdit{project: lost.project}
+}

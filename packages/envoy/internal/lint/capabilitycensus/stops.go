@@ -148,6 +148,18 @@ type Census struct {
 	// is a flag that a condition reads, and "<function> under <flag>" admits the function only in a branch
 	// whose condition holds the flag as a conjunct.
 	RowIndependent map[string]string
+	// WriterReads are the functions an error writer (api.handlerErrorWriters) calls that read
+	// rows, by the census's name for each. A writer's stop holds that it answers an error made
+	// elsewhere, and Census.RowIndependent admits a writer before a read check, so a read beneath
+	// a writer is one neither holds: each entry's Reason says why what its function reads decides
+	// no refusal and answers nothing of a row the caller may not read, wherever a writer runs it,
+	// and its Code pins the function's code as a CarryEntry does. The writer's stop counts nothing
+	// in or beneath such a function (Census.Held). The census reports each call an error writer
+	// makes, in its body or a function literal of it, of a function that is no error writer and
+	// reads rows, itself or beneath it, outside the error writers and these functions; each read
+	// of a writer's own; and an entry that no error writer runs, through functions that are
+	// neither, as a function that reads rows.
+	WriterReads map[string]CarryEntry
 	// JudgeStepCalls are the functions and methods judgeStep may call besides its table loop's
 	// calls of a row's applies and judge and its call of the route's judge, each by the full name
 	// the type checker gives it (types.Func.FullName, of the generic function where it is an
@@ -391,10 +403,10 @@ type ResultCarry struct {
 	Reason, Code string
 }
 
-// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts or Rewrites: Reason, why the
-// entry holds, and Code, the hash of the code of the entry's function that the reason reads,
-// which it pins as a Translation does: a helper's own function or literal, and the function that
-// holds a site.
+// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts, Rewrites or WriterReads:
+// Reason, why the entry holds, and Code, the hash of the code of the entry's function that the
+// reason reads, which it pins as a Translation does: a helper's own function or literal, and the
+// function that holds a site.
 type CarryEntry struct {
 	Reason, Code string
 }
@@ -646,6 +658,7 @@ var Stops = Census{
 	Held:            stopsHeld,
 	Origins:         unreadOrigins,
 	RowIndependent:  rowIndependent,
+	WriterReads:     writerReads,
 	JudgeStepCalls:  judgeStepCalls,
 	LayerVerdicts:   layerVerdicts,
 	StatusAnswerers: statusAnswerers,

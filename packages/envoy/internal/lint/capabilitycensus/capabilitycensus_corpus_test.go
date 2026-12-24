@@ -849,4 +849,11 @@ var corpusRows = []corpusRow{
 	{kind: "nostop", form: "errnorows-wrapped", check: ckRule},
 	{kind: "nostop", form: "errnorows-alias", check: ckRule},
 	{kind: "nostop", form: "errnorows-in-struct", check: ckRule},
+	{kind: "writerreads", form: "admitted-reader-beneath-a-writer", check: ckAdmitted, tree: "nostop"},
+	{kind: "writerreads", form: "reader-beneath-a-writer-unnamed", check: ckStop, tree: "nostop", naming: []string{"calls api.server.unnamedParticipants, which reads rows"}},
+	{kind: "writerreads", form: "reader-beneath-a-helper", check: ckStop, tree: "nostop", naming: []string{"calls api.server.helpedParticipants, which reads rows"}},
+	{kind: "writerreads", form: "writer-reads-itself", check: ckStop, tree: "nostop", naming: []string{"reads rows itself"}},
+	{kind: "writerreads", form: "writer-literal-reads", check: ckStop, tree: "nostop", naming: []string{"reads rows itself"}},
+	{kind: "writerreads", form: "reader-pin-changed", check: ckStop, tree: "nostop", naming: []string{"Census.WriterReads", "now hashes to"}},
+	{kind: "writerreads", form: "entry-unmet", check: ckStop, tree: "nostop", naming: []string{"no error writer runs it as a function that reads rows"}},
 }

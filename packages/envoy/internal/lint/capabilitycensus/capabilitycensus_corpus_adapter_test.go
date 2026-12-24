@@ -101,6 +101,7 @@ func (table corpusTable) census(pins string) Census {
 	}
 	census.Contexts = entries(table.contexts)
 	census.Rewrites = siteEntries(table.rewrites)
+	census.WriterReads = entries(table.writerReads)
 	return census
 }
 

@@ -214,6 +214,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.sameReadFaults(table.SameRead, reaches)...)
 	held, faults := r.holdings(table)
 	findings = append(findings, faults...)
+	findings = append(findings, r.writerReadFaults(table.WriterReads)...)
 	findings = append(findings, r.drops(table)...)
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)

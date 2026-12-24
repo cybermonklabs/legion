@@ -31,6 +31,7 @@ type heldStop struct {
 	testers                         map[*node]bool
 	drops, returns, notFound, reads bool
 	unreadWrites                    map[string]string
+	stopsAt                         map[*node]bool
 }
 
 func (r *run) heldStops(table Census) []heldStop {
@@ -68,9 +69,15 @@ func (r *run) heldStops(table Census) []heldStop {
 			held = append(held, heldStop{key: "returns " + name, named: "the returns of the stop of " + name, nodes: r.c.named[name], returns: true})
 		}
 	}
+	writerReads := map[*node]bool{}
+	for name := range table.WriterReads {
+		for _, n := range r.c.named[name] {
+			writerReads[n] = true
+		}
+	}
 	for _, name := range r.stops.writers {
 		if nodes := r.c.named[name]; len(nodes) > 0 {
-			held = append(held, heldStop{key: "writer " + name, named: "the writer stop of " + name, nodes: nodes, reads: true})
+			held = append(held, heldStop{key: "writer " + name, named: "the writer stop of " + name, nodes: nodes, reads: true, stopsAt: writerReads})
 		}
 	}
 	for _, name := range slices.Sorted(slices.Values(r.atCalls)) {
@@ -320,6 +327,7 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 	}
 	w := r.walkFrom(stop.route)
 	w.pinning = true
+	w.stopsAt = stop.stopsAt
 	maps.Copy(w.converted, r.routeTypes)
 	w.cameFrom(r.walks[stop.route], stop.nodes)
 	var enter func(n *node)

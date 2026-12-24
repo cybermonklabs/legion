@@ -81,6 +81,7 @@ type walk struct {
 	cut              bool
 	rowWatches       map[*node][]rowWatch
 	storedFor        map[*node][]edge
+	stopsAt          map[*node]bool
 }
 
 type edge struct {
@@ -256,7 +257,7 @@ func (w *walk) walk(n *node) {
 	if n == nil || w.visited[n] {
 		return
 	}
-	if w.run.stopped(w.route, n) {
+	if w.stopsAt[n] || w.run.stopped(w.route, n) {
 		if w.run.dropsAt(w.route, n) {
 			w.dropped[n] = true
 		}
