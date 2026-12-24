@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type fanoutVectors struct {
@@ -258,10 +259,11 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 // thirteen sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON
 // writes as two, a last pass time and a start wait time with nine fraction digits, the cursor's
 // longest phase rebuild_complete and a mailbox hash of 64 characters, and an open rebuild at its
-// longest: a stream identity, three sequences, a wait time with nine fraction digits,
-// FanoutRebuildRestoresMax recovery ids as wide as the checkpoint's, and FanoutRebuildGapsMax
-// stream_replaced gaps, each with a stream identity and a sequence. A recovery id one byte longer,
-// a fourth restore and a fourth gap are each refused.
+// longest: a stream identity, three sequences, its cursor's phase rebuild_complete and mailbox hash
+// of 64 characters, a wait time with nine fraction digits, FanoutRebuildRestoresMax recovery ids as
+// wide as the checkpoint's, and FanoutRebuildGapsMax stream_replaced gaps, each with a stream
+// identity and a sequence. A recovery id one byte longer, a fourth restore and a fourth gap are each
+// refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	if listenerwire.FanoutCheckpointCodecVersion != 2 {
@@ -288,7 +290,11 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 
 // largestFanoutCheckpoint is the checkpoint with every field at its longest.
 func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
-	open := &listenerwire.FanoutOpenRebuild{StreamID: maximalStreamID, After: maximalSeq, Through: &maximalSeq, Progress: &maximalSeq, WaitSince: maximalTime}
+	open := &listenerwire.FanoutOpenRebuild{
+		StreamID: maximalStreamID, After: maximalSeq, Through: &maximalSeq, Progress: &maximalSeq,
+		ProgressPhase: listenerwire.FanoutCursorPhaseRebuildComplete, ProgressMailboxHash: strings.Repeat("f", 64),
+		WaitSince: maximalTime,
+	}
 	for i := range listenerwire.FanoutRebuildRestoresMax {
 		open.RecoveryIDs = append(open.RecoveryIDs, wideToken(i, 2, listenerwire.FanoutRecoveryIDMaxBytes))
 	}
@@ -382,9 +388,10 @@ func TestAFanoutCheckpointRefusesOneHalfOfAPair(t *testing.T) {
 
 // A nonce key's value with a 32-character nonce, a settling sequence of JSONSequenceMax, an owning
 // source of a stream identity of StreamIDMaxBytes and a sequence of JSONSequenceMax, the longest
-// phase rebuild_complete and a mailbox hash of 64 characters encodes to exactly
+// phase rebuild_complete, a mailbox hash of 64 characters and its longest writer, a drain whose
+// session holds NativeSessionIDMaxBytes and whose context id 64 characters, encodes to exactly
 // FanoutNonceMaxBytes, and a nonce one character longer and a mailbox hash one character longer
-// are each refused.
+// are each refused. A backfill writer with its registration at its longest stays below it.
 func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	largest := func() listenerwire.FanoutNonce {
@@ -392,7 +399,15 @@ func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 			Nonce: strings.Repeat("f", 32), SettleSeq: maximalSeq,
 			SourceStreamID: maximalStreamID, SourceSeq: &maximalSeq,
 			Phase: listenerwire.FanoutCursorPhaseRebuildComplete, MailboxHash: strings.Repeat("f", 64),
+			Writer:        listenerwire.FanoutNonceWriterDrain,
+			WriterSession: strings.Repeat("s", native.NativeSessionIDMaxBytes), WriterContext: strings.Repeat("f", 64),
 		}
+	}
+	backfill := largest()
+	backfill.Writer, backfill.WriterSession, backfill.WriterContext = listenerwire.FanoutNonceWriterBackfill, "", ""
+	backfill.BackfillStreamID, backfill.BackfillSeq = maximalStreamID, &maximalSeq
+	if size := fanoutEncodedSize(t, backfill); size > listenerwire.FanoutNonceMaxBytes {
+		t.Errorf("the largest backfill writer's nonce encodes to %d bytes, past FanoutNonceMaxBytes = %d", size, listenerwire.FanoutNonceMaxBytes)
 	}
 	nonce := largest()
 	size := fanoutEncodedSize(t, nonce)

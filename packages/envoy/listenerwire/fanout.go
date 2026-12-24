@@ -67,12 +67,14 @@ type fanoutField struct {
 
 // fanoutShape is a record's or a record part's fields; a maxBytes above 0 bounds its encoding,
 // each group of together is held whole or not at all, each group of heldWhen is held whole where
-// its enum field holds its word and not at all otherwise, and each pair of ordered names two
-// sequence fields, the first required, the first at most the second where the value holds it.
+// its enum field holds its word and not at all otherwise, each rule of onlyWith holds its fields
+// only where its field is held, and each pair of ordered names two sequence fields, the first
+// required, the first at most the second where the value holds it.
 type fanoutShape struct {
 	maxBytes int
 	together [][]string
 	heldWhen []fanoutHeldWhen
+	onlyWith []fanoutOnlyWith
 	ordered  [][2]string
 	fields   []fanoutField
 }
@@ -82,6 +84,13 @@ type fanoutShape struct {
 type fanoutHeldWhen struct {
 	field, word string
 	fields      []string
+}
+
+// fanoutOnlyWith is a group of optional fields, by their JSON names, that a value holds only where
+// it holds field, which may stand alone (FanoutOnlyWith in the TypeScript).
+type fanoutOnlyWith struct {
+	field  string
+	fields []string
 }
 
 // errFanout is every refusal of the fan-out codec.
@@ -94,8 +103,9 @@ func fanoutFail(what, format string, args ...any) error {
 // DecodeFanout is the fan-out record of type T that raw holds, each field it does not know kept in
 // Unknown. It refuses text the TypeScript twin refuses: not one JSON object, a missing or malformed
 // field, a value past its bound, some but not all of a group of fields that come together, a group
-// of fields held where its enum field does not hold its word or lacking where it does, a pair of
-// sequences out of order, and an encoding past its type's bound.
+// of fields held where its enum field does not hold its word or lacking where it does, a field held
+// without the field it is held only with, a pair of sequences out of order, and an encoding past
+// its type's bound.
 func DecodeFanout[T FanoutWireType](raw []byte) (T, error) {
 	var v T
 	name := reflect.TypeOf(v).Name()
@@ -129,8 +139,8 @@ func EncodeFanout[T FanoutWireType](v T) ([]byte, error) {
 
 // decodeFanoutShape reads raw, an object of shape name, into v, a struct of that type: each field
 // the shape declares by its type, then each group of fields that come together, each group held
-// by its enum field's word and each pair of ordered sequences, then each field it does not know
-// into Unknown.
+// by its enum field's word, each group held only with its field and each pair of ordered
+// sequences, then each field it does not know into Unknown.
 func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) error {
 	shape := fanoutShapes[name]
 	var members map[string]json.RawMessage
@@ -165,6 +175,16 @@ func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) 
 		for _, field := range rule.fields {
 			if _, held := members[field]; held != want {
 				return fanoutFail(what, "holds %s where %s is not %s, or lacks one where it is", strings.Join(rule.fields, " and "), rule.field, rule.word)
+			}
+		}
+	}
+	for _, rule := range shape.onlyWith {
+		if _, ok := members[rule.field]; ok {
+			continue
+		}
+		for _, field := range rule.fields {
+			if _, held := members[field]; held {
+				return fanoutFail(what, "holds %s without %s", field, rule.field)
 			}
 		}
 	}

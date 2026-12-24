@@ -126,6 +126,23 @@ const (
 // AllFanoutProjectVisibilities is every FanoutProjectVisibility, in its list's order.
 var AllFanoutProjectVisibilities = []FanoutProjectVisibility{FanoutProjectVisibilityPublic, FanoutProjectVisibilityPrivate}
 
+// FanoutNonceWriter is the writer whose recorded point settles a nonce key (FanoutNonce.Writer):
+// head, the head's own writes, settled by the head cursor; backfill, a backfill's, settled by that
+// backfill's progress; rebuild, the open rebuild's, settled by its progress; and drain, a held
+// session's release drain, settled by that context's drain progress. Generated from
+// FANOUT_NONCE_WRITERS.
+type FanoutNonceWriter string
+
+const (
+	FanoutNonceWriterHead     FanoutNonceWriter = "head"
+	FanoutNonceWriterBackfill FanoutNonceWriter = "backfill"
+	FanoutNonceWriterRebuild  FanoutNonceWriter = "rebuild"
+	FanoutNonceWriterDrain    FanoutNonceWriter = "drain"
+)
+
+// AllFanoutNonceWriters is every FanoutNonceWriter, in its list's order.
+var AllFanoutNonceWriters = []FanoutNonceWriter{FanoutNonceWriterHead, FanoutNonceWriterBackfill, FanoutNonceWriterRebuild, FanoutNonceWriterDrain}
+
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
 // kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
@@ -153,8 +170,8 @@ const (
 	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 4344
-	FanoutNonceMaxBytes          = 299
+	FanoutCheckpointMaxBytes     = 4471
+	FanoutNonceMaxBytes          = 2325
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
@@ -428,13 +445,22 @@ type FanoutOpenRebuild struct {
 	// it waits, and stores rebuild_complete in each mailbox registered at through only once it has
 	// passed through. An owner that recovers the partition before through is stored reads it again.
 	Through *uint64 `json:"through,omitempty"`
-	// The last source under stream_id that the rebuild has settled, every copy and marker of it and of
-	// each source before it stored, as the owner's last commit during the rebuild names it; absent
-	// before any. A commit during a rebuild in place names the source the owner had reached, which may
-	// lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild
-	// after the later of after and progress, never after the checkpoint's position, and owes no gap
-	// marker once progress is above after.
+	// The source of the rebuild's last confirmed write under stream_id, as the owner's last commit
+	// during the rebuild names it; absent before any. Alone it says the whole source is settled, every
+	// copy and marker of it and of each source before it stored. With progress_phase, and with
+	// progress_mailbox_hash beside it, it is the rebuild's cursor: its last confirmed write is that
+	// source's write in that phase, to the mailbox of that hash where the hash is held, its writes
+	// going in hash order within a source. A commit during a rebuild in place names the source the
+	// owner had reached, which may lie above the rebuild's own reach, so an owner that recovers the
+	// partition resumes the rebuild after its cursor, never after the checkpoint's position, and owes
+	// no gap marker once progress is above after; the rebuild's nonce keys settle at the cursor.
 	Progress *uint64 `json:"progress,omitempty"`
+	// The phase of progress's writes that holds the rebuild's last confirmed write
+	// (FanoutCursorPhase); held only with progress.
+	ProgressPhase FanoutCursorPhase `json:"progress_phase,omitempty"`
+	// The SHA-256 of the mailbox subject of the rebuild's last confirmed write, as 64 lowercase
+	// hexadecimal characters; held only with progress_phase.
+	ProgressMailboxHash string `json:"progress_mailbox_hash,omitempty"`
 	// When the restore boundary's wait began, on the clock of the owner that read the recovery: the
 	// time of the recovery read that decided this rebuild, or, where this rebuild replaced an open
 	// rebuild whose boundary was not read yet, that rebuild's wait_since. An owner that recovers the
@@ -498,6 +524,23 @@ type FanoutNonce struct {
 	// The SHA-256 of the re-store's mailbox subject, as 64 lowercase hexadecimal characters: its place
 	// in its phase's order.
 	MailboxHash string `json:"mailbox_hash,omitempty"`
+	// The writer of the re-store, whose recorded point settles the key (FanoutNonceWriter): the head
+	// cursor for head, that backfill's progress for backfill, the open rebuild's progress for rebuild,
+	// and that context's drain progress for drain. A replay's or a rebuild in place's source can lie
+	// below the head cursor, so the owning source, phase and hash alone do not tell which point
+	// settles it.
+	Writer FanoutNonceWriter `json:"writer,omitempty"`
+	// The session of the drain that writes the re-store; held exactly where writer is drain.
+	WriterSession string `json:"writer_session,omitempty"`
+	// The context id of the drain that writes the re-store; held exactly where writer is drain.
+	WriterContext string `json:"writer_context,omitempty"`
+	// The identity of ENVOY_NOTIFICATIONS of the registration whose backfill writes the re-store,
+	// which backfill_seq names: the head's backfill and each held session's drain can each hold a
+	// backfill open at once; held exactly where writer is backfill.
+	BackfillStreamID string `json:"backfill_stream_id,omitempty"`
+	// The sequence of the registration whose backfill writes the re-store; held exactly where writer
+	// is backfill.
+	BackfillSeq *uint64 `json:"backfill_seq,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -647,6 +690,7 @@ var fanoutClosedLists = map[string][]string{
 	"rebuild_gap_kind":   []string{"stream_replaced", "retention"},
 	"cursor_phase":       []string{"copy", "registration", "rebuild_complete", "term", "retention", "stream_replaced", "context_unknown"},
 	"project_visibility": []string{"public", "private"},
+	"nonce_writer":       []string{"head", "backfill", "rebuild", "drain"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -707,11 +751,13 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "backfill_through", goName: "BackfillThrough", kind: fanoutSeq, min: 1, optional: true},
 		{json: "retention_first_seq", goName: "RetentionFirstSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},
-	"FanoutOpenRebuild": {ordered: [][2]string{{"after", "through"}, {"after", "progress"}}, fields: []fanoutField{
+	"FanoutOpenRebuild": {onlyWith: []fanoutOnlyWith{{field: "progress", fields: []string{"progress_phase", "progress_mailbox_hash"}}, {field: "progress_phase", fields: []string{"progress_mailbox_hash"}}}, ordered: [][2]string{{"after", "through"}, {"after", "progress"}}, fields: []fanoutField{
 		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
 		{json: "after", goName: "After", kind: fanoutSeq, min: 0},
 		{json: "through", goName: "Through", kind: fanoutSeq, min: 0, optional: true},
 		{json: "progress", goName: "Progress", kind: fanoutSeq, min: 0, optional: true},
+		{json: "progress_phase", goName: "ProgressPhase", kind: fanoutEnum, list: "cursor_phase", optional: true},
+		{json: "progress_mailbox_hash", goName: "ProgressMailboxHash", kind: fanoutDigest, optional: true},
 		{json: "wait_since", goName: "WaitSince", kind: fanoutTime, optional: true},
 		{json: "recovery_ids", goName: "RecoveryIDs", kind: fanoutList, item: &fanoutField{kind: fanoutText, maxBytes: 256}, minItems: 0, maxItems: 3},
 		{json: "gaps", goName: "Gaps", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutRebuildGap"}, minItems: 0, maxItems: 3, by: "stream_id"},
@@ -721,13 +767,18 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
 		{json: "first_seq", goName: "FirstSeq", kind: fanoutSeq, min: 1},
 	}},
-	"FanoutNonce": {together: [][]string{{"source_stream_id", "source_seq", "phase", "mailbox_hash"}}, fields: []fanoutField{
+	"FanoutNonce": {together: [][]string{{"source_stream_id", "source_seq", "phase", "mailbox_hash"}}, heldWhen: []fanoutHeldWhen{{field: "writer", word: "drain", fields: []string{"writer_session", "writer_context"}}, {field: "writer", word: "backfill", fields: []string{"backfill_stream_id", "backfill_seq"}}}, fields: []fanoutField{
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},
 		{json: "settle_seq", goName: "SettleSeq", kind: fanoutSeq, min: 1},
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID, optional: true},
 		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
 		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
+		{json: "writer", goName: "Writer", kind: fanoutEnum, list: "nonce_writer", optional: true},
+		{json: "writer_session", goName: "WriterSession", kind: fanoutSession, optional: true},
+		{json: "writer_context", goName: "WriterContext", kind: fanoutDigest, optional: true},
+		{json: "backfill_stream_id", goName: "BackfillStreamID", kind: fanoutStreamID, optional: true},
+		{json: "backfill_seq", goName: "BackfillSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},
 	"FanoutContextState": {fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status"},

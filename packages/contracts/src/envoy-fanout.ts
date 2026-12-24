@@ -144,6 +144,13 @@ export const FANOUT_CURSOR_PHASES = [
 )[];
 export type FanoutCursorPhase = (typeof FANOUT_CURSOR_PHASES)[number];
 
+/** The writers whose recorded point settles a nonce key (FanoutNonce's writer): `head`, the head's
+ *  own writes, settled by the head cursor; `backfill`, a backfill's, settled by that backfill's
+ *  progress; `rebuild`, the open rebuild's, settled by its progress; and `drain`, a held session's
+ *  release drain, settled by that context's drain progress. */
+export const FANOUT_NONCE_WRITERS = ["head", "backfill", "rebuild", "drain"] as const;
+export type FanoutNonceWriter = (typeof FANOUT_NONCE_WRITERS)[number];
+
 /**
  * The bounds of fan-out's own fields. A text field holds no control character, so its JSON is at
  * most twice its UTF-8 bytes and two quotes.
@@ -197,12 +204,15 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   thirteen sequences, a last pass time, a start wait time, the cursor's longest phase
  *   `rebuild_complete`, a mailbox hash of 64 characters and a recovery id of
  *   FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an open rebuild at its
- *   longest: a stream identity, three sequences, a wait time, FANOUT_LIMITS.rebuild_restores
- *   recovery ids of that length and FANOUT_LIMITS.rebuild_gaps gaps, each the kind
- *   `stream_replaced`, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
+ *   longest: a stream identity, three sequences, its cursor's phase `rebuild_complete` and mailbox
+ *   hash of 64 characters, a wait time, FANOUT_LIMITS.rebuild_restores recovery ids of that length
+ *   and FANOUT_LIMITS.rebuild_gaps gaps, each the kind `stream_replaced`, a stream identity of
+ *   STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutNonce: a 32-character nonce, a settling sequence, its owning source's stream identity of
- *   STREAM_ID_MAX_BYTES and sequence, the phase `rebuild_complete` and a mailbox hash of 64
- *   characters, each at its longest.
+ *   STREAM_ID_MAX_BYTES and sequence, the phase `rebuild_complete`, a mailbox hash of 64
+ *   characters, and its longest writer: `backfill` with its registration's stream identity of
+ *   STREAM_ID_MAX_BYTES and sequence, or `drain` with its session of
+ *   ENVOY_NATIVE_SESSION_ID_MAX_BYTES and its context id of 64 characters, each at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
  *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
@@ -216,8 +226,8 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 4344;
-export const FANOUT_NONCE_MAX_BYTES = 299;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 4471;
+export const FANOUT_NONCE_MAX_BYTES = 2325;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
@@ -297,6 +307,9 @@ export interface FanoutShape {
   /** Groups of optional fields a value holds all of where its field `field`, an enum, holds
    *  `word`, and none of otherwise. */
   readonly heldWhen?: readonly FanoutHeldWhen[];
+  /** Groups of optional fields a value holds only where it holds the rule's field, which may
+   *  stand alone (FanoutOnlyWith). */
+  readonly onlyWith?: readonly FanoutOnlyWith[];
   /** Pairs of sequence fields, the first required, a value holds with the first at most the second
    *  where it holds the second. */
   readonly ordered?: readonly (readonly [string, string])[];
@@ -311,6 +324,12 @@ export interface FanoutHeldWhen {
   readonly fields: readonly string[];
 }
 
+/** A group of optional fields held only where `field` is held, which may stand alone (FanoutShape). */
+export interface FanoutOnlyWith {
+  readonly field: string;
+  readonly fields: readonly string[];
+}
+
 /** The closed lists a field may name, by the name the codecs and the generator read. */
 export type FanoutClosedListName =
   | "phase"
@@ -320,7 +339,8 @@ export type FanoutClosedListName =
   | "wake_kind"
   | "rebuild_gap_kind"
   | "cursor_phase"
-  | "project_visibility";
+  | "project_visibility"
+  | "nonce_writer";
 
 /** The words of each closed list a field names. */
 export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]> = {
@@ -332,6 +352,7 @@ export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]
   rebuild_gap_kind: FANOUT_REBUILD_GAP_KINDS,
   cursor_phase: FANOUT_CURSOR_PHASES,
   project_visibility: PROJECT_VISIBILITIES,
+  nonce_writer: FANOUT_NONCE_WRITERS,
 };
 
 const seq = (min: 0 | 1): FanoutFieldType => ({ of: "seq", min });
@@ -670,6 +691,10 @@ export const FANOUT_SHAPES = {
       ["after", "through"],
       ["after", "progress"],
     ],
+    onlyWith: [
+      { field: "progress", fields: ["progress_phase", "progress_mailbox_hash"] },
+      { field: "progress_phase", fields: ["progress_mailbox_hash"] },
+    ],
     doc: "The rebuild a partition's owner decided at a recovery from a restore, which the partition's checkpoint holds from before the rebuild's first marker until the rebuild has passed through: the identity of ENVOY_NOTIFICATIONS its bounds are sequences of, the source it starts after, the restore boundary, the restores whose rebuild_complete it owes, the gap markers it owes before any later copy and the start of the boundary's wait. An owner that recovers the partition before then, on any replica, keeps all of it and decides none of it again. A later restore replaces it with the later recovery's own decision, which keeps the replaced rebuild's wait_since while that rebuild's boundary was not read yet, and the restores it named write no rebuild_complete: a restore that gave a stream its identity under a recovery id it does not name, or another identity of ENVOY_NOTIFICATIONS than stream_id.",
     fields: [
       {
@@ -696,7 +721,21 @@ export const FANOUT_SHAPES = {
         go: "Progress",
         type: seq(0),
         optional: true,
-        doc: "The last source under stream_id that the rebuild has settled, every copy and marker of it and of each source before it stored, as the owner's last commit during the rebuild names it; absent before any. A commit during a rebuild in place names the source the owner had reached, which may lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild after the later of after and progress, never after the checkpoint's position, and owes no gap marker once progress is above after.",
+        doc: "The source of the rebuild's last confirmed write under stream_id, as the owner's last commit during the rebuild names it; absent before any. Alone it says the whole source is settled, every copy and marker of it and of each source before it stored. With progress_phase, and with progress_mailbox_hash beside it, it is the rebuild's cursor: its last confirmed write is that source's write in that phase, to the mailbox of that hash where the hash is held, its writes going in hash order within a source. A commit during a rebuild in place names the source the owner had reached, which may lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild after its cursor, never after the checkpoint's position, and owes no gap marker once progress is above after; the rebuild's nonce keys settle at the cursor.",
+      },
+      {
+        name: "progress_phase",
+        go: "ProgressPhase",
+        type: { of: "enum", list: "cursor_phase" },
+        optional: true,
+        doc: "The phase of progress's writes that holds the rebuild's last confirmed write (FanoutCursorPhase); held only with progress.",
+      },
+      {
+        name: "progress_mailbox_hash",
+        go: "ProgressMailboxHash",
+        type: { of: "digest" },
+        optional: true,
+        doc: "The SHA-256 of the mailbox subject of the rebuild's last confirmed write, as 64 lowercase hexadecimal characters; held only with progress_phase.",
       },
       {
         name: "wait_since",
@@ -757,6 +796,10 @@ export const FANOUT_SHAPES = {
   FanoutNonce: {
     kind: "record",
     together: [["source_stream_id", "source_seq", "phase", "mailbox_hash"]],
+    heldWhen: [
+      { field: "writer", word: "drain", fields: ["writer_session", "writer_context"] },
+      { field: "writer", word: "backfill", fields: ["backfill_stream_id", "backfill_seq"] },
+    ],
     doc: "The value of envoy_fanout's key nonce.<partition>.<copy id>: a re-store of the copy or marker whose id the key names, whose store was answered as a duplicate of a message that was not its own, so the partition's owner stores it again under its id and this nonce. The owner creates the key before that store again, an owner that recovers the partition reads it and stores the copy or marker again under the same nonce, and the owner deletes it once a checkpoint it committed reaches settle_seq. Each nonce has a key of its own, so no count of them stalls a partition.",
     fields: [
       {
@@ -798,6 +841,41 @@ export const FANOUT_SHAPES = {
         type: { of: "digest" },
         optional: true,
         doc: "The SHA-256 of the re-store's mailbox subject, as 64 lowercase hexadecimal characters: its place in its phase's order.",
+      },
+      {
+        name: "writer",
+        go: "Writer",
+        type: { of: "enum", list: "nonce_writer" },
+        optional: true,
+        doc: "The writer of the re-store, whose recorded point settles the key (FanoutNonceWriter): the head cursor for head, that backfill's progress for backfill, the open rebuild's progress for rebuild, and that context's drain progress for drain. A replay's or a rebuild in place's source can lie below the head cursor, so the owning source, phase and hash alone do not tell which point settles it.",
+      },
+      {
+        name: "writer_session",
+        go: "WriterSession",
+        type: { of: "session" },
+        optional: true,
+        doc: "The session of the drain that writes the re-store; held exactly where writer is drain.",
+      },
+      {
+        name: "writer_context",
+        go: "WriterContext",
+        type: { of: "digest" },
+        optional: true,
+        doc: "The context id of the drain that writes the re-store; held exactly where writer is drain.",
+      },
+      {
+        name: "backfill_stream_id",
+        go: "BackfillStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS of the registration whose backfill writes the re-store, which backfill_seq names: the head's backfill and each held session's drain can each hold a backfill open at once; held exactly where writer is backfill.",
+      },
+      {
+        name: "backfill_seq",
+        go: "BackfillSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The sequence of the registration whose backfill writes the re-store; held exactly where writer is backfill.",
       },
     ],
   },
@@ -1086,6 +1164,8 @@ export interface FanoutOpenRebuild extends Kept {
   readonly after: number;
   readonly through?: number;
   readonly progress?: number;
+  readonly progress_phase?: FanoutCursorPhase;
+  readonly progress_mailbox_hash?: string;
   readonly wait_since?: string;
   readonly recovery_ids: readonly string[];
   readonly gaps: readonly FanoutRebuildGap[];
@@ -1104,6 +1184,11 @@ export interface FanoutNonce extends Kept {
   readonly source_seq?: number;
   readonly phase?: FanoutCursorPhase;
   readonly mailbox_hash?: string;
+  readonly writer?: FanoutNonceWriter;
+  readonly writer_session?: string;
+  readonly writer_context?: string;
+  readonly backfill_stream_id?: string;
+  readonly backfill_seq?: number;
 }
 
 export interface FanoutContextState extends Kept {
@@ -1449,6 +1534,11 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
       );
     }
   }
+  for (const rule of shape.onlyWith ?? []) {
+    if (rule.field in out) continue;
+    const held = rule.fields.find((name) => name in out);
+    if (held !== undefined) fail(what, `holds ${held} without ${rule.field}`);
+  }
   for (const [low, high] of shape.ordered ?? []) {
     if (high in out && (out[low] as number) > (out[high] as number)) {
       fail(what, `holds ${low} above ${high}`);
@@ -1467,8 +1557,9 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
  * The fan-out record of type `type` that JSON `text` holds, with each field it does not know kept
  * in `unknown`. Throws for text its type refuses: not one JSON object, a missing or malformed
  * field, a value past its bound, some but not all of a group of fields that come together, a group
- * of fields held where its enum field does not hold its word or lacking where it does, a pair of
- * sequences out of order, and an encoding past its type's bound.
+ * of fields held where its enum field does not hold its word or lacking where it does, a field held
+ * without the field it is held only with, a pair of sequences out of order, and an encoding past its
+ * type's bound.
  */
 export function decodeFanout<K extends FanoutWireTypeName>(
   type: K,

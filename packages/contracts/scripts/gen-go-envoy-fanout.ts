@@ -74,6 +74,11 @@ const LISTS: Record<
     all: "AllFanoutProjectVisibilities",
     doc: "FanoutProjectVisibility is a project's visibility in force for a partition (FanoutAuthorityState.PassVisibility): public or private, as the newest trusted pass line the partition read gave it. Generated from PROJECT_VISIBILITIES.",
   },
+  nonce_writer: {
+    type: "FanoutNonceWriter",
+    all: "AllFanoutNonceWriters",
+    doc: "FanoutNonceWriter is the writer whose recorded point settles a nonce key (FanoutNonce.Writer): head, the head's own writes, settled by the head cursor; backfill, a backfill's, settled by that backfill's progress; rebuild, the open rebuild's, settled by its progress; and drain, a held session's release drain, settled by that context's drain progress. Generated from FANOUT_NONCE_WRITERS.",
+  },
 };
 
 /** The Go name of each fan-out bound; a bound added in TypeScript fails here until it has one. */
@@ -211,6 +216,12 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
         `{field: ${JSON.stringify(rule.field)}, word: ${JSON.stringify(rule.word)}, fields: ${goStrings(rule.fields)}}`
     );
     head.push(`heldWhen: []fanoutHeldWhen{${rules.join(", ")}}`);
+  }
+  if (shape.onlyWith !== undefined) {
+    const rules = shape.onlyWith.map(
+      (rule) => `{field: ${JSON.stringify(rule.field)}, fields: ${goStrings(rule.fields)}}`
+    );
+    head.push(`onlyWith: []fanoutOnlyWith{${rules.join(", ")}}`);
   }
   if (shape.ordered !== undefined) {
     const pairs = shape.ordered.map(

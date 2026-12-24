@@ -12,11 +12,27 @@
     },
     {
       "name": "the nonce at FanoutNonceMaxBytes, each field at its longest",
-      "value": "{\"nonce\":\"ffffffffffffffffffffffffffffffff\",\"settle_seq\":9007199254740991,\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}"
+      "value": "{\"nonce\":\"ffffffffffffffffffffffffffffffff\",\"settle_seq\":9007199254740991,\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"writer\":\"drain\",\"writer_session\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"writer_context\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}"
     },
     {
       "name": "a nonce that names its owning source, its phase and its mailbox hash",
       "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
+    },
+    {
+      "name": "a nonce of the head's own write",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"head\"}"
+    },
+    {
+      "name": "a nonce of a backfill's write, naming its registration",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":620,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"backfill\",\"backfill_stream_id\":\"src-1\",\"backfill_seq\":9184}"
+    },
+    {
+      "name": "a nonce of the open rebuild's write",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":700,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"rebuild\"}"
+    },
+    {
+      "name": "a nonce of a held session's release drain, naming its context",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":800,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"drain\",\"writer_session\":\"ses_hold_a\",\"writer_context\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
     }
   ],
   "refused": [
@@ -63,6 +79,26 @@
     {
       "name": "an owning source at sequence 0",
       "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":0,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
+    },
+    {
+      "name": "a drain writer that names no context",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"drain\"}"
+    },
+    {
+      "name": "a drain's session on the head's writer",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"head\",\"writer_session\":\"ses_hold_a\",\"writer_context\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
+    },
+    {
+      "name": "a backfill writer that names no registration",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"backfill\"}"
+    },
+    {
+      "name": "a backfill's registration with no writer",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"backfill_stream_id\":\"src-1\",\"backfill_seq\":9184}"
+    },
+    {
+      "name": "a writer outside the writers",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"replay\"}"
     },
     {
       "name": "a nonce that is null",
