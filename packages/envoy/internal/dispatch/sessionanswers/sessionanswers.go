@@ -53,9 +53,9 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // that index and look up each one's rows, rather than read the session's rows and their events.
 // At a cut ($3, atCut) the events shadow holds the event by the cut: a row the write wrote at the
 // event's commit counts then, and any other row, which the outbox's lookup path or the catch-up
-// pass wrote at or after the event's publish, counts only where the event was published by the
-// cut. The arm bounds event_at by the cut too, since the planner does not carry the shadow's bound
-// on created_at onto it.
+// pass wrote, counts only where the event was published by the cut, whenever the row was
+// written. The arm bounds event_at by the cut too, since the planner does not carry the shadow's
+// bound on created_at onto it.
 func recipientsArm(atCut bool) string {
 	arm := `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution

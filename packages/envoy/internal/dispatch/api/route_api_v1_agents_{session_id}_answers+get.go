@@ -12,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Sight:   sightUntilPrivate,
 	Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived. " +
-		"It reads the ask.answered, comment.created, message.created, message.answered and ask.resolved events a person wrote of which Dispatch recorded the session as a recipient (the issue's route, its claim, a credit on its primary document, the author or a follower of what the event answers, or a party an answer names, which each write records at its commit, and the recipients recorded at or after its publish for an event an older build wrote), from that record and whether or not a copy reached the session; " +
+		"It reads the ask.answered, comment.created, message.created, message.answered and ask.resolved events a person wrote of which Dispatch recorded the session as a recipient (the issue's route, its claim, a credit on its primary document, the author or a follower of what the event answers, or a party an answer names, which each write records at its commit, and the recipients the outbox or the recipients' catch-up pass records later for an event an older build wrote or published), from that record and whether or not a copy reached the session; " +
 		"the session's message deliveries the listener took (targeted and broadcast messages, handed to the running session or queued for it) and its comment deliveries (mentions) in those same two states; " +
 		"and the messages and mentions to the session whose delivery is still pending, from the write's commit. " +
 		"A delivery that ended failed or refused is listed by no source. Of an ask's resolutions it lists the decline alone, and it never lists an agent's or the system's words, a retraction, a withdrawal, another resolution, a hand-back, or what reached a role: a role names no session. " +
@@ -27,7 +27,7 @@ var _ = declareRoute(routeDecl{
 		"removed names by kind and id each such item the caller may read that the session reached but the list no longer renders; cursor is the next read's. " +
 		"An item that changed through no event naming it, such as its issue's title or its document's name, keeps what the session last read until it reads the whole list again, and so does one whose event, written more than 72 hours before the cursor, gained its recipient row only after the read that answered the cursor (an older build's event, or one an older build's outbox published), " +
 		"or whose delivery, made more than 72 hours before the cursor, settled only after that read. " +
-		"While the recipients' catch-up pass waits on a long transaction, every session's next cursor holds at the oldest published event the pass has not passed, never more than 72 hours before the cursor's event, so an after read can name again as changed an item it already answered. " +
+		"While the recipients' catch-up pass waits on a long transaction, every session's next cursor holds at the oldest published event the pass has not passed that the caller may read, never more than 72 hours before the cursor's event, so an after read can name again as changed an item it already answered. " +
 		"It names one read late a delivery whose write began before the cursor's event. " +
 		"after beside since or max_chars, a second after, or a malformed cursor is 400 INVALID_QUERY. A well-formed cursor from the older membership rules is 409 ANSWERS_CURSOR_STALE. " +
 		"A cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is also 409 ANSWERS_CURSOR_STALE. " +
@@ -36,7 +36,7 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).listSessionAnswers,
 	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +
-		"A recipient that a write recorded at its commit counts where its event was written by the cut; a recipient recorded at or after the publish of an event an older build wrote counts only where that event's published_at is at or before the cut. " +
+		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
 		"A pending delivery counts where it was committed by the cut and not settled by it, whatever it ended in, and a delivery the listener took counts where its receipt is at or before the cut. " +
 		"The answer carries no cursor, and an after read answers no change and the cursor it was given."},
 	Shape: routeShape{

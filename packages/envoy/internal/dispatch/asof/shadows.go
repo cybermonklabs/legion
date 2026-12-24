@@ -403,8 +403,8 @@ var CutReadTables = map[string]string{
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
 	"event_recipients": "Only the rows of an event that the events shadow gives at the cut, joined to it by the event's id, " +
-		"each where the write wrote it at the event's commit (at_commit), or else where the event's published_at is at or before the cut: " +
-		"the outbox's lookup path and the catch-up pass write a row at or after the event's publish, and nothing deletes a row a read can list " +
+		"each where the write wrote it at the event's commit (at_commit), or else where the event's published_at is at or before the cut, " +
+		"whenever the outbox's lookup path or the catch-up pass wrote that row, and nothing deletes a row a read can list " +
 		"(sessionanswers' recipientsArm).",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
