@@ -1,8 +1,12 @@
 package store
 
 import (
-	"context"
+	"fmt"
+	"io/fs"
 	"testing"
+	"testing/fstest"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const releasedArtifacts = "d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25"
@@ -61,44 +65,112 @@ func TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements(t *testing.T) {
 
 func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	set, err := EmbeddedMigrations()
 	if err != nil {
 		t.Fatalf("the embedded set: %v", err)
 	}
-	applied := map[int]string{}
-	rows, err := store.Pool.Query(ctx, "select version, applied_checksum from schema_migrations")
+	files, err := fs.Sub(Migrations(), "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for rows.Next() {
-		var version int
-		var checksum string
-		if err := rows.Scan(&version, &checksum); err != nil {
-			t.Fatal(err)
-		}
-		applied[version] = checksum
-	}
-	if err := rows.Err(); err != nil {
+	entries, err := fs.ReadDir(files, ".")
+	if err != nil {
 		t.Fatal(err)
 	}
-	earlier := 0
+	directory := make(fstest.MapFS, len(entries))
+	for _, entry := range entries {
+		data, err := fs.ReadFile(files, entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		directory[entry.Name()] = &fstest.MapFile{Data: data}
+	}
+
+	plan := pgmigrate.PlanRun(set, nil, func(int) bool { return true })
+	var edited pgmigrate.Migration
+	for _, m := range plan.Steps {
+		if m.Baseline == nil && !m.NonTransactional && len(m.Replaces) == 0 {
+			edited = m
+			break
+		}
+	}
+	if edited.Name == "" {
+		t.Fatal("need an unedited transactional file applied outside the baseline")
+	}
+	file := directory[edited.Name]
+	file.Data = fmt.Appendf(nil, "-- A comment from a later release.\n-- replaces: %s sha256:%s\n%s", edited.Name, edited.Checksum, file.Data)
+	editedChecksum := pgmigrate.Checksum(file.Data)
+	if editedChecksum == edited.Checksum {
+		t.Fatalf("the edited file %s still has the original checksum", edited.Name)
+	}
+
+	versions := make([]int, 0, len(set))
 	for _, m := range set {
-		if applied[m.Version] != m.AppliedChecksum() {
-			t.Errorf("version %d records the applied text %q, want %s", m.Version, applied[m.Version], m.AppliedChecksum())
-		}
-		if applied[m.Version] != m.Checksum {
-			earlier++
-		}
+		versions = append(versions, m.Version)
 	}
-	if applied[9] != releasedArtifacts {
-		t.Errorf("version 9 records the applied text %q, want the released %s", applied[9], releasedArtifacts)
-	}
-	if earlier == 0 {
-		t.Error("no version records a text other than its file's own")
+	for _, tc := range []struct {
+		name     string
+		files    fs.FS
+		versions []int
+	}{
+		{name: "embedded"},
+		{name: "newer_directory_all", files: directory},
+		{name: "newer_directory_explicit", files: directory, versions: versions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store := openEmptyTestStore(t)
+			var err error
+			if tc.files == nil {
+				err = store.Migrate(ctx)
+			} else {
+				err = store.MigrateVersions(ctx, tc.files, tc.versions)
+			}
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			applied := map[int]string{}
+			rows, err := store.Pool.Query(ctx, "select version, applied_checksum from schema_migrations")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var version int
+				var checksum string
+				if err := rows.Scan(&version, &checksum); err != nil {
+					t.Fatal(err)
+				}
+				applied[version] = checksum
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			earlier := 0
+			for _, m := range set {
+				if got, want := applied[m.Version], m.AppliedChecksum(); got != want {
+					t.Errorf("version %d records the applied text %q, want %s", m.Version, got, want)
+				}
+				own := m.Checksum
+				if tc.files != nil && m.Version == edited.Version {
+					own = editedChecksum
+				}
+				if applied[m.Version] != own {
+					earlier++
+				}
+			}
+			if applied[9] != releasedArtifacts {
+				t.Errorf("version 9 records the applied text %q, want the released %s", applied[9], releasedArtifacts)
+			}
+			if earlier == 0 {
+				t.Error("no version records a text other than its file's own")
+			}
+			if tc.files != nil {
+				if err := store.MigrateForServing(ctx); err != nil {
+					t.Errorf("boot the older embedded release on the restored database: %v", err)
+				}
+			}
+		})
 	}
 }
