@@ -85,8 +85,9 @@ def fixture_labels(graph, packages, notices):
 
 def build_outputs(bazel, config, targets, env):
 
-    subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
-                   stdout=sys.stderr, check=False, env=env)
+    build = [*bazel, "build", *config, "--spawn_strategy=local", "--keep_going"]
+    subprocess.run([*build, "--output_groups=compilation_outputs", *targets], stdout=sys.stderr, check=False, env=env)
+    subprocess.run([*build, "--jobs=1", *targets], stdout=sys.stderr, check=False, env=env)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
 
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'

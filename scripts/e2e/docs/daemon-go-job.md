@@ -106,6 +106,8 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 The Job passes `--config=race` to Bazel for a `--race` Job.
+The Job's Bazel actions run without a sandbox, so they share one Zig cache, and Zig links that fill that cache at the same time can wait on each other forever.
+So the Job first builds every input of the fixtures in parallel, and then links the fixtures one at a time.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 If the Job cannot supply a fixture, it still runs the tests.
 It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
