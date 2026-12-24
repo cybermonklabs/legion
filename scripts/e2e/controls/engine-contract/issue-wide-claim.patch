@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/work_task_claims.go
++++ b/packages/envoy/internal/dispatch/api/work_task_claims.go
+@@ -82,7 +82,7 @@
+ func workTaskHolder(ctx context.Context, tx pgx.Tx, source, task, claimant string) (string, error) {
+ 	var holder string
+ 	err := tx.QueryRow(ctx, `select coalesce(
+-		(select claimant_issue from live_work_task_claims where source_issue=$1 and task_id=$2),
++		(select claimant_issue from live_work_task_claims where source_issue=$1 order by task_id limit 1),
+ 		(select r.issue_key from work_session_requests r join issues i on i.key=r.issue_key
+ 		 where r.owning_issue=$1 and r.task_id=$2 and r.issue_key<>$3 and i.closed_at is null
+ 		   and r.run_epoch=i.run_epoch and r.mode_epoch=i.mode_epoch and r.state in ('wanted','reported')

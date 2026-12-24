@@ -41,6 +41,56 @@ The case prints `SKIP` with a reason if the build does not serve the route.
 A person's answer and its obligation commit together. A failed obligation write leaves the question open.
 When a person answers on a parked issue, Dispatch records the answer without changing its status.
 
+### `workflow-handover`
+
+The API part of `v-workflow-handover`.
+A receiving architect moves two workflows under its own issue with `PATCH /api/v2/issues/{key}`.
+The receiving issue names its own repository and priority.
+
+The first workflow ran on its own, and its manager released its claim before the move.
+It has a done task with a credited report, a branch, commits and a pull request, a task whose step failed to start, a task with no request, a failed verdict on a check, and an open question.
+Its move transfers no custody, so the receiving architect claims it after the move.
+
+The second workflow is a child that inherits its priority and the project's default repository.
+It has a live manager, and its worker runs the current step.
+The receiving architect's move of it is refused, and nothing changes, until its manager acknowledges the handover.
+The move then transfers custody.
+
+Dispatch restarts after the acknowledgement and again after both custody changes commit.
+Then the case checks the following:
+
+- Each work record keeps its epochs, plan, document version, tasks, steps, requests, attempts, sessions and reports. Only its custodian and architect kind change.
+- Each old manager can no longer read the record. The receiving architect can.
+- The receiving issue holds no copied task.
+- Each workflow keeps its spec, its effective repository and its priority. The first also keeps its title and labels, its open question and its one failed verdict. Transfer records no pass.
+- Each old manager's late plan or acceptance is refused with `not_custodian` and changes nothing.
+- The current worker's report is credited on time to its own request and attempt.
+
+The case does not run a worker process and does not push a branch.
+The single-node case `architect-a2-e4` ([engine cases](engine-cases.md)) shows the original worker's completion and the retained remote branch.
+The case does not register the managers with Envoy, so it does not check a claim taken from a gone holder through `PUT /claim`.
+
+### `partial-work-claim`
+
+The API part of `v-partial-work-claim`.
+The case uses one composition: a parent issue whose architect is the contributor, and a child source issue with its own manager.
+
+- The source manager's worker runs the source task `continuing`.
+- The contributor's plan needs the source task `original` and claims it. The source manager can still start its unrelated task `followup`.
+- The contributor's plan for the source issue is refused with `not_custodian`, and the source record does not change.
+- The contributor's claim of the source task `race` runs at the same time as the source manager's own start of it. Only one execution results, and the losing request names the holder and changes nothing.
+- The contributor executes and reviews `original` from the parent's record. With the claim removed, the worker's report is refused and changes nothing. With the claim restored, the report is credited.
+- The source record keeps both reports with their authors, the tested commit and the reviewer's attestation. The source plan does not change, and the parent's record holds only its own tasks.
+- The source manager marks `original` done. The contributor's `dependent` task needs it, and the dependent's runtime handle gives both reports as inputs.
+- The source worker's own report is credited to it. The source stays open with its remaining tasks.
+- The project gates `spec` approval. A second child source waits for that approval, and a third source of another project sits under the same parent.
+  - A plan that needs the other project's task is refused with `unresolved_need`.
+  - With only the parent's spec approved, the gated source's task is refused with `source_approval_pending`, and the other project's task is refused with `writer_not_permitted`.
+  - With both sources approved, only the gated source's task starts.
+
+The case removes and restores the claim directly in the database, as the API tests in `work_decisions_test.go` do.
+It does not check the independent-attestation rule.
+
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.
 
@@ -73,3 +123,28 @@ A retry of the stored answer does not consume the hook.
 For a new Dispatch-only case, register it with `registerEngineContractCase` in its own `rig_engine_<case>_live_test.go` file.
 Start the parts with `startEngineContract`; use `startDispatch` before making an HTTP request and `startTap` before publishing an event the proof will read.
 The engine case runner forwards each Dispatch case name to that registry.
+
+## Controls
+
+A control copies this checkout's `packages/envoy` and applies `scripts/e2e/controls/engine-contract/<control>.patch` to the copy with `patch --batch --forward --fuzz=0 -p1`.
+It then runs the case again with its scratch Dispatch built from the copy.
+The control passes only when the case fails with the control's assertion in `run/proof.log`.
+If the case passes, or fails before that assertion, the control fails.
+
+```sh
+scripts/e2e/engine-cases/dispatch/engine-contract.sh workflow-handover --control discard-work-record
+```
+
+| Case | Control | Mutation | Assertion that must fail |
+| --- | --- | --- | --- |
+| `workflow-handover` | `discard-work-record` | A takeover deletes the issue's work record, tasks, requests, reports and session facts. | `handover discarded the original work record` |
+| | `ignore-management-fence` | Decisions and delivery sets skip the custodian check. | `old manager's late command acted after handover` |
+| | `move-without-acknowledgement` | A takeover of a claimed issue needs no acknowledgement. | `a live claim moved without an acknowledged handover` |
+| `partial-work-claim` | `issue-wide-claim` | A claim on one task holds every task of its source. | `source manager lost control of its unrelated task` |
+| | `accept-both-starts` | A session request ignores the holder of its task. | `single execution:` |
+| | `report-without-claim` | A report of a claimed task needs no current claim. | `completion without the current claim was accepted` |
+| | `parent-approval` | A claimed start reads the claimant's approval gates instead of the source's. | `pending-approval row:` |
+| | `bypass-access` | A claimed start and a plan's need skip the project check. | `denied-access row:` |
+
+With `ENGINE_CONTRACT_EVIDENCE_DIR` set, the control keeps its evidence there: `control.patch`, `control-patch.log`, `control.log`, `control.txt` and the case's own run in `run/`.
+Unset `LEGION_E2E_PREBUILT_ENVOY` for a control, because a prebuilt Dispatch would run instead of the copy.

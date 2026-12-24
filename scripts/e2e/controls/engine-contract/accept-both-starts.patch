@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/work_task_claims.go
++++ b/packages/envoy/internal/dispatch/api/work_task_claims.go
+@@ -139,9 +139,6 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if holder != "" && holder != issue.Key {
+-		return nil, heldWorkClaimRefusal(holder), nil
+-	}
+ 	if source == issue.Key {
+ 		return nil, nil, nil
+ 	}

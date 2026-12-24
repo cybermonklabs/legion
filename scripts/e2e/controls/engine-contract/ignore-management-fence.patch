@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/work_decisions.go
++++ b/packages/envoy/internal/dispatch/api/work_decisions.go
+@@ -118,7 +118,7 @@
+ }
+ 
+ func workCustodianReason(issue engineIssue, actor model.Actor) string {
+-	if actor.Credential.Holds(model.ScopeLegionStatus) || actor.ID != issue.Custodian {
++	if actor.Credential.Holds(model.ScopeLegionStatus) {
+ 		return "not_custodian"
+ 	}
+ 	return ""

@@ -9,8 +9,9 @@ writer=
 forms=
 control=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
+composed_chromium=${COMPOSED_WORKFLOWS_CHROMIUM:-/usr/bin/chromium}
 usage() {
-  echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases readers,views] [--control remove-issue|drop-client-issue|views-legacy-steps] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -26,6 +27,10 @@ while (($#)); do
     *) usage ;;
   esac
 done
+if [[ "$control" == views-legacy-steps ]]; then
+  [[ -z "$cases_given" || "$cases" == views ]] || refuse_input "control views-legacy-steps runs the views case alone"
+  cases=views
+fi
 if [[ -n "$writer" ]]; then
   [[ -z "$cases_given$control" && -n "$forms" ]] || usage
   [[ "$writer" == "$pinned" ]] || refuse_input "no capture implementation for producer $writer"
@@ -44,19 +49,27 @@ else
   declared_cases=,
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers) ;;
-      index|identity|needs|unplanned-takeover|handover|subset|upgrade|views|child-wait-defaults|disposition)
-        refuse_input "case $item is not available in the reader release" ;;
+      readers|views) ;;
+      index|identity|needs|unplanned-takeover|handover|subset|upgrade|child-wait-defaults|disposition)
+        refuse_input "case $item is not available in this release" ;;
       *) refuse_input "unknown case $item" ;;
     esac
     [[ "$declared_cases" != *",$item,"* ]] || refuse_input "duplicate case $item"
     declared_cases+="$item,"
   done
 fi
+composed_has_case() { [[ -z "$writer" && ",$cases," == *",$1,"* ]]; }
 tools=(bun git jj jq tar awk python3)
 [[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" ]] || tools+=(go)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
+if composed_has_case views; then
+  [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]] ||
+    refuse_input "the Bazel runner builds no web app and launches no Chromium; run the views case with bash scripts/e2e/composed-workflows.sh"
+  [[ -x "$composed_chromium" ]] ||
+    refuse_input "COMPOSED_WORKFLOWS_CHROMIUM names $composed_chromium, which is not an executable file; name the Chromium the views case launches"
+  composed_chromium=$(realpath -- "$composed_chromium")
+fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
@@ -79,6 +92,7 @@ if [[ -n "$control" ]]; then
   case "$control" in
     remove-issue) assertion='want since 17 and creatable_since' ;;
     drop-client-issue) assertion='client dropped qualified workflow binding' ;;
+    views-legacy-steps) assertion='ASSERT child-steps-retry-agrees FAIL' ;;
     *) refuse_input "unknown control $control" ;;
   esac
   mkdir "$scratch/control"
@@ -96,11 +110,11 @@ if [[ -n "$control" ]]; then
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
   sha256sum "$patch" >"$evidence/control-source.sha256"
-  if [[ "$control" == remove-issue ]]; then
-    sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" >>"$evidence/control-source.sha256"
-  else
-    sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" >>"$evidence/control-source.sha256"
-  fi
+  case "$control" in
+    remove-issue) sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" ;;
+    drop-client-issue) sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" ;;
+    views-legacy-steps) sha256sum "$scratch/control/packages/dispatch/web/src/features/steps/StepsTab.tsx" ;;
+  esac >>"$evidence/control-source.sha256"
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $status); evidence: $evidence"
@@ -113,9 +127,20 @@ if [[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
   tar -xf "$build/cli.tar" -C "$scratch/previous"
   ln -s "$build/previous-dispatch" "$scratch/previous-dispatch"
   ln -s "$build/previous-plan-reader.test" "$scratch/previous-plan-reader.test"
-else
+elif [[ -n "$writer" ]] || composed_has_case readers; then
   # shellcheck source-path=SCRIPTDIR source=lib/composed-archive.sh
   . "$root/scripts/e2e/lib/composed-archive.sh"
+fi
+if composed_has_case views; then
+  web_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-$(git -C "$root" rev-parse HEAD)}
+  if ! (cd "$root/packages/dispatch" && DISPATCH_BUILD="$web_revision" bun --bun run build:web) >"$evidence/web-build.log" 2>&1; then
+    echo "composed-workflows: the Dispatch web build failed; see $evidence/web-build.log" >&2
+    exit 1
+  fi
+  jq -n --arg chromium "$composed_chromium" --arg revision "$web_revision" \
+    '{driver:"packages/dispatch/e2e/composed-work-views.ts", chromium:$chromium, web_dist:"packages/dispatch/web/dist",
+      web_build:("DISPATCH_BUILD=" + $revision + " bun --bun run build:web, from packages/dispatch"),
+      command:"bash scripts/e2e/composed-workflows.sh --cases views --evidence-dir DIR"}' >"$evidence/views-browser.json"
 fi
 proof_evidence=$evidence
 
@@ -144,10 +169,10 @@ set +e
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
     live_daemon_proof "$composed_label" composed-workflows-capture TestComposedWorkflowsCaptureWriter "$evidence"
   else
-    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
+    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases" LEGION_E2E_COMPOSED_CHROMIUM="$composed_chromium"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-    if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
+    if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]] && composed_has_case readers; then
       go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
       missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     fi

@@ -36,6 +36,6 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       server:"production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward, and gives the DOC_NEWER_CONTENT refusal"}
       else null end),
     cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
-    command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR"
+    command:(if $writer == "" then ("bash scripts/e2e/composed-workflows.sh --cases " + $cases + " --evidence-dir DIR")
       else "bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR" end),
     credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"

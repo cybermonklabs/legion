@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/api/work_task_claims.go
++++ b/packages/envoy/internal/dispatch/api/work_task_claims.go
+@@ -11,7 +11,7 @@
+ 
+ const qualifiedTaskStateSQL = `
+ 	with recursive ancestors(root, key, parent_key) as (
+-	    select key, key, parent_key from issues where key in ($1, $2) and project_key = $4 and mode = $5
++	    select key, key, parent_key from issues where key in ($1, $2) and $4::text <> '' and mode = $5
+ 	    union all
+ 	    select a.root, p.key, p.parent_key from ancestors a join issues p on p.key = a.parent_key
+ 	)
+@@ -115,9 +115,6 @@
+ 		source = *action.TaskIssueKey
+ 	}
+ 	denied := &workActionRefusal{reason: "writer_not_permitted"}
+-	if legionProjectOf(source) != issue.Project {
+-		return nil, denied, nil
+-	}
+ 	query := `select state from work_tasks where issue_key=$1 and task_id=$2 for update`
+ 	args := []any{source, action.TaskID}
+ 	if source != issue.Key {

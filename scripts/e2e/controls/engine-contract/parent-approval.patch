@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/api/work_task_claims.go
++++ b/packages/envoy/internal/dispatch/api/work_task_claims.go
+@@ -158,11 +158,11 @@
+ 		return nil, denied, nil
+ 	}
+ 	batch := &pgx.Batch{}
+-	gates := queueApprovalGatesFrom(ctx, batch, []string{source}, inboxsql.WorkSourceApprovalQueries)
++	gates := queueApprovalGatesFrom(ctx, batch, []string{issue.Key}, inboxsql.WorkSourceApprovalQueries)
+ 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+ 		return nil, nil, err
+ 	}
+-	for _, gate := range gates[source] {
++	for _, gate := range gates[issue.Key] {
+ 		if gate.Step != "" && (gate.Approval == nil || gate.Approval.State != "approved") {
+ 			denied.result = engineevent.EngineRequestWorkClaimRefusalResult{Condition: new("source_approval_pending")}
+ 			return nil, denied, nil

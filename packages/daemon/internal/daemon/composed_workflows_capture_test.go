@@ -30,15 +30,20 @@ var composedContentToken = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	t.Helper()
+	return composedRigFor(t, board, "ACME", "")
+}
+
+func composedRigFor(t *testing.T, board *scratchDispatch, project, prefix string) *personHandoverRig {
+	t.Helper()
 	nats := os.Getenv(liveNATSURLEnv)
 	if nats == "" {
 		t.Fatal("the composed-workflows driver requires its real NATS server")
 	}
 	if board == nil {
 		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats,
-			log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch.log"))})
+			log: evidenceFile(t, filepath.Join(composedEvidence(t), prefix+"dispatch.log"))})
 	}
-	rig := newProjectRigOn(t, board, nats, "ACME", "acme/widgets", 4)
+	rig := newProjectRigOn(t, board, nats, project, "acme/widgets", 4)
 	repository := githubtest.GitRepository(t, "acme", "widgets", "main")
 	rig.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if repository.Handler(w, r) {
@@ -67,7 +72,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	listener := httptest.NewServer(newNoticeListener())
 	t.Cleanup(listener.Close)
 	rig.cfg.EnvoyURL = listener.URL
-	rig.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), "daemon.log"))
+	rig.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), prefix+"daemon.log"))
 	rig.boot()
 	return rig
 }

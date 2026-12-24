@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/api/work_handover.go
++++ b/packages/envoy/internal/dispatch/api/work_handover.go
+@@ -66,16 +66,6 @@
+ 		return statusWriteRefusal("only the receiving issue's architect can take over work")
+ 	}
+ 	if before.Claim != nil && issueClaimSession(before.Claim) != actor.ID {
+-		used, err := tx.Exec(ctx, `delete from work_handover_acknowledgements
+-			where issue_key = $1 and receiving_parent = $2 and previous_parent is not distinct from $3
+-			  and custodian_session = $4 and claimed_at = $5 and run_epoch = $6 and mode_epoch = $7`,
+-			before.Key, parent, before.Parent, issueClaimSession(before.Claim), before.Claim.At, before.RunEpoch, before.ModeEpoch)
+-		if err != nil {
+-			return err
+-		}
+-		if used.RowsAffected() == 0 {
+-			return statusWriteRefusal("the current architect must acknowledge this handover")
+-		}
+ 		holder := actor.Recorded()
+ 		adoption.custodian = &holder
+ 	}

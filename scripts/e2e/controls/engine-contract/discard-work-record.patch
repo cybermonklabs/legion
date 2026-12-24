@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/work_handover.go
++++ b/packages/envoy/internal/dispatch/api/work_handover.go
+@@ -79,6 +79,17 @@
+ 		holder := actor.Recorded()
+ 		adoption.custodian = &holder
+ 	}
++	for _, discard := range []string{
++		`delete from work_records where issue_key = $1`,
++		`delete from work_tasks where issue_key = $1`,
++		`delete from work_session_requests where issue_key = $1`,
++		`delete from work_reports where issue_key = $1`,
++		`delete from issue_session_facts where issue_key = $1`,
++	} {
++		if _, err := tx.Exec(ctx, discard, before.Key); err != nil {
++			return err
++		}
++	}
+ 	if !repoProvided && before.Repo == nil && before.ResolvedRepo != nil {
+ 		inherited, err := refs.IssueRepository(ctx, tx, parent)
+ 		if err != nil {

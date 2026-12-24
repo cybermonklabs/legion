@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "ts_control_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -305,6 +306,7 @@ exports_files(
         "e2e/testdata/**/*.patch",
     ]) + [
         "e2e/composed-workflows.sh",
+        "e2e/engine-cases/dispatch/engine-contract.sh",
         "e2e/issue-create-clients.sh",
         "e2e/issue-create-receiver.sh",
     ],
@@ -316,6 +318,26 @@ exports_files(
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
+)
+
+ts_control_test(
+    name = "control_composed_workflows_views_legacy_steps",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = ["//packages/dispatch:typecheck_web_files"],
+    directory = "packages/dispatch",
+    driver = "e2e/composed-workflows.sh",
+    patch = "e2e/controls/composed-workflows/views-legacy-steps.patch",
+    store_in_copy = True,
+    tags = ["resources:memory:2700"],
 )
 
 exports_files(

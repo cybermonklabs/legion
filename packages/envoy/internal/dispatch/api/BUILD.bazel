@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -667,4 +668,68 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_accept_both_starts",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/accept-both-starts.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_bypass_access",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/bypass-access.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_discard_work_record",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/discard-work-record.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_ignore_management_fence",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/ignore-management-fence.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_issue_wide_claim",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/issue-wide-claim.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_move_without_acknowledgement",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/move-without-acknowledgement.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_parent_approval",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/parent-approval.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_engine_contract_report_without_claim",
+    driver = "//scripts:e2e/engine-cases/dispatch/engine-contract.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/engine-contract/report-without-claim.patch",
 )
