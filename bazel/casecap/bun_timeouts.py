@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tomllib
 from collections import defaultdict
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from casecap.graph import EXCEPTIONS, read_rows
@@ -21,6 +22,9 @@ MAX_MS = 60_000
 ONE_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
+MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
+CHAIN_ROUNDS = 6
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
 VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
@@ -129,16 +133,15 @@ def preload_paths(directory, words, files, exports):
     return tuple(dict.fromkeys(paths))
 
 
-def inherited_default(words, limit, preloads, ids, scanned, *, historical=False):
+def inherited_default(words, limit, preloads, ids, scanned):
     # In serial mode Bun resets setDefaultTimeout between files, so do not assume
     # all registrations share that preload's limit. Parallel workers load it anew.
     if not any(word == "--parallel" or word.startswith("--parallel=") for word in words):
         return limit
-    field = "resolved" if historical else "literal"
     for path in preloads:
         for call in scanned.get(ids.get(path), {}).get("calls", ()):
-            if call.get("preloadMode") in ("always", "parallel") and call[field] is not None:
-                limit = call[field]
+            if call.get("preloadMode") in ("always", "parallel") and call["resolved"] is not None:
+                limit = call["resolved"]
     return limit
 
 
@@ -182,6 +185,126 @@ def git_files(base, paths):
         result[path] = output[start:start + size].decode()
         pos = start + size + 1
     return result
+
+
+class Tree:
+    """One revision's tracked files, resolved as Bun resolves a relative or workspace import."""
+
+    def __init__(self, paths, read, manifests):
+        self.paths, self.read, self.exports = paths, read, workspace_exports(manifests)
+        self._texts, self._imports = {}, {}
+
+    def texts(self, paths):
+        if missing := [path for path in paths if path not in self._texts]:
+            self._texts.update(self.read(missing))
+        return {path: self._texts[path] for path in paths}
+
+    def resolve(self, importer, specifier):
+        if specifier.startswith("."):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
+        elif specifier in self.exports:
+            target = self.exports[specifier]
+        else:
+            return None  # an installed package or a runtime builtin
+        stem = re.sub(r"\.[cm]?jsx?$", "", target)
+        for candidate in (target, *(stem + suffix for suffix in MODULE_SUFFIXES),
+                          *(f"{target}/index{suffix}" for suffix in MODULE_SUFFIXES)):
+            if candidate in self.paths:
+                return candidate
+        return None
+
+    def imports(self, paths):
+        """Each source's repository imports, read with a pattern: a TypeScript run per module costs too much."""
+        for path, text in self.texts(sorted(path for path in paths if path not in self._imports and SOURCE.search(path))).items():
+            self._imports[path] = {target for specifier in IMPORT.findall(text) if (target := self.resolve(path, specifier))}
+        return {path: self._imports.get(path, set()) for path in paths}
+
+    def closure(self, paths):
+        seen, todo = set(), set(paths)
+        while todo:
+            seen |= todo
+            todo = set().union(*self.imports(todo).values()) - seen
+        return seen
+
+    def reaching(self, sources, targets):
+        """The sources that import a target, directly or not."""
+        importers = defaultdict(set)
+        seen, todo = set(), set(sources)
+        while todo:
+            seen |= todo
+            for path, modules in self.imports(todo).items():
+                for module in modules:
+                    importers[module].add(path)
+            todo = set().union(*(self._imports.get(path, set()) for path in todo)) - seen
+        reached, todo = set(), set(targets)
+        while todo:
+            reached |= todo
+            todo = set().union(*(importers[module] for module in todo)) - reached
+        return reached & set(sources)
+
+
+def reduce_imports(scanned, inputs, ids, trees, compiler):
+    """Reduce the exported constants that timeouts import, in each revision on its own.
+
+    A source that reads one is scanned again per revision with the reduced values, so an
+    unchanged test sees a constant raised in its home module."""
+    wanted, values, dirty = defaultdict(set), {}, set()
+    readers = defaultdict(set)
+    external = defaultdict(lambda: defaultdict(dict))
+
+    def request(rev, importer, needs):
+        for specifier, name in needs:
+            module = trees[rev].resolve(importer, specifier)
+            if module is None:
+                continue
+            readers[(rev, module, name)].add((importer, specifier))
+            if (rev, module, name) in values:
+                external[(rev, importer)][specifier][name] = values[(rev, module, name)]
+            if name not in wanted[(rev, module)]:
+                wanted[(rev, module)].add(name)
+                dirty.add((rev, module))
+
+    for rev, table in ids.items():
+        for path, key in table.items():
+            request(rev, path, [need for call in scanned[key]["calls"] for need in call["needs"]])
+    for _ in range(CHAIN_ROUNDS):
+        if not dirty:
+            break
+        batch, dirty = sorted(dirty), set()
+        texts = {rev: tree.texts([path for at, path in batch if at == rev]) for rev, tree in trees.items()}
+        results = parse_sources({
+            f"{rev}>{path}": [path, texts[rev][path], external[(rev, path)], sorted(wanted[(rev, path)])]
+            for rev, path in batch
+        }, compiler)
+        for rev, path in batch:
+            for name, item in results[f"{rev}>{path}"]["exports"].items():
+                request(rev, path, item["needs"])
+                if item["value"] is None or values.get((rev, path, name)) == item["value"]:
+                    continue
+                values[(rev, path, name)] = item["value"]
+                for importer, specifier in readers[(rev, path, name)]:
+                    external[(rev, importer)][specifier][name] = item["value"]
+                    if (rev, importer) in wanted:
+                        dirty.add((rev, importer))
+    rescan = {
+        f"{rev}:{path}": [path, inputs[key][1], external[(rev, path)]]
+        for rev, table in ids.items() for path, key in table.items() if external.get((rev, path))
+    }
+    for key, result in parse_sources(rescan, compiler).items():
+        rev, path = key.split(":", 1)
+        scanned[key] = result
+        ids[rev][path] = key
+    return scanned
+
+
+def opaque_reason(tree, changed, path, call):
+    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
+    if path in changed:
+        return "its file changed"
+    modules = {module for specifier in call["reach"] if (module := tree.resolve(path, specifier))}
+    if touched := sorted(tree.closure(modules) & changed):
+        return f"it reads {touched[0]}, which changed"
+    return None
 
 
 def source_candidates():
@@ -302,6 +425,13 @@ def graph_commands(graph, files, problems):
             problems.append(f"{rule}: {error}")
 
 
+def bun_commands(graph, files, problems):
+    """A scan that parses no --junit Bun command compared nothing, so it cannot pass."""
+    if commands := list(graph_commands(graph, files, problems)):
+        return commands
+    raise ValueError("\n".join(("UNKNOWN: no --junit test target gave a Bun command to compare", *problems)))
+
+
 def manifest_commands(files, *, enforce):
     for path, text in files.items():
         if PurePosixPath(path).name != "package.json":
@@ -355,25 +485,24 @@ def applies(path, directory, words):
     return (picked or rel in preloads) and not any(fnmatch.fnmatch(rel, pattern) for pattern in excludes)
 
 
-def effective(calls, command_default, target, *, previous):
+def effective(calls, command_default, target):
     timeout = command_default
     for call in calls:
-        bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
-        if bound is None and previous:
-            bound = call.get("resolved")
+        bound = call["map"].get(target) if call.get("map") is not None else call["resolved"]
         if call["kind"] == "default" and bound is not None:
             timeout = bound
         yield call, timeout if bound is None else bound
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
+def compare_sources(path, prior, current, commands, caps, problems, *, opaque, table_bounds=None):
+    """`opaque(call)` says why an operand the ratchet cannot reduce must be refused, or None."""
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
         (
             target,
-            {site(item): value for item, value in effective(prior, before, target, previous=True)},
-            {site(item): value for item, value in effective(current, after, target, previous=False)},
+            {site(item): value for item, value in effective(prior, before, target)},
+            {site(item): value for item, value in effective(current, after, target)},
             after,
         )
         for target, before, after in commands
@@ -383,17 +512,22 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         where = f"{path}:{call['line']}: Bun {call['kind']} {call['key']}"
         key = site(call)
         old = records.get(key)
-        bound = call["literal"]
+        bound = call["resolved"]
         certified_table = (
             table_bounds.get(tuple(json.loads(call["key"])))
             if table_bounds and call["table"] and bound is not None else None
         )
-        if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
-            # Introducing change: a pre-existing opaque legacy registration can neither be
-            # copied nor edited. New or changed declarations must be reviewable literals.
-            if not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved"):
-                problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
-            continue
+        if call["raw"] is not None and call.get("map") is None:
+            if bound is None:
+                if reason := opaque(call):
+                    problems.append(
+                        f"{where}: timeout is UNKNOWN: {' '.join(call['raw'].split())} is not an integer "
+                        f"literal, a same-file helper over literals or an imported constant, and {reason}"
+                    )
+                continue
+            if not 0 < bound < 2**32:
+                problems.append(f"{where}: timeout must be a positive integer literal, got {' '.join(call['raw'].split())}")
+                continue
         if mapping := call.get("map"):
             prior_mapping = old.get("map") if old else None
             budgets = {target: before for target, before, _ in commands}
@@ -405,12 +539,12 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
             value = after_map[key]
             previous = certified_table if certified_table is not None else before_map.get(key, after)
             allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
-            legacy = old and old.get("resolved", old["literal"]) == value
+            legacy = old and old["resolved"] is not None and value <= old["resolved"]
             # A table's template is not a JUnit case ID. Its existing source site
             # may retain the prior native bound; JUnit enforces listed rows only.
             old_table = old and old["table"] and call["table"]
             unlisted = call["kind"] == "row" and value > allowed and not (legacy or old_table or certified_table is not None)
-            if value > previous or (bound is not None and value > MAX_MS and (call["kind"] == "default" or unlisted)):
+            if value > previous or (bound is not None and value > MAX_MS and ((call["kind"] == "default" and not legacy) or unlisted)):
                 problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed")
                 break
 
@@ -572,7 +706,7 @@ def bootstrap_table_bounds(base, sources, graph, launch_files, *, adopted):
 
 def bootstrap_bounds(base):
     # The first comparison reads the measured native operands at the seed. A
-    # later change compares literal syntax with literal syntax and ignores this file.
+    # later change compares statically reduced timeouts and ignores this file.
     existing = subprocess.check_output(
         ["git", "ls-tree", base, "--", _CHECK_PATH], text=True,
     )
@@ -627,6 +761,13 @@ def check(graph, scratch, base):
         if scope is not None and not scope:
             print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
             return
+        head_tree = Tree(
+            head_files, lambda paths: {path: Path(path).read_text() for path in paths},
+            {path: Path(path).read_text() for path in head_files if path.endswith("/package.json")},
+        )
+        if scope is not None:
+            # An unchanged test can read its timeout from a changed module.
+            scope |= head_tree.reaching(source_candidates(), changed)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
             relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
@@ -642,14 +783,14 @@ def check(graph, scratch, base):
         head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
+        base_tree = Tree(
+            old_files, lambda paths: git_files(base, paths),
+            {path: text for path, text in old.items() if path.endswith("/package.json")},
+        )
         problems = []
-        current_commands = list(graph_commands(graph, head, problems))
-        if not current_commands:
-            if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
-                raise ValueError("no commands for Bun case-cap actions")
-            return
+        current_commands = bun_commands(graph, head, problems)
         old_commands = source_commands(old)
-        old_exports, head_exports = workspace_exports(old), workspace_exports(head)
+        old_exports, head_exports = base_tree.exports, head_tree.exports
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
@@ -679,7 +820,11 @@ def check(graph, scratch, base):
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
-        scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
+        compiler = timeout_compiler() if inputs else None
+        scanned = reduce_imports(
+            parse_sources(inputs, compiler) if inputs else {}, inputs,
+            {"base": before_ids, "head": after_ids}, {"base": base_tree, "head": head_tree}, compiler,
+        )
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:
@@ -691,7 +836,7 @@ def check(graph, scratch, base):
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
-            old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, historical=True)
+            old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned)
             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned)
             if new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
@@ -720,7 +865,7 @@ def check(graph, scratch, base):
             problems.extend(set(current["problems"]) - set(prior["problems"]))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
-                table_bounds=old_tables.get(path),
+                opaque=partial(opaque_reason, head_tree, changed, path), table_bounds=old_tables.get(path),
             )
         for path in changed & by_file.keys():
             prior = scanned.get(before_ids.get(path), {}).get("staticRows")
@@ -732,9 +877,15 @@ def check(graph, scratch, base):
                 if case in lost:
                     problems.append(f"{target} bun {json.dumps(case, ensure_ascii=False)}: stale row: remove it")
         if problems:
-            raise ValueError("\n".join(sorted(set(problems))))
-        population = "registration sources" if scope is None else "changed registration sources"
+            raise ValueError("\n".join(sorted({" ".join(problem.splitlines()) for problem in problems})))
+        population = "registration sources" if scope is None else "registration sources the change reaches"
         print(f"Bun timeout ratchet: compared {len(current_commands)} commands and {len(checked)} {population} with {base}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"::error::Bun timeout ratchet: {error}", file=sys.stderr)
+        report(error)
         raise SystemExit(1) from error
+
+
+def report(error):
+    """graph-checks.sh keeps only prefixed lines, so each problem carries the prefix."""
+    for line in str(error).splitlines() or [""]:
+        print(f"::error::Bun timeout ratchet: {line}", file=sys.stderr)
