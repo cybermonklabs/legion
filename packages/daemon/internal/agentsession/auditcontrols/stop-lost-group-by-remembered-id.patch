@@ -1,15 +1,15 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -192,6 +192,8 @@
- 	mu       sync.Mutex
- 	sessions map[uuid.UUID]*session
- 	watching map[callKey]bool // true when this executor removed the watched record
+@@ -204,6 +204,8 @@
+ 	mu               sync.Mutex
+ 	sessions         map[uuid.UUID]*session
+ 	watching         map[callKey]bool            // true when this executor removed the watched record
 +	rememberedMu sync.Mutex
 +	remembered   map[callKey]toolwrap.Record
- 	lostErr  error
+ 	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
+ 	lostErr          error
  }
- 
-@@ -562,6 +564,14 @@
+@@ -599,6 +601,14 @@
  		}
  		e.cfg.Logf("executor: release %s: %v", r.Call, err)
  	}
@@ -24,7 +24,7 @@
  	e.follow(r.Session, r.Call, sup.exited)
  	return nil
  }
-@@ -745,6 +755,12 @@
+@@ -810,6 +820,12 @@
  	s := e.session(k.Session)
  	defer s.unlock()
  	if err := e.checkIdentity(); err != nil {
@@ -36,4 +36,4 @@
 +		}
  		return err
  	}
- 	if err := validCall(k.Call); err != nil {
+ 	if k.Call == "" && !k.All && k.Turn <= 0 {

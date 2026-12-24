@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,24 +129,72 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 }
 
 func BenchmarkToolwrapStepWithMask(b *testing.B) {
-	for _, name := range []string{"plain", "masked"} {
-		b.Run(name, func(b *testing.B) {
-			work := b.TempDir()
-			for b.Loop() {
-				ctx, cancel := context.WithTimeout(b.Context(), 3*time.Second)
-				cmd := exec.CommandContext(ctx, toolwrapBin)
-				s := toolwrap.Spec{Call: "bench", Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
-					Argv: []string{"/bin/sh", "-c", `printf 'small step output\n'`}, Env: []string{"CRED=sample-value"}}
-				if name == "masked" {
-					s.SecretEnv = []string{"CRED"}
-				}
-				spec, err := json.Marshal(s)
-				if err == nil {
-					cmd.Stdin = bytes.NewReader(append(spec, '\n', 'g', 'o', '\n'))
-					err = cmd.Run()
-				}
+	for _, tc := range []struct {
+		name            string
+		mask, namespace bool
+	}{
+		{name: "plain"},
+		{name: "masked", mask: true},
+		{name: "contained_masked", mask: true, namespace: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if tc.namespace {
+				ctx, cancel := context.WithTimeout(b.Context(), 10*time.Second)
+				err := toolwrap.CheckNamespace(ctx, toolwrapBin)
 				cancel()
 				if err != nil {
+					if os.Getenv("LEGION_REQUIRE_TOOL_NAMESPACE") == "1" {
+						b.Fatal(err)
+					}
+					b.Skipf("cannot time private namespaces: %v", err)
+				}
+			}
+			work := b.TempDir()
+			spec := toolwrap.Spec{Call: "bench", Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
+				Argv: []string{"/bin/sh", "-c", `printf 'small step: %s\n' "$CRED"`}, Env: []string{"CRED=sample-value"}}
+			if tc.mask {
+				spec.SecretEnv = []string{"CRED"}
+			}
+			run := func() error {
+				ctx, cancel := context.WithTimeout(b.Context(), 10*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, toolwrapBin)
+				cmd.Env = []string{}
+				if tc.namespace {
+					cmd.Args = append(cmd.Args, toolwrap.ModeNamespace)
+					cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+				}
+				in, err := cmd.StdinPipe()
+				if err != nil {
+					return err
+				}
+				if err := cmd.Start(); err != nil {
+					_ = in.Close()
+					return err
+				}
+				if tc.namespace {
+					spec.NamespacePID = cmd.Process.Pid
+					spec.NamespaceStart, _ = toolwrap.StartTime(cmd.Process.Pid)
+				}
+				err = json.NewEncoder(in).Encode(spec)
+				if err == nil {
+					_, err = in.Write([]byte(toolwrap.GoLine))
+				}
+				return errors.Join(err, in.Close(), cmd.Wait())
+			}
+			if err := run(); err != nil {
+				b.Fatal(err)
+			}
+			out, err := os.ReadFile(spec.Output)
+			want := "small step: sample-value\n"
+			if tc.mask {
+				want = "small step: [redacted:CRED]\n"
+			}
+			if err != nil || string(out) != want {
+				b.Fatalf("benchmark witness: output %q, error %v; want %q", out, err, want)
+			}
+			for b.Loop() {
+				if err := run(); err != nil {
 					b.Fatal(err)
 				}
 			}

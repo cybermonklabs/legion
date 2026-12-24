@@ -1,19 +1,22 @@
 diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -192,6 +192,8 @@
- 	mu       sync.Mutex
- 	sessions map[uuid.UUID]*session
- 	watching map[callKey]bool // true when this executor removed the watched record
+@@ -204,6 +204,8 @@
+ 	mu               sync.Mutex
+ 	sessions         map[uuid.UUID]*session
+ 	watching         map[callKey]bool            // true when this executor removed the watched record
 +	killedMu sync.Mutex
 +	killed   map[uuid.UUID]bool
- 	lostErr  error
+ 	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
+ 	lostErr          error
  }
- 
-@@ -750,6 +752,16 @@
- 	if err := validCall(k.Call); err != nil {
+@@ -823,6 +825,19 @@
+ 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
  		return err
  	}
++	if k.Call == "" {
++		return nil
++	}
 +	e.killedMu.Lock()
 +	if e.killed[k.Session] {
 +		e.killedMu.Unlock()
@@ -24,6 +27,6 @@ diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packag
 +	}
 +	e.killed[k.Session] = true
 +	e.killedMu.Unlock()
- 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
- 		return err
- 	}
+ 	if k.Call == "" {
+ 		if k.All {
+ 			return e.stopScopes(k.Session, 0)
