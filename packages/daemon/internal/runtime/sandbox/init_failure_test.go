@@ -587,48 +587,6 @@ func TestAWorkspaceInitsFirstThreeRestartsAreStartingAndItsFourthIsAFailure(t *t
 	}
 }
 
-func TestAPodIsSettingUpUntilItsInitEndsZeroDiesOrIsDeleted(t *testing.T) {
-	t.Parallel()
-	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
-	crashLooping := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
-	failed := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}
-	ended := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}}
-	for _, tc := range []struct {
-		name     string
-		phase    corev1.PodPhase
-		status   *corev1.ContainerStatus
-		deleting bool
-		want     bool
-	}{
-		{name: "workspace-init with no status yet", phase: corev1.PodPending, want: true},
-		{name: "workspace-init running", phase: corev1.PodPending, status: &corev1.ContainerStatus{Name: initContainer, State: running}, want: true},
-		{name: "workspace-init's third restart", phase: corev1.PodPending,
-			status: &corev1.ContainerStatus{Name: initContainer, RestartCount: 3, State: crashLooping, LastTerminationState: failed}, want: true},
-		{name: "workspace-init's fourth restart", phase: corev1.PodPending,
-			status: &corev1.ContainerStatus{Name: initContainer, RestartCount: 4, State: crashLooping, LastTerminationState: failed}},
-		{name: "a pod being deleted while its workspace-init runs", phase: corev1.PodPending,
-			status: &corev1.ContainerStatus{Name: initContainer, State: running}, deleting: true},
-		{name: "workspace-init ended 0 in a Running pod", phase: corev1.PodRunning, status: &corev1.ContainerStatus{Name: initContainer, State: ended}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pod := &corev1.Pod{
-				Spec:   corev1.PodSpec{InitContainers: []corev1.Container{{Name: initContainer}}},
-				Status: corev1.PodStatus{Phase: tc.phase},
-			}
-			if tc.status != nil {
-				pod.Status.InitContainerStatuses = []corev1.ContainerStatus{*tc.status}
-			}
-			if tc.deleting {
-				deleting := metav1.NewTime(time.Now())
-				pod.DeletionTimestamp = &deleting
-			}
-			if got := settingUp(pod); got != tc.want {
-				t.Errorf("settingUp = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestAPodBeingDeletedIsNotProvisioningWhileItsInitContainerRuns(t *testing.T) {
 	t.Parallel()
 	running := corev1.ContainerStatus{Name: initContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}

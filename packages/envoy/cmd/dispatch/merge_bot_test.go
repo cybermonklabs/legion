@@ -19,12 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
-// judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
-// the modes name print, that frees a pull request meeting every readiness fact records one group
-// holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
-// records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
-// mode off.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

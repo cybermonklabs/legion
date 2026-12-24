@@ -145,13 +145,18 @@ func cutoverBootsTwice(t *testing.T) {
 		t.Fatalf("E's merger was launched by %v while its tree's design gate was closed, want no start", cutoverMethods(launched))
 	}
 	approved := 2
+	rig.withholdApproval("spec-" + rig.e.key)
 	rig.board.approve("spec-"+rig.e.key, approved, 2)
 	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
 		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
+	rig.connect(t, rig.e)
+	rig.await(t, "the result of E's merger's turn of the news of version 2 to be recorded", func() bool {
+		return rig.newsTold(t, rig.e.key) >= approved
+	})
+	rig.withholdApproval("")
 	if _, err := rig.pool.Exec(ctx, "update outbox set next_at = now() where issue = $1 and kind = 'supervise'", rig.e.key); err != nil {
 		t.Fatalf("let the backoff of E's merger start go: %v", err)
 	}
-	rig.connect(t, rig.e)
 	rig.settled(t, rig.e)
 	rig.toldOnceWithNews(t, rig.e, 2)
 
@@ -271,6 +276,7 @@ type cutoverRig struct {
 	upgraded                       map[string]cutoverMergerRow
 	mu                             sync.Mutex
 	agents                         map[claim.Token][]*cutoverAgent
+	withheld                       string
 	merging                        *cutoverStartHold
 	results                        map[claim.Token]<-chan struct{}
 }
@@ -339,7 +345,9 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
-	rig.cfg.DispatchURL = rig.board.url
+	front := httptest.NewServer(http.HandlerFunc(rig.serveDispatch))
+	t.Cleanup(front.Close)
+	rig.cfg.DispatchURL = front.URL
 	for i, issue := range []*cutoverIssue{&rig.a, &rig.g, &rig.e, &rig.d, &rig.op, &rig.b, &rig.n, &rig.c, &rig.te, &rig.s} {
 		key := cfg.Project + "-" + strconv.Itoa(i+1)
 		*issue = cutoverIssue{key: key, number: 400 + i + 1, head: fmt.Sprintf("%040x", 0xa11ce00000+i+1), merger: rig.token(t, key, claim.RoleMerger)}
@@ -615,6 +623,23 @@ func (r *cutoverRig) await(t *testing.T, what string, condition func() bool) {
 	testwait.WithinPolling(t, testwait.Bounded(t, cutoverWait, time.Second), cutoverPoll, what, condition)
 }
 
+func (r *cutoverRig) withholdApproval(artifact string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.withheld = artifact
+}
+
+func (r *cutoverRig) serveDispatch(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	withheld := r.withheld
+	r.mu.Unlock()
+	if withheld != "" && req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+withheld {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	r.board.ServeHTTP(w, req)
+}
+
 func (r *cutoverRig) token(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -778,6 +803,16 @@ func (r *cutoverRig) startWaits(t *testing.T, issue string) string {
 		t.Fatalf("read the wait of %s's merger start: %v", issue, err)
 	}
 	return waits
+}
+
+func (r *cutoverRig) newsTold(t *testing.T, issue string) int {
+	t.Helper()
+	var version int
+	if err := r.pool.QueryRow(context.Background(), `select coalesce(max((versions ->> $3)::int), 0) from design_news_told
+		where issue = $1 and audience = $2`, issue, string(record.AudienceHolder), string(record.DesignStepSpec)).Scan(&version); err != nil {
+		t.Fatalf("read the spec version %s's holders were told: %v", issue, err)
+	}
+	return version
 }
 
 func (r *cutoverRig) bootsApplied(t *testing.T) int {

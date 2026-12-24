@@ -258,6 +258,9 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after the recovery = %d, want the one only", len(got))
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
+	}
 }
 
 func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
@@ -287,6 +290,9 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	}
 	if got := installs.reads("implement " + strangerRepo); got != reads {
 		t.Fatalf("%s read %d times more once it was let go, want none", strangerRepo, got-reads)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once %s was let go, want none: nothing is left unread", armed, strangerRepo)
 	}
 	if got := recordedIssue(t, w, key); got != nil {
 		t.Fatalf("%s recorded as %+v, want it left in backlog", key, got)
@@ -346,6 +352,9 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after %s was let go = %d, want the one only", strangerRepo, len(got))
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once %s was let go, want none: nothing is left unread", armed, strangerRepo)
 	}
 }
 

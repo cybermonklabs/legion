@@ -524,14 +524,16 @@ func topologyPublish(t *testing.T) []string {
 // The topology service's grant changes only the stores topology.Declared() holds.
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
-
+// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
+// state bucket and the CI events stream with ClickHouse's durable. No publish entry collides, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with the info, create or update of the notification stream, of the interest bucket's stream or
 // of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the revisions stream or of any consumer of the notification stream, with a
+// consumer of the CI events stream or of any consumer of the notification stream, with a
 // consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
 // or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
-
+// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
+// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
 // If this test fails because it is brittle, delete it.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	grant := natsgrant.Topology()
@@ -554,8 +556,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.STREAM.PURGE.*",
-		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
-		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.other.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
 		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
@@ -887,7 +889,7 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
-	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
+	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b", "a\xffb"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)
 		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)
@@ -982,22 +984,27 @@ func listenerStreamOwners() []string {
 }
 
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
-// that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
-// read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
-// until the production cut. This inventory names, for each row of grantTable that holds such a
-// call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
+// that stream a configuration whose source is a declared stream, ENVOY_CI_EVENTS among them, and
+// read the copies through any read of that stream it holds (the comment on natsgrant.Measure).
+// This indirect read stays open until the production cut. This inventory names, for each row of
+// grantTable that holds such a call (undeclaredStreamChanges), the cut that removes stream creates
+// and updates from serving
 // grants in production and in the grant table. The held operator keeps those calls: after the
 // cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
 // Topology() is walked and holds none, since each of its stream calls names a declared stream, and
 // Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that
-
+// gains such a call, or one that loses its last, fails here, naming it. It asserts no read:
+// whether a read through such a source succeeds is no claim of it. The control is the reader
+// itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
+// name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
+// deny covers whole do not.
 // If this test fails because it is brittle, delete it.
-func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *testing.T) {
+func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
 	for _, store := range topology.Declared() {
 		declared = append(declared, store.Name())
 	}
-	require.Contains(t, declared, "ENVOY_CI_REVISIONS")
+	require.Contains(t, declared, "ENVOY_CI_EVENTS")
 	const (
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"

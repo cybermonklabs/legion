@@ -38,7 +38,6 @@ type Setting string
 const (
 	SettingTmux           Setting = "runtime: tmux"
 	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-	SettingWakePacingOff  Setting = "worker_wakes_per_minute: 0"
 )
 
 func Unavailable(cfg config.Config) (Setting, bool) {
@@ -47,8 +46,6 @@ func Unavailable(cfg config.Config) (Setting, bool) {
 		return SettingTmux, true
 	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
 		return SettingIdleReleaseOff, true
-	case cfg.WorkerWakesPerMinute == 0:
-		return SettingWakePacingOff, true
 	}
 	return "", false
 }
@@ -58,12 +55,9 @@ type UnavailableError struct {
 }
 
 func (e *UnavailableError) Error() string {
-	why := "the resume lets the held work out through the wake pacing, which this setting turns off"
-	switch e.Setting {
-	case SettingTmux:
+	why := "a pause stops and wakes roles through the idle release, which this setting turns off"
+	if e.Setting == SettingTmux {
 		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	case SettingIdleReleaseOff:
-		why = "a pause stops and wakes roles through the idle release, which this setting turns off"
 	}
 	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)
 }

@@ -383,6 +383,181 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	}
 }
 
+func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T) {
+	h, _, github := newReviewHarness(t)
+	const issue = "LEGION-208"
+	seedTree(t, h, issue)
+	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+	first := record.ReviewAssignment{Issue: issue, Generation: treeGeneration, TreeGeneration: treeGeneration,
+		Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
+		AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	records := record.NewStore()
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutReviewAssignment(ctx, tx, first)
+	})
+	replacement := first
+	replacement.AssignedAt = first.AssignedAt.Add(time.Second)
+	github.posted = func() {
+		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutReviewAssignment(ctx, tx, replacement)
+		}); err != nil {
+			t.Errorf("replace the assignment during the GitHub create: %v", err)
+		}
+	}
+	submit := func() submittedAnswer {
+		t.Helper()
+		return submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment",
+			"body": "I reviewed the first assignment.", "pullRequest": map[string]any{"repo": first.Repo, "number": first.Number}}))
+	}
+	answer := submit()
+	if answer.ReviewID == 0 || answer.Head != first.Head {
+		t.Fatalf("the first submission = %+v, want a review ID at %s", answer, first.Head)
+	}
+	if got := reviewAssignmentOf(t, h, issue); got == nil || !reflect.DeepEqual(*got, replacement) {
+		t.Fatalf("the assignment after the first submission = %+v, want the replacement %+v", got, replacement)
+	}
+	if got := submit(); got != answer {
+		t.Fatalf("replaying the submission = %+v, want the existing review %+v", got, answer)
+	}
+	if got := reviewAssignmentOf(t, h, issue); got != nil {
+		t.Fatalf("the exact replay left the matching replacement active: %+v", got)
+	}
+	if creates := github.creates(); len(creates) != 1 {
+		t.Fatalf("GitHub creates = %+v, want only the original create", creates)
+	}
+}
+
+func TestRepeatingAnOwnApprovalCompletesTheReplacementAssignment(t *testing.T) {
+	h, _, github := newReviewHarness(t)
+	const issue, repo = "LEGION-208", "acme/widgets"
+	const number = 42
+	seedTree(t, h, issue)
+	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: number,
+			State: record.PullRequestOpen, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, Failing: []string{}})
+	})
+	approve := func() submittedAnswer {
+		t.Helper()
+		return submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": headSHA}))
+	}
+	first := approve()
+	if first.Head != headSHA || first.ReviewID == 0 {
+		t.Fatalf("ordinary own-PR approval = %+v, want a review ID at %s", first, headSHA)
+	}
+	if retried := approve(); retried != first {
+		t.Fatalf("retry of the earlier approval = %+v, want %+v", retried, first)
+	}
+	assign := func(number int, head string) {
+		t.Helper()
+		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: treeGeneration,
+				TreeGeneration: treeGeneration, OwnPullRequest: 42, Repo: repo, Number: number, Head: head,
+				AssignedBy: string(rootArchitect208), AssignedAt: time.Now().UTC()})
+		})
+	}
+	for _, other := range []struct {
+		number int
+		head   string
+	}{
+		{number: number, head: pushedSHA},
+		{number: 77, head: headSHA},
+	} {
+		assign(other.number, other.head)
+		if reused := approve(); reused != first {
+			t.Fatalf("replaying the approval = %+v, want the existing review %+v", reused, first)
+		}
+		recovered := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": headSHA,
+			"pullRequest": map[string]any{"repo": repo, "number": number}}))
+		if recovered != first {
+			t.Fatalf("recovering the named approval = %+v, want the existing review %+v", recovered, first)
+		}
+		if got := reviewAssignmentOf(t, h, issue); got == nil || got.Number != other.number || got.Head != other.head {
+			t.Fatalf("the replay left %+v, want the unmatched assignment for #%d at %s", got, other.number, other.head)
+		}
+	}
+	assign(77, assignedSideHead)
+	assign(number, headSHA)
+	if got := reviewAssignmentOf(t, h, issue); got == nil || got.Number != number || got.Head != headSHA {
+		t.Fatalf("the replacement assignment = %+v, want %s#%d at %s", got, repo, number, headSHA)
+	}
+	replacement := approve()
+	if replacement != first || len(github.creates()) != 1 {
+		t.Fatalf("the replacement approval = %+v, want the earlier review %+v with no new GitHub create", replacement, first)
+	}
+	if got := reviewAssignmentOf(t, h, issue); got != nil {
+		t.Fatalf("the replacement approval = %+v (earlier approval %+v), but left the assignment %+v active",
+			replacement, first, got)
+	}
+}
+
+func TestANamedReviewSubmissionUsesTheActiveAssignmentHead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		assign    bool
+		own       int
+		openOwn   bool
+		targetOwn bool
+		unnamed   bool
+		wantPull  string
+		wantHead  string
+	}{
+		{name: "active assignment", assign: true, wantPull: "77", wantHead: assignedSideHead},
+		{name: "no assignment", wantPull: "77", wantHead: pushedSHA},
+		{name: "different own pull request", assign: true, own: 42, wantPull: "77", wantHead: pushedSHA},
+		{name: "active assignment while own pull request is open", assign: true, own: 42, openOwn: true, wantPull: "77", wantHead: assignedSideHead},
+		{name: "unnamed submission while own pull request is open", assign: true, own: 42, openOwn: true, unnamed: true, wantPull: "42", wantHead: headSHA},
+		{name: "named own pull request with an active assignment", assign: true, own: 42, openOwn: true, targetOwn: true, wantPull: "42", wantHead: assignedSideHead},
+		{name: "named own pull request with no assignment", own: 42, openOwn: true, targetOwn: true, wantPull: "42", wantHead: headSHA},
+		{name: "unnamed submission with an assignment of the own pull request", assign: true, own: 42, openOwn: true, targetOwn: true, unnamed: true, wantPull: "42", wantHead: headSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, github := newReviewHarness(t)
+			const issue, repo, linked = "LEGION-208", "acme/widgets", 77
+			number := linked
+			if tc.targetOwn {
+				number = tc.own
+			}
+			seedTree(t, h, issue)
+			reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				if err := records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{{Repo: repo, Number: linked}}); err != nil {
+					return err
+				}
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: linked,
+					State: record.PullRequestOpen, Branch: "fix/side", Base: "main", HeadSHA: pushedSHA, Failing: []string{}}); err != nil {
+					return err
+				}
+				if tc.openOwn {
+					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: tc.own,
+						State: record.PullRequestOpen, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, Failing: []string{}}); err != nil {
+						return err
+					}
+				}
+				if !tc.assign {
+					return nil
+				}
+				return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: treeGeneration,
+					TreeGeneration: treeGeneration, OwnPullRequest: tc.own, Repo: repo, Number: number, Head: assignedSideHead,
+					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
+			})
+
+			request := map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "A review."}
+			if !tc.unnamed {
+				request["pullRequest"] = map[string]any{"repo": repo, "number": number}
+			}
+			answer := submitted(t, submitReview(h, request))
+			creates := github.creates()
+			if len(creates) != 1 || creates[0]["pull"] != tc.wantPull || creates[0]["commit_id"] != tc.wantHead {
+				t.Fatalf("GitHub review creates = %+v, want one for #%s at %s", creates, tc.wantPull, tc.wantHead)
+			}
+			if answer.Head != tc.wantHead || answer.ReviewID == 0 {
+				t.Fatalf("answer = %+v, want a review id and head %s", answer, tc.wantHead)
+			}
+		})
+	}
+}
+
 func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

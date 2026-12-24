@@ -124,7 +124,11 @@ func repairAtBoot(ctx context.Context, deps Deps, projects []string) error {
 		return err
 	}
 	deps.ParentStatusRule = rule
-	return RunParentStatusRepairAtBoot(ctx, deps)
+	boot, err := runParentStatusRepairAtBoot(ctx, deps)
+	if boot != nil {
+		boot.detached.Wait()
+	}
+	return err
 }
 
 func (rig repairRig) repair(t *testing.T, projects ...string) []slog.Record {

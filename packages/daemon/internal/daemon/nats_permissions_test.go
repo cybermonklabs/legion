@@ -52,9 +52,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
 	t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
+		t.Parallel()
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
-		defer admin.Close()
 		stream := createDaemonNotificationStream(t, js)
 
 		first := connectDaemonGrant(t, uri, daemonSeed, &logtest.Buffer{})
@@ -67,7 +67,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 
 		logs := &logtest.Buffer{}
 		restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
-		defer restarted.closeNATS()
 		conn := restarted.conn.Load()
 
 		exception := make(chan []byte, 1)
@@ -134,6 +133,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 
 	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
+		t.Parallel()
 		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
 		grant := natsgrant.Daemon()
 		held := len(grant.Publish)
@@ -143,8 +143,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		}
 
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
-		defer admin.Close()
 		createDaemonNotificationStream(t, js)
+		admin.Close()
 
 		logs := &logtest.Buffer{}
 		cfg := daemonGrantConfig(uri)
@@ -176,9 +176,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 
 	t.Run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon deletes none of them", func(t *testing.T) {
+		t.Parallel()
 		grant := natsgrant.Daemon()
-		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
-		defer admin.Close()
+		daemonSeed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		stream := createDaemonNotificationStream(t, js)
 		cfg := daemonGrantConfig(uri)
 		cfg.ConsumerNames = consumernames.ModeFresh
@@ -208,7 +208,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if err := restarted.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
 			t.Fatalf("connect the restarted daemon on fresh names: %v", err)
 		}
-		defer restarted.closeNATS()
 		currents := []string{current(dispatchGrantConsumer), current(githubGrantConsumer), current(wakeGrantConsumer)}
 		if currents[1] == gone {
 			t.Fatalf("the restarted daemon selected %s, the consumer deleted outside it, want another fresh name", gone)
@@ -247,6 +246,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 
 	t.Run("on fresh names without the consumer-create permission, the daemon and server report the generation's create", func(t *testing.T) {
+		t.Parallel()
 		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
 		grant := natsgrant.Daemon()
 		held := len(grant.Publish)
@@ -255,8 +255,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("the daemon grant does not contain %s: %v", removed, grant.Publish)
 		}
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
-		defer admin.Close()
 		createDaemonNotificationStream(t, js)
+		admin.Close()
 		cfg := daemonGrantConfig(uri)
 		cfg.ConsumerNames = consumernames.ModeFresh
 		logs := &logtest.Buffer{}
@@ -265,7 +265,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		if err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed}); err == nil {
-			w.closeNATS()
 			t.Fatal("the daemon connected on fresh names without the consumer-create permission")
 		}
 		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer + "~"
@@ -287,7 +286,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())
-	defer admin.Close()
 	createDaemonNotificationStream(t, js)
 	path := testnats.NewCutProxy(t, strings.TrimPrefix(uri, "nats://"))
 	cfg := daemonGrantConfig("nats://" + path.Addr)
@@ -306,7 +304,6 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	if err := w.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
 		t.Fatalf("connect the daemon on fresh names, on a server that admits only its own user: %v", err)
 	}
-	defer w.closeNATS()
 	heardMu.Lock()
 	dialled := slices.Clone(heard)
 	heardMu.Unlock()
@@ -334,7 +331,6 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())
-	defer admin.Close()
 	createDaemonNotificationStream(t, js)
 	path := testnats.NewCutProxy(t, strings.TrimPrefix(uri, "nats://"))
 	cfg := daemonGrantConfig("nats://" + path.Addr)
@@ -346,7 +342,6 @@ func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	if err := w.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
 		t.Fatalf("connect the daemon on fresh names: %v", err)
 	}
-	defer w.closeNATS()
 	admin.Close()
 	path.Cut()
 	logicals := []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer}
@@ -381,6 +376,7 @@ func grantWorkflow(t *testing.T, logs *logtest.Buffer) *workflowRuntime {
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs),
 		dispatch: newGrantDispatch(t)}
+	t.Cleanup(w.closeNATS)
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "CAPTURE-90", Tree: "CAPTURE-90", Project: "CAPTURE", Title: "a tree on sjawhar/legion",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
 	return w
@@ -563,6 +559,7 @@ func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permis
 	if err != nil {
 		t.Fatalf("connect the admin user: %v", err)
 	}
+	t.Cleanup(admin.Close)
 	js, err := jetstream.New(admin)
 	if err != nil {
 		t.Fatalf("open JetStream as the admin user: %v", err)

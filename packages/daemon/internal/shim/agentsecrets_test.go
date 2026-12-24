@@ -68,6 +68,7 @@ func agentSecretsConfig(t *testing.T, socket string, o *omp) (shim.Config, strin
 }
 
 func TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -95,6 +96,7 @@ func TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken(t *testing.T) {
 }
 
 func TestAHelloWithoutAgentSecretsIsAPlainHello2(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -110,6 +112,7 @@ func TestAHelloWithoutAgentSecretsIsAPlainHello2(t *testing.T) {
 }
 
 func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -151,6 +154,7 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 }
 
 func TestPermanentlyRefusedRenewerStopsWithoutRestarting(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -171,6 +175,7 @@ func TestPermanentlyRefusedRenewerStopsWithoutRestarting(t *testing.T) {
 }
 
 func TestTransientRenewerExitRestarts(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -191,6 +196,7 @@ func TestTransientRenewerExitRestarts(t *testing.T) {
 }
 
 func TestAnEnrollmentFrameOnAPaneWithoutAgentSecretsIsRefused(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -206,6 +212,7 @@ func TestAnEnrollmentFrameOnAPaneWithoutAgentSecretsIsRefused(t *testing.T) {
 }
 
 func TestATokenRequestIsAnsweredWithTheTokenTheMountHoldsNow(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -227,6 +234,7 @@ func TestATokenRequestIsAnsweredWithTheTokenTheMountHoldsNow(t *testing.T) {
 }
 
 func TestATokenRequestOnAPaneWithoutAgentSecretsIsRefused(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)
@@ -242,6 +250,7 @@ func TestATokenRequestOnAPaneWithoutAgentSecretsIsRefused(t *testing.T) {
 }
 
 func TestKeygenFailureEndsTheShimBeforeAnyDial(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	stub := listen(t, path)
 	o := newOMP(t)

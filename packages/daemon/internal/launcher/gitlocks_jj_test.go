@@ -19,8 +19,6 @@ import (
 
 const jjWorkspaceName = lockCloneIssue
 
-const gitIndexLockRefusal = "Could not acquire lock for index file"
-
 type jjClone struct {
 	*lockClone
 	run fixturegit.Runner
@@ -88,8 +86,11 @@ func (c *jjClone) blocked(when string) string {
 	c.t.Helper()
 	out, err := c.run.Try(c.dir, "jj", "status", "--color=never")
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(out, gitIndexLockRefusal) {
-		c.t.Fatalf("jj status %s: %v\n%s\nwant exit 1 holding %q", when, err, out, gitIndexLockRefusal)
+	lock := filepath.Join(c.worktree, "index.lock")
+	singleQuoted := "The lockfile at '" + lock + "' might need manual deletion"
+	doubleQuoted := `The lockfile at "` + lock + `" might need manual deletion`
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !(strings.Contains(out, singleQuoted) || strings.Contains(out, doubleQuoted)) {
+		c.t.Fatalf("jj status %s: %v\n%s\nwant exit 1 naming the held index lock %q", when, err, out, lock)
 	}
 	return out
 }

@@ -329,8 +329,8 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 		parentRepo).Scan(new(string), &ciRead); err != nil {
 		t.Fatal(err)
 	}
-	if moved, _ := readParentRow(t, ctx, pool, parentRepo, 19126); moved.headSHA != movedHead || ciRead == nil || *ciRead != was19126 {
-		t.Fatalf("(%s, 19126) is at %s with ci_read_sha %v, want the moved head %s and ci_read_sha unchanged, %s", parentRepo, moved.headSHA, ciRead, movedHead, was19126)
+	if moved, _ := readParentRow(t, ctx, pool, parentRepo, 19126); moved.headSHA != movedHead || ciRead != nil {
+		t.Fatalf("(%s, 19126) is at %s with ci_read_sha %v, want the moved head %s and no read stamp", parentRepo, moved.headSHA, ciRead, movedHead)
 	}
 	for _, number := range []int{22415, 19126} {
 		if got := reads.of(fmt.Sprintf("%s#%d", parentRepo, number)); len(got) != 1 || got[0] != 1 {

@@ -92,6 +92,8 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 			_ = json.NewEncoder(w).Encode(d.whoami)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			_, _ = io.WriteString(w, "[]")
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/legion/daemon"):
+			_, _ = io.WriteString(w, "null")
 		default:
 			_, _ = io.WriteString(w, "{}")
 		}
@@ -324,7 +326,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/messages"} {
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/messages"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}
@@ -339,17 +341,21 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
 		t.Fatalf("settle the daemon's credentials: %v", err)
 	}
-	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 2 && time.Now().Before(wait); {
+	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 3 && time.Now().Before(wait); {
 		time.Sleep(period / 10)
 	}
 	requests := dispatchServer.received()
-	if len(requests) < 2 {
-		t.Fatalf("Dispatch received %d requests in %s, want the boot's whoami and a second one each %s", len(requests), 50*period, period)
+	if len(requests) < 3 {
+		t.Fatalf("Dispatch received %d requests in %s, want two boot reads and a repeated whoami", len(requests), 50*period)
 	}
 	want := strconv.Itoa(api.DaemonAPIVersion())
-	for _, request := range requests {
-		if request.method+" "+request.target != "GET /api/v1/whoami" {
-			t.Errorf("Dispatch received %s %s, want only the whoami", request.method, request.target)
+	for i, request := range requests {
+		wantRequest := "GET /api/v1/whoami"
+		if i == 1 {
+			wantRequest = "GET /api/v1/projects/EXAMPLE/legion/daemon"
+		}
+		if request.method+" "+request.target != wantRequest {
+			t.Errorf("Dispatch request %d was %s %s, want %s", i, request.method, request.target, wantRequest)
 		}
 		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
@@ -359,7 +365,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 				request.method, request.target, request.header.Get("Authorization"), request.header.Get("DPoP"))
 		}
 	}
-	if gap := requests[1].at.Sub(requests[0].at); gap < period {
+	if gap := requests[2].at.Sub(requests[0].at); gap < period {
 		t.Errorf("the second whoami came %s after the boot's, want one period, %s, or more", gap, period)
 	}
 }
@@ -400,8 +406,8 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	}
 
 	requests := dispatchServer.received()
-	if len(requests) != 4 {
-		t.Errorf("Dispatch received %d requests, want the boot's whoami and the three calls", len(requests))
+	if len(requests) != 5 {
+		t.Errorf("Dispatch received %d requests, want the boot's two reads and the three calls", len(requests))
 	}
 	for _, request := range requests {
 		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {

@@ -119,6 +119,9 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	if err != nil || result.Refusal != nil {
 		return result, err
 	}
+	if _, sync := fact.(intake.PullRequestSynchronized); sync {
+		return result, nil
+	}
 	return result, e.askMergeState(ctx, tx, fact)
 }
 
@@ -167,7 +170,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact)
+		return e.pullRequestSynchronized(ctx, tx, fact, true)
 	case intake.Push:
 		result, err := e.push(ctx, tx, fact)
 		if err != nil {
@@ -195,8 +198,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
-	case intake.StackedCarryReadDone:
-		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
@@ -317,29 +318,21 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
-		holding: beneathHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
-		},
-		retro:      beneathAccepted + ". Run each one to done, or end it.",
+		holding:    beneathHolding,
+		close:      "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+		retro:      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.",
 		childRules: true,
 	},
 	signOffRestingRoot: {
 		holding: restingHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + restingHolding + ": %[2]s. " + restingAcceptedAfter + " Sign off again once each one is done or out of the workflow",
-			actCloseRoot: "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
-		},
-		retro: restingAcceptedAfter,
+		close:   "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
+		retro:   restingAfter + " is accepted after them. " + restingTreeMover,
 	},
 	signOffChildOpen: {
 		holding: openChildHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
-		},
-		retro:      childrenAcceptedAfter + " " + ownTreeChildMover,
+		close:   "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+		retro: "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+			otherProjectChild + " " + ownTreeChildMover,
 		childRules: true,
 	},
 }

@@ -33,6 +33,7 @@ var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kin
 	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
 
 func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -87,6 +88,7 @@ func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T)
 }
 
 func TestCorrectIssueRepositoryWritesTheCorrectionAndKeepsTheRepositoryTheIssueLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -145,6 +147,7 @@ func TestCorrectIssueRepositoryWritesTheCorrectionAndKeepsTheRepositoryTheIssueL
 }
 
 func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -170,6 +173,7 @@ func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing
 }
 
 func TestPutStandingCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -201,6 +205,7 @@ func TestPutStandingCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding
 }
 
 func TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -226,6 +231,7 @@ func TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt(t *testing.T
 }
 
 func TestCorrectIssueRepositoryClearsTheWaitingRepositoryChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -250,6 +256,7 @@ func TestCorrectIssueRepositoryClearsTheWaitingRepositoryChange(t *testing.T) {
 }
 
 func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -297,6 +304,7 @@ func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testi
 }
 
 func TestUnfilledIssuesAndFillIssueRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -338,6 +346,7 @@ func TestUnfilledIssuesAndFillIssueRepository(t *testing.T) {
 }
 
 func TestUnnamedIssuesAndNameIssueRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -378,6 +387,7 @@ func TestUnnamedIssuesAndNameIssueRepository(t *testing.T) {
 }
 
 func TestRepoNoteRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -396,33 +406,6 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 		must(t, err)
 		if got == nil || got.Issue != second.Issue || got.ResolvedRepo != second.ResolvedRepo || got.Note != second.Note || !got.PostedAt.Equal(second.PostedAt) {
 			t.Fatalf("RepoNote = %#v, want %#v", got, second)
-		}
-	})
-}
-
-func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
-	ctx := t.Context()
-	st := migratedStore(t)
-	records := NewStore()
-	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	const base, repo = "legion/LEGION-200", "acme/widgets"
-	inTx(t, st, func(tx pgx.Tx) {
-		for at, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
-			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Title: "another project",
-			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
-			seedAt(t, tx, issue, issue.Phase)
-			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43 + at,
-				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
-			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		for project, key := range map[string]string{"LEGION": "LEGION-208", "OTHER": "OTHER-1"} {
-			waits, err := records.StackedCheckWaits(ctx, tx, project, "Acme/Widgets", base)
-			must(t, err)
-			if len(waits) != 1 || waits[0].Issue != key || !waits[0].After.Equal(after) {
-				t.Errorf("%s's waits on %s = %+v, want only %s after %s", project, base, waits, key, after)
-			}
 		}
 	})
 }
@@ -555,6 +538,7 @@ func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 }
 
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -591,7 +575,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			{Context: "test", State: CommitStatusSuccess, CreatedAt: updatedAt.Add(-2 * time.Minute), Head: "b1c2d3"}},
 		Snapshot: "snapshot-4", Pushes: pushes, Moves: []Move{{Before: "9f8e7d", SHA: "a0b1c2"},
 			{Before: "a0b1c2", SHA: "b1c2d3", Pushed: true, Repeats: []ClassifiedPush{{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true}, {SHA: "b1c2d3", Before: "a0b1c2", Sender: "legion-implement[bot]"}}}},
-		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedIntoIssueBase: true, MergedAsOwn: true,
+		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedAsOwn: true,
 		Base: "main", BaseMoved: "f0e1d2",
 		ReviewSeen:         ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)},
 		Mergeability:       MergeabilityMergeable,
@@ -752,6 +736,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 }
 
 func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -779,6 +764,7 @@ func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
 }
 
 func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -830,6 +816,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 }
 
 func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -863,6 +850,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 }
 
 func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -885,6 +873,7 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 }
 
 func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -942,6 +931,7 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 }
 
 func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -967,6 +957,7 @@ func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 }
 
 func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1033,6 +1024,7 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 }
 
 func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1076,6 +1068,7 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 }
 
 func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1110,7 +1103,7 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.Statuses, want.Statuses) &&
 		reflect.DeepEqual(got.Pushes, want.Pushes) && reflect.DeepEqual(got.Moves, want.Moves) &&
 		reflect.DeepEqual(got.Run, want.Run) && got.MergeSHA == want.MergeSHA &&
-		got.MergedAt.Equal(want.MergedAt) && got.MergedIntoIssueBase == want.MergedIntoIssueBase && got.MergedAsOwn == want.MergedAsOwn &&
+		got.MergedAt.Equal(want.MergedAt) && got.MergedAsOwn == want.MergedAsOwn &&
 		got.ReviewSeen.ID == want.ReviewSeen.ID && got.ReviewSeen.SubmittedAt.Equal(want.ReviewSeen.SubmittedAt) &&
 		got.State == want.State &&
 		got.Mergeability == want.Mergeability && got.MergeState == want.MergeState &&
@@ -1131,6 +1124,7 @@ func samePullRequest(got, want PullRequest) bool {
 }
 
 func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1390,6 +1384,7 @@ func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 }
 
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const reviewed = "aaa111"
 	history := map[claim.Token]ReviewRead{
@@ -1502,6 +1497,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 }
 
 func TestMarkProcessedIsIdempotent(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 
@@ -1539,6 +1535,7 @@ func claimEachDue(t *testing.T, records *Postgres, tx pgx.Tx, project string, no
 }
 
 func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1622,6 +1619,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 }
 
 func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1710,6 +1708,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 }
 
 func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1749,6 +1748,7 @@ func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
 }
 
 func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1789,6 +1789,7 @@ func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
 }
 
 func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1861,6 +1862,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 }
 
 func TestUnfinishedLanesNamesEachLaneWithARowLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1895,6 +1897,7 @@ func TestUnfinishedLanesNamesEachLaneWithARowLeft(t *testing.T) {
 }
 
 func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1934,6 +1937,7 @@ func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
 }
 
 func TestRecordMigrationCreatesTheOutboxIssueIndex(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		var definition string
@@ -1945,6 +1949,7 @@ func TestRecordMigrationCreatesTheOutboxIssueIndex(t *testing.T) {
 }
 
 func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1976,6 +1981,7 @@ func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
 }
 
 func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2022,6 +2028,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 }
 
 func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2073,6 +2080,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 }
 
 func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2139,6 +2147,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 }
 
 func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2221,6 +2230,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 }
 
 func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2304,6 +2314,7 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 }
 
 func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2370,6 +2381,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 }
 
 func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2443,6 +2455,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 }
 
 func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2587,6 +2600,7 @@ func (r *catchUpDrop) told(id int64) {
 }
 
 func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	ref := "dispatch://LEGION-1/ask/ask-1"
 	for _, tc := range []struct {
@@ -2660,6 +2674,7 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 }
 
 func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2704,6 +2719,7 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 }
 
 func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2751,6 +2767,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 }
 
 func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2812,6 +2829,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 }
 
 func TestWaitingIncludesOnlySlotlessHandedOverTodoRootsAndOrphansInKeyOrder(t *testing.T) {
+	t.Parallel()
 	issues := []Issue{
 		{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-210", Phase: phase.Done, Status: "done", Rank: "00000", HandedOver: true},
 		{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-211", Phase: phase.Admitted, Status: "backlog", Rank: "00001", HandedOver: true},
@@ -2829,6 +2847,7 @@ func TestWaitingIncludesOnlySlotlessHandedOverTodoRootsAndOrphansInKeyOrder(t *t
 }
 
 func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -2869,6 +2888,7 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 }
 
 func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -2929,6 +2949,7 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 }
 
 func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -2986,6 +3007,7 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 }
 
 func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -3042,6 +3064,7 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 }
 
 func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3072,6 +3095,7 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 }
 
 func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3102,6 +3126,7 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 }
 
 func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
@@ -3189,6 +3214,7 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 }
 
 func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3250,6 +3276,7 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 }
 
 func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3318,6 +3345,7 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 }
 
 func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3359,6 +3387,7 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 }
 
 func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3405,6 +3434,7 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 }
 
 func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3486,6 +3516,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 }
 
 func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3520,6 +3551,7 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 }
 
 func TestFillNextChangeStartHeadGuardsTheStartMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3650,6 +3682,7 @@ func TestPutNextChangeStartReplacesTheStartMergeWhole(t *testing.T) {
 }
 
 func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3766,6 +3799,7 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 }
 
 func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
@@ -3866,6 +3900,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 }
 
 func TestTheConfirmationIsUsedOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3973,6 +4008,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 }
 
 func TestAChangeGenerationKeepsTheGate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
@@ -4041,6 +4077,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 }
 
 func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	root := issueFixture("ACME-1")
@@ -4116,6 +4153,7 @@ func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
 }
 
 func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	const repo = "acme/widgets"
@@ -4204,6 +4242,7 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 }
 
 func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

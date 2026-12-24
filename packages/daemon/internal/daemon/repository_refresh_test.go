@@ -669,6 +669,9 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	if got := installs.reads("review acme/widgets"); got != reads {
 		t.Fatalf("acme/widgets read %d times more once GitHub answered, want the reads again to stop", got-reads)
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once GitHub answered for acme/widgets, want none: nothing is left to read again", armed)
+	}
 }
 
 func TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation(t *testing.T) {
@@ -1024,6 +1027,9 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	if got := rowCount(t, w, "select count(*) from outbox where kind = 'controller_notice'"); got != notices {
 		t.Fatalf("%d controller notices queued by the recovery, want none", got-notices)
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
+	}
 }
 
 func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
@@ -1147,6 +1153,9 @@ func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 	if got := client.listingCount(); got != listings {
 		t.Fatalf("Dispatch listed %d times more once recovered, want none", got-listings)
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
+	}
 }
 
 func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
@@ -1265,7 +1274,7 @@ func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	t.Cleanup(release)
 	wake(w.recoverWake)
 	testwait.Eventually(t, "the woken recovery's listing held", func() bool { return client.heldListingCount() == 1 })
-	refresher.Set(armed[0].Add(time.Millisecond))
+	refresher.Set(refresher.Now().Add(5 * initial))
 	if runs := recoveryRuns(t, logs); len(runs) != 0 {
 		t.Fatalf("the recovery ran of its own (%v) before the woken run ended, so that run would not end past its due time", runs)
 	}
@@ -1593,6 +1602,9 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after the recovery = %d, want the one only", len(got))
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
+	}
 }
 
 func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *testing.T) {
@@ -1616,6 +1628,9 @@ func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *tes
 	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 0 {
 		t.Fatalf("notices after the recovery = %q, want none: nothing is left unrecorded", got)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
 	}
 }
 
@@ -1665,6 +1680,9 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	if n := h.notices(t) - before; n != 1 || !h.admission.Held() {
 		t.Fatalf("notices = %d with the hold still %t, want the one only while the hold lasts", n, h.admission.Held())
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v after the pass that followed the told one, want none: a later pass could tell again", armed)
+	}
 
 	h.consume()
 	testwait.Eventually(t, "the parent recorded and the hold released once the consumer catches up", func() bool {
@@ -1680,6 +1698,9 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	}
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices after the hold released = %d, want the one only", n)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v with nothing left to recover, want none: a later pass could tell again", armed)
 	}
 }
 
@@ -2023,12 +2044,17 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v after the pass that followed the told one, want none: a later pass could tell again", armed)
+	}
 }
 
 func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	t.Helper()
+	const backoff = time.Second
 	refresher := newRefresherFake()
-	h := newHeldRecoveryWith(t, time.Second, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	h := newHeldRecoveryWith(t, backoff, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	bound := h.w.reads().holdBound
 	before := h.notices(t)
 	h.behind(t, "LEGION-1970")
 	h.serve()
@@ -2037,12 +2063,21 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 		t.Fatalf("zeta/tools recorded on %t with the admission held %t and the hold's clock started %t once GitHub answered, want the recovery's listing held",
 			recordsOn(h.w, "zeta/tools"), h.admission.Held(), !h.heldSince().IsZero())
 	}
-	fault(h)
-	refresher.run(t, 2*h.w.reads().holdBound)
+	since := h.heldSince()
 	listings, reads := h.client.listingCount(), h.installs.reads("implement zeta/tools")
-	refresher.run(t, 2*time.Second)
+	fault(h)
+	for refresher.Now().Before(since.Add(bound)) {
+		refresher.tick(t)
+	}
+	if first := refresher.tick(t); first < backoff/2 {
+		t.Fatalf("the wait asked after the recovery's first run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once", first, backoff)
+	}
+	if next := refresher.tick(t); next < backoff/2 {
+		t.Fatalf("the wait asked after the recovery's second run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once after one wait", next, backoff)
+	}
+	refresher.run(t, since.Add(2*bound+2*time.Second).Sub(refresher.Now()))
 	if got, read := h.client.listingCount()-listings, h.installs.reads("implement zeta/tools")-reads; got >= 5 || read >= 5 {
-		t.Fatalf("in 2 s past the bound: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each at a 1 s backoff", got, read)
+		t.Fatalf("from the hold on to 2 s past twice its bound: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each at a %s backoff", got, read, backoff)
 	}
 	if n := h.notices(t) - before; n != 0 {
 		t.Fatalf("notices while the fault lasts = %d, want none", n)
@@ -2056,9 +2091,12 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	if took := refresher.Now().Sub(cleared); took > 4*time.Second {
 		t.Fatalf("the notice came %s after the fault cleared, want it within 4 s", took)
 	}
-	refresher.run(t, 500*time.Millisecond)
+	refresher.run(t, backoff)
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v after the pass that followed the told one, want none: a later pass could tell again", armed)
 	}
 }
 

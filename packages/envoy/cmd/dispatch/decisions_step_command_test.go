@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// `envoy-dispatch restore-answered-asks` and `convert-decisions` refuse a --project that names no
-// row of `projects` by its exact key - a key the database never held, and a project's key in
-// another case - with exit 2 and a line naming it, before any phase runs; and a run over a project
-// that owes nothing, dry or not, prints one `issues=0` line and exits 0. Without both, each of
-// those runs exits 0 and prints nothing, and an operator cannot tell a typo from nothing owed.
 func TestTheDecisionsStepCommandsRefuseAnUnknownProjectAndSayWhenNothingWasOwed(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -53,12 +48,6 @@ func TestTheDecisionsStepCommandsRefuseAnUnknownProjectAndSayWhenNothingWasOwed(
 	}
 }
 
-// A run of `envoy-dispatch convert-decisions` that leaves an issue because a document of it owes
-// its block index says so: issue LEFT-1's spec and decisions document each hold a version no block
-// index has read yet (the trigger document_block_versions_owe marks each owed), so the command,
-// dry or not, prints a line naming LEFT-1 as left, prints no `issues=0`, and exits 1, since the
-// issue is still owed. That the pass writes nothing of such an issue is
-// TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass's (docs).
 func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -97,20 +86,6 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 	}
 }
 
-// Each decisions step command's dry run, `restore-answered-asks --dry-run` and
-// `convert-decisions --dry-run` through the subcommand table, leaves every row of the database's
-// document storage as stored once it has returned and its document service has shut down: each
-// doc_updates row with its version, its bytes, its content_changed and the transaction that wrote
-// it, each doc_compaction_owed entry, each version and each pending settlement
-// (storetest.DocumentStorage). DRY-1's spec and decisions document each hold more than one row,
-// an hour old on the database's clock, and each dry run moves the decisions document's open ask
-// block into the spec, so it loads and writes both documents and rolls its writes back. A dry run
-// through a document service whose compaction queue runs is refused
-// (docs.ErrDryRunSchedulesCompaction), so a command that built its service without
-// docs.Deps.NoCompactionQueue fails this test. The command returns before a compaction check of a
-// document it loaded is due, so TestDecisionDryRunsLeaveDocumentStorageUnchanged (docs), not this
-// test, holds the compaction queue.
-//
 //nolint:paralleltest // each command installs pmdoc's process-wide block schema (openUnmigrated).
 func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
 	ctx := context.Background()
@@ -139,15 +114,6 @@ func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
 	}
 }
 
-// seedDryRunIssue makes issue DRY-1 of project DRY and its two documents, each written twice
-// through a document service as the decisions step's own tests write theirs (docs'
-// newRestoreIssue): its spec, and its decisions document, whose second section holds an open ask
-// block, the restore's work of the second shape (graphcensus.RestoreMoves) for both commands, and
-// whose first section the conversion turns into a decision. The service is then quiesced: its
-// rooms are written to the store and closed, its settlements called off, and its compaction queue
-// emptied. The decisions step's first phase then states the rows the seed wrote below the store, as
-// a server's boot does (docs.DecisionStep.Boot), since a dry run refuses a database that owes it any
-// (docs.ErrDryRunOwesBackfill). It returns the spec's id, then the decisions document's.
 func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -179,13 +145,6 @@ func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	return []string{spec, decisions}
 }
 
-// seedDryRunDocument creates a document of DRY-1, role role where it is not empty, and writes each
-// of versions over it as alice through service, each in a transaction of its own joined to the
-// service: the first as an upload of a new document is written, with its version 1 and its block
-// index, and each later one as a replacement with its version, whose block index the version
-// writes. Each write's facts are queued on its write phase with no event, as a version of the
-// decisions step's fixtures is recorded, and each write is settled before the next. It returns the
-// document's id.
 func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Service, slug, name string, primary bool, role string, versions ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -253,8 +212,6 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 	return id
 }
 
-// decisionsStepCommand runs an envoy-dispatch subcommand over database, answering its exit code,
-// what it printed to stdout and what it wrote to stderr.
 func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...string) (int, string, string) {
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	return func(args ...string) (int, string, string) {
@@ -266,9 +223,6 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 	}
 }
 
-// `envoy-dispatch backfill-block-ids` over a database that holds no document prints one
-// `documents=0` line and exits 0, rather than nothing, as the decisions step's commands say
-// `issues=0` above.
 func TestBackfillBlockIDsSaysWhenNoDocumentWasOwed(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

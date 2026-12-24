@@ -31,6 +31,7 @@ go_test(
         "eventstore_test.go",
     ],
     data = glob(["testdata/**"]),
+    package_test_files = False,  # keep
     deps = [
         ":eventstore",
         "//packages/envoy/infra/core",
@@ -49,7 +50,7 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "eventstore_test",
-    data = glob(["testdata/**"]) + [
+    data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
@@ -59,5 +60,6 @@ go_tagged_test(
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
+    package_test_files = False,
     tag = "clickhouselive",
 )

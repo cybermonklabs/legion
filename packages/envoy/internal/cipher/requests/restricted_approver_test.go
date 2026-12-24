@@ -970,7 +970,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		})
 	}
 	t.Run("the named approver's revoke is refused: Dispatch's delayed TLS certificate does not verify", func(t *testing.T) {
-		t.Parallel()
 		rows := ownerApproverRows(t, secondMember)
 		now := time.Now()
 		readClock, handshakeClock := clocktest.New(now), clocktest.New(now)

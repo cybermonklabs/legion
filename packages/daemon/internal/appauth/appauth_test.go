@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -996,10 +997,11 @@ func TestARateLimited422IsGitHubsTroubleAndNotAGrant(t *testing.T) {
 		name    string
 		headers map[string]string
 		body    string
+		wait    time.Duration
 	}{
-		{"the remaining header", map[string]string{"X-RateLimit-Remaining": "0"}, `{"message":"Validation failed"}`},
-		{"a retry-after", map[string]string{"Retry-After": "60"}, `{"message":"Validation failed"}`},
-		{"the secondary limit in the body", nil, `{"message":"You have exceeded a secondary rate limit."}`},
+		{"the remaining header", map[string]string{"X-RateLimit-Remaining": "0"}, `{"message":"Validation failed"}`, time.Minute},
+		{"a retry-after", map[string]string{"Retry-After": "90"}, `{"message":"Validation failed"}`, 90 * time.Second},
+		{"the secondary limit in the body", nil, `{"message":"You have exceeded a secondary rate limit."}`, time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, privatePEM := testAppKey(t)
@@ -1040,6 +1042,10 @@ func TestARateLimited422IsGitHubsTroubleAndNotAGrant(t *testing.T) {
 			}
 			if errors.Is(err, ErrNarrowingRefused) {
 				t.Errorf("a rate limit = %v, want it never read as the permissions the installation holds", err)
+			}
+			var waits *runtime.CredentialWaits
+			if !errors.As(LaunchFailure(err), &waits) || waits.RetryAfter != tc.wait {
+				t.Errorf("a launch reads the rate-limited 422 %v as %v, want a wait of %s", err, LaunchFailure(err), tc.wait)
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -1351,8 +1357,8 @@ func TestEveryGitHubCallOfTheStartsMintKeepsGitHubsAnswer(t *testing.T) {
 			if answer == nil || answer.Method != tc.method || answer.Path != tc.path || answer.Status != tc.status || answer.Body != tc.body || answer.Limit != tc.limit {
 				t.Fatalf("the answer kept = %+v, want %s %s answered %d with %s and headers %+v", answer, tc.method, tc.path, tc.status, tc.body, tc.limit)
 			}
-			if wantLimited := tc.status == http.StatusForbidden; answer.RateLimited != wantLimited {
-				t.Errorf("the answer kept reads as a rate limit: %v, want %v, as githubrest reads it", answer.RateLimited, wantLimited)
+			if wantLimited := tc.status == http.StatusForbidden || tc.status == http.StatusUnprocessableEntity; answer.RateLimited != wantLimited {
+				t.Errorf("the answer kept reads as a rate limit: %v, want %v", answer.RateLimited, wantLimited)
 			}
 		})
 	}
@@ -2089,6 +2095,7 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	now := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
 	var reads atomic.Int64
 	reading, release := make(chan struct{}), make(chan struct{})
+	releaseReply := sync.OnceFunc(func() { close(release) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/app/installations" {
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
@@ -2096,7 +2103,11 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		}
 		if reads.Add(1) == 1 {
 			close(reading)
-			<-release
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		fmt.Fprint(w, `[{"id":77,"account":{"login":"Acme"}}]`)
 	}))
@@ -2105,25 +2116,29 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 		Review:    config.GitHubApp{AppID: "67890", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	defer tokens.Close()
+	defer releaseReply()
 	joined := make(chan struct{})
 	tokens.joinedInstallations = func(AppRole) { close(joined) }
 
-	answers := make(chan []string, 2)
+	type answer struct {
+		owners []string
+		err    error
+	}
+	answers := make(chan answer, 2)
 	read := func() {
-		owners, err := tokens.InstalledOwners(context.Background(), Implement)
-		if err != nil {
-			t.Errorf("InstalledOwners: %v", err)
-		}
-		answers <- owners
+		owners, err := tokens.InstalledOwners(t.Context(), Implement)
+		answers <- answer{owners, err}
 	}
 	go read()
 	testwait.Receive(t, "the first installation read to reach GitHub", reading)
 	go read()
 	testwait.Receive(t, "the second caller to join the read in flight", joined)
-	close(release)
+	releaseReply()
 	for range 2 {
-		if owners := testwait.Receive(t, "an overlapping read's owners", answers); !slices.Equal(owners, []string{"acme"}) {
-			t.Fatalf("the owners read = %v, want acme", owners)
+		got := testwait.Receive(t, "an overlapping read's owners", answers)
+		if got.err != nil || !slices.Equal(got.owners, []string{"acme"}) {
+			t.Fatalf("the owners read = %v, %v; want acme", got.owners, got.err)
 		}
 	}
 	if got := reads.Load(); got != 1 {
@@ -2143,6 +2158,7 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	var reads atomic.Int64
 	reading, release := make(chan struct{}), make(chan struct{})
+	releaseReply := sync.OnceFunc(func() { close(release) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/app/installations" {
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
@@ -2159,17 +2175,11 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		fmt.Fprint(w, `[{"id":77,"account":{"login":"Acme"},"suspended_at":null},{"id":78,"account":{"login":"sjawhar"},"suspended_at":null}]`)
 	}))
 	defer server.Close()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
 	tokens := New(config.GitHubApps{
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 	defer tokens.Close()
+	defer releaseReply()
 	joined := make(chan struct{})
 	tokens.joinedInstallations = func(AppRole) { close(joined) }
 
@@ -2205,7 +2215,7 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 	case <-time.After(10 * time.Second):
 		t.Fatal("the cancelled first caller is still waiting")
 	}
-	close(release)
+	releaseReply()
 	select {
 	case got := <-second:
 		if got.err != nil || !slices.Equal(got.owners, []string{"acme", "sjawhar"}) {

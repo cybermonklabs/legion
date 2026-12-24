@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 )
 
 var helperChildVariables = []string{
-	launcherChildEnv, launcherProcessEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
+	launcherChildEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv,
 }
 
@@ -24,6 +25,33 @@ var guardKeep []string
 
 var runWithSandboxScratch func() error
 
+// TestMain takes out of the process every variable that could lead git or jj to a workspace,
+// remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
+// launcher starts every generation under the process's own environment merged with the start's
+// (mergeEnv), which is where the pod's git lock sweep reads the workspace whose clone it sweeps
+// (shimwire.EnvValue(env, "LEGION_WORKSPACE") in manager.start, gitLockSweep.learn). In a Legion
+// issue pod that variable names the pod's live workspace, so without this a test whose start named
+// no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
+// work in, under the first pass's rule, which removes every lock no process it can see holds,
+// whatever its age (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's
+// environment"). It keeps guardKeep, the gated live tests' own inputs.
+//
+// It takes out the two variables that name a session store as well, which Guard leaves: Guard
+// takes out the LEGION_, GIT_, JJ_, GH_ and GITHUB_ variables and not these. A start's
+// environment is mergeEnv(os.Environ(), command.Env) and a resume looks its session up through
+// newSessionDial on that environment, so in a Legion issue pod, where OMP_SESSION_SQL_DSN_FILE
+// and OMP_SESSION_STORAGE name the deployment's shared sessions database, a test of this package
+// would connect to and query the store every agent of the deployment reads and writes. Each test
+// here that needs a session database names its own (testdb.DSNFile).
+//
+// The shim stand-in of the session peer test is this binary run as `<binary> worker-shim`, the
+// argv a shim has (roleShim). The test framework would read that argument as no test flag and run
+// every test, so TestMain runs the stand-in before anything else, and only in a process that
+// carries the test's marker (sessionPeerShim).
+//
+// Only TestMain makes a helper of a copy a test starts, a mainHelpers helper or the shim stand-in:
+// in a build of these tests without it, such a copy runs the tests, each of which starts copies
+// that run them again. Each test that starts such a copy asks helperCopyRefusal first.
 func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -43,7 +71,7 @@ func TestMain(m *testing.M) {
 			os.Exit(testwait.Run(m))
 		}
 	}
-	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" {
+	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
 		if err := runWithSandboxScratch(); err != nil {
 			if status, ok := err.(*exec.ExitError); ok {
 				os.Exit(status.ExitCode())
@@ -61,6 +89,12 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(testwait.Run(m))
+}
+
+func listsOnly() bool {
+	return slices.ContainsFunc(os.Args[1:], func(arg string) bool {
+		return strings.HasPrefix(strings.TrimLeft(arg, "-"), "test.list")
+	})
 }
 
 func childRaceOptions(options string) string {

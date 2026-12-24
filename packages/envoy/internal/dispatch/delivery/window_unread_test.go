@@ -21,7 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/logtest"
@@ -122,18 +123,25 @@ func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
 }
 
 func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	return precedingChecksObservationWrite(ctx, tx, number, head, cistore.SummaryOf(windowGreenRecord))
+	return precedingChecksObservationWrite(ctx, tx, number, head, windowViewOf(windowGreenRecord))
 }
 
-func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cistore.Summary) error {
-	first := reduceWindowChecks(nil, in)
-	encoded, err := json.Marshal(first)
+func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cievents.WindowChecks) error {
+	if in.Evidence == nil {
+		var err error
+		in.Evidence, err = readWindowEvidence(ctx, tx, "acme/widgets", head)
+		if err != nil {
+			return err
+		}
+	}
+	encoded, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
+	failed, _, _, _ := windowCheckLists(in)
 	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, first.FailedChecks())
+		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, failed)
 	if err != nil {
 		return fmt.Errorf("the earlier build's insert of #%d's checks at %s: %w", number, head, err)
 	}
@@ -143,38 +151,50 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	var raw []byte
 	var unread bool
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
+		select settlement, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, "acme/widgets", number, head).Scan(&raw, &unread); err != nil {
 		return err
 	}
-	var held cistore.Summary
+	var held cievents.WindowChecks
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return err
 	}
-	view := reduceWindowChecks(&held, in)
-	if !unread && windowViewsEqual(held, view) {
-		return nil
-	}
-	encoded, err = json.Marshal(view)
+	again, err := json.Marshal(held)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, view.FailedChecks()); err != nil {
+	replace := held.Source != cievents.WindowSourceLane || in.Generation > held.Generation ||
+		in.Generation == held.Generation && string(again) != string(encoded)
+	switch {
+	case replace:
+		_, err = tx.Exec(ctx, `
+			update pull_request_event_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, failed)
+	case unread:
+		_, err = tx.Exec(ctx, `
+			update pull_request_event_window_checks set unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head)
+	}
+	if err != nil {
 		return fmt.Errorf("the earlier build's answer of #%d's checks at %s: %w", number, head, err)
 	}
 	return nil
 }
 
-func windowChangedSummary() cistore.Summary {
-	changed := cistore.State{Generation: windowGreenRecord.Generation + 1, Checks: maps.Clone(windowGreenRecord.Checks)}
-	changed.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "success"}
-	return cistore.SummaryOf(changed)
+func windowViewOf(record cievents.Head) cievents.WindowChecks {
+	return windowView(record, "")
+}
+
+func windowChangedRecord() cievents.Head {
+	changed := windowGreenRecord
+	changed.Generation++
+	changed.Runs = append(slices.Clone(windowGreenRecord.Runs), cievidence.CheckRun{ID: 3, Name: "lint", AppID: 15368, CheckSuiteID: 3,
+		Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
+	return changed
 }
 
 func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	return precedingChecksObservationWrite(ctx, tx, number, head, windowChangedSummary())
+	return precedingChecksObservationWrite(ctx, tx, number, head, windowViewOf(windowChangedRecord()))
 }
 
 func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head string) {
@@ -184,7 +204,7 @@ func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head stri
 		t.Fatal(err)
 	}
 	tag, err := r.pool.Exec(t.Context(), `
-			update pull_request_window_checks set unread = true
+			update pull_request_event_window_checks set unread = true
 			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
 		"acme/widgets", number, head, started)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -306,7 +326,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
 		fake.mu.Unlock()
-		ci.set(cistore.State{}, true, nil)
+		ci.set(cievents.Head{}, true, nil)
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -400,7 +420,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				t.Errorf("readiness after the earlier build's answer at another head = %+v, want head-7's checks unread for %q", ready, failedWindowChecksRead)
 			}
 			precedingChecksAnswer(t, r, 7, "head-7")
-			if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
+			if cause := storedUnreadCause(t, r, 7, "event-checks@head-7"); cause != nil {
 				t.Errorf("the earlier build's answer of the checks at head-7 kept the failure: %q", *cause)
 			}
 			precedingChecksMark(t, r, 7, "head-7")
@@ -418,7 +438,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		ci.set(cistore.State{}, false, windowCIRecordUnread)
+		ci.set(cievents.Head{}, false, windowCIRecordUnread)
 		var push sync.Once
 		ci.during = func() {
 			push.Do(func() {
@@ -432,7 +452,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause == nil || *cause != failedWindowChecksRead {
+		if cause := storedUnreadCause(t, r, 7, "event-checks@head-7"); cause == nil || *cause != failedWindowChecksRead {
 			t.Errorf("head-7's stored reason after its failed read = %v, want %q", windowValue(cause), failedWindowChecksRead)
 		}
 		facts := windowOpenFactsOf(t, r, 7)

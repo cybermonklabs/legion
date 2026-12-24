@@ -557,6 +557,7 @@ go_test(
             "//packages/envoy/internal/cipher/enroll/enrolltest",
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
@@ -580,6 +581,7 @@ go_test(
             "//packages/envoy/internal/cipher/enroll/enrolltest",
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -750,8 +752,7 @@ alias(
 # keep
 go_test_part(
     name = "cipher_github_session_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "cipher_test",
     args = [
         "-test.run",
@@ -761,7 +762,7 @@ go_test_part(
         ":github_session_gh_2106",
         ":github_session_gh_298",
     ],
-    deadline = 120,
+    deadline = 60,
     env = dict(
         _CIPHER_TEST_ENV,
         GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",

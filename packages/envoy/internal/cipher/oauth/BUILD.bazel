@@ -10,6 +10,7 @@ go_library(
         "exchange.go",
         "introspect.go",
         "minted.go",
+        "pane_sessions.go",
         "provider.go",
         "result_grant.go",
     ],
@@ -72,6 +73,7 @@ go_test(
         "locked_buffer_helpers_test.go",
         "minted_test.go",
         "narrowing_test.go",
+        "pane_sessions_test.go",
         "person_pod_test.go",
         "person_signin_test.go",
         "pod_session_key_test.go",
@@ -153,6 +155,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 

@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// The service-token boot lines name each issuer of DISPATCH_OIDC_ISSUER through redact.URL: an
-// issuer holding a made-up token in its query, its fragment or, percent-encoded, its path prints
-// none of it. oidc.IssuerRefusal refuses the first two at boot; the line holds whatever it is
-// given. A plain issuer is named as written, and each named issuer has a line of its own that
-// carries its name.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 	const token = "madeUpIssuerToken0123456789"

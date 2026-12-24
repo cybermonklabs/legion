@@ -101,6 +101,7 @@ GROUPS = [
         "TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt",
         "TestAListedGoogleIdentityIsAdmitted",
         "TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream",
+        "TestAListenerSettlesWholeSuitesWithoutVerificationOnlyWithVerifyOff",
         "TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount",
         "TestAListenerWithAGitHubRouteSettlesTheCIBucket",
         "TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass",

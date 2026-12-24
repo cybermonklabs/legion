@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -103,6 +105,69 @@ func ladders(w *workflowRuntime) (running, waiting int) {
 	return len(w.mergeStateRunning) + len(w.baseReads), queued + w.baseWake.waiting()
 }
 
+func ownLadders() []string {
+	dump := make([]byte, 1<<20)
+	n := runtime.Stack(dump, true)
+	for n == len(dump) {
+		dump = make([]byte, 2*len(dump))
+		n = runtime.Stack(dump, true)
+	}
+	traces := strings.Split(string(dump[:n]), "\n\n")
+	creators := make(map[string]string, len(traces))
+	for _, trace := range traces {
+		if id, creator := goroutineOf(trace); creator != "" {
+			creators[id] = creator
+		}
+	}
+	self, _ := goroutineOf(traces[0])
+	var own []string
+	for _, trace := range traces {
+		if !slices.ContainsFunc(ladderFrames, func(frame string) bool { return strings.Contains(trace, frame) }) {
+			continue
+		}
+		id, _ := goroutineOf(trace)
+		for range traces {
+			creator, created := creators[id]
+			if !created {
+				break
+			}
+			if creator == self {
+				own = append(own, trace)
+				break
+			}
+			id = creator
+		}
+	}
+	return own
+}
+
+var ladderFrames = []string{frameOf((*workflowRuntime).mergeStateLadder), frameOf((*workflowRuntime).baseLadder)}
+
+var (
+	traceGoroutine = regexp.MustCompile(`^goroutine (\d+) `)
+	traceCreator   = regexp.MustCompile(`(?m)^created by .* in goroutine (\d+)$`)
+)
+
+func goroutineOf(trace string) (id, creator string) {
+	if header := traceGoroutine.FindStringSubmatch(trace); header != nil {
+		id = header[1]
+	}
+	if created := traceCreator.FindStringSubmatch(trace); created != nil {
+		creator = created[1]
+	}
+	return id, creator
+}
+
+func laddersReturned(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		running := len(ownLadders())
+		return running, running == 0
+	})
+}
+
+var waitsInGate = regexp.MustCompile(`^goroutine \d+ \[select[,\]].*\n(?:runtime\..*\n\t.*\n)*` + regexp.QuoteMeta(frameOf((*queryGate).run)))
+
 func moveLadderTo(t *testing.T, ladder *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	waitForLadderTimer(t, ladder, what+", the one wait armed on the ladders' clock", at)
@@ -124,12 +189,18 @@ func (rig *readRig) endedWithNoRead(t *testing.T) {
 		return running == 0 && len(loggedLines(t, rig.logs.String(), followEndLine)) == 1
 	})
 	mark := rig.reads.Load()
-	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+	laddersReturned(t, "the ladder of main's batch that followed the head to return")
 	if got := rig.reads.Load(); got > mark {
 		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", got, mark)
 	}
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none standing behind the end", waiting, running)
+	}
+	rig.w.mergeStateMu.Lock()
+	queued := len(rig.w.mergeStateQueued)
+	rig.w.mergeStateMu.Unlock()
+	if queued != 0 {
+		t.Fatalf("%d issues hold a request for a read, want none standing behind the end", queued)
 	}
 }
 
@@ -441,7 +512,12 @@ func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
 		t.Fatalf("apply the CI settlement: %v", err)
 	}
-	time.Sleep(20 * w.mergeStateRetry)
+	w.mergeStateMu.Lock()
+	queued, running, batches := len(w.mergeStateQueued), len(w.mergeStateRunning), len(w.baseReads)
+	w.mergeStateMu.Unlock()
+	if queued != 0 || running != 0 || batches != 0 {
+		t.Fatalf("after the settlement %d issues are queued for a read, %d ladders run and %d bases' batches stand, want none: no approval stands on the head", queued, running, batches)
+	}
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", got)
 	}
@@ -540,15 +616,7 @@ func (rig *readRig) readOnceMovingNothing(t *testing.T, why string) {
 func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
-	var running, waiting int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		running, waiting = ladders(rig.w)
-		return running == 0 && waiting == 0 || rig.reads.Load() > reads
-	}) {
-		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads; the wait for them gave up at the end of testwait.Remaining",
-			waiting, running)
-	}
-	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+	laddersReturned(t, "the ladders that made the reads to return")
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
 	}
@@ -792,7 +860,7 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 			running, waiting := ladders(rig.w)
 			return rig.reads.Load() >= 2 && running == 0 && waiting == 0
 		})
-		time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+		laddersReturned(t, "the ladder of main's batch that climbed to return")
 		if got := rig.reads.Load(); got != 2 {
 			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", got)
 		}

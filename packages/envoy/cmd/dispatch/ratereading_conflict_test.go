@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// A conflicting answer remains rate evidence even when the normal reading holds a lower window.
 func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
 		for _, conflict := range []bool{false, true} {

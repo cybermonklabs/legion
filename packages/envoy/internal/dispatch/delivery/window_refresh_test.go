@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,11 +23,12 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-type windowKeyedCI map[string]cistore.State
+type windowKeyedCI map[string]cievents.Head
 
-func (c windowKeyedCI) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	state, ok := c[cistore.Key(owner, repo, number, sha)]
-	return state, ok, nil
+func windowCIKey(repo, sha string) string { return strings.ToLower(repo) + "@" + sha }
+
+func (c windowKeyedCI) Read(_ context.Context, repo, sha string) (cievents.Head, error) {
+	return c[windowCIKey(repo, sha)], nil
 }
 
 func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
@@ -163,12 +164,17 @@ func TestAFencedWritersOnlyReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// A refresh reads a head's CI record of a repository GitHub's answer spells in another case than
+// the setting: Dispatch's record holds a head under the repository's name without case
+// (cievents.Read), and the window keys its rows by the setting's spelling. On a process that has
+// made no complete pass, since another replica served every period, the record of GitHub's
+// Acme/Widgets at head-7 is found and #7's checks are written beside its facts, under
+// acme/widgets. Negative control: checks written under GitHub's Acme/Widgets are none of #7's
+// facts row's, which leaves #7's checks unread.
 func TestARefreshReadsTheCIRecordUnderGitHubsSpelling(t *testing.T) {
 	t.Parallel()
-	record := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: "head-7", Generation: 1,
-		Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
-	r, fake := newWindowTestReconcile(t, windowKeyedCI{cistore.Key("Acme", "Widgets", "7", "head-7"): record})
+	record := windowRecord(1, windowRecordRun{"ci-ok", 1, "success"})
+	r, fake := newWindowTestReconcile(t, windowKeyedCI{windowCIKey("Acme/Widgets", "head-7"): record})
 	recordWindowApproval(t, r, "alice", 7, 7)
 	fake.mu.Lock()
 	fake.spelling, fake.pulls, fake.direct[7] = "Acme/Widgets", nil, windowTestPull(7, "main")

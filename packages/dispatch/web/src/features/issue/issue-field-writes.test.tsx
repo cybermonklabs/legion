@@ -17,6 +17,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import {
@@ -376,7 +377,10 @@ test("a pick takes out no waiting write of the issue but a pick of its own field
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), { wrapper });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    { wrapper }
+  );
   const assignee = renderHook(() => useIssueFieldWrite(issue.key, "assignee", issue.assignee), {
     wrapper,
   });
@@ -2894,11 +2898,14 @@ test("a board move to another priority lane made over a live pick is the priorit
       <Surfaces reads={reads} />
     </>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   const user = userEvent.setup();
   try {
     await pickPriority(user, "P0");
@@ -2993,11 +3000,14 @@ function renderBoard(
       </>
     )
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   return {
     commits,
     hold: () => {
@@ -3696,11 +3706,14 @@ function renderDetailAndInbox(client: DispatchQueryClient, reads: Reads) {
       <InboxRead reads={reads} />
     </>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   return {
     moves: () => board.result.current,
     unmount: () => {
@@ -3961,11 +3974,14 @@ test("a refused pick puts back the priority a retried read of the open issues an
       <OpenIssues />
     </>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   const user = userEvent.setup();
   const seen: string[] = [];
   const see = (step: string) => {

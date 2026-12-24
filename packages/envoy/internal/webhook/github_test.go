@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/logtest"
@@ -1310,4 +1312,89 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 			t.Errorf("the payload on %s gives event %q of run %q, want schedule of run 46014564776", message.Subject, payload["event"], payload["run_id"])
 		}
 	}
+}
+
+// The listener records one workflow attempt on each listed pull request without
+// adding an ordinary GitHub envelope for a non-results workflow.
+func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	run["run_attempt"] = 2
+	run["run_started_at"] = "2026-12-10T23:21:56Z"
+	run["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recorder, publisher := &mockRecorder{}, &mockPublisher{}
+	postDelivery(t, GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)), "workflow_run", "delivery-fold", raw, nil)
+	want := contracts.SuiteEventObservation{Owner: "example-org", Repo: "example-repo", SHA: "2222222222222222222222222222222222222222",
+		SuiteID: "131569172323", Event: "pull_request", Path: ".github/workflows/ci.yml", RunID: "3001", Attempt: 2, RunStartedAt: "2026-12-10T23:21:56Z"}
+	if len(recorder.eventCalls) != 2 || recorder.eventCalls[0].Number != "42" || recorder.eventCalls[1].Number != "43" {
+		t.Fatalf("folded %+v, want the suite's facts for #42 and #43", recorder.eventCalls)
+	}
+	for _, got := range recorder.eventCalls {
+		expected := want
+		expected.Number = got.Number
+		if got != expected {
+			t.Errorf("folded %+v, want %+v", got, expected)
+		}
+	}
+	if len(publisher.published) != 0 {
+		t.Fatalf("published %+v with both CI copy paths off; want no envelopes", publisher.published)
+	}
+}
+
+func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repository = "notifications.github.example-org.example-repo"
+	for _, row := range []struct {
+		name       string
+		foldErr    error
+		wantStatus int
+	}{
+		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
+		{"permanent refusal", bus.ErrTooLarge, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCICopies(true), WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+			rec := serveSigned(handler, "workflow_run", uuid.NewString(), raw, "", "")
+			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
+				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
+			}
+			if row.wantStatus == http.StatusServiceUnavailable {
+				if len(publisher.published) != 0 || len(lane.published) != 0 {
+					t.Fatalf("failed fold published %d shared-stream messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
+				}
+				return
+			}
+			var topics []string
+			for _, item := range publisher.published {
+				topics = append(topics, item.Topic)
+			}
+			want := []string{repository + ".ci.workflow_run.completed", repository + ".ci.receipt"}
+			if !slices.Equal(topics, want) || len(lane.published) != 1 {
+				t.Fatalf("after refusal: shared-stream topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
+			}
+		})
+	}
+}
+
+type recordingLane struct{ published []contracts.Envelope }
+
+func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+	l.published = append(l.published, envelope)
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
 }

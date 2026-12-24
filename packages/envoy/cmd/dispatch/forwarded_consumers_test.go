@@ -9,32 +9,17 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// The rows' requests come from a proxy DISPATCH_TRUSTED_PROXY_RANGES names (127.0.0.1/32), which
-// appends to X-Forwarded-For as Google's internal Application Load Balancer does: what the caller
-// wrote (198.51.100.66), the client it saw, and its forwarding rule's address (10.0.0.9), the same
-// for every caller.
 const (
 	trustedProxyPeer = "127.0.0.1:40000"
 	proxiedClient    = "203.0.113.7"
 )
 
-// proxiedFor is the X-Forwarded-For line the trusted proxy sends for client.
 func proxiedFor(client string) string {
 	return "198.51.100.66, " + client + ", 10.0.0.9"
 }
 
-// TestEveryConsumerOfTheClientAddressReadsTheResolvedOne: on the server main builds with
-// DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.1/32, every consumer of the client address keys a request
-// through that proxy on the client the proxy appended, second from the right, the one address the
-// middleware around the router resolves: the line of a request authenticated with a previous
-// shared agent token and the broker token check's per-address bucket (brokerTokenVerifier's
-// Address), here, and the request's dispatch: request line, in
-// TestAConfiguredPeerIsReadSecondFromTheRight. A consumer that read the header for itself would key
-// every caller behind the proxy on its forwarding rule's address, the rightmost entry.
 func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	rig := trustedProxyRouter(t, map[string]string{"DISPATCH_AGENT_TOKEN": "new-token\nold-token", "DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32"})
-	// whoamiThrough is GET /api/v1/whoami from client through the trusted proxy, presenting
-	// authorization.
 	whoamiThrough := func(client, authorization string) *httptest.ResponseRecorder {
 		return rig.through(authorization, proxiedFor(client))
 	}
@@ -54,10 +39,6 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 		}
 	})
 
-	// The broker token check spends a bucket per address on each token it asks the broker about
-	// (ciphertoken.DefaultAddressLimit). The client runs its bucket out with tokens the broker does
-	// not hold; then another client behind the same proxy, whose line differs from the first's in
-	// its client entry alone, still has a bucket of its own.
 	t.Run("the broker token limit's key", func(t *testing.T) {
 		limited := false
 		for attempt := 0; attempt < 200 && !limited; attempt++ {

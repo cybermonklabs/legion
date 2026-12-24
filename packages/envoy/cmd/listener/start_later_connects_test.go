@@ -62,7 +62,7 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	t.Parallel()
 	seed, public := testnkeys.User(t)
 	_, fallback := testnkeys.User(t)
-	server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
+	server, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback), []string{"-js"}, true)
 	cfg := config.Service{MachineID: "start-later-step", NATSURLs: []string{uri}, NATSReplicas: 1}
 	start, clock := heldStart(t, seed)
 	base := serveStartRoutes(t, start)
@@ -83,7 +83,7 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 		t.Fatalf("/healthz answered %d %v while the role lane's connect waited out a refusal of its nkey, want 503", status, fields)
 	}
 	refusesRoleLane := fmt.Sprintf("{nkey: %q, permissions: {subscribe: {deny: [%q]}}}", public, contracts.RoleTopicPrefix+">")
-	if err := server.Reload(t, nkeyAuthorization(fallback, refusesRoleLane)); err != nil {
+	if err := server.Reload(t, nkeyAuthorization(t, fallback, refusesRoleLane)); err != nil {
 		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription refused: %v", err)
 	}
 	w.end()
@@ -155,7 +155,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			})
 			seed, public := testnkeys.User(t)
 			_, fallback := testnkeys.User(t)
-			server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), []string{"-js"}, true)
+			server, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback, nkeyUser(public)), []string{"-js"}, true)
 			cfg := config.Service{MachineID: "start-later-connects", NATSURLs: []string{uri}, NATSReplicas: 1}
 			start, clock := heldStart(t, seed)
 			base := serveStartRoutes(t, start)
@@ -175,7 +175,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			client := opened.client
 			t.Cleanup(client.Close)
 
-			if err := server.Reload(t, nkeyAuthorization(fallback)); err != nil {
+			if err := server.Reload(t, nkeyAuthorization(t, fallback)); err != nil {
 				t.Fatalf("reload the server without the listener's nkey: %v", err)
 			}
 			type outcome struct {
@@ -204,7 +204,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || !strings.Contains(fmt.Sprint(fields["error"]), authorizationViolation) {
 					t.Fatalf("/healthz answered %d %v while %s waited out a refusal, want 503 naming %q", status, fields, what, authorizationViolation)
 				}
-				if err := server.Reload(t, nkeyAuthorization(fallback, nkeyUser(public))); err != nil {
+				if err := server.Reload(t, nkeyAuthorization(t, fallback, nkeyUser(public))); err != nil {
 					t.Fatalf("reload the server with the listener's nkey: %v", err)
 				}
 				w.end()
