@@ -774,6 +774,11 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	}) {
 		return err
 	}
+	if record.VerificationParked(issue) {
+		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run starts no look while its issue is parked", "issue", issue.Key,
+			"status", issue.Status, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
+		return nil
+	}
 	for _, check := range candidates {
 		if !reopens(check) {
 			continue

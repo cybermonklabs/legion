@@ -881,6 +881,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 		return intake.Result{}, err
 	}
 	var why string
+	var issue record.Issue
 	switch {
 	case check == nil:
 		why = "the row names no recorded production check"
@@ -895,14 +896,18 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	case !fact.WakeAt.IsZero() && (check.WakeAt == nil || !check.WakeAt.Equal(fact.WakeAt)):
 		why = fmt.Sprintf("the check no longer names the wake at %s", fact.WakeAt.UTC().Format(time.RFC3339))
 	}
+	if why == "" {
+		if issue, _, err = e.checkIssue(ctx, tx, *check); err != nil {
+			return intake.Result{}, err
+		}
+		if record.VerificationParked(issue) {
+			why = "its issue is parked in " + issue.Status
+		}
+	}
 	if why != "" {
 		e.logOnCommit(ctx, "workflow: production check wake starts no look", "issue", fact.Issue, "look", fact.Look,
 			"reason", fact.Reason, "why", why)
 		return intake.Result{}, nil
-	}
-	issue, _, err := e.checkIssue(ctx, tx, *check)
-	if err != nil {
-		return intake.Result{}, err
 	}
 	if record.RunsAgain(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
@@ -937,10 +942,46 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if record.VerificationParked(issue) {
+		e.logOnCommit(ctx, "workflow: production check bound starts no look while its issue is parked", "issue", issue.Key,
+			"mergeCommit", check.MergeSHA, "status", issue.Status)
+		return intake.Result{}, nil
+	}
 	if record.RunsAgain(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}
-	return intake.Result{}, e.startLook(ctx, tx, issue, check, wakeBound,
+	return intake.Result{}, e.startBoundLook(ctx, tx, issue, check)
+}
+
+func (e *Engine) startBoundLook(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck) error {
+	return e.startLook(ctx, tx, issue, check, wakeBound,
 		fmt.Sprintf("%s since the check opened", boundText(check.BoundAt.Sub(check.OpenedAt))), true)
+}
+
+func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	now := e.now()
+	for i := range checks {
+		check := &checks[i]
+		switch {
+		case check.LookOpen:
+		case !now.Before(check.BoundAt):
+			if err := e.startBoundLook(ctx, tx, issue, check); err != nil {
+				return err
+			}
+		case check.WakeAt == nil || !check.WakeAt.After(now):
+			check.WakeAt = e.clampWake(*check, now)
+			if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
+				return err
+			}
+			if err := e.nameWake(ctx, tx, check, "the issue resumed after a park that dropped this wake"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
