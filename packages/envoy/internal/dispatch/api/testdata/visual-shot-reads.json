@@ -57,7 +57,8 @@
     "/api/v1/settings/project-default-assignees",
     "/api/v1/signins",
     "/api/v1/whoami",
-    "/api/v2/artifacts/{id}/blocks/{block_id}/readiness"
+    "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
+    "/api/v2/me"
   ],
   "live": ["events", "legion_issue", "measures", "pipeline", "timeline"],
   "auth": ["/auth/whoami"]

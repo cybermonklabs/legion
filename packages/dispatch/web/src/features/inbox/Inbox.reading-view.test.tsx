@@ -66,12 +66,89 @@ import {
   soon,
 } from "./inbox-page-fixture";
 import { holdSection } from "./pane-placement";
+import * as controlNames from "./useControlName";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const mocks = installInboxApiMocks();
+
+test.each(["page", "drawer"])(
+  "the Inbox %s only renders the ask a refetch changes and reorders",
+  async (layout) => {
+    const [first, second, moved] = [
+      inboxIssue("first", "CORE-1", "First question", { created_at: soon(-1) }),
+      inboxIssue("second", "CORE-2", "Second question", { created_at: soon(-2) }),
+      inboxIssue("moved", "CORE-3", "Original question", { created_at: soon(-3) }),
+    ] as const;
+    const initial = [first, second, moved];
+    const changed = { ...moved, question: "Updated question", created_at: soon(-0.5) };
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValue(structuredClone([changed, first, second]));
+    const getAsk = mockAskReads(initial);
+    const getIssue = mockIssueReads();
+    const presentation = spyOn(controlNames, "useControlName");
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: layout === "page" });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
+      await afterFrameAndTasks();
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
+        new Set(["first", "second", "moved"])
+      );
+      presentation.mockClear();
+      await act(async () =>
+        queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
+      );
+      await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
+      await afterFrameAndTasks();
+      expect(shortRow("moved")).toHaveTextContent("Updated question");
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
+    } finally {
+      unmount();
+      presentation.mockRestore();
+      getInbox.mockRestore();
+      getAsk.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
+test("a drawer card held through a newer Inbox read seeds its thread at the older snapshot time", async () => {
+  const old = inboxIssue("held", "CORE-1", "Older question");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([old])
+    .mockResolvedValue([{ ...old, question: "Newer question" }]);
+  const getAsk = mockAskReads([old]);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox("/", { pane: false });
+  const thread = ["ask-thread", old.id];
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([old.id]));
+    const inbox = inboxQuery().queryKey;
+    const oldTime = queryClient.getQueryState(thread)?.dataUpdatedAt;
+    expect(oldTime).toBeGreaterThan(0);
+    await afterFrameAndTasks();
+    fireEvent.pointerMove(shortRow(old.id), { pointerType: "mouse" });
+    await act(async () => {
+      await queryClient.refetchQueries({ exact: true, queryKey: inbox });
+    });
+    expect(queryClient.getQueryState(inbox)?.dataUpdatedAt).toBeGreaterThan(oldTime ?? 0);
+    expect(queryClient.getQueryData<InboxRow[]>(inbox)?.[0]?.question).toBe("Newer question");
+    expect(shortRow(old.id)).toHaveTextContent("Older question");
+
+    act(() => queryClient.removeQueries({ exact: true, queryKey: thread }));
+    fireEvent.click(within(shortRow(old.id)).getByRole("checkbox"));
+    await waitFor(() => expect(queryClient.getQueryState(thread)?.data).toBeDefined());
+    expect(queryClient.getQueryState(thread)?.dataUpdatedAt).toBe(oldTime);
+  } finally {
+    unmount();
+    getInbox.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
 
 function orphanAsk(id: string, key: string, question: string): InboxRow {
   return issueAsk(

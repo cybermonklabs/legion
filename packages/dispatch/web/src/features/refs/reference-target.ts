@@ -367,8 +367,15 @@ export const referencesQuery = (reference: string | undefined) =>
     ...singleRead("/api/v1/references", {}, { to: reference }),
   });
 
+export const referenceNodeQuery = (reference: string | undefined) =>
+  queryOptions({
+    queryKey: ["references", "to", reference, "node"] as const,
+    queryFn: () => api.getReferences(reference ?? "", { view: "node" }),
+    ...singleRead("/api/v1/references", {}, { to: reference, view: "node" }),
+  });
+
 export const blockQuery = (reference: string | undefined) => {
-  const graphRead = referencesQuery(reference);
+  const graphRead = referenceNodeQuery(reference);
   return queryOptions({
     ...graphRead,
     ...(graphRead.meta === undefined
@@ -597,7 +604,7 @@ export function useWholeRouteRead(
   const prefix = route === undefined ? undefined : prefixReference(route);
   const held = useContext(ReferenceReadsHeld);
   const resolution = useQuery({
-    ...referencesQuery(prefix),
+    ...referenceNodeQuery(prefix),
     ...observer,
     enabled: prefix !== undefined,
     subscribed: !held,

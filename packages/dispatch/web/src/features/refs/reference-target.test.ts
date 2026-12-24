@@ -555,9 +555,9 @@ test("hovering a block of a comment or message warms its graph read alone, no su
     slug: "runbook-md",
   });
   await expectKeys(queryClient, [
-    ["references", "to", "dispatch://CORE-1/comment/c-1#b-b2"],
-    ["references", "to", "dispatch://CORE-1/message/m-1#b-b1"],
-    ["references", "to", "dispatch://CORE/artifact/runbook-md/comment/c-2#b-b3"],
+    ["references", "to", "dispatch://CORE-1/comment/c-1#b-b2", "node"],
+    ["references", "to", "dispatch://CORE-1/message/m-1#b-b1", "node"],
+    ["references", "to", "dispatch://CORE/artifact/runbook-md/comment/c-2#b-b3", "node"],
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
   expect(reads.getIssueSummary).not.toHaveBeenCalled();

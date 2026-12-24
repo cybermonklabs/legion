@@ -1,5 +1,10 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  notifyManager,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
@@ -19,6 +24,7 @@ import { hearLiveEvent } from "./query-client";
 import {
   hearRefresh,
   type RefreshTarget,
+  refreshOnFocus,
   refreshQueries,
   settleHeardRefreshes,
   trackQueryFetches,
@@ -66,6 +72,8 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 }
 
 export const BATCH_WINDOW_MS = 100;
+
+const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
 
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
@@ -177,16 +185,16 @@ export function useEventFeed({
     const stop = liveSocketFor(queryClient).subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
+        const resumed = cursor !== null;
         if (cursor === null) {
           cursor = eventPosition(since);
         }
+        const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
-        if (!afterGap) {
-          return;
-        }
-        if (!replayComplete) {
+        if (missedReplay) {
           refreshEverything();
         }
+        if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
       },
       onEvent: (id, raw) => {
@@ -230,9 +238,13 @@ export function useEventFeed({
         queueRefresh(targets);
       },
     });
+    const stopFocus = focusManager.subscribe((focused) => {
+      if (focused) refreshOnFocus(queryClient, inboxQueryKey, INBOX_FOCUS_WAIT_MS);
+    });
 
     return () => {
       stop();
+      stopFocus();
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];

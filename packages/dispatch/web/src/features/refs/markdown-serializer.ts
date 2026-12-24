@@ -107,6 +107,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     drawDisplayTree,
     heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
     serializer: timeSerializer(pictureSerializer(displaySchema)),
+    serialize: proof.serializeMarkdown,
     draw(tree) {
       try {
         const node = tree as unknown as DocumentJSON;

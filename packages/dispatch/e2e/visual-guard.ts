@@ -44,10 +44,12 @@ const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) =
   }
   return routes;
 });
+const meRoute = "/api/v2/me";
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 
 function routeOf(path: string): string | undefined {
+  if (path === meRoute) return meRoute;
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {

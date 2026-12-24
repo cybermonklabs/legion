@@ -223,6 +223,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/signins":                                    "/api/v1/signins",
 		"/api/v1/whoami":                                     "/api/v1/whoami",
 		"/api/v2/artifacts/{id}/blocks/{block_id}/readiness": readinessTarget(c.spec, c.specBlock),
+		"/api/v2/me":                                         "/api/v2/me",
 	}
 }
 
