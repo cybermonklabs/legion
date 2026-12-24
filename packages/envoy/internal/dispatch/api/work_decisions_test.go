@@ -2,8 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
@@ -80,7 +83,11 @@ func TestRuntimeCanReadItsProjectWorkRecordButDaemonAndForeignRuntimeCannot(t *t
 func TestAWorkDecisionSettlesAndDefersItsObligationsWithItsActions(t *testing.T) {
 	t.Parallel()
 	rig, caller, key, revision := newWorkLedgerRig(t)
-	settled, deferred := uuid.NewString(), uuid.NewString()
+	settled := uuid.NewString()
+	const (
+		deferred      = "3c000000-0000-4000-8000-000000000003"
+		deferredAlias = "3C000000-0000-4000-8000-000000000003"
+	)
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_obligations
 		(obligation_id, addressed_issue, kind, source_kind, source_id, owed_since, deadline, state, record_revision)
 		select id::uuid, $1, 'report', 'report', id, now(), now() + interval '1 hour', 'open', 0
@@ -94,7 +101,7 @@ func TestAWorkDecisionSettlesAndDefersItsObligationsWithItsActions(t *testing.T)
 	path := "/api/v2/issues/" + key + "/work-record/decisions"
 	makeDecision := func(outcome string) map[string]any {
 		body := workLedgerBody(revision)
-		body["obligation_ids"] = []string{settled, deferred}
+		body["obligation_ids"] = []string{settled, deferredAlias}
 		body["defer"] = []any{map[string]any{"obligation_id": deferred, "until": until}}
 		body["actions"] = []any{map[string]any{"action_id": uuid.NewString(), "kind": "task_terminal", "task_id": "first", "outcome": outcome, "reason": "Finished"}}
 		return body
@@ -110,7 +117,8 @@ func TestAWorkDecisionSettlesAndDefersItsObligationsWithItsActions(t *testing.T)
 			t.Fatal(err)
 		}
 		if settledActual != settledState || deferredActual != "open" || moved != bumped {
-			t.Fatalf("obligations are %q and %q, deadline moved=%t; want %q and open, moved=%t", settledActual, deferredActual, moved, settledState, bumped)
+			t.Fatalf("distinct obligation is %q; obligation %s listed for settlement as %s is %q (deadline moved=%t); want %q and open (deadline moved=%t)",
+				settledActual, deferred, deferredAlias, deferredActual, moved, settledState, bumped)
 		}
 	}
 	bad := rig.serve(caller.presenting(t, http.MethodPost, path, "architect", makeDecision("invalid")))
@@ -123,6 +131,128 @@ func TestAWorkDecisionSettlesAndDefersItsObligationsWithItsActions(t *testing.T)
 		t.Fatalf("valid action: status=%d body=%s", good.Code, good.Body)
 	}
 	assertObligations("decided", true)
+	t.Logf("the deferral of %s stays open when listed for settlement as %s", deferred, deferredAlias)
+}
+
+func TestWorkDecisionPublishesOnlyItsFinalObligationDeferrals(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+	const (
+		repeated = "1a000000-0000-4000-8000-000000000001"
+		other    = "2b000000-0000-4000-8000-000000000002"
+		owed     = "2030-01-01T00:00:00Z"
+		initial  = "2030-01-01T01:00:00Z"
+		early    = "2030-01-01T02:00:00Z"
+		middle   = "2030-01-01T03:00:00Z"
+		late     = "2030-01-01T04:00:00Z"
+	)
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_obligations
+		(obligation_id, addressed_issue, kind, source_kind, source_id, owed_since, deadline, state, record_revision)
+		select id::uuid, $1, 'report', 'report', id, $3::text::timestamptz, $4::text::timestamptz, 'open', 0
+		from unnest($2::text[]) as id`, key, []string{repeated, other}, owed, initial); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v2/issues/" + key + "/work-record"
+	readDeferrals := func(after int64) ([]engineevent.EngineObligationDeferral, int64) {
+		t.Helper()
+		var deferrals []engineevent.EngineObligationDeferral
+		for {
+			read := fmt.Sprintf("/api/v2/engine/events?project=WORK&limit=1&after=%d", after)
+			got := rig.serve(caller.presenting(t, http.MethodGet, read, "daemon", nil))
+			requireTaken(t, "read one journal event", got, http.StatusOK)
+			page := decodeBody[engineevent.EngineEventsPage](t, got)
+			if len(page.Events) == 0 {
+				return deferrals, after
+			}
+			if len(page.Events) != 1 || page.NextAfter <= after {
+				t.Fatalf("journal page after %d: %s", after, got.Body)
+			}
+			after = page.NextAfter
+			var event engineevent.WorkObligationOpenedEngine
+			if err := json.Unmarshal(page.Events[0], &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type == "work.obligation_opened" && event.IssueKey == key {
+				if event.EventSeq != after || event.Payload.OwedSince != owed {
+					t.Fatalf("unexpected obligation fact: %s", page.Events[0])
+				}
+				t.Logf("journal event %d: %s until %s", event.EventSeq, event.Payload.ObligationID, event.Payload.Deadline)
+				deferrals = append(deferrals, engineevent.EngineObligationDeferral{ObligationID: event.Payload.ObligationID, Until: event.Payload.Deadline})
+			}
+		}
+	}
+	assertDeadline := func(id, want string, wantRevision int64) {
+		t.Helper()
+		var deadline time.Time
+		var state string
+		var recordRevision int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select deadline, state, record_revision from work_obligations where obligation_id=$1`,
+			id).Scan(&deadline, &state, &recordRevision); err != nil {
+			t.Fatal(err)
+		}
+		if actual := deadline.UTC().Format(time.RFC3339Nano); actual != want || state != "open" || recordRevision != wantRevision {
+			t.Fatalf("obligation %s: deadline=%s state=%s revision=%d; want %s, open, %d", id, actual, state, recordRevision, want, wantRevision)
+		}
+		t.Logf("stored obligation %s: deadline=%s revision=%d", id, want, recordRevision)
+	}
+	_, start := readDeferrals(0)
+	batch := []engineevent.EngineObligationDeferral{
+		{ObligationID: "1A000000-0000-4000-8000-000000000001", Until: early},
+		{ObligationID: other, Until: middle},
+		{ObligationID: repeated, Until: late},
+	}
+	invalid := workLedgerBody(revision)
+	badBatch := slices.Clone(batch)
+	badBatch[0].Until = "not-a-date"
+	invalid["defer"] = badBatch
+	got := rig.serve(caller.presenting(t, http.MethodPost, path+"/decisions", "architect", invalid))
+	requireTaken(t, "refuse the invalid superseded deadline", got, http.StatusBadRequest)
+	assertDeadline(repeated, initial, 0)
+	if events, after := readDeferrals(start); len(events) != 0 || after != start {
+		t.Fatalf("invalid decision changed the journal: %v, cursor %d -> %d", events, start, after)
+	}
+
+	body := workLedgerBody(revision)
+	body["obligation_ids"] = []string{repeated, other}
+	body["defer"] = batch
+	send := func(body map[string]any) engineevent.EngineHTTPAnswer {
+		t.Helper()
+		got := rig.serve(caller.presenting(t, http.MethodPost, path+"/decisions", "architect", body))
+		requireTaken(t, "commit the deferral decision", got, http.StatusOK)
+		answer := decodeBody[engineevent.EngineHTTPAnswer](t, got)
+		if answer.Answer != "committed" || answer.RequestID != body["request_id"] {
+			t.Fatalf("unexpected answer: %s", got.Body)
+		}
+		return answer
+	}
+	answer := send(body)
+	retry := send(body)
+	if retry.CurrentRevision != answer.CurrentRevision {
+		t.Fatalf("exact retry advanced the issue from revision %d to %d", answer.CurrentRevision, retry.CurrentRevision)
+	}
+	got = rig.serve(caller.presenting(t, http.MethodGet, path, "architect", nil))
+	requireTaken(t, "read the submitted decision", got, http.StatusOK)
+	decisions := decodeBody[engineevent.EngineWorkRecord](t, got).Decisions
+	if len(decisions) != 1 || decisions[0].DecisionID != answer.RequestID || !slices.Equal(decisions[0].Defer, batch) {
+		t.Fatalf("stored decisions: %+v; want request %s with the original deferrals %v", decisions, answer.RequestID, batch)
+	}
+	assertDeadline(repeated, late, 1)
+	assertDeadline(other, middle, 1)
+	events, after := readDeferrals(start)
+	if want := batch[1:]; !slices.Equal(events, want) {
+		t.Errorf("journal deferrals from one decision = %v, want only %v", events, want)
+	}
+
+	separate := workLedgerBody(answer.CurrentRevision)
+	separate["expected_record_revision"] = 1
+	separate["defer"] = []engineevent.EngineObligationDeferral{{ObligationID: repeated, Until: early}}
+	send(separate)
+	assertDeadline(repeated, early, 2)
+	events, _ = readDeferrals(after)
+	if want := []engineevent.EngineObligationDeferral{{ObligationID: repeated, Until: early}}; !slices.Equal(events, want) {
+		t.Fatalf("journal deferrals from a separate decision = %v, want %v", events, want)
+	}
 }
 
 func TestA2ArchitectClaimsCustodyBeforeReadingOrDeciding(t *testing.T) {

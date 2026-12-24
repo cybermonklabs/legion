@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When one Dispatch decision defers the same obligation more than once, its journal records only the final deadline for that obligation.
+  A deadline that was never stored as the outcome of a decision can no longer wake a waiting session.
+time: 2026-12-24T01:36:17Z
+custom:
+  Issue: INFRA-3570

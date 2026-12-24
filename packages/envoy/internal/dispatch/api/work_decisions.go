@@ -248,17 +248,35 @@ func moveWorkTask(ctx context.Context, tx pgx.Tx, key, task string) error {
 }
 
 func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, ids []string) error {
-	deferred := make(map[string]struct{}, len(decision.Defer))
-	for _, deferral := range decision.Defer {
-		until, err := time.Parse(time.RFC3339Nano, deferral.Until)
-		if err != nil || !workUUID(deferral.ObligationID) {
+	type parsedDeferral struct {
+		id    uuid.UUID
+		until time.Time
+	}
+	deferrals := make([]parsedDeferral, len(decision.Defer))
+	last := make(map[uuid.UUID]int, len(decision.Defer))
+	for i, deferral := range decision.Defer {
+		until, timeErr := time.Parse(time.RFC3339Nano, deferral.Until)
+		id, idErr := uuid.Parse(deferral.ObligationID)
+		if timeErr != nil || idErr != nil || id == uuid.Nil {
 			return errorf(apicode.StatusWriteInput, "deferral needs an obligation and deadline")
 		}
+		deferrals[i] = parsedDeferral{id, until}
+		last[id] = i
+	}
+	for i, deferral := range decision.Defer {
+		parsed := deferrals[i]
+		if final := last[parsed.id]; final != i {
+			if err := checkWorkObligationAlias(ctx, tx, deferral.ObligationID, decision.Defer[final].ObligationID); err != nil {
+				return err
+			}
+			continue
+		}
+		until := parsed.until
 		architect := engineevent.WorkObligationOpenedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 		payload := &architect.Payload
 		payload.ObligationID, payload.Deadline = deferral.ObligationID, workTime(until)
 		var owed time.Time
-		err = tx.QueryRow(ctx, `update work_obligations set deadline = $3, record_revision = $4
+		err := tx.QueryRow(ctx, `update work_obligations set deadline = $3, record_revision = $4
 			where addressed_issue = $1 and obligation_id = $2 and state = 'open'
 			returning owed_since, kind, source_kind, source_id, subject_issue`, issue.Key, deferral.ObligationID, until, decision.RecordRevision).
 			Scan(&owed, &payload.Kind, &payload.SourceKind, &payload.SourceID, &payload.SubjectIssue)
@@ -274,14 +292,17 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkObligationOpened, architect, projected); err != nil {
 			return err
 		}
-		deferred[deferral.ObligationID] = struct{}{}
 	}
 	for _, id := range decision.ObligationIDs {
-		if _, keep := deferred[id]; keep {
-			continue
-		}
-		if !workUUID(id) {
+		obligationID, err := uuid.Parse(id)
+		if err != nil || obligationID == uuid.Nil {
 			return errorf(apicode.StatusWriteInput, "obligation_id must be a UUID")
+		}
+		if final, keep := last[obligationID]; keep {
+			if err := checkWorkObligationAlias(ctx, tx, id, decision.Defer[final].ObligationID); err != nil {
+				return err
+			}
+			continue
 		}
 		written, err := tx.Exec(ctx, `update work_obligations set state = 'decided', record_revision = $3
 			where addressed_issue = $1 and obligation_id = $2 and state = 'open'`, issue.Key, id, decision.RecordRevision)
@@ -300,4 +321,12 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 		}
 	}
 	return nil
+}
+
+func checkWorkObligationAlias(ctx context.Context, tx pgx.Tx, raw, applied string) error {
+	if raw == applied {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select $1::uuid`, raw)
+	return err
 }
