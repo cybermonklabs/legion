@@ -118,12 +118,12 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
 	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d kept-prefix reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
-	if second.walkBounds != 1 || second.walks != 2*fresh || second.readBacks != 1 || otherHeads != 0 {
-		t.Fatalf("the pass sent %d bound reads, %d kept-prefix reads, %d read backs and %d head and cursor reads of the %d other lanes; want one bound read, %d kept-prefix reads (each fresh lane's copy and the cursor its end wrote, all stored since the last pass read through), one read back and no other lane reads",
-			second.walkBounds, second.walks, second.readBacks, otherHeads, lanes-fresh, 2*fresh)
+	if second.walkBounds != 1 || second.walks != 2*fresh+1 || second.readBacks != 3 || otherHeads != 0 {
+		t.Fatalf("the pass sent %d bound reads, %d kept-prefix reads, %d exact reads and %d head and cursor reads of the %d other lanes; want one bound read, %d kept-prefix reads (each fresh lane's copy and the cursor its end wrote, and the walk start the first pass recorded, all stored since the last pass read through), three exact reads (the message the last walk read through, the copy its start rests on, and the message this walk reads through) and no other lane reads",
+			second.walkBounds, second.walks, second.readBacks, otherHeads, lanes-fresh, 2*fresh+1)
 	}
-	if first.readBacks != 0 {
-		t.Fatalf("the first pass sent %d read backs, want none: it had no start to read back", first.readBacks)
+	if first.readBacks != 1 {
+		t.Fatalf("the first pass sent %d exact reads, want one, of the message its walk reads through: it had no start to read back", first.readBacks)
 	}
 	if freshHeads < 2*fresh {
 		t.Fatalf("the pass after %d lanes took one more copy each read those lanes' heads and cursors %d times, want each lane's head and cursor at least once (%d)", fresh, freshHeads, 2*fresh)

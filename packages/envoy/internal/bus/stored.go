@@ -55,14 +55,18 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 const KeptSweepSubject = KeptTopicPrefix + "sweep"
 
 // KeptSweepStart is where the kept-role sweep's next walk starts in the stream named Stream: every
-// kept copy below From was passed by its lane's cursor when the pass that wrote it read the lane.
-// Mark and MarkAt are a kept message that pass rested on, which a reader reads back to tell that
-// the stream still holds what the pass read.
+// kept copy below From was passed by its lane's cursor when the pass that wrote it read the lane,
+// and that pass walked every kept message through Through. ThroughAt is the store time of the
+// message at Through, and Mark and MarkAt a kept message the pass rested on: a reader reads both
+// back to tell that the stream still holds what the pass read, since a stream restored under the
+// same identity can hold other messages at those sequences.
 type KeptSweepStart struct {
-	Stream string    `json:"stream"`
-	From   uint64    `json:"from"`
-	Mark   uint64    `json:"mark,omitempty"`
-	MarkAt time.Time `json:"mark_at"`
+	Stream    string    `json:"stream"`
+	From      uint64    `json:"from"`
+	Through   uint64    `json:"through"`
+	ThroughAt time.Time `json:"through_at"`
+	Mark      uint64    `json:"mark,omitempty"`
+	MarkAt    time.Time `json:"mark_at"`
 }
 
 // PublishKeptSweepStart stores start on KeptSweepSubject.
@@ -144,7 +148,7 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	}
 	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, nil
+		return 0, fmt.Errorf("bus: %s lists %d subjects under %s, and the read of their last message answers none, so it cannot be read: %v", Stream, *info.Total, subject, err)
 	}
 	if err != nil {
 		return 0, err
