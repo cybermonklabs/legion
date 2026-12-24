@@ -6,13 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -345,5 +353,380 @@ func TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAlert(t *te
 				t.Fatalf("after %s was restored, the source at %d is copied: %t, counted context_lost: %t; want it copied and not counted", key, l.source.Seq, copied, lost)
 			}
 		})
+	}
+}
+
+// headLanding is the owner of partition 1, whose pinned connection runs through proxy, beside
+// envoy_context_records, its source into ENVOY_NOTIFICATIONS of the epoch attached last, the writer
+// of its heads and its key-value writer.
+type headLanding struct {
+	w      *world
+	owner  *store.Owner
+	proxy  *testnats.Proxy
+	heads  *fanouttest.Heads
+	epoch  uint64
+	bucket jetstream.KeyValue
+}
+
+func newHeadLanding(t *testing.T) *headLanding {
+	t.Helper()
+	w := startWorld(t)
+	return headLandingOn(t, w, testnats.StartProxy(t, w.rig.Servers[0].URL()))
+}
+
+// headLandingOn is a headLanding on w, whose owner's pinned connection runs through proxy.
+func headLandingOn(t *testing.T, w *world, proxy *testnats.Proxy) *headLanding {
+	t.Helper()
+	heads := fanouttest.ContextHeads(t, w.ops)
+	cfg := config(1, holderA)
+	cfg.Pinned = w.rig.KeepPinned(t, proxy.URL())
+	owner, _, _ := w.acquire(t, 0, cfg)
+	return &headLanding{w: w, owner: owner, proxy: proxy, heads: heads, epoch: 1, bucket: w.bucket(t, native.ContextRecordsBucket)}
+}
+
+// create stores the creation record of sid's context ctx's head key, and answers its revision.
+func (l *headLanding) create(t *testing.T, sid, ctx string) uint64 {
+	t.Helper()
+	key, err := native.ContextHeadKey(sid, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := l.bucket.Create(testnats.Context(t), key, creation)
+	if err != nil {
+		t.Fatalf("create the head key %s: %v", key, err)
+	}
+	return revision
+}
+
+// pauseSource pauses the bucket's source of the epoch attached last, as a source that falls behind
+// stores nothing, or resumes it, as the operator of the bucket's account.
+func (l *headLanding) pauseSource(t *testing.T, paused bool) {
+	t.Helper()
+	body := []byte(`{}`)
+	if paused {
+		body = []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
+	}
+	msg, err := l.w.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(testnats.Context(t),
+		"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(l.epoch), body)
+	if err != nil || strings.Contains(string(msg.Data), `"error"`) {
+		t.Fatalf("pause the bucket's source (%t): %v, %s", paused, err, msgData(msg))
+	}
+}
+
+// recordBucketRestore writes into the bucket stream's metadata the recovery record of a restore of
+// the bucket that began epoch and kept the bucket through restoredThrough, under a new identity, as
+// a restore records it before writers resume.
+func (l *headLanding) recordBucketRestore(t *testing.T, restoredThrough, epoch uint64) {
+	t.Helper()
+	js := l.w.ops.JetStream(store.ContextRecordsStream)
+	s, err := js.Stream(testnats.Context(t), store.ContextRecordsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := s.CachedInfo().Config
+	restored := id.New()
+	record, err := listenerwire.EncodeCatchup(listenerwire.CatchupBucketRecoveryRecord{
+		RecoveryID: fmt.Sprintf("bucket-restore-%d", epoch), PreviousStreamID: config.Metadata[bus.StreamIDMetadataKey], StreamID: restored,
+		RestoredThrough: restoredThrough, Epoch: epoch, SyncCompleted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Metadata = maps.Clone(config.Metadata)
+	config.Metadata[bus.StreamIDMetadataKey] = restored
+	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+restored] = string(record)
+	if _, err := js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatalf("record the bucket's restore: %v", err)
+	}
+}
+
+func msgData(msg *natsgo.Msg) string {
+	if msg == nil {
+		return ""
+	}
+	return string(msg.Data)
+}
+
+// sourced waits until the newest record of notifications.envoy.context.> in ENVOY_NOTIFICATIONS
+// names revision or a later one.
+func (l *headLanding) sourced(t *testing.T, revision uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the source to store the bucket's revision %d", revision), func() (bool, bool) {
+		msg, err := l.w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.ContextPrefix+">")
+		if errors.Is(err, bus.ErrNoMessage) {
+			return false, false
+		}
+		if err != nil {
+			t.Fatalf("read the newest record of %s>: %v", native.ContextPrefix, err)
+		}
+		done := fanouttest.SourcedRevision(t, msg.Header) >= revision
+		return done, done
+	})
+}
+
+// await waits on keys' landing in the background through a landing the owner's attempt read, and
+// answers the channel its end goes to.
+func (l *headLanding) await(t *testing.T, keys []store.HeadKey) <-chan error {
+	t.Helper()
+	attempt, err := l.owner.HeadAttempt()
+	if err != nil {
+		t.Fatalf("start an attempt on the head keys: %v", err)
+	}
+	landing, err := attempt.Landing(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read the landing state: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- landing.Await(testnats.Context(t), keys) }()
+	return done
+}
+
+// waiting fails the test where done ends within a two-second look.
+func waiting(t *testing.T, done <-chan error, what string) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("the landing wait ended with %v while %s", err, what)
+	case <-time.After(2 * time.Second):
+	}
+}
+
+// syncPutBound bounds a wait for the owner's put of h.sync and for its put again after a refusal:
+// the owner puts it at its first read that finds no counted record, and again headLandingPoll
+// (100 ms) after a refusal, each answered within its acknowledgement wait, the JetStream handle's
+// five seconds. Fifteen seconds holds either with a margin, so a build that puts no sync, or never
+// puts it again, fails at once rather than at the test's give-up.
+const syncPutBound = 15 * time.Second
+
+// untilSyncBound fails the test unless cond holds within syncPutBound, read every 50 ms.
+func untilSyncBound(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(syncPutBound)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not come within %s", what, syncPutBound)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// closed reports whether ch is closed.
+func closed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// An owner's head reads are every head key of envoy_context_records whose session is of its
+// partition, each read at the bucket stream's leader: a head, a creation record and a delete
+// marker, each at the revision the key holds, and none of another partition's sessions, nor h.sync,
+// which is no head key.
+func TestTheHeadReadsAreEveryHeadKeyOfTheOwnersPartition(t *testing.T) {
+	l := newHeadLanding(t)
+	var want []store.HeadKey
+	partitions := map[uint32]int{}
+	for i := range 8 {
+		sid := fmt.Sprintf("ses_heads_%d", i)
+		ctx := ctxN(i + 1)
+		revision := l.create(t, sid, ctx)
+		partition := native.FanoutPartition(sid, readerPartitions)
+		partitions[partition]++
+		if partition == 1 {
+			want = append(want, store.HeadKey{Session: sid, Context: ctx, Revision: revision})
+		}
+	}
+	if partitions[0] == 0 || partitions[1] < 2 {
+		t.Fatalf("the sessions fall into the partitions %v; want both, and two or more in partition 1", partitions)
+	}
+	key, err := native.ContextHeadKey(want[0].Session, want[0].Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.bucket.Delete(testnats.Context(t), key); err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+	marker, err := l.w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want[0].Revision = marker.Sequence
+	var registered string
+	for i := range 8 {
+		if sid := fmt.Sprintf("ses_registered_%d", i); native.FanoutPartition(sid, readerPartitions) == 1 {
+			registered = sid
+			break
+		}
+	}
+	c := l.heads.Context(registered, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+	c.Register(backfillTopic)
+	head := c.Head()
+	subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := l.w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, store.HeadKey{Session: c.SID, Context: c.Ctx, Revision: stored.Sequence, Head: &head})
+	sync, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.bucket.Put(testnats.Context(t), native.ContextSyncKey, sync); err != nil {
+		t.Fatalf("put h.sync: %v", err)
+	}
+	slices.SortFunc(want, func(a, b store.HeadKey) int {
+		return strings.Compare(a.Session+"."+a.Context, b.Session+"."+b.Context)
+	})
+
+	attempt, err := l.owner.HeadAttempt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := attempt.PartitionHeads(testnats.Context(t), 1, readerPartitions)
+	if err != nil {
+		t.Fatalf("read partition 1's head keys: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("partition 1's head reads are\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// An owner copies nothing until each head value its reads found has landed in
+// ENVOY_NOTIFICATIONS: a value at or below the bucket's restored_through has; a value above it has
+// once the newest record of notifications.envoy.context.> of a counted epoch names its revision or a
+// later one, and while such a record names a lower revision the owner reads again and puts no
+// sync; where the stream holds no such record, it puts one sync record to h.sync on its pinned
+// connection, sending again a put the stream refused, and waits until
+// notifications.envoy.context.sync holds that revision or a later one. A put whose answer was lost
+// and that the stream stored is not sent again.
+func TestAHeadValueLandsOnlyByTheLandingRule(t *testing.T) {
+	t.Run("a counted record at the value's revision", func(t *testing.T) {
+		l := newHeadLanding(t)
+		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
+		revision := l.create(t, "ses_landing_a", ctxN(1))
+		l.sourced(t, revision)
+		if err := testwait.Receive(t, "the landing of a sourced value", l.await(t, []store.HeadKey{{Session: "ses_landing_a", Context: ctxN(1), Revision: revision}})); err != nil {
+			t.Fatalf("the landing of a sourced value answered %v", err)
+		}
+		if n := len(syncs.Publishes()); n != 0 {
+			t.Fatalf("the owner put %d sync records for a value a record shows landed; want none", n)
+		}
+	})
+	t.Run("a counted record below the value's revision", func(t *testing.T) {
+		l := newHeadLanding(t)
+		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
+		l.sourced(t, l.create(t, "ses_landing_a", ctxN(1)))
+		l.pauseSource(t, true)
+		revision := l.create(t, "ses_landing_b", ctxN(2))
+		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
+		waiting(t, done, "the source holds the value back behind a counted record of a lower revision")
+		if n := len(syncs.Publishes()); n != 0 {
+			t.Fatalf("the owner put %d sync records while a counted record names a lower revision; want none", n)
+		}
+		l.pauseSource(t, false)
+		if err := testwait.Receive(t, "the landing once the source resumes", done); err != nil {
+			t.Fatalf("the landing once the source resumes answered %v", err)
+		}
+		if n := len(syncs.Publishes()); n != 0 {
+			t.Fatalf("the owner put %d sync records; want none", n)
+		}
+	})
+	t.Run("a value at or below restored_through", func(t *testing.T) {
+		l := newHeadLanding(t)
+		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
+		l.pauseSource(t, true)
+		revision := l.create(t, "ses_landing_b", ctxN(2))
+		l.recordBucketRestore(t, revision, 1)
+		if err := testwait.Receive(t, "the landing of a restored value", l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})); err != nil {
+			t.Fatalf("the landing of a value at restored_through answered %v", err)
+		}
+		if n := len(syncs.Publishes()); n != 0 {
+			t.Fatalf("the owner put %d sync records for a restored value; want none", n)
+		}
+	})
+	t.Run("an earlier epoch's record of a higher revision", func(t *testing.T) {
+		l := newHeadLanding(t)
+		l.create(t, "ses_landing_a", ctxN(1))
+		revision := l.create(t, "ses_landing_b", ctxN(2))
+		l.sourced(t, l.create(t, "ses_landing_c", ctxN(3)))
+		// A restore of the bucket that kept it through the first key begins epoch 2, so the second
+		// key's value, above restored_through, lands only by a record of epoch 2: epoch 1's record of
+		// the third key, at a higher revision, proves nothing of a revision the restore reused.
+		l.recordBucketRestore(t, revision-1, 2)
+		l.heads.DetachEpoch()
+		l.heads.AttachNextEpochAfterBucket()
+		l.epoch = 2
+		l.pauseSource(t, true)
+		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
+		waiting(t, done, "only an earlier epoch's record names a revision at or above the value's")
+		l.pauseSource(t, false)
+		if err := testwait.Receive(t, "the landing once epoch 2's source stores the sync", done); err != nil {
+			t.Fatalf("the landing once epoch 2's source stores the sync answered %v", err)
+		}
+		requireOwnersSync(t, l)
+	})
+	t.Run("no counted record, a sync whose answer is lost", func(t *testing.T) {
+		l := newHeadLanding(t)
+		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
+		lost := l.proxy.LoseAnswers(native.ContextSyncKeySubject, "", 1, 0)
+		l.pauseSource(t, true)
+		revision := l.create(t, "ses_landing_b", ctxN(2))
+		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
+		untilSyncBound(t, "the proxy's drop of the sync record's acknowledgement", func() bool { return closed(lost.Lost()) })
+		waiting(t, done, "the source holds back the value and the sync")
+		l.pauseSource(t, false)
+		if err := testwait.Receive(t, "the landing once the sync is stored", done); err != nil {
+			t.Fatalf("the landing once the sync is stored answered %v", err)
+		}
+		if n := len(syncs.Publishes()); n != 1 {
+			t.Fatalf("the owner put %d sync records; want one, its lost answer read back", n)
+		}
+		requireOwnersSync(t, l)
+	})
+	t.Run("no counted record, a refused sync", func(t *testing.T) {
+		l := newHeadLanding(t)
+		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
+		refused := l.proxy.RefuseRequests(native.ContextSyncKeySubject, "")
+		l.pauseSource(t, true)
+		revision := l.create(t, "ses_landing_b", ctxN(2))
+		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
+		untilSyncBound(t, "the refusal of the first sync", func() bool { return closed(refused.Replaced()) })
+		refused.Release()
+		untilSyncBound(t, "the sync put again after its refusal", func() bool { return len(syncs.Publishes()) >= 2 })
+		l.pauseSource(t, false)
+		if err := testwait.Receive(t, "the landing once the sync is stored", done); err != nil {
+			t.Fatalf("the landing once the sync is stored answered %v", err)
+		}
+		requireOwnersSync(t, l)
+	})
+}
+
+// requireOwnersSync fails the test unless h.sync holds a sync record of a 32-hex nonce, the one the
+// owner put, and notifications.envoy.context.sync holds its sourced record.
+func requireOwnersSync(t *testing.T, l *headLanding) {
+	t.Helper()
+	entry, err := l.bucket.Get(testnats.Context(t), native.ContextSyncKey)
+	if err != nil {
+		t.Fatalf("read h.sync: %v", err)
+	}
+	put, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextSync](entry.Value())
+	if err != nil || len(put.Nonce) != 32 {
+		t.Fatalf("h.sync holds %s: %v; want a sync record of a 32-hex nonce", entry.Value(), err)
+	}
+	msg, err := l.w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.ContextSyncSubject)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.ContextSyncSubject, err)
+	}
+	if fanouttest.SourcedRevision(t, msg.Header) != entry.Revision() {
+		t.Fatalf("%s's newest record names the revision %d; want h.sync's %d", native.ContextSyncSubject, fanouttest.SourcedRevision(t, msg.Header), entry.Revision())
 	}
 }

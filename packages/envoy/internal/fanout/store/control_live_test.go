@@ -399,12 +399,12 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 				t.Fatalf("the owner applied the registration over the loss mark: registration markers at %v", got)
 			}
 			r.decideThrough(t, mark)
-			if st, ok := r.state(); !ok || st.Status != protocol.StatusUnknown {
-				t.Fatalf("after the loss mark the context is %+v, present=%t; want it unknown", st, ok)
+			if st, ok := r.state(); !ok || st.Status != protocol.StatusLost {
+				t.Fatalf("after the loss mark the context is %+v, present=%t; want it lost", st, ok)
 			}
 			r.decideThrough(t, collected)
-			if st, ok := r.state(); !ok || st.Status != protocol.StatusUnknown {
-				t.Fatalf("after the collection record the context is %+v, present=%t; want it unknown", st, ok)
+			if st, ok := r.state(); !ok || st.Status != protocol.StatusLost {
+				t.Fatalf("after the collection record the context is %+v, present=%t; want it lost", st, ok)
 			}
 			lostSource := r.w.publish(t, backfillTopic, bus.Stream)
 			r.decide(t, lostSource)

@@ -1,0 +1,19 @@
+Control confirmation-without-witness of the witness writes (f-resolver part 6): a registration's
+confirmation sets its birth pair and leaves its witness null, so a registration the owner met at
+its own record keeps no witness, and a later restore that drops the birth pair's record leaves it
+to the resolver's fifth row, unknown, where the witness would have resolved it.
+It must fail TestAnUnconfirmedRegistrationsConfirmationCarriesTheWitness:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnUnconfirmedRegistrationsConfirmationCarriesTheWitness$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -81,7 +81,8 @@
+ 			own.Change.Identity.Revision = &commit
+ 		}
+ 	}
+-	own.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: own.Registration.Identity, ContextRetirementPair: *own.Registration.ContextRetirementPair}
++	// Control confirmation-without-witness: the confirmation sets the birth pair and leaves the
++	// witness null.
+ 	own.ExpectedRevision = rec.Revision
+ 	value, err := listenerwire.EncodeCatchup(own)
+ 	if err != nil {

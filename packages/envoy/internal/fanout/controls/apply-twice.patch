@@ -9,7 +9,7 @@ TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition:
 +++ b/packages/envoy/internal/fanout/protocol/heads.go
 @@ -51,8 +51,6 @@
  		}
- 		st.Status = StatusUnknown
+ 		st.Status = StatusLost
  		return st, true
 -	case known && head.Change.ID == before.Change:
 -		return st, false

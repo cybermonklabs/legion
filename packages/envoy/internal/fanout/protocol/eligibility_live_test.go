@@ -202,29 +202,29 @@ func TestTheRuleInForceDecidesEachCase(t *testing.T) {
 			want: listenerwire.FanoutContextStatusRetired, wantMarkers: 1, wantRevision: 2,
 		},
 		{
-			name: "a head that carries lost: unknown, and nothing is copied from its loss mark's record on",
+			name: "a head that carries lost: lost, and nothing is copied from its loss mark's record on",
 			heads: func(h *contextHeads) []protocol.Source {
 				return []protocol.Source{h.register(10, topic), h.lose(11, listenerwire.CatchupLostKept, nil)}
 			},
-			want: protocol.StatusUnknown, wantMarkers: 1, wantRevision: 2,
+			want: protocol.StatusLost, wantMarkers: 1, wantRevision: 2,
 		},
 		{
-			name: "a head that carries lost whatever its status, a retirement's: unknown",
+			name: "a head that carries lost whatever its status, a retirement's: lost",
 			heads: func(h *contextHeads) []protocol.Source {
 				reg := h.register(10, topic)
 				retired := h.retire(11)
 				return []protocol.Source{reg, retired, h.lose(12, listenerwire.CatchupLostStale, nil)}
 			},
-			want: protocol.StatusUnknown, wantMarkers: 1, wantRevision: 3,
+			want: protocol.StatusLost, wantMarkers: 1, wantRevision: 3,
 		},
 		{
-			name: "a later change that keeps the loss mark: still unknown",
+			name: "a later change that keeps the loss mark: still lost",
 			heads: func(h *contextHeads) []protocol.Source {
 				reg := h.register(10, topic)
 				lost := h.lose(11, listenerwire.CatchupLostStale, nil)
 				return []protocol.Source{reg, lost, h.follow(12, beta)}
 			},
-			want: protocol.StatusUnknown, wantMarkers: 1, wantRevision: 3,
+			want: protocol.StatusLost, wantMarkers: 1, wantRevision: 3,
 		},
 		{
 			name: "a registration's commit after a loss mark: in force, and the loss ends",
