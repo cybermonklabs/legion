@@ -31,6 +31,7 @@ accounts {
       {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
+      {"accounts": ["CLIENTS"], "service": "envoy.private.direct_send.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.github_rate.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.ci.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_interests.>"}
@@ -115,6 +116,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "envoy.private.direct_send.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.github_rate.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.ci.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_interests.>"}}

@@ -28,6 +28,7 @@ func TestStreamCarriedSubjectsAreMainsList(t *testing.T) {
 		"notifications.envoy.kept.>",
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",
+		"envoy.private.direct_send.>",
 		"notifications.envoy.github_rate.>",
 	}, bus.StreamCarriedSubjects())
 }

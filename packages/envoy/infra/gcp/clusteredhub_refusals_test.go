@@ -358,6 +358,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
 			a.AccountLayoutEdgeMachines = []string{s}
 		}},
+		{"staticPublishDeny", "staticPublishDeny[0]", "staticPublishDeny", func(a *A, s string) { a.StaticPublishDeny = []string{s} }},
 		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
 			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
 		}},
