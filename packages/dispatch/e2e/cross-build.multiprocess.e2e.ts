@@ -1910,11 +1910,12 @@ const savedEditText = "Written before the edits.";
 
 async function savedEditDocuments(
   title: string,
-  names: readonly string[]
+  names: readonly string[],
+  project = "XB"
 ): Promise<SavedEditDocument[]> {
   const onA = { process: "a" } as const;
-  await createProject({ key: "XB", name: "Cross build" }, onA);
-  const issue = await createIssue({ project: "XB", title }, onA);
+  await createProject({ key: project, name: "Cross build" }, onA);
+  const issue = await createIssue({ project, title }, onA);
   const made: SavedEditDocument[] = [];
   for (const name of names) {
     const { artifact } = await createIssueArtifact(
@@ -3561,20 +3562,12 @@ async function onlineAndFocused(page: Page): Promise<void> {
   });
 }
 
-// SLOW(>=2s): keep typing while Dispatch acts on the delete and on the restore.
-test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
-  browser,
-}) => {
-  test.setTimeout(300_000);
-  skipFor(noEarlierPageOfB);
-  skipFor(
-    (await pageWritable("b", "a"))
-      ? undefined
-      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
+async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<void> {
+  const [document] = await savedEditDocuments(
+    "An earlier page typing through a delete",
+    ["Typed notes"],
+    staleReconnect ? "XC" : "XB"
   );
-  const [document] = await savedEditDocuments("An earlier page typing through a delete", [
-    "Typed notes",
-  ]);
   if (document === undefined) throw new Error("one document");
   const issueKey = document.path.split("/")[2] ?? "";
   const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
@@ -3584,18 +3577,26 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
     await page.clock.install();
-    const transport = await documentTransport(page);
-    // Model a tab whose text read still returns its pre-delete copy. Use the
-    // actual count-0 response, and let the issue and artifact lists read normally.
+    const transport = staleReconnect ? await documentTransport(page) : undefined;
     const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
-    let beforeDeleteText: APIResponse | undefined;
-    await page.route(textRead, async (route) => {
-      if (beforeDeleteText === undefined) {
-        beforeDeleteText = await route.fetch();
-        expect(beforeDeleteText.status(), "the original document text read").toBe(200);
-      }
-      await route.fulfill({ response: beforeDeleteText });
-    });
+    const textReads: { at: number; status: number }[] = [];
+    if (staleReconnect) {
+      // Model a tab that still sees its actual pre-delete response.
+      let beforeDeleteText: APIResponse | undefined;
+      await page.route(textRead, async (route) => {
+        if (beforeDeleteText === undefined) {
+          beforeDeleteText = await route.fetch();
+          expect(beforeDeleteText.status(), "the original document text read").toBe(200);
+        }
+        await route.fulfill({ response: beforeDeleteText });
+      });
+    } else {
+      page.on("response", (answer) => {
+        if (answer.request().method() === "GET" && textRead.test(answer.url())) {
+          textReads.push({ at: Date.now(), status: answer.status() });
+        }
+      });
+    }
     await page.goto(document.path);
     await expect(documentEditor(page)).toContainText(document.shows);
     await expect(connectedDot(page)).toHaveText("connected");
@@ -3651,11 +3652,32 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       );
       return changedAt;
     };
-    // Let the original socket see the delete; release its reconnect only after restore.
-    transport.hold();
+    // Only the stale variation queues a reconnect until after the restore.
+    transport?.hold();
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
+    const socketsDuringDelete = async () =>
+      (await documentSockets()).filter(
+        ({ openedAt, upstream }) => upstream === "a" && openedAt >= deletedAt
+      );
+    if (!staleReconnect) {
+      await expect
+        .poll(
+          async () => {
+            const read = textReads.some(({ at, status }) => at >= deletedAt && status === 410);
+            if (read && (await socketsDuringDelete()).length > 0) return true;
+            await page.clock.fastForward(RECONNECT_SPREAD_MS);
+            return false;
+          },
+          { message: "the earlier tab reads 410 from A and retries its socket before the restore" }
+        )
+        .toBe(true);
+    }
+    const trafficWhileDeleted = {
+      sockets: await socketsDuringDelete(),
+      textReads: textReads.filter(({ at }) => at >= deletedAt),
+    };
     const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
-    await transport.release();
+    await transport?.release();
     const staleSockets = async () =>
       (await documentSockets()).filter(
         ({ openedAt, path, upstream }) =>
@@ -3663,19 +3685,24 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
           openedAt >= restoredAt &&
           (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
       );
-    await expect
-      .poll(
-        async () => {
-          if ((await staleSockets()).length > 0) return true;
-          await page.clock.fastForward(RECONNECT_SPREAD_MS);
-          return false;
-        },
-        {
-          message: "the earlier page tries count 0 on Dispatch A after the restore",
-          timeout: 12_000,
-        }
-      )
-      .toBe(true);
+    if (staleReconnect) {
+      await expect
+        .poll(
+          async () => {
+            if ((await staleSockets()).length > 0) return true;
+            await page.clock.fastForward(RECONNECT_SPREAD_MS);
+            return false;
+          },
+          { message: "Dispatch A sees a count-0 socket after the restore", timeout: 12_000 }
+        )
+        .toBe(true);
+    } else {
+      await expect
+        .poll(() => textReads.some(({ at, status }) => at >= restoredAt && status === 200), {
+          message: "the earlier tab reads fresh text from Dispatch A after the restore",
+        })
+        .toBe(true);
+    }
     await page.waitForTimeout(3_000);
     const typed = await typist.stop();
     typist = undefined;
@@ -3703,6 +3730,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       keptRun,
       pressed: typed.pressed.length,
       readsAfter,
+      staleReconnect,
       rows: rows.length,
       shown: typed.shown,
       staleSocketsAfterRestore: (await staleSockets()).map(({ path, closed }) => ({
@@ -3711,6 +3739,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       })),
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
+      textReadsAfterRestore: textReads.filter(({ at }) => at >= restoredAt),
+      trafficWhileDeleted,
     };
     console.log(`safe delete: earlier page keeps its rows: ${JSON.stringify(record)}`);
     test.info().annotations.push({ description: JSON.stringify(record), type: "what it typed" });
@@ -3732,7 +3762,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       "doc_updates holds nothing that the page typed after the delete"
     ).toBeLessThanOrEqual(beforeDelete);
 
-    await page.unroute(textRead);
+    if (staleReconnect) await page.unroute(textRead);
     await pinContext(context, "a", "a");
     await page.reload();
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
@@ -3747,4 +3777,21 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     await typist?.stop().catch(() => undefined);
     await context.close();
   }
+}
+
+// SLOW(>=2s): keep typing while Dispatch acts on the delete and on the restore.
+test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  skipFor(noEarlierPageOfB);
+  skipFor(
+    (await pageWritable("b", "a"))
+      ? undefined
+      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
+  );
+  await test.step("the tab reads and reconnects without interception", () =>
+    earlierInput(browser, false));
+  await test.step("the tab reconnects with its pre-delete count", () =>
+    earlierInput(browser, true));
 });
