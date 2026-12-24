@@ -116,7 +116,7 @@ func newRouteTour(t *testing.T) *routeTour {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
-	tour := &routeTour{
+	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
@@ -126,13 +126,6 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteModel:   stand,
 		statements:     statements,
 	}
-	// The tour measures route writes, not authentication's once-per-minute use record.
-	if _, err := database.Pool.Exec(t.Context(), `
-		update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1
-	`, "alice", runLeft(t).Seconds()); err != nil {
-		t.Fatalf("keep the tour's token-use record outside its fingerprints: %v", err)
-	}
-	return tour
 }
 
 type stampedCIStamps struct{}

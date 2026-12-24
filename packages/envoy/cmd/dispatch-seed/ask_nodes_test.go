@@ -148,7 +148,6 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			t.Errorf("the seed wrote no ask %s, so this check proves nothing of it; it wrote %v", shape, seen)
 		}
 	}
-	t.Logf("ask node shapes: %v; %d follower rows", seen, followerRows)
 }
 
 func resolutionText(t *testing.T, resolution model.AskResolution) string {
@@ -197,8 +196,6 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 			t.Errorf("the seed wrote no ask %s on a closed issue, so this check proves nothing of it; the closed issues hold %v", shape, seen)
 		}
 	}
-	t.Logf("ask shapes on closed issues: %v; closed/open and open/withdrawn mismatches %d/%d",
-		seen, closedWithOpen, openWithWithdrawn)
 
 	withdrawn, err := database.Pool.Query(ctx, `
 		select a.id::text, coalesce(a.issue_key, ''), coalesce(i.closed_at is not null, false),

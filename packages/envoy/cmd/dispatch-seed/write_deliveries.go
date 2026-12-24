@@ -213,11 +213,9 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var owners []store.Owner
-			var settled []string
 			for _, planned := range deliveries[from:to] {
 				switch planned.eventType {
 				case "ask.answered", "ask.resolved":
-					settled = append(settled, r.plan.asks[planned.item].ID)
 					if owner := r.askOwner(r.plan.asks[planned.item]); owner != nil {
 						owners = append(owners, *owner)
 					}
@@ -246,9 +244,6 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 					planned.id, issueKey, artifactID, nil, planned.seq, planned.eventType, seedActor,
 					string(encoded), true, planned.at, planned.at, destinations,
 				})
-			}
-			if err := refs.WriteItemsWindows(ctx, tx, refs.ItemAsk, settled); err != nil {
-				return fmt.Errorf("the answered and declined asks' windows: %w", err)
 			}
 			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
 			return err

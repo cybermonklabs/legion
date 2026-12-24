@@ -85,7 +85,7 @@ go_library(
 )
 
 go_test(
-    name = "leakguard_partition_test",
+    name = "leakguard_test",
     size = "medium",  # keep
     srcs = [
         "bytecode_install_test.go",
@@ -206,9 +206,9 @@ go_test(
 
 # keep
 go_test_part(
-    name = "leakguard_prepush_step_test_shard_1",
+    name = "leakguard_prepush_step_test",
     size = "medium",
-    of = "leakguard_partition_test",
+    of = "leakguard_test",
     args = [
         "-test.run",
         PREPUSH_STEP_HARNESS,
@@ -234,7 +234,7 @@ go_test_part(
 go_test_part(
     name = "leakguard_prepush_session_test",
     size = "medium",
-    of = "leakguard_partition_test",
+    of = "leakguard_test",
     args = [
         "-test.run",
         anchored(PREPUSH_SESSION_TESTS),
@@ -255,7 +255,7 @@ go_test_part(
 go_test_part(
     name = "leakguard_prepush_bound_test",
     size = "medium",
-    of = "leakguard_partition_test",
+    of = "leakguard_test",
     args = [
         "-test.run",
         anchored(PREPUSH_BOUND_TESTS),
@@ -269,23 +269,5 @@ go_test_part(
     tools = [
         "git",
         "jj",
-    ],
-)
-
-test_suite(
-    name = "leakguard_test",
-    tests = [
-        ":leakguard_partition_test",
-        ":leakguard_partition_test_shard_2",
-        ":leakguard_partition_test_shard_3",
-    ],
-)
-
-test_suite(
-    name = "leakguard_prepush_step_test",
-    tests = [
-        ":leakguard_prepush_bound_test",
-        ":leakguard_prepush_session_test",
-        ":leakguard_prepush_step_test_shard_1",
     ],
 )

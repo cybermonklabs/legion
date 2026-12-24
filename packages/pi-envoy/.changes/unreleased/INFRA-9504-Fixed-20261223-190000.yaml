@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Direct-subagent reply integration tests run worker-thread and parked worker-thread
-  scenarios in separate Bazel targets, retaining all scenarios and their existing deadlines.
-time: 2026-12-23T19:00:00Z
-custom:
-  Issue: INFRA-9504

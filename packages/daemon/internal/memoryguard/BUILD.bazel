@@ -27,8 +27,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
-    size = "small",
-    timeout = "moderate",  # keep
+    size = "medium",
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",

@@ -39,7 +39,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      query graph bazel-diff hashes holds no test's edge to it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
-     image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env or env_inherit) must be of the
+     image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
      x86_64 class, as the image is linux/amd64: one of another class refuses the selection. So
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
      test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
@@ -104,10 +104,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      reached tests whose resources:memory reservations together exceed the leg's memory budget
      (.bazelrc's build:ci --local_resources=memory) on different legs, adding a leg where that is
      needed and the job's cap allows. The listener image's readers
-     all go to one more leg, test-x86_64's last. Its preparation builds images named by inherited
-     variables once (ci-leg.sh prepare); fixed-env readers load their declared image inputs.
-     Other tests go to the legs before it, so no other leg waits for that build.
-     A selection with no reader has no image leg. A class that selects no test still takes one leg, with an empty part:
+     all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
+     (ci-leg.sh prepare), and the class's other tests go to the legs before
+     it, so only that leg builds the image and no other waits for it; a selection with no reader
+     has no image leg. A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
      unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
@@ -444,10 +444,10 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data, env keys,
-    env_inherit, exec_properties, local, and size and timeout, each empty, None or False where the
-    rule sets none (--noxml:default_values prints no attribute its BUILD file leaves at its
-    default). A filegroup's data holds its srcs too: they reach a test's runfiles as its
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit,
+    exec_properties, local, and size and timeout, each None (local False) where the rule sets none
+    (--noxml:default_values prints no attribute its BUILD file leaves at its default, so an absent
+    one is the default). A filegroup's data holds its srcs too: they reach a test's runfiles as its
     data does, and //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone.
     Another rule's srcs are its own sources (a test's script, a binary's code), which data_reach
     does not follow. A failed query, a partial result among them, refuses (QueryFailed,
@@ -467,17 +467,16 @@ def query_xml(expression):
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         strings = {item.get("name"): item.get("value") for item in element.findall("string")}
-        env, exec_properties = [], {}
+        # A string_dict prints as <dict name=...><pair><string value=key/><string value=value/></pair>.
+        exec_properties = {}
         for item in element.findall("dict"):
-            if item.get("name") == "env":
-                env = [pair.find("string").get("value") for pair in item.findall("pair")]
-            elif item.get("name") == "exec_properties":
+            if item.get("name") == "exec_properties":
                 for pair in item.findall("pair"):
                     key, value = (string.get("value") for string in pair.findall("string"))
                     exec_properties[key] = value
         local = any(item.get("name") == "local" and item.get("value") == "true" for item in element.findall("boolean"))
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env": env, "env_inherit": env_inherit, "exec_properties": exec_properties,
+                                      "env_inherit": env_inherit, "exec_properties": exec_properties,
                                       "local": local, "size": strings.get("size"),
                                       "timeout": strings.get("timeout")}
     return rules
@@ -542,8 +541,8 @@ def pull_request_left_out(rule):
     "No pull-request run of a CI workflow starts a slow test (timeout class `long` or `eternal`, or
     an `external` tag)". ci-leg.sh holds the legs to that set (--test_timeout_filters=short,moderate
     --test_tag_filters=-external), so a part that held such a test would leave it unrun. A reader of
-    the image is a test whose own env or env_inherit names one of IMAGE_VARIABLES, the listener
-    image or the held-port image built on it; another test of its package is no reader. A reader falls under
+    the image is a test whose own env_inherit names one of IMAGE_VARIABLES, the listener image or
+    the held-port image built on it; another test of its package is no reader. A reader falls under
     R8's image exception (dispatch://INFRA-6469/spec#r-small): "a suite whose tests need an image
     built at the head ... runs in a merge group that the build graph shows it reaches, and in the
     daily run on `main`". The merge group or the train runs each such test once."""
@@ -552,7 +551,7 @@ def pull_request_left_out(rule):
         return f"timeout {timeout}"
     if EXTERNAL_TAG in rule["tags"]:
         return EXTERNAL_TAG
-    if any(variable in rule["env"] or variable in rule["env_inherit"] for variable in IMAGE_VARIABLES):
+    if any(variable in rule["env_inherit"] for variable in IMAGE_VARIABLES):
         return "listener image"
     return None
 
@@ -1261,12 +1260,11 @@ def select(args):
             # the legs below give one of them the fact its tags name.
             stepped[job].append(label)
             continue
-        read = [variable for variable in IMAGE_VARIABLES
-                if variable in tests[label]["env"] or variable in tests[label]["env_inherit"]]
+        read = [variable for variable in IMAGE_VARIABLES if variable in tests[label]["env_inherit"]]
         if read and job != IMAGE_JOB:
-            raise Refusal(f"{label} reads {' and '.join(read)} and runs in the {klass} class, but the image is "
+            raise Refusal(f"{label} inherits {' and '.join(read)} and runs in the {klass} class, but the image is "
                           f"linux/amd64 and only {IMAGE_JOB}'s image leg, its last, builds it: make it an x86_64 "
-                          f"test (tag x86_64, not browser) or take the variable out of its env or env_inherit")
+                          f"test (tag x86_64, not browser) or take the variable out of its env_inherit")
         chosen[job].append(label)
         if read:
             readers.append(label)

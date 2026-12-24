@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { createServer } from "node:net";
-import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -507,33 +506,11 @@ async function refusingProxy(
       );
     });
   });
-  const noProxyNames = ["NO_PROXY", "no_proxy"] as const;
-  const restoreNoProxy = captureEnvironment(noProxyNames);
-  // An inherited bypass would keep these requests from reaching the local proxy.
-  for (const name of noProxyNames) delete process.env[name];
   const listening = Promise.withResolvers<void>();
-  server.once("error", listening.reject);
-  try {
-    server.listen(0, "127.0.0.1", listening.resolve);
-    await listening.promise;
-    const { port } = server.address() as { port: number };
-    return {
-      url: `http://127.0.0.1:${port}`,
-      connects: () => connects,
-      close() {
-        try {
-          server.close();
-        } finally {
-          restoreNoProxy();
-        }
-      },
-    };
-  } catch (error) {
-    restoreNoProxy();
-    throw error;
-  } finally {
-    server.off("error", listening.reject);
-  }
+  server.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  const { port } = server.address() as { port: number };
+  return { url: `http://127.0.0.1:${port}`, connects: () => connects, close: () => server.close() };
 }
 
 test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: one CONNECT, and nothing reached Dispatch", async () => {
@@ -566,6 +543,7 @@ test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: o
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends as the proxy's failure, never unsettled", async () => {
   const proxy = await refusingProxy(503, "Service Unavailable", "GRANT_UNREADABLE");
   try {

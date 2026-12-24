@@ -39,8 +39,8 @@
 # canary, one of a class the route leaves out, or one a pull request leaves out for its external
 # tag or timeout, gives none), the time limits, the `legs` output
 # every test job builds its matrix from, and the manifest and part files every leg validates. Every
-# selected test that declares ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in env or
-# env_inherit runs in test-x86_64's image leg, its last, which holds nothing else and
+# selected test that inherits ENVOY_SMOKE_IMAGE or
+# ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
@@ -53,7 +53,7 @@
 # exclusive, or sets local = True, refuses on every route, one the route leaves out too, each named,
 # while exclusive-if-local, no-sandbox and requires-network are selected, and so is no-remote-exec on
 # a requires-docker or requires-userns test, which runs where the CI job runs.
-# A test's timeout, size, tags, env and env_inherit alone keep it off pull requests: the table places no test.
+# A test's timeout, size, tags and env_inherit alone keep it off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
 # when the base predates its options, with an undefined-config refusal as a negative control.
@@ -202,11 +202,10 @@ FAKE_BAZEL = textwrap.dedent(r'''
         for name in ("size", "timeout"):
             if rule.get(name):
                 print(f'        <string name="{name}" value={quoteattr(rule[name])}/>')
-        for name in ("env", "exec_properties"):
-            if rule.get(name):
-                print(f'        <dict name="{name}">' + "".join(
-                    f'<pair><string value={quoteattr(k)}/><string value={quoteattr(v)}/></pair>'
-                    for k, v in rule[name].items()) + '</dict>')
+        if rule.get("exec_properties"):
+            print('        <dict name="exec_properties">' + "".join(
+                f'<pair><string value={quoteattr(k)}/><string value={quoteattr(v)}/></pair>'
+                for k, v in rule["exec_properties"].items()) + '</dict>')
         if "local" in rule:
             print(f'        <boolean name="local" value="{"true" if rule["local"] else "false"}"/>')
         print('    </rule>')
@@ -255,14 +254,14 @@ GRAPH = {
                                             "data": [E2E_DATA]},
     # A graph audit, which .github/scripts/graph-checks.sh runs itself: no route selects it.
     "//a:graph_audit_test": {"kind": "sh_test", "tags": ["graph-audit"]},
-    "//packages/envoy/internal/smoke:smoke_test": {
-        "kind": "sh_test", "tags": ["requires-docker", "x86_64"],
-        "env": {"ENVOY_SMOKE_IMAGE": "legion-built-smoke:local", "ENVOY_SMOKE_NATS_IMAGE": "nats:local"}},
+    # The tests that read the listener image through env_inherit: one the image itself, one the
+    # held-port image built on it. test-x86_64's image leg runs them and builds the image for them.
+    "//packages/envoy/internal/smoke:smoke_test": {"kind": "go_test", "tags": ["x86_64"],
+                                                   "env_inherit": ["ENVOY_SMOKE_IMAGE"]},
     "//packages/envoy/infra/host:host_pulumilive_test": {
         "kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["PULUMI_HOME", "ENVOY_SMOKE_HELD_PORT_IMAGE"]},
-    "//x:smoke_name_test": {
-        "kind": "go_test", "tags": ["x86_64"], "env": {"ENVOY_SMOKE_IMAGE_TAG": "ENVOY_SMOKE_IMAGE"},
-        "env_inherit": ["ENVOY_SMOKE_HELD_PORT_IMAGE_TAG"]},
+    # A near miss: a variable whose name only starts as the image's reads no image.
+    "//x:smoke_name_test": {"kind": "go_test", "tags": ["x86_64"], "env_inherit": ["ENVOY_SMOKE_IMAGE_TAG"]},
 }
 # The arm64 tests but //a:external_test, which a pull request leaves out and every other route adds.
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
@@ -1692,21 +1691,19 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
-                                                  if label not in ["//a:external_test",
-                                                                   "//packages/envoy/infra/host:host_pulumilive_test"]], entry)
-                self.assertEqual(sorted(entry["daily_withheld"]),
-                                 sorted(labels & {"//packages/envoy/infra/host:host_pulumilive_test"}), entry)
+                                                  if label not in ["//a:external_test", *IMAGE]], entry)
+                self.assertEqual(sorted(entry["daily_withheld"]), sorted(labels & set(IMAGE)), entry)
         daily = [label for entries in legs.values() for entry in entries.values() for label in entry["daily"]]
         placed = [label for entries in legs.values() for entry in entries.values() for label in entry["labels"]]
         withheld = {label: why for entries in legs.values() for entry in entries.values()
                     for label, why in entry["daily_withheld"].items()}
         self.assertIn("//a:external_test", placed)
         self.assertNotIn("//a:external_test", daily)
-        self.assertIn("//packages/envoy/internal/smoke:smoke_test", daily)
-        self.assertNotIn("//packages/envoy/internal/smoke:smoke_test", withheld)
+        self.assertIn("reads ENVOY_SMOKE_IMAGE, which the leg's prepare step builds with the cache",
+                      withheld["//packages/envoy/internal/smoke:smoke_test"])
         self.assertIn("reads ENVOY_SMOKE_HELD_PORT_IMAGE", withheld["//packages/envoy/infra/host:host_pulumilive_test"])
         self.assertIn("//x:smoke_name_test", daily)
-        self.assertEqual(len(daily), len(placed) - 2)
+        self.assertEqual(len(daily), len(placed) - 1 - len(IMAGE))
         stack = {**GRAPH, "//a:stack_test": {"kind": "sh_test", "env_inherit": ["LEGION_ENVOY_STACK_BIN"]},
                  "//a:stack_external_test": {"kind": "sh_test", "tags": ["external"], "env_inherit": ["LEGION_ENVOY_STACK_BIN"]}}
         graph = Graph(stack)
@@ -2146,11 +2143,6 @@ class Image(unittest.TestCase):
             self.assertEqual(where[label], [("test-x86_64", image_leg)], label)
         self.assertEqual(graph.selection()["legs"]["test-x86_64"][image_leg]["labels"], IMAGE)
         self.assertEqual((graph.out / f"parts/test-x86_64-{image_leg}.txt").read_text().splitlines(), IMAGE)
-        entry = graph.selection()["legs"]["test-x86_64"][image_leg]
-        self.assertTrue(entry["docker"])
-        self.assertEqual(entry["env_inherit"], ["ENVOY_SMOKE_HELD_PORT_IMAGE", "PULUMI_HOME"])
-        self.assertEqual(entry["daily"], ["//packages/envoy/internal/smoke:smoke_test"])
-        self.assertEqual(sorted(entry["daily_withheld"]), ["//packages/envoy/infra/host:host_pulumilive_test"])
         # The near miss reads no image, so it is an ordinary x86_64 test in another leg.
         self.assertEqual(len(where["//x:smoke_name_test"]), 1)
         self.assertEqual(where["//x:smoke_name_test"][0][0], "test-x86_64")
@@ -2190,8 +2182,8 @@ class Image(unittest.TestCase):
     def test_every_route_that_selects_a_reader_places_it_in_the_image_leg(self):
         fixture = dict(GRAPH)
         # A release-comparison reader: the release route runs it in the image leg too.
-        smoke_label = "//packages/envoy/internal/smoke:smoke_test"
-        fixture[smoke_label] = {**GRAPH[smoke_label], "tags": [*GRAPH[smoke_label]["tags"], "release-comparison"]}
+        fixture["//packages/envoy/internal/smoke:smoke_test"] = {
+            "kind": "go_test", "tags": ["x86_64", "release-comparison"], "env_inherit": ["ENVOY_SMOKE_IMAGE"]}
         smoke = ["//packages/envoy/internal/smoke:smoke_test"]
         for route, kwargs, want in (
             ("group", {"event": "merge_group"}, IMAGE),
@@ -2227,41 +2219,9 @@ class Image(unittest.TestCase):
         self.assertEqual(group.selection()["legs"]["test-x86_64"][group.image_leg()]["labels"], IMAGE)
         self.assertEqual(group.pr_left_out(), {})
 
-    def test_a_fixed_image_variable_leaves_out_its_reader_before_loading_image_data(self):
-        smoke = "//packages/envoy/internal/smoke:smoke_test"
-        loader = "//packages/envoy:smoke_image_built_load"
-        control = "//x:smoke_name_test"
-        fixture = {
-            smoke: {**GRAPH[smoke], "data": [loader], "missing_data": [loader]},
-            control: GRAPH[control],
-        }
-        graph = Graph(fixture)
-        self.assertEqual(graph.select("pull_request", impacted=[smoke, control]).returncode, 0, graph.stderr)
-        self.assertEqual(graph.labels("test-x86_64"), [control])
-        self.assertEqual(graph.pr_left_out(), {smoke: "listener image"})
-        self.assertFalse(any(loader in query for query in graph.queries()), graph.queries())
-
-    def test_image_keys_in_both_environment_forms_place_the_reader_once(self):
-        label = "//new:both_images_test"
-        fixture = {label: {
-            "kind": "sh_test", "tags": ["requires-docker", "x86_64"],
-            "env": {"ENVOY_SMOKE_IMAGE": "smoke:local"},
-            "env_inherit": ["ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE"],
-        }}
-        graph = Graph(fixture)
-        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
-        self.assertEqual(self.placements(graph), {label: [("test-x86_64", graph.image_leg())]})
-        entry = graph.selection()["legs"]["test-x86_64"][graph.image_leg()]
-        self.assertTrue(entry["docker"])
-        self.assertEqual(entry["env_inherit"], ["ENVOY_SMOKE_HELD_PORT_IMAGE", "ENVOY_SMOKE_IMAGE"])
-        self.assertEqual(entry["daily"], [])
-        self.assertIn("reads ENVOY_SMOKE_IMAGE and ENVOY_SMOKE_HELD_PORT_IMAGE,", entry["daily_withheld"][label])
-        pr = Graph(fixture)
-        self.assertEqual(pr.select("pull_request", impacted=[label]).returncode, 0, pr.stderr)
-        self.assertEqual(self.placements(pr), {})
-        self.assertEqual(pr.pr_left_out(), {label: "listener image"})
-
     def test_a_pull_request_keeps_a_test_of_a_readers_package_that_reads_no_image(self):
+        # The left-out set holds the readers alone: a test in a reader's own package whose
+        # env_inherit names neither image variable reads no image, so a pull request runs it.
         smoke_unit, host_unit = "//packages/envoy/internal/smoke:smoke_unit_test", "//packages/envoy/infra/host:host_unit_test"
         fixture = {**GRAPH, smoke_unit: {"kind": "go_test", "tags": ["x86_64"]},
                    host_unit: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["PULUMI_HOME"]}}
@@ -2319,15 +2279,13 @@ class Image(unittest.TestCase):
     def test_a_reader_outside_the_x86_64_class_refuses(self):
         for label, tags in (("//a:arm_test", []),
                             ("//packages/dispatch:e2e_full_shard_1", ["browser", "x86_64", "e2e-lane:full", "e2e-shard:1"])):
-            for environment in ({"env": {"ENVOY_SMOKE_HELD_PORT_IMAGE": "heldport:local"}},
-                                {"env_inherit": ["ENVOY_SMOKE_HELD_PORT_IMAGE"]}):
-                with self.subTest(label=label, environment=environment):
-                    fixture = dict(GRAPH)
-                    fixture[label] = {"kind": "sh_test", "tags": tags, **environment}
-                    graph = Graph(fixture)
-                    self.assertEqual(graph.select("full", event="schedule").returncode, 1)
-                    self.assertIn(f"{label} reads ENVOY_SMOKE_HELD_PORT_IMAGE and runs in the "
-                                  f"{'arm64' if not tags else 'browser'} class", graph.stderr)
+            with self.subTest(label=label):
+                fixture = dict(GRAPH)
+                fixture[label] = {"kind": "sh_test", "tags": tags, "env_inherit": ["ENVOY_SMOKE_HELD_PORT_IMAGE"]}
+                graph = Graph(fixture)
+                self.assertEqual(graph.select("full", event="schedule").returncode, 1)
+                self.assertIn(f"{label} inherits ENVOY_SMOKE_HELD_PORT_IMAGE and runs in the "
+                              f"{'arm64' if not tags else 'browser'} class", graph.stderr)
 
 
 class LegCounts(unittest.TestCase):

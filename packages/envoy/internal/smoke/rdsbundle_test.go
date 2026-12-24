@@ -44,7 +44,6 @@ func TestRDSBundle(t *testing.T) {
 		capped(1, 256),
 	)
 	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
-	logSmokeContainerOnFailure(t, ctx, container)
 	if err != nil {
 		t.Fatalf("start the image: %v", err)
 	}

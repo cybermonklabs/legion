@@ -105,9 +105,8 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Thirty entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders,
-// with the four refs writers that only its comment loader calls, share one, going/eval's three
-// writers share another, the migration runners' five writers of
+// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders
+// share one, going/eval's three writers share another, the migration runners' five writers of
 // their version tables share a third, the broker's hold store's five writers share a fourth,
 // the baseline cut's two writers share a fifth, and the relay's two claims share a sixth.
 // Everything else on the list holds the item's owner, which is what makes the advisory lock at
@@ -240,10 +239,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,
 	},
-	"internal/dispatch/refs/blocks.go": {
-		"itemsWindowsStatement": "the owner lock of every item it stamps, which its one caller takes " +
-			"before it reads the items' text and blocks (WriteItemsWindows, store.LockOwners)",
-	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -260,14 +255,6 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueBlocks": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-text tables, no item row",
-		"QueueNewItems": "none: its one caller, cmd/dispatch-seed's writeComments, queues it in the " +
-			"transaction that inserted the comments, under the seed loaders' exception " +
-			"(seedLoaderException); a serving caller would take the new items' owner locks first",
-		"queueNewItemBlockRefs": "QueueNewItems' locks, since only QueueNewItems queues it; its " +
-			"table is the items' block-ref table, no item row",
-		"queueNewItemBlocks": "QueueNewItems' locks, since only QueueNewItems queues it; its tables " +
-			"are the items' block and block-text tables, no item row",
-		"queueNewItemsIndexed": "QueueNewItems' locks, since only QueueNewItems queues it",
 		"queueRecordIndexed": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own)",
 		"queueStateLock": "the item's owner lock, which the caller holds (LockItemOwner, " +

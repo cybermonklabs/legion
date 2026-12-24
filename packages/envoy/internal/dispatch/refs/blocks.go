@@ -1416,56 +1416,6 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
 
-type ownerWindows struct {
-	item, ownerKey string
-	windows        []itemblocks.Window
-}
-
-func itemsWindowsStatement(kind string, tables itemTables, owned []ownerWindows) (string, []any, error) {
-	type row struct {
-		Owner  string   `json:"owner"`
-		Suffix string   `json:"suffix"`
-		Text   string   `json:"text"`
-		Covers []string `json:"covers"`
-	}
-	items := make([]string, len(owned))
-	ownerKeys := make([]string, len(owned))
-	rows := make([]row, 0, len(owned))
-	ids := make([]string, 0, len(owned))
-	for index, owner := range owned {
-		items[index], ownerKeys[index] = owner.item, owner.ownerKey
-		for _, window := range owner.windows {
-			rows = append(rows, row{Owner: owner.ownerKey, Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers})
-			ids = append(ids, owner.ownerKey+"#"+window.IDSuffix)
-		}
-	}
-	payload, err := json.Marshal(rows)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode the windows of %d owners of %s: %w", len(owned), kind, err)
-	}
-	return `
-		with state as (
-			update ` + tables.state + ` s set windows_owed_at = null
-			from unnest($2::text[], $3::uuid[]) as o (owner_key, item)
-			where s.` + tables.item + ` = o.item
-			returning o.owner_key, ` + itemBlockState + ` as block_state
-		),
-		stamped as (
-			insert into embedding_window_states (kind, owner_key, block_state, written_at)
-			select $1::text, state.owner_key, state.block_state, now() from state
-			on conflict (kind, owner_key) do update
-			  set block_state = excluded.block_state, written_at = excluded.written_at
-		),
-		dropped as (
-			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = any($2::text[]) and id <> all($5::text[])
-		)
-		select embeddings_enqueue_window($1, w.owner || '#' || w.suffix, w.text, w.covers)
-		from jsonb_to_recordset($4::jsonb) as w (owner text, suffix text, text text, covers text[])
-	`, []any{kind, ownerKeys, items, payload, ids}, nil
-}
-
 // documentBlockState is the state of a document's blocks that its windows are stamped with
 // (WriteDocumentWindows): the version they are indexed at, over document_block_versions v. The
 // state is read from document_block_versions in the statement that writes the windows, so what

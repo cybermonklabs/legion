@@ -68,7 +68,7 @@ go_library(
 )
 
 go_test(
-    name = "workspace_partition_test",
+    name = "workspace_test",
     size = "medium",  # keep
     srcs = [
         "bookmark_test.go",
@@ -167,16 +167,6 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
-    ],
-)
-
-test_suite(
-    name = "workspace_test",
-    tests = [
-        ":workspace_partition_test",
-        ":workspace_partition_test_shard_2",
-        ":workspace_partition_test_shard_3",
-        ":workspace_partition_test_shard_4",
     ],
 )
 

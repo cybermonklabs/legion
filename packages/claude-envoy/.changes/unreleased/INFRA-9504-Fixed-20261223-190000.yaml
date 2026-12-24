@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The Bazel test harness declares tmux for its real terminal-session checks.
-time: 2026-12-23T19:00:00Z
-custom:
-  Issue: INFRA-9504

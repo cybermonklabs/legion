@@ -142,11 +142,6 @@ func newSizes(scale float64) sizes {
 	if s.WindowSessions < 2 {
 		s.WindowSessions = 2
 	}
-	// The answers read names three distinct sessions: the old one, the one with the most
-	// deliveries in the window and the one with the fewest.
-	if s.Sessions < 3 {
-		s.Sessions = 3
-	}
 	s.fitLegionHistory()
 	return s
 }

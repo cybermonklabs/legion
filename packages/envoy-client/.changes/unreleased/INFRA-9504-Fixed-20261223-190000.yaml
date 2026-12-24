@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Bazel runs transport, dispatch configuration and dispatch command tests in smaller
-  disjoint groups, preserving their existing per-target bounds and assertions.
-  Local CONNECT proxy fixtures isolate and restore inherited proxy-bypass settings.
-time: 2026-12-23T19:00:00Z
-custom:
-  Issue: INFRA-9504

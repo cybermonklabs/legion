@@ -73,10 +73,6 @@ _OMP_PARTS = {
         "interrupts": "an RPC abort",
         "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
     },
-    "extensions/card-subagent-replies-omp.test.ts": {
-        "worker_thread": "task subagent direct reply: \\[worker-thread\\]$",
-        "worker_thread_parked": "task subagent direct reply: \\[worker-thread\\] parked$",
-    },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
     },

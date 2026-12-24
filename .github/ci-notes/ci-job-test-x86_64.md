@@ -45,23 +45,15 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 The x86_64 class, `test-x86_64`, holds tests tagged `x86_64` without `browser`, including the release comparisons and the Dispatch browser tests that declare their own Chromium and PostgreSQL.
 Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
-Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test, so no other leg, nor any job, waits for the image build.
+Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
 A leg whose part is empty skips its setup, as on the arm64 legs.
 
-Where the selection holds a test that declares `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE` in `env` or `env_inherit`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py).
-The image leg therefore exists on every selection that holds a reader, and `.github/ci/test-times.json` holds the readers' times.
-A reader with a fixed `env` value declares its image loaders as inputs.
-Its test wrapper loads those images before running the test.
-Fixed-only readers remain in the daily uncached comparison because that run builds their declared inputs too.
-Readers that inherit a prepared image variable keep the existing daily withholding, since prepare builds their image through the cache.
-For an inherited image variable, the image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with `//packages/envoy:smoke_image` under `--nocache_test_results`, since a cached result loads no image into the runner's Docker.
-It then builds the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test inherits that variable.
-The prepare step reads each image it builds back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
-Both preparation targets carry `ci-shared-image`, so no route selects either as a test: selected, each would be built in prepare for itself and again in the ordinary run.
-A part that holds either fails prepare by name.
-The readers declare their image inputs, so a change to an image's inputs reaches them.
-No other leg builds the image, and no job waits for it.
-With no reader selected, the job has no image leg.
+Where the selection holds a test that inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py), so the image leg exists on every selection that holds a reader.
+The readers are the tests whose `env_inherit` names one of those variables, and `.github/ci/test-times.json` holds their times: one leg holds them.
+The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with its image target, `//packages/envoy:smoke_image`, under `--nocache_test_results`, since a cached result loads no image into the runner's Docker, and then the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test reads that.
+It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
+Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.
+No other leg builds the image, and no job waits for it. With no reader selected, the job has no image leg.
 A pull request leaves every reader out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)), so its run has no image leg.
 A reader outside the x86_64 class refuses the selection, as the image is linux/amd64.
 

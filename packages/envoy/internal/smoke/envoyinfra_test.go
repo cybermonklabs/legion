@@ -3,7 +3,6 @@
 package smoke
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -52,7 +51,6 @@ func TestEnvoyInfraInImage(t *testing.T) {
 		capped(1, 256),
 	)
 	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
-	logSmokeContainerOnFailure(t, ctx, container)
 	if err != nil {
 		t.Fatalf("start the image: %v", err)
 	}
@@ -83,36 +81,6 @@ func TestEnvoyInfraInImage(t *testing.T) {
 		}
 		assertReleaseConnectionName(t, monitorURL, releaseCommit)
 	}
-}
-
-func logSmokeContainerOnFailure(t *testing.T, ctx context.Context, container *testcontainers.DockerContainer) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !t.Failed() || container == nil {
-			return
-		}
-		id := container.GetContainerID()
-		inspect, err := container.Inspect(ctx)
-		if err != nil {
-			t.Logf("inspect container %s: %v", id, err)
-		} else {
-			t.Logf("container %s image=%q path=%q args=%q state=%+v", id, inspect.Image, inspect.Path, inspect.Args, inspect.State)
-			if inspect.Config != nil {
-				t.Logf("container %s entrypoint=%q cmd=%q user=%q", id, inspect.Config.Entrypoint, inspect.Config.Cmd, inspect.Config.User)
-			}
-		}
-		logs, err := container.Logs(ctx)
-		if err != nil {
-			t.Logf("get container %s logs: %v", id, err)
-			return
-		}
-		defer logs.Close()
-		printed, err := io.ReadAll(logs)
-		t.Logf("container %s logs:\n%s", id, printed)
-		if err != nil {
-			t.Logf("read container %s logs: %v", id, err)
-		}
-	})
 }
 
 func assertReleaseConnectionName(t *testing.T, monitorURL, commit string) {

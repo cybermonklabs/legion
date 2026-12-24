@@ -328,13 +328,13 @@
 //packages/daemon/internal/launcher:launcher_test_shard_6	medium	moderate	-
 //packages/daemon/internal/launcher:launcher_test_shard_7	medium	moderate	-
 //packages/daemon/internal/launcher:launcher_test_shard_8	medium	moderate	-
-//packages/daemon/internal/leakguard:leakguard_partition_test	medium	moderate	-	//packages/daemon/internal/leakguard:leakguard_test
-//packages/daemon/internal/leakguard:leakguard_partition_test_shard_2	medium	moderate	-	//packages/daemon/internal/leakguard:leakguard_test_shard_2
-//packages/daemon/internal/leakguard:leakguard_partition_test_shard_3	medium	moderate	-	//packages/daemon/internal/leakguard:leakguard_test_shard_3
 //packages/daemon/internal/leakguard:leakguard_prepush_bound_test	medium	moderate	-
 //packages/daemon/internal/leakguard:leakguard_prepush_session_test	medium	moderate	-
-//packages/daemon/internal/leakguard:leakguard_prepush_step_test_shard_1	medium	moderate	-	//packages/daemon/internal/leakguard:leakguard_prepush_step_test
-//packages/daemon/internal/memoryguard:memoryguard_test	small	moderate	-
+//packages/daemon/internal/leakguard:leakguard_prepush_step_test	medium	moderate	-
+//packages/daemon/internal/leakguard:leakguard_test	medium	moderate	-
+//packages/daemon/internal/leakguard:leakguard_test_shard_2	medium	moderate	-
+//packages/daemon/internal/leakguard:leakguard_test_shard_3	medium	moderate	-
+//packages/daemon/internal/memoryguard:memoryguard_test	medium	moderate	-
 //packages/daemon/internal/modeltoken:modeltoken_test	medium	moderate	-
 //packages/daemon/internal/natsauth:natsauth_test	medium	moderate	-
 //packages/daemon/internal/omprpc:omprpc_test	medium	moderate	-
@@ -392,10 +392,10 @@
 //packages/daemon/internal/workflow:workflow_test_shard_7	medium	moderate	300
 //packages/daemon/internal/workflow:workflow_test_shard_8	medium	moderate	300
 //packages/daemon/internal/workflow:workflow_test_shard_9	medium	moderate	300
-//packages/daemon/internal/workspace:workspace_partition_test	medium	moderate	-	//packages/daemon/internal/workspace:workspace_test
-//packages/daemon/internal/workspace:workspace_partition_test_shard_2	medium	moderate	-	//packages/daemon/internal/workspace:workspace_test_shard_2
-//packages/daemon/internal/workspace:workspace_partition_test_shard_3	medium	moderate	-	//packages/daemon/internal/workspace:workspace_test_shard_3
-//packages/daemon/internal/workspace:workspace_partition_test_shard_4	medium	moderate	-	//packages/daemon/internal/workspace:workspace_test_shard_4
+//packages/daemon/internal/workspace:workspace_test	medium	moderate	-
+//packages/daemon/internal/workspace:workspace_test_shard_2	medium	moderate	-
+//packages/daemon/internal/workspace:workspace_test_shard_3	medium	moderate	-
+//packages/daemon/internal/workspace:workspace_test_shard_4	medium	moderate	-
 //packages/daemon/stockgit:stockgit_test	medium	moderate	-
 //packages/daemon:codegraph_text_test	medium	moderate	120
 //packages/dispatch:build	medium	moderate	-
@@ -888,9 +888,7 @@
 //packages/envoy/internal/dispatch/dashboard:dashboard_test	medium	moderate	-
 //packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit_test	medium	moderate	-
 //packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test	medium	moderate	-
-//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_loading_refusal_test	medium	moderate	120	//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test
-//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_open_refusal_test	medium	moderate	120	//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test
-//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_silent_refusal_test	medium	moderate	120	//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test
+//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_conditional_placement_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_decisions_rebuild_test	medium	moderate	120
@@ -1065,7 +1063,7 @@
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements_test	medium	moderate	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	medium	moderate	-
 //packages/envoy/internal/dispatch/specform/ste:ste_test	medium	moderate	-
-//packages/envoy/internal/dispatch/specform:specform_test	medium	moderate	300
+//packages/envoy/internal/dispatch/specform:specform_test	medium	moderate	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	medium	long	600
 //packages/envoy/internal/dispatch/specreport:specreport_test	medium	moderate	-
 //packages/envoy/internal/dispatch/specresults:specresults_test	medium	moderate	-
@@ -1182,6 +1180,7 @@
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	medium	moderate	300
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint	medium	moderate	300
 //packages/envoy/internal/mergestate:mergestate_test	medium	moderate	-
+//packages/envoy/internal/oidc:oidc_test	small	short	60
 //packages/envoy/internal/smoke:smoke_test	medium	moderate	300
 //packages/envoy/internal/testtmp:testtmp_test	medium	moderate	-
 //packages/envoy/internal/textcheck:textcheck_cipher_deps_test	medium	long	900

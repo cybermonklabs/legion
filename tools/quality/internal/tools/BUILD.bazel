@@ -48,9 +48,11 @@ _TSC_GROUPS = {
         "TestIntegrationTscBuildThatCannotStartIsUnreadable",
         "TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences",
     ],
-    "tools_tsc_identity_test": ["TestIntegrationTscIdentityPreservesRootContainingValues"],
-    "tools_tsc_identity_boundaries_test": ["TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries"],
-    "tools_tsc_identity_refusal_test": ["TestIntegrationTscIdentityRefusesCounterfactualInputDifferences"],
+    "tools_tsc_identity_test": [
+        "TestIntegrationTscIdentityPreservesRootContainingValues",
+        "TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries",
+        "TestIntegrationTscIdentityRefusesCounterfactualInputDifferences",
+    ],
 }
 
 _TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])

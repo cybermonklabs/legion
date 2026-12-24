@@ -268,10 +268,8 @@ _TIMEOUT_FOR_SIZE = {
 _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
 _CLICKHOUSE_SERVICE = {
-    "telemetry_containers_12_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_3_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_5_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_7_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_8_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
