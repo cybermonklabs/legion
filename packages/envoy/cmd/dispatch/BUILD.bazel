@@ -555,6 +555,33 @@ _DISPATCH_TEST_PARTS = [
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
         ),
     ),
+    # The held-lines stop tests of log_exit_test.go, each in a part of its own, so that no other
+    # Dispatch works beside the ones it starts: the ordered stop it holds must end before its Log's
+    # drain deadline, which another Dispatch's work beside it can push it past.
+    dict(
+        cases = ["TestASignalledStopExitsByItsBudgetWithStandardErrorHeld"],
+        rule = dict(
+            name = "dispatch_signalled_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
+        rule = dict(
+            name = "dispatch_failed_serve_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
 ] + [
     dict(
         cases = [case],

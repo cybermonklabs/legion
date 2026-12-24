@@ -42,6 +42,7 @@ Each shard owns its PostgreSQL server and runs up to eight tests at once unless 
 The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
+The held-lines stop tests of `log_exit_test.go` stay serial, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
 Under Bazel, `dispatch_checkout_builds_test` gives it the overlaid binary one cached action built (`packages/envoy/cmd/dispatch/checkout_builds.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` the binary that action stamped and the commit it stamped it with, so neither test runs a go command there.
