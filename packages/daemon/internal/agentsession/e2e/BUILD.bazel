@@ -60,6 +60,8 @@ MEMORY_PARTS = [
     ("turns_split", "TestDriverMemoryTurnsSplit"),
     ("idle_release_run", "TestDriverMemoryIdleReleaseRun"),
     ("idle_release_split", "TestDriverMemoryIdleReleaseSplit"),
+    ("busy_release_run", "TestDriverMemoryBusyReleaseRun"),
+    ("busy_release_split", "TestDriverMemoryBusyReleaseSplit"),
     ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun"),
     ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit"),
     ("a10", "TestDriverMemoryA10"),
@@ -498,14 +500,14 @@ _A18_CONTROLS = [
     ("ignore-route-image-limits", "modelcall", "plain", "^(plain|limited)$", "model received 2 images, want 0"),
     ("ignore-anthropic-many-image-limit", "modelcall", "Anthropic_many-image_history", "^Anthropic_many-image_history$", "image 21 ended"),
     ("stop-at-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$", "prompt 2 ended context_overflow"),
-    ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$", "no model wrote the summary: context_overflow"),
+    ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$", "provider rejected an oversized request on small-window"),
     ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$", "no model wrote the summary: context_overflow"),
     ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$", "third request had 101 images"),
-    ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$", "request with image=false ended context_overflow"),
+    ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$", "provider rejected an oversized request on tool-narrow"),
     ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$", "found 1 checkpoints, want the opening and a compacted window"),
     ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$", "the 21st small-image request carried 20 images"),
-    ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$", "no model wrote the summary: context_overflow"),
-    ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "image fallback ended context_overflow on \"image-window\""),
+    ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$", "provider rejected an oversized request on small-window"),
+    ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "provider rejected an oversized request on image-window"),
 ]
 
 # Rebuild each end-to-end mutant only in the nightly job. The compile checks above stay in ordinary CI.

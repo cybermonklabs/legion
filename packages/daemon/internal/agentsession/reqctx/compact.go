@@ -234,15 +234,24 @@ func notesRevision(w Window) (string, bool, error) {
 	return notes, revised, nil
 }
 
-// The lead-ins of the summary and notes messages a compaction opens a window with.
+// The lead-ins a summary and notes message held before harness notices were labelled: a checkpoint
+// written then still opens its window with them.
 const (
-	summaryLead = "Summary of the conversation before this point:\n\n"
-	notesLead   = "Your notes document, as you last saved it:\n\n"
+	legacySummaryLead = "Summary of the conversation before this point:\n\n"
+	legacyNotesLead   = "Your notes document, as you last saved it:\n\n"
 )
+
+// unlabel is text without its header, the labelled one or the legacy one.
+func unlabel(text, header, legacy string) string {
+	if rest, ok := strings.CutPrefix(text, header); ok {
+		return rest
+	}
+	return strings.TrimPrefix(text, legacy)
+}
 
 // SummaryItem is the message that opens a window with a summary of what came before.
 func SummaryItem(summary string) event.Item {
-	item := event.Text(event.RoleUser, summaryLead+summary)
+	item := event.Text(event.RoleUser, summaryHeader+summary)
 	item.ID = summaryID
 	return item
 }
@@ -250,10 +259,16 @@ func SummaryItem(summary string) event.Item {
 // NotesItem is the message that carries the latest revision of the notes document into a window
 // whose summary or shake replaced the notes tool call that wrote it.
 func NotesItem(text string) event.Item {
-	item := event.Text(event.RoleUser, notesLead+text)
+	item := event.Text(event.RoleUser, notesHeader+text)
 	item.ID = notesID
 	return item
 }
+
+// The labelled headers of the summary and notes messages a compaction opens a window with.
+var (
+	summaryHeader = event.HarnessNotice("summary of the earlier conversation") + "\n\n"
+	notesHeader   = event.HarnessNotice("your notes document, as you last saved it") + "\n\n"
+)
 
 // The ids that mark the summary and notes messages a window opens with, so the next compaction
 // finds them.
@@ -306,9 +321,9 @@ func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum S
 	for _, item := range items {
 		switch item.ID {
 		case summaryID:
-			previous = strings.TrimPrefix(text(item.Content), summaryLead)
+			previous = unlabel(text(item.Content), summaryHeader, legacySummaryLead)
 		case notesID:
-			notes = strings.TrimPrefix(text(item.Content), notesLead)
+			notes = unlabel(text(item.Content), notesHeader, legacyNotesLead)
 		default:
 			conversation = append(conversation, item)
 		}

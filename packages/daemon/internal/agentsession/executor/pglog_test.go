@@ -1,8 +1,10 @@
 package executor
 
 import (
+	"context"
 	"crypto/sha256"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,11 +19,13 @@ import (
 
 // pgLog is the log a rig's executor writes to: the harness log itself, on a database of the
 // test's own, where the test plays the driver (a lease whose epoch it moves, planned calls) and
-// reads back what Postgres holds.
+// reads back what Postgres holds. appends are the kinds each of the executor's AppendResult calls
+// carried, by session.
 type pgLog struct {
 	*sessionlog.PG
-	mu     sync.Mutex
-	epochs map[uuid.UUID]int64
+	mu      sync.Mutex
+	epochs  map[uuid.UUID]int64
+	appends map[uuid.UUID][][]event.Kind
 }
 
 func newTestLog(t *testing.T) *pgLog {
@@ -35,7 +39,28 @@ func newTestLog(t *testing.T) *pgLog {
 	if _, err := l.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return &pgLog{PG: l, epochs: map[uuid.UUID]int64{}}
+	return &pgLog{PG: l, epochs: map[uuid.UUID]int64{}, appends: map[uuid.UUID][][]event.Kind{}}
+}
+
+func (p *pgLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	seqs, err := p.PG.AppendResult(ctx, sid, evs...)
+	if err == nil {
+		kinds := make([]event.Kind, len(evs))
+		for i, ev := range evs {
+			kinds[i] = ev.Kind
+		}
+		p.mu.Lock()
+		p.appends[sid] = append(p.appends[sid], kinds)
+		p.mu.Unlock()
+	}
+	return seqs, err
+}
+
+// appendsOf is the kinds of each AppendResult the log took for session sid, in order.
+func (p *pgLog) appendsOf(sid uuid.UUID) [][]event.Kind {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.appends[sid])
 }
 
 // session creates a session of the test's own, with its lease at epoch 1.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	_ "golang.org/x/image/webp"
 )
 
@@ -57,10 +58,11 @@ func admissionTextTokens(text string) int {
 	return max((len(text)+3)/4, symbols)
 }
 
+var noVisionMarkerFixed = len(event.HarnessNotice(imageMarkerPrefix + "0000 () " + noVisionReason + imageMarkerSuffix))
+
 // NoVisionImageTokens estimates the text marker, with room for four ordinal digits.
 func NoVisionImageTokens(mediaType string) int {
-	const fixed = len(imageMarkerPrefix + "0000 () " + noVisionReason + imageMarkerSuffix)
-	return (fixed + utf8.RuneCountInString(mediaType) + 3) / 4
+	return (noVisionMarkerFixed + utf8.RuneCountInString(mediaType) + 3) / 4
 }
 
 func imageConfig(data string) (image.Config, error) {
