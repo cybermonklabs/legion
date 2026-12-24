@@ -1,13 +1,3 @@
-/**
- * The inventories that `bun run inventories` writes to tests/fixtures/, which no checkout commits:
- * each generator, run as that script runs it, writes an inventory whose members, parsed and
- * written again with every object's keys sorted by code point and no whitespace, have the count
- * and SHA-256 below. Those are the count and the digest, in the same form, of the file of the same
- * name that commit 4f778736 holds, which the readers of these inventories were written against. A
- * generator that drops, adds or changes a member fails both, which the second row of each
- * inventory shows on the run's own output with its last member dropped.
- */
-
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,11 +6,9 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 interface Inventory {
-  /** The generator under tests/fixtures/, and the file `bun run inventories` writes with it. */
   readonly generator: string;
   readonly count: number;
   readonly sha256: string;
-  /** The members of the parsed output, and the output with its last member dropped. */
   readonly members: (output: unknown) => readonly unknown[];
   readonly withoutLast: (output: unknown) => unknown;
 }
@@ -71,7 +59,6 @@ function byCodePoint(a: string, b: string): number {
   return left.length - right.length;
 }
 
-/** value as JSON with no whitespace, each object's keys sorted by code point. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -81,7 +68,6 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The count and SHA-256 that the check holds an inventory's output to. */
 function judge(inventory: Inventory, output: unknown): { count: number; sha256: string } {
   return {
     count: inventory.members(output).length,
@@ -89,7 +75,6 @@ function judge(inventory: Inventory, output: unknown): { count: number; sha256: 
   };
 }
 
-/** The output of the generator, run into a fresh directory as `bun run inventories` runs it. */
 function generate(inventory: Inventory): unknown {
   const out = join(makeDirectory(inventory.generator), `${inventory.generator}.json`);
   const run = spawnSync(

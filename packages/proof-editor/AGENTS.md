@@ -35,10 +35,3 @@ Dispatch's document editor.
   It needs `go` on the `PATH`, because it builds pmdoc's test binary to put to Go each document whose reading the bound changes.
   It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.
-
-- `bun run inventories`, run in `packages/proof-editor`, writes the two inventories no checkout commits into `tests/fixtures/`, whose `.gitignore` lists them: `inline-unicode-boundaries.json`, 192 paragraphs of a strong, emphasis or strikethrough mark beside Unicode whitespace other than a space, each with its seed, and `inline-touching-edges.json`, 1,863 paragraphs of touching and nested marks.
-  `tests/fixtures/inline-unicode-boundaries.ts` and `tests/fixtures/inline-touching-edges.ts` write them, each to the path it is given, and Bazel builds the same files as `//packages/proof-editor:inventories`.
-  `tests/inventories.test.ts` holds each generator's output to a count and a SHA-256, so a change to what a generator writes changes them in the same change.
-
-- `bun scripts/touching-marks-probe/gen-trees.ts <out.json>`, run in `packages/proof-editor`, writes 24,058 paragraphs of touching and nested strong, emphasis and strikethrough marks from a fixed seed.
-  `gen-u0085-trees.ts` and `gen-first-set.ts` write two smaller fixed sets likewise, marks beside U+0085, U+000B or a symbol outside the Basic Multilingual Plane, and `inline-touching-edges.ts` takes 64 of its trees from them.

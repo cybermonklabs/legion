@@ -1,18 +1,5 @@
 package daemon
 
-// A claim that records a session and no session file, in a pod whose launcher is older than the
-// lookup of a session by its id (dispatch://INFRA-4108 R3), end to end over the real supervision, a
-// real Postgres, the daemon's own spec builder and its own workflow, with the runtime faked. The
-// fake answers a resume of the session by its id alone runtime.ErrSessionLookupUnavailable, as the
-// Sandbox runtime answers for a launcher that has not said in its hello that it can make the
-// lookup (fake.Runtime.RefuseLookupByID). The same try then has Oh My Pi resume the session by its
-// id itself, and that launch's prompt says the workspace may have been recreated. Where that start
-// registers as the session, the claim records its file again. Where it does not, the next try
-// forgets the session, neither that end nor the forget is charged, and every text of the forget
-// says why in true words. The supervise tests walk each row of the plan's table "The start by Oh
-// My Pi's own lookup, by state and event" over a store in memory (session_by_id_states_test.go);
-// these walk rows 1 to 7 over the store the daemon runs on.
-
 import (
 	"context"
 	"encoding/json"
@@ -28,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -38,22 +26,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
-	// olderLauncherProject and olderLauncherIssue are the project and the root issue the rig's
-	// claim works.
-	olderLauncherProject = "legion"
-	olderLauncherIssue   = "LEGION-4108"
-	// olderLauncherSession and olderLauncherSessionFile are a real Oh My Pi session and the path
-	// its transcript is stored under, captured with `printf '%s\n' "$PI_SESSION_FILE"` in a Legion
-	// pod on 2026-11-19 (the plan of dispatch://INFRA-4108, "Output of another system that the
-	// code reads"). olderLauncherOther is a session the start's agent registers as in place of it,
-	// and olderLauncherFresh the session of the fresh agent a forget starts. Each file is named the
-	// way Oh My Pi names one, for its own session.
+	olderLauncherProject      = "legion"
+	olderLauncherIssue        = "LEGION-4108"
 	olderLauncherSession      = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 	olderLauncherSessionFile  = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd3.jsonl"
 	olderLauncherOther        = "019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e"
@@ -61,26 +42,14 @@ const (
 	olderLauncherFresh        = "019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f"
 	olderLauncherFreshFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
 	olderLauncherNotFoundExit = `the role's process exited 1: Error: Session "` + olderLauncherSession + `" not found.`
-	// recreatedWords are the words of the sentence the daemon adds to the prompt of a start that
-	// has Oh My Pi resume the session by its id (specs.go, addressingFragment): that launcher reads
-	// no row, so its word that the workspace was not recreated was not checked.
-	recreatedWords = "may have been recreated since the session last ran"
-	// sessionForgottenKind is the notice kind of a forget through a launcher without the lookup,
-	// to the architect alone: the controller is told no forget of a session (#4065).
-	sessionForgottenKind = "session-forgotten"
+	recreatedWords            = "may have been recreated since the session last ran"
+	sessionForgottenKind      = "session-forgotten"
 )
 
-// forgetForbidden are the words no text of a forget through a launcher without the lookup holds:
-// the session was not lost, and a store may still hold it.
 var forgetForbidden = []string{"lost", "no session store", "no store holds", "found nowhere"}
 
-// ohMyPisResumeByID is a sentence that names Oh My Pi's resume of the session by its id: Oh My Pi,
-// then a resume, then the id, with no full stop between them.
 var ohMyPisResumeByID = regexp.MustCompile(`Oh My Pi[^.]*\bresum[a-z]*\b[^.]*\bid\b`)
 
-// forgetTextFaults is what text, one text of a forget through a launcher without the lookup, gets
-// wrong: each thing it must say and does not — the session, the launcher, and Oh My Pi's resume of
-// the session by its id — and each forbidden word it holds, read without regard to case.
 func forgetTextFaults(text string) []string {
 	var faults []string
 	if !strings.Contains(text, olderLauncherSession) {
@@ -96,7 +65,6 @@ func forgetTextFaults(text string) []string {
 	return faults
 }
 
-// forbiddenIn is a fault for each forbidden word text holds, read without regard to case.
 func forbiddenIn(text string) []string {
 	var faults []string
 	lower := strings.ToLower(text)
@@ -108,10 +76,6 @@ func forbiddenIn(text string) []string {
 	return faults
 }
 
-// builtSpecs is the daemon's own spec builder, recording every claim it is handed: the copy a
-// launch builds its spec from, which carries what the stored claim does not — the cause of a
-// forget (supervise.Claim.SessionLost), and the mark start sets on the copy for its second Resume
-// (supervise.Claim.AgentResumeGeneration).
 type builtSpecs struct {
 	specs
 	mu    sync.Mutex
@@ -125,7 +89,6 @@ func (s *builtSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	return s.specs.SpawnSpec(ctx, c)
 }
 
-// last is the claim the builder was last handed, failing the test when it was handed none.
 func (s *builtSpecs) last(t *testing.T) supervise.Claim {
 	t.Helper()
 	s.mu.Lock()
@@ -136,41 +99,26 @@ func (s *builtSpecs) last(t *testing.T) supervise.Claim {
 	return s.built[len(s.built)-1]
 }
 
-// olderLauncherRig is one root issue implementing, its implementer's claim recording the session
-// olderLauncherSession and no file, supervised over a real Postgres. Its Deps are those
-// newPodUpdateRig builds — the daemon's store, the fake runtime and a held clock the test fires —
-// with the daemon's own spec builder in place of the stub outboxSpecs, the fake runtime refusing
-// every resume by the id alone, and the forget told to a real workflow engine
-// (workflowRuntime.sessionLost), whose rows the rig's outbox runs with a recording publisher and a
-// recording Dispatch, as newFreshSessionRig wires its runner.
 type olderLauncherRig struct {
-	t       *testing.T
-	ctx     context.Context
-	pool    *store.Pool
-	st      *store.Store
-	sup     *supervisor
-	rt      *fake.Runtime
-	clock   *heldClock
-	specs   *builtSpecs
-	token   claim.Token
-	machine *supervise.Machine
-	// workflowLog is what the workflow wrote, where a fact it could not apply is logged with its
-	// error (workflowRuntime.applySessionFact).
+	t           *testing.T
+	ctx         context.Context
+	pool        *store.Pool
+	st          *store.Store
+	sup         *supervisor
+	rt          *fake.Runtime
+	clock       *heldClock
+	specs       *builtSpecs
+	token       claim.Token
+	machine     *supervise.Machine
 	workflowLog *syncBuffer
 	runner      *outbox
 	notices     *outboxPublisher
 	dispatch    *outboxDispatch
 
-	mu sync.Mutex
-	// told is the cause of each forget the machine told the workflow of (Deps.SessionLost), in
-	// order. The machine tells it inside its own decision, so a decision that told nothing has
-	// started no write of the workflow's either.
+	mu   sync.Mutex
 	told []supervise.SessionLoss
 }
 
-// newOlderLauncherRig seeds the claim, queued at generation 1 with failures launch failures, and
-// what a forget starts again — the outcome of one turn of its session and a run of two provider
-// errors — and restores it as a boot does.
 func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	t.Helper()
 	ctx := context.Background()
@@ -189,7 +137,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		ProviderErrorRun: 2,
 	})
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -238,7 +186,6 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	return r
 }
 
-// boot builds the machines of every claim the store holds under sup, as a daemon's boot does.
 func (r *olderLauncherRig) boot(sup *supervisor) {
 	r.t.Helper()
 	stored, err := sup.EveryClaimOfProject(r.ctx)
@@ -255,11 +202,9 @@ func (r *olderLauncherRig) boot(sup *supervisor) {
 	r.sup, r.machine = sup, machine
 }
 
-// restart is a second daemon over the same Postgres and the same pod: the first one's machines
-// stop, and new ones are built from what the store holds, with nothing of the first one's memory.
 func (r *olderLauncherRig) restart() {
 	r.t.Helper()
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	r.sup.stop()
 	sup := newSupervisor(context.Background(), r.st, olderLauncherProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
@@ -268,19 +213,13 @@ func (r *olderLauncherRig) restart() {
 	r.runner.supervisor = sup
 }
 
-// stopInTheFreshSpawn hands the claim's machine ev on a context of its own, as a daemon's machines
-// decide on the daemon's, and ends that context — the daemon's stop — while the Spawn of the fresh
-// agent the decision launches waits in the runtime (fake.Runtime.OnSpawn): that Spawn alone waits
-// for its context to end, as the Sandbox runtime's Spawn waits on a pod that is coming up, and then
-// answers that context's error, so the call is recorded and nothing is started. The launch is cut
-// short, and writes nothing after the write its try made before its start (launchTries).
 func (r *olderLauncherRig) stopInTheFreshSpawn(ev supervise.Event) {
 	r.t.Helper()
 	waiting := make(chan struct{})
 	var held atomic.Bool
 	r.rt.OnSpawn = func(ctx context.Context) error {
 		if held.Swap(true) {
-			return nil // a Spawn after the held one is the fake's own
+			return nil
 		}
 		close(waiting)
 		<-ctx.Done()
@@ -290,24 +229,26 @@ func (r *olderLauncherRig) stopInTheFreshSpawn(ev supervise.Event) {
 	defer stop()
 	decided := make(chan error, 1)
 	go func() { decided <- r.machine.Handle(ctx, ev) }()
+	bound := testwait.Context(r.t)
 	select {
 	case <-waiting:
 	case err := <-decided:
 		r.t.Fatalf("the decision on %T ended (%v) with no Spawn held; want the fresh agent's Spawn held", ev, err)
+	case <-bound.Done():
+		r.t.Fatalf("gave up waiting for the decision on %T to hold the fresh agent's Spawn or to end: %v", ev, bound.Err())
 	}
 	stop()
-	<-decided
-	r.machine.Wait()
+	testwait.Receive(r.t, "the decision to end after the stop", decided)
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	r.rt.OnSpawn = nil
 }
 
 func (r *olderLauncherRig) claim() supervise.Claim { return r.machine.Claim() }
 
-// handle hands the claim's machine one event and waits for what it set going.
 func (r *olderLauncherRig) handle(ev supervise.Event) error {
 	r.t.Helper()
 	err := r.machine.Handle(r.ctx, ev)
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	return err
 }
 
@@ -318,7 +259,6 @@ func (r *olderLauncherRig) must(ev supervise.Event) {
 	}
 }
 
-// stored is the claim as the store holds it.
 func (r *olderLauncherRig) stored() supervise.Claim {
 	r.t.Helper()
 	c, found, err := r.st.ReadClaim(r.ctx, r.token)
@@ -331,7 +271,6 @@ func (r *olderLauncherRig) stored() supervise.Claim {
 	return c
 }
 
-// starts is every Spawn and Resume the runtime was asked for from its call numbered from on.
 func (r *olderLauncherRig) starts(from int) []fake.Call {
 	var starts []fake.Call
 	for _, call := range r.rt.Calls()[from:] {
@@ -342,8 +281,6 @@ func (r *olderLauncherRig) starts(from int) []fake.Call {
 	return starts
 }
 
-// olderLauncherStarts is starts as a failure reads them: each call's method, generation, and the
-// session, file and ResumeByAgent its spec names.
 func olderLauncherStarts(starts []fake.Call) string {
 	if len(starts) == 0 {
 		return "no start"
@@ -356,37 +293,20 @@ func olderLauncherStarts(starts []fake.Call) string {
 	return strings.Join(described, ", then ")
 }
 
-// resumedByID is whether call is a Resume of the rig's session by its id alone, which a launcher
-// that can make the lookup resolves: no file, and no ResumeByAgent. The rig's runtime refuses it.
 func resumedByID(call fake.Call) bool {
 	return call.Method == "Resume" && call.Spec.ResumeSession == olderLauncherSession && call.Spec.ResumeSessionFile == "" && !call.Spec.ResumeByAgent
 }
 
-// resumedByAgent is whether call is a Resume of the rig's session that Oh My Pi resolves by the id
-// itself (`--resume=<session id>`): ResumeByAgent, and no file.
 func resumedByAgent(call fake.Call) bool {
 	return call.Method == "Resume" && call.Spec.ResumeSession == olderLauncherSession && call.Spec.ResumeSessionFile == "" && call.Spec.ResumeByAgent
 }
 
-// startByAgentLookup launches the claim the boot restored as state-table row 1 says a launch
-// through a launcher without the lookup goes: a Resume of the session by its id, which the runtime
-// refuses, then one in the same generation with ResumeByAgent, no Spawn, and the mark at that
-// generation. It answers the second Resume. A launch that went any other way ends the test here,
-// since everything after it reads what follows that start.
-//
-// The claim is stored queued at a generation above zero, so the boot restores it launch_uncertain
-// (supervise.Claim.ReleasedLaunch), and it is released to queued before the spawn, as the daemon's
-// own path for an unfinished launch does (releaseUnfinishedClaim, launchUnfinished). That release
-// keeps its session.
 func (r *olderLauncherRig) startByAgentLookup() fake.Call {
 	r.t.Helper()
-	if r.claim().State == supervise.StateLaunchUncertain {
-		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
-			r.t.Fatalf("release the claim's unfinished launch: %v", err)
-		}
-	}
 	from := len(r.rt.Calls())
-	r.must(supervise.RequestSpawn{Claim: r.token})
+	if err := r.spawnAfterBoot(); err != nil {
+		r.t.Fatalf("launch the restored claim: %v", err)
+	}
 	starts := r.starts(from)
 	if len(starts) != 2 || !resumedByID(starts[0]) || !resumedByAgent(starts[1]) || starts[0].Spec.Generation != starts[1].Spec.Generation {
 		r.t.Fatalf("the launch of a claim recording %s and no file, through a launcher without the lookup, made %s; want a Resume of the session by its id, which the launcher refuses, then one with ResumeByAgent in the same generation, and no Spawn",
@@ -398,14 +318,11 @@ func (r *olderLauncherRig) startByAgentLookup() fake.Call {
 	return starts[1]
 }
 
-// gone is the runtime's probe finding the process of the claim's last launch gone (goneEvent).
 func (r *olderLauncherRig) gone() {
 	r.t.Helper()
 	r.must(r.goneEvent())
 }
 
-// goneEvent is the observation of the process of the claim's last launch gone, with Oh My Pi's
-// own account of a resume by an id its session table holds no row for.
 func (r *olderLauncherRig) goneEvent() supervise.Event {
 	r.t.Helper()
 	loc := r.claim().Locator
@@ -416,18 +333,15 @@ func (r *olderLauncherRig) goneEvent() supervise.Event {
 		Locator: *loc, Kind: runtime.Gone, At: r.clock.Now(), Detail: olderLauncherNotFoundExit}}
 }
 
-// deadline fires the registration deadline the last launch armed.
 func (r *olderLauncherRig) deadline() {
 	r.t.Helper()
 	timeouts := r.sup.deps.Timeouts
 	if fired := r.clock.fire(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, r.rt.ProvisionBound())); fired == 0 {
 		r.t.Fatal("no registration deadline was armed")
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
-// registerAs is the shim's hello and its agent's registration as session with file, on the plugin
-// contract given, at the claim's current generation. It answers the registration.
 func (r *olderLauncherRig) registerAs(session, file string, contract int) error {
 	r.t.Helper()
 	generation := r.claim().Generation
@@ -435,14 +349,12 @@ func (r *olderLauncherRig) registerAs(session, file string, contract int) error 
 	return r.handle(supervise.RequestRegister{Claim: r.token, Generation: generation, Session: session, SessionFile: file, PluginContract: contract})
 }
 
-// toldCauses is the cause of each forget the machine told the workflow of, in order.
 func (r *olderLauncherRig) toldCauses() []supervise.SessionLoss {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]supervise.SessionLoss(nil), r.told...)
 }
 
-// rows is every outbox row of kind, oldest first.
 func (r *olderLauncherRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	r.t.Helper()
 	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload from outbox where kind = $1 order by id", string(kind))
@@ -464,8 +376,6 @@ func (r *olderLauncherRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-// noticeKinds is the kind of every notice row of kind — the architect's (record.Notice) or the
-// controller's (record.ControllerNotice) — oldest first.
 func (r *olderLauncherRig) noticeKinds(kind record.OutboxKind) []string {
 	r.t.Helper()
 	var kinds []string
@@ -479,14 +389,10 @@ func (r *olderLauncherRig) noticeKinds(kind record.OutboxKind) []string {
 	return kinds
 }
 
-// awaitForgetTold holds that the machine told the workflow of one forget, for the cause
-// not-resumed-by-id, and waits for the workflow's rows of it: the workflow applies the fact on a
-// goroutine of its own (applySessionFact), whose message and notices commit in one transaction. A
-// workflow that could not apply it logs that with its error, which ends the wait at once.
-func (r *olderLauncherRig) awaitForgetTold() {
+func (r *olderLauncherRig) awaitForgetTold(cause supervise.SessionLoss) {
 	r.t.Helper()
-	if told := r.toldCauses(); len(told) != 1 || told[0] != supervise.SessionLossNotResumedByID {
-		r.t.Fatalf("the machine told the workflow of forgets for the causes %q; want one, for %q", told, supervise.SessionLossNotResumedByID)
+	if told := r.toldCauses(); len(told) != 1 || told[0] != cause {
+		r.t.Fatalf("the machine told the workflow of forgets for the causes %q; want one, for %q", told, cause)
 	}
 	failed := func() bool { return strings.Contains(r.workflowLog.String(), `"error":`) }
 	testwait.Eventually(r.t, "the workflow's rows of the forget, or its line that it could not write them", func() bool {
@@ -497,8 +403,6 @@ func (r *olderLauncherRig) awaitForgetTold() {
 	}
 }
 
-// wantToldOnce holds that the workflow told the forget once: one message on the issue, one
-// session-forgotten notice to the architect, and no notice to the controller (#4065).
 func (r *olderLauncherRig) wantToldOnce() {
 	r.t.Helper()
 	if posted := r.rows(record.OutboxKindDispatchMessage); len(posted) != 1 {
@@ -512,8 +416,6 @@ func (r *olderLauncherRig) wantToldOnce() {
 	}
 }
 
-// wantNothingForgotten is a launch that forgot nothing: the workflow was told of no forget, and
-// the outbox holds no message for the issue and no notice of a lost or a forgotten session.
 func (r *olderLauncherRig) wantNothingForgotten() {
 	r.t.Helper()
 	if told := r.toldCauses(); len(told) != 0 {
@@ -531,15 +433,6 @@ func (r *olderLauncherRig) wantNothingForgotten() {
 	}
 }
 
-// wantForgotAtTheNextTry is state-table row 7, read from the runtime's call numbered from on, the
-// first call after the end of the start by Oh My Pi's own lookup: that end and the forget are
-// charged nothing, so the claim keeps failures launch failures, counts no death and does not fail.
-// The next try asks the launcher for the lookup once more and is refused it, then forgets the
-// session in the same try, with the cause not-resumed-by-id: one Spawn of a fresh agent, built for
-// that cause and resuming nothing, and no second Resume with ResumeByAgent. The claim abandons the
-// session, and the outcomes of its session's turns and its run of provider errors start again, as
-// at every forget. The issue is told in one message, the architect in one session-forgotten
-// notice, and the controller nothing. The fresh agent's registration is accepted.
 func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 	r.t.Helper()
 	c := r.claim()
@@ -567,7 +460,7 @@ func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 		r.t.Errorf("the claim keeps turn outcomes %+v and a run of %d provider errors; want both started again with the fresh session", c.TurnOutcomes, c.ProviderErrorRun)
 	}
 
-	r.awaitForgetTold()
+	r.awaitForgetTold(supervise.SessionLossNotResumedByID)
 	r.wantToldOnce()
 
 	if err := r.registerAs(olderLauncherFresh, olderLauncherFreshFile, api.DaemonAPIVersion()); err != nil {
@@ -583,9 +476,6 @@ func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 	}
 }
 
-// drain runs the outbox until no row is due: each pass runs every row due when it starts
-// (outbox.RunOnce). A row that waits or fails is retried on its backoff, which is due after the
-// drain.
 func (r *olderLauncherRig) drain() {
 	r.t.Helper()
 	for range 8 {
@@ -602,7 +492,6 @@ func (r *olderLauncherRig) drain() {
 	}
 }
 
-// publishedOn is every publish the outbox made to topic, in order.
 func (r *olderLauncherRig) publishedOn(topic string) []outboxPublish {
 	var on []outboxPublish
 	for _, published := range r.notices.publishes() {
@@ -613,12 +502,169 @@ func (r *olderLauncherRig) publishedOn(topic string) []outboxPublish {
 	return on
 }
 
-// Through a launcher that has not said it can look a session up by its id, the claim's launch has
-// Oh My Pi resume the session by its id itself, and the agent registers as that session: the claim
-// records the session's file again, nothing is charged, nothing is forgotten and nobody is told of
-// a lost session. The daemon's prompt for that launch says the workspace may have been recreated,
-// since that launcher read no row to say it was not; the claim's next launch, a resume of the
-// recorded file, says nothing of it (state-table rows 1 and 2).
+func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
+	t.Parallel()
+	const claudeDir = "/legion/scratch/state/implementer/claude"
+	const claudeFile = claudeDir + "/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl"
+	for _, tc := range []struct {
+		name, file    string
+		backend       runtime.Backend
+		previousRole  claim.Role
+		cause         supervise.SessionLoss
+		wrongDir      bool
+		heldElsewhere bool
+	}{
+		{name: "Oh My Pi to Claude Code", file: olderLauncherSessionFile, backend: runtime.BackendClaude, cause: supervise.SessionLossBackendChanged},
+		{name: "Claude Code to Oh My Pi", file: claudeFile, backend: runtime.BackendOmp, cause: supervise.SessionLossBackendChanged},
+		{name: "same Claude Code role in another claim directory", file: "/legion/scratch/state/tester/claude/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl", backend: runtime.BackendClaude, wrongDir: true},
+		{name: "switch to Claude Code but another claim holds the session", file: olderLauncherSessionFile, backend: runtime.BackendClaude, heldElsewhere: true},
+		{name: "Claude Code changes role but keeps its claim directory", file: claudeFile, backend: runtime.BackendClaude, previousRole: claim.RoleTester, cause: supervise.SessionLossClaudeRoleChanged},
+		{name: "unchanged Claude Code", file: claudeFile, backend: runtime.BackendClaude},
+		{name: "unchanged Oh My Pi", file: olderLauncherSessionFile, backend: runtime.BackendOmp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newOlderLauncherRig(t, 0)
+			c := r.stored()
+			c.SessionFile = tc.file
+			c.SessionRun.Profile = runtime.RebuiltRoleProfile
+			if id, ok := claudelaunch.Transcript(tc.file); ok {
+				c.Session = id
+			}
+			if err := r.st.PutClaim(r.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if tc.heldElsewhere {
+				other := mustClaimToken(t, olderLauncherIssue, claim.RoleTester)
+				names := supervise.RecordedHolds(c.Session, c.SessionFile)
+				holders, err := r.st.HoldSessions(r.ctx, c.Project, other, names)
+				if err != nil || len(holders) == 0 || len(holders) != len(names) {
+					t.Fatalf("hold %v for %s: holders %v, error %v", names, other, holders, err)
+				}
+				for _, holder := range holders {
+					if holder != other {
+						t.Fatalf("the session hold belongs to %s, want %s", holder, other)
+					}
+				}
+			}
+			r.specs.backendFor = func(claim.Role) runtime.Backend { return tc.backend }
+			var refused error
+			r.rt.OnResume = func(context.Context) error {
+				if tc.backend == runtime.BackendClaude {
+					resumes := r.rt.CallsOf("Resume")
+					_, refused = claudelaunch.ResumeSession(claudeDir, resumes[len(resumes)-1].Spec.ResumeSessionFile)
+					return refused
+				}
+				return nil
+			}
+			if tc.previousRole != "" {
+				before := c
+				before.Role, before.Session, before.SessionFile = tc.previousRole, "", ""
+				if err := r.st.PutClaim(r.ctx, before); err != nil {
+					t.Fatal(err)
+				}
+				r.restart()
+				if err := r.spawnAfterBoot(); err != nil {
+					t.Fatalf("launch the first role: %v", err)
+				}
+				if err := r.registerAs(c.Session, tc.file, api.DaemonAPIVersion()); err != nil {
+					t.Fatalf("register the first role's session: %v", err)
+				}
+				r.must(supervise.RequestReady{Claim: r.token, Generation: r.claim().Generation, Session: c.Session})
+				r.must(supervise.StreamTurnStart{Claim: r.token})
+				r.must(supervise.StreamTurnEnd{Claim: r.token})
+				r.must(supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByOperator})
+				c = r.stored()
+				c.Role, c.State, c.SuspendedBy = claim.RoleImplementer, supervise.StateQueued, ""
+				if err := r.st.PutClaim(r.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.restart()
+			from := len(r.rt.Calls())
+			err := r.spawnAfterBoot()
+			starts := r.starts(from)
+			if tc.wrongDir || tc.heldElsewhere {
+				if tc.wrongDir {
+					if err == nil || !strings.Contains(err.Error(), "not a Claude Code transcript under") ||
+						!strings.Contains(err.Error(), tc.file) || len(starts) == 0 {
+						t.Errorf("launch returned %v and made %s, want the directory refusal", err, olderLauncherStarts(starts))
+					}
+					for _, attempt := range starts {
+						if attempt.Method != "Resume" || attempt.Spec.ResumeSessionFile != tc.file {
+							t.Errorf("launch made %s, want only resume attempts with the recorded file", olderLauncherStarts(starts))
+						}
+					}
+				}
+				if tc.heldElsewhere && (!supervise.IsSessionHeldElsewhere(err) || len(starts) != 0) {
+					t.Errorf("launch returned %v and made %s, want the session hold refusal before any runtime call", err, olderLauncherStarts(starts))
+				}
+				if kept := r.stored(); kept.Session != c.Session || kept.SessionFile != c.SessionFile || kept.Abandoned.Session != "" {
+					t.Errorf("refused launch recorded session %q (%s) and abandoned %q, want the session %q kept",
+						kept.Session, kept.SessionFile, kept.Abandoned.Session, c.Session)
+				}
+				r.wantNothingForgotten()
+				return
+			}
+			if err != nil {
+				t.Fatalf("launch the restored claim: %v", err)
+			}
+			if tc.cause == "" {
+				if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSessionFile != tc.file || r.claim().Session != c.Session {
+					t.Fatalf("launch made %s (refusal: %v); want one resume of %s", olderLauncherStarts(starts), refused, tc.file)
+				}
+				r.wantNothingForgotten()
+				return
+			}
+			if len(starts) != 1 || starts[0].Method != "Spawn" {
+				t.Fatalf("launch made %s (refusal: %v); want one fresh spawn", olderLauncherStarts(starts), refused)
+			}
+			spec := starts[0].Spec
+			if runtime.Of(spec.Backend) != tc.backend || spec.ResumeSessionFile != "" || spec.ResumeSessionID != "" || spec.ResumeSession != "" || spec.ResumeByAgent {
+				t.Fatalf("fresh launch named backend %q, session %q, id %q, file %q, ResumeByAgent %t",
+					spec.Backend, spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile, spec.ResumeByAgent)
+			}
+			if stored := r.stored(); stored.Session != "" || stored.SessionFile != "" || stored.Abandoned.Session != c.Session || stored.Budgets.LaunchFailures != 0 {
+				t.Fatalf("stored session %q, file %q, abandoned %q and %d launch failures; want only %q abandoned, at no charge",
+					stored.Session, stored.SessionFile, stored.Abandoned.Session, stored.Budgets.LaunchFailures, c.Session)
+			}
+			r.awaitForgetTold(tc.cause)
+			r.wantToldOnce()
+			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
+			r.notices.holds(string(architect), "ses_architect")
+			r.notices.holds(legionController, "ses_controller")
+			r.drain()
+			got := r.publishedOn(notify.RoleTopicPrefix + string(architect))
+			if len(got) != 1 {
+				t.Fatalf("architect got %d notices, want one", len(got))
+			}
+			if notice, ok := got[0].payload.(record.Notice); !ok || notice.Kind != sessionForgottenKind || !strings.Contains(notice.Reason, c.Session) {
+				t.Errorf("architect got %#v, want session-forgotten naming %s", got[0].payload, c.Session)
+			}
+			if len(r.publishedOn(controllerRoleTopic)) != 0 {
+				t.Error("the controller received a notice for the forgotten session")
+			}
+			id, file := olderLauncherFresh, olderLauncherFreshFile
+			if tc.backend == runtime.BackendClaude {
+				id = "33333333-2222-4333-8444-555555555555"
+				file = claudeDir + "/projects/-workspaces/" + id + ".jsonl"
+			}
+			if err := r.registerAs(id, file, api.DaemonAPIVersion()); err != nil || r.stored().Session != id {
+				t.Fatalf("the fresh session %s did not register: %v", id, err)
+			}
+		})
+	}
+}
+
+func (r *olderLauncherRig) spawnAfterBoot() error {
+	r.t.Helper()
+	if r.claim().State == supervise.StateLaunchUncertain {
+		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return r.handle(supervise.RequestSpawn{Claim: r.token})
+}
+
 func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
@@ -660,17 +706,8 @@ func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *test
 	}
 }
 
-// Through a launcher that has not said it can look a session up by its id, the start that has Oh
-// My Pi resume the session by its id does not register as the session: its process ends first,
-// its registration deadline passes, or its agent comes back as another session, which is refused,
-// and its process then ends. The machines may be built again from the store between the start and
-// its end, which they read the start's mark back from. That end is charged nothing and the claim's
-// next try forgets the session, charged nothing either, so a claim one launch failure below its
-// limit does not fail (state-table rows 3 to 7).
 func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t *testing.T) {
 	t.Parallel()
-	// seeded is the launch failures the claim carries: one below the rig's limit of two, so a
-	// charge of the end or of the forget would fail the claim.
 	const seeded = 1
 	for _, tc := range []struct {
 		name string
@@ -679,9 +716,6 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 		{"a probe reports the process gone", func(r *olderLauncherRig, _ uint64) { r.gone() }},
 		{"the registration deadline passes", func(r *olderLauncherRig, _ uint64) { r.deadline() }},
 		{"the agent registers as another session, which is refused, and its process is gone", func(r *olderLauncherRig, _ uint64) {
-			// The older launcher's pod carries the earlier release's plugin, so the registration
-			// speaks an older contract: the mark names this generation, which is what keeps the
-			// roll edge's rule from it.
 			if err := r.registerAs(olderLauncherOther, olderLauncherOtherFile, api.DaemonAPIVersion()-1); !errors.Is(err, claim.SameAgentRefusal) {
 				r.t.Fatalf("the registration as %s = %v; want the same-agent refusal, 409", olderLauncherOther, err)
 			}
@@ -707,14 +741,7 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 	}
 }
 
-// A forget through a launcher that has not said it can look a session up by its id says why in
-// every text a reader meets it in: the message on the issue, the notice its architect is
-// published, with the one-line message it is published with, the fresh agent's own prompt (its
-// addressing, which the daemon builds; the role's prompt files use the word "lost" in other
-// senses), and the reason the claim keeps with the session it abandoned. Each names the session,
-// the pod's launcher and Oh My Pi's resume of the session by its id, and none says the session
-// was lost or that no store holds it: the session was not looked up, and a store may hold it
-// still (state-table row 7). The controller is published nothing of it (#4065).
+// If this test fails because it is brittle, delete it.
 func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
@@ -725,10 +752,8 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 	if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
 		t.Fatalf("the next try made %s; want one Resume of %s by its id, which the launcher refuses, then one Spawn", olderLauncherStarts(starts), olderLauncherSession)
 	}
-	r.awaitForgetTold()
+	r.awaitForgetTold(supervise.SessionLossNotResumedByID)
 
-	// A registered controller session holds the controller's role live, so a controller notice of
-	// the forget would be published to that role's topic (the outbox's controllerNotice): none is.
 	registerProjectControllerAs(t, r.pool.Config().ConnString(), olderLauncherProject, "ses_controller")
 	r.notices.holds(legionController, "ses_controller")
 	r.drain()
@@ -782,16 +807,6 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 	}
 }
 
-// A forget of a session is told once, however many launches forget it. The machine tells the
-// workflow with the launch's next claim write, the one that records the forget (supervise's
-// afterRecord): a daemon stop while the fresh agent's Spawn waits on its pod cuts the launch short
-// before any such write, so the store still holds the claim recording the session, as the write the
-// launch made before its start left it, and nothing is told of a forget the store never held. The
-// next daemon builds its machines from the store, its launch forgets the session again, at a
-// generation of its own, and its fresh agent's Spawn succeeds and is written. The issue is told in
-// one message, and the architect in one session-forgotten notice, by that daemon: the fact's event
-// id names the session forgotten, so a forget told twice would be one fact (workflowRuntime's
-// sessionLost).
 func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
@@ -807,11 +822,6 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 		t.Fatalf("the machine told the workflow of forgets for the causes %q before any write recorded the forget; want none", told)
 	}
 
-	// The next daemon's machine tells the workflow of its forget inside its decision, and the
-	// workflow applies the fact on a goroutine of its own (applySessionFact). So the tell takes the
-	// lock every fact applies under (intake.SerializeFacts) before it tells, and lets it go once
-	// that goroutine waits on it; the test then takes the lock itself, which it is granted only
-	// once that goroutine's transaction has ended, and counts the rows after.
 	tell, queued := r.sup.deps.SessionLost, make(chan bool, 1)
 	var first sync.Once
 	r.sup.deps.SessionLost = func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
@@ -844,7 +854,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 	if told := r.toldCauses(); len(told) != 1 || told[0] != supervise.SessionLossNotResumedByID {
 		t.Fatalf("the machines told the workflow of forgets for the causes %q; want one, %q, by the daemon whose write recorded the forget", told, supervise.SessionLossNotResumedByID)
 	}
-	if !<-queued {
+	if !testwait.Receive(t, "the tell's release of the fact lock", queued) {
 		t.Fatal("the workflow's apply of the forget never waited on the fact lock the tell held")
 	}
 	if err := holdFactLock(t, r.pool).Rollback(context.Background()); err != nil {

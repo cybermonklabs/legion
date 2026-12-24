@@ -1,28 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Writes the first set's 2,231 trees of marks beside a symbol outside the Basic Multilingual Plane,
- * U+000B or U+0085.
- *
- *   bun scripts/touching-marks-probe/gen-first-set.ts <out.json>
- *
- * Run it in packages/proof-editor.
- *
- * Each entry is {name, block, doc, params}, as gen-trees.ts writes them, over gen-trees.ts's kinds.
- * The shapes, in this order, each named by its first word:
- * - R3: a symbol outside the Basic Multilingual Plane alone between two marked runs;
- * - R3c: three marked runs with such a symbol between each two;
- * - R3n: R3 nested in an outer mark;
- * - L2: a mark that opens or closes on U+000B or U+0085 in or around a link, in a paragraph, and
- *   for one shape also in a list item or a quote;
- * - C3: a chain after a mark beside U+0085 or U+000B. Its 400 `C3 touching` trees are x, a first
- *   mark, U+0085 or U+000B unmarked, a second mark over d, strong over e, and y.
- * A text node may carry at most one strong and one emphasis; a tree that would hold two is left
- * out. It draws no random numbers: it enumerates fixed lists in a fixed order, so every run writes
- * the same trees in the same order.
- *
- * firstSetTrees builds the trees, so scripts/engine-parity/probe-trees.ts takes the same set from
- * it.
- */
 import { writeFileSync } from "node:fs";
 import type { Block } from "./probe-files";
 
@@ -59,7 +35,6 @@ const KINDS: { readonly [kind in Kind]: Mark } = {
   D: { type: "strike_through" },
 };
 const KIND_LIST: readonly Kind[] = ["S*", "S_", "E*", "E_", "D"];
-// The order the schema keeps a text node's marks in.
 const ORDER: { readonly [type: string]: number } = {
   link: 0,
   emphasis: 1,
@@ -71,7 +46,6 @@ const LINK: Mark = { type: "link", attrs: { href: "https://e.x", title: null } }
 const LINK2: Mark = { type: "link", attrs: { href: "https://f.x", title: null } };
 const ASTRAL = ["\u{1D11E}", "\u{1F600}", "\u{10400}", "\u{1FFFE}", "\u{10FFFF}", "\u{20000}"];
 
-/** A text node of t under kinds and the extra marks (links), or null where two share a type. */
 function text(t: string, kinds: readonly Kind[] = [], extra: readonly Mark[] = []): Text | null {
   const types = kinds.map((kind) => KINDS[kind].type);
   if (new Set(types).size !== types.length) return null;
@@ -81,7 +55,6 @@ function text(t: string, kinds: readonly Kind[] = [], extra: readonly Mark[] = [
   return marks.length > 0 ? { type: "text", text: t, marks } : { type: "text", text: t };
 }
 
-/** The code points of s, each as U+ and four or more hexadecimal digits. */
 function cn(s: string): string {
   return [...s]
     .map((ch) => `U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`)

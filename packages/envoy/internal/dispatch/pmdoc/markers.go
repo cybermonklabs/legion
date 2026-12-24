@@ -15,10 +15,6 @@ const (
 	MarkerBullet  MarkerKind = "bullet list"
 )
 
-// BlockMarker is one block marker. Level carries a heading's level; Number carries an ordered
-// item's own number, the one the renderer writes before its text; Other reports a list item
-// written with its list kind's other marker (`*`, `)`), as a list beside a list of its kind is
-// (otherListMarkers).
 type BlockMarker struct {
 	Kind   MarkerKind
 	Level  int
@@ -45,9 +41,6 @@ var (
 	leadingBulletMarker  = regexp.MustCompile(`^[ \t]*[-*+][ \t]+`)
 )
 
-// LeadingBlockMarker reports the block marker markdown opens with and how many bytes of markdown
-// it spans, so a caller can tell the marker apart from the text that follows it. Leading spaces
-// belong to the marker: a nested item's replacement carries the indent its level renders with.
 func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	if match := leadingHeadingMarker.FindStringSubmatch(markdown); match != nil {
 		return BlockMarker{Kind: MarkerHeading, Level: len(match[1])}, len(match[0])
@@ -61,9 +54,6 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	return BlockMarker{}, 0
 }
 
-// MarkerAt returns the marker of the textblock whose own text begins at position, and reports
-// false anywhere else. Only a replacement landing where the renderer has just written a marker
-// can repeat it; one landing mid-block is ordinary text.
 func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
 	var marker BlockMarker
 	found := false
@@ -86,13 +76,9 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	if node.Type == "heading" {
 		return BlockMarker{Kind: MarkerHeading, Level: HeadingLevel(node)}
 	}
-	// Only a paragraph can be carrying a list item's marker: a code block's first line follows a
-	// fence, and its content is literal.
 	if node.Type != "paragraph" {
 		return BlockMarker{}
 	}
-	// A list item renders its marker before its first child only; every later child of the same
-	// item is indented under it.
 	if len(path) < 2 || path[len(path)-1] != 0 {
 		return BlockMarker{}
 	}
@@ -113,11 +99,9 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 }
 
 type TextblockAt struct {
-	Node *Node
-	// Ancestors are the nodes around it, the nearest first and the document last.
+	Node      *Node
 	Ancestors []*Node
-	// Content is the range its content covers.
-	Content Range
+	Content   Range
 }
 
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
@@ -137,16 +121,11 @@ func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 	return at, found
 }
 
-// OneLine reports whether the textblock is written on one markdown line - a heading, or a table
-// cell's paragraph - where a hard break would end the block.
 func (at TextblockAt) OneLine() bool {
 	parent := at.Ancestors[0]
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
 }
 
-// SetHeadingLevel returns a copy of doc with the level of the heading whose own text begins at
-// position set to level. A `replace` that carried a heading marker through `find` is renaming the
-// heading, so a different level in its replacement is how the caller says "and make it that one".
 func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	var target []int
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
@@ -171,8 +150,6 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	return out, nil
 }
 
-// HeadingMarker returns the ATX marker a quote carries to select a heading by its text, or the
-// empty string when it carries none. The level is not matched, only the heading-ness.
 func HeadingMarker(quote string) string {
 	marker := atxHeadingMarker.FindString(quote)
 	if marker == quote {
@@ -183,8 +160,6 @@ func HeadingMarker(quote string) string {
 
 var unbalancedInlineDelimiters = []string{"**", "`"}
 
-// UnbalancedInlineMark reports the inline delimiter a quote opens and never closes. Such a quote
-// can never match the text as rendered, so the miss is about the quote, not the document.
 func UnbalancedInlineMark(quote string) (string, bool) {
 	for _, delimiter := range unbalancedInlineDelimiters {
 		if countUnescaped(quote, delimiter)%2 == 1 {

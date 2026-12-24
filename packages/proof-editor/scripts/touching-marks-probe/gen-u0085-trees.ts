@@ -1,22 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Writes the 1,050 two-mark trees beside U+0085 and U+000B: two touching marks of every pair of
- * kinds over a pair of words of which one or both are one character, with U+0085 (NEL) or U+000B
- * (VT) right before the marks, right after them, or on both sides.
- *
- *   bun scripts/touching-marks-probe/gen-u0085-trees.ts <out.json>
- *
- * Run it in packages/proof-editor.
- *
- * Each entry is {name, block, doc, params}, as gen-trees.ts writes them, with block null. The
- * paragraph is x, the first word under the first mark, the second word under the second mark, and
- * y, with the character after x, before y, or both. A name is
- * `C4 <before|after|both> <NEL|VT> <first>|<second> <word>|<word>`, over gen-trees.ts's kinds. It
- * draws no random numbers: it enumerates fixed lists in a fixed order, so every run writes the same
- * trees in the same order.
- *
- * u0085Trees builds the trees, so scripts/engine-parity/probe-trees.ts takes the same set from it.
- */
 import { writeFileSync } from "node:fs";
 
 type Kind = "S*" | "S_" | "E*" | "E_" | "D";
@@ -70,7 +52,6 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["\u{1F600}", "e"],
 ];
 
-/** A text node of t, under kind's mark where one is given. */
 function text(t: string, kind?: Kind): Text {
   if (kind === undefined) return { type: "text", text: t };
   return { type: "text", text: t, marks: [KINDS[kind]] };
@@ -82,7 +63,6 @@ export function u0085Trees(): Tree[] {
     for (const first of KIND_LIST) {
       for (const second of KIND_LIST) {
         for (const words of WORDS) {
-          // Where the character stands: after x, before y, or both.
           const sides = {
             before: [`x${c}`, "y"],
             after: ["x", `${c}y`],

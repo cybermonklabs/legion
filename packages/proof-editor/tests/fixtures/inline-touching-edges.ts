@@ -1,41 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Writes the 1,863 paragraphs of touching and nested strong, emphasis and strikethrough marks, each
- * as its runs and the reading both readers must give back.
- *
- *   bun tests/fixtures/inline-touching-edges.ts <out.json>
- *
- * Run it in packages/proof-editor; `bun run inventories` writes
- * tests/fixtures/inline-touching-edges.json with it, which .gitignore beside this file lists, and
- * tests/inventories.test.ts holds its output to a count and a SHA-256.
- *
- * A tree is {name, block?, runs, reading}: each run is a text and its marks, each mark its type
- * and, for strong and emphasis, the marker it is held with; block is `blockquote` or `list_item`
- * where the paragraph stands in a quote or in a bullet list's one list item. The reading is the
- * paragraph's text and each mark's [from, to) over it in code points, runs of one type joined
- * whatever their markers, ordered by start and then by type. A kind is S* or S_ (strong held with
- * `*` or `_`), E* or E_ (emphasis likewise) or D (strikethrough). The sets, in this order:
- * - Y, 640: two marks of two types, touching or one nested in the other, with an edge character
- *   (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at the start or end of the second mark's words.
- * - Z, 330: a mark whose only text is `*`, `_`, `~`, `**`, a backslash or a backtick, touching
- *   another mark, alone between letters or in a list item, and two list items of mixed markers.
- * - R4, 27: nine paragraphs of marks that differ only in their stored marker, with a space or a
- *   tab in a mark that also holds words, each in a paragraph, a quote and a list item.
- * - R3, 57: chains of three and four touching strong and emphasis marks, and nine paragraphs of
- *   a backslash, a nested mark or U+FEFF at a junction.
- * - R, 742: four touching marks; a literal backslash before a letter at a junction or right before
- *   a run; a symbol outside the Basic Multilingual Plane, a flag or a ZWJ sequence alone between
- *   two runs; a mark nested at the edge of another, whose only character stands beside a joined
- *   run; and U+FEFF at a junction.
- * - A strong over `x`, `y` and a space, held with `*`, `_` and `*`, touching an emphasis over
- *   U+1F600; and five touching marks whose first strong closes after a literal tilde before U+0085.
- * - C4, 44: trees of scripts/touching-marks-probe/gen-u0085-trees.ts, a strong and an emphasis
- *   touching over words of one or two characters, with U+0085 before them, after them or both.
- *   C3, 20: trees of gen-first-set.ts, a mark, U+0085 and two touching marks after it. Each keeps
- *   the name its generator gives it.
- * - Literal `$x$` under strong, touching emphasis held with `_`.
- * It draws no random numbers, so every run writes the same trees in the same order.
- */
 import { writeFileSync } from "node:fs";
 import { firstSetTrees } from "../../scripts/touching-marks-probe/gen-first-set";
 import { u0085Trees } from "../../scripts/touching-marks-probe/gen-u0085-trees";
@@ -88,16 +51,13 @@ const R_EDGES: readonly (readonly [string, string])[] = [
 ];
 const NEL = "\u0085";
 
-/** A run of text under kinds' marks. */
 const t = (text: string, ...kinds: Kind[]): Run => ({
   text,
   marks: kinds.map((kind) => KINDS[kind]),
 });
 
-/** Every ordered pair of kinds whose marks are of two types. */
 const PAIRS = ALL.flatMap((a) => ALL.filter((b) => b[0] !== a[0]).map((b) => [a, b] as const));
 
-/** The reading of runs: their text, and each mark's ranges in code points, one type's runs joined. */
 function reading(runs: readonly Run[]): Tree["reading"] {
   const marks: [string, number, number][] = [];
   const open = new Map<string, [string, number, number]>();
@@ -118,7 +78,6 @@ function reading(runs: readonly Run[]): Tree["reading"] {
   return { text: runs.map((run) => run.text).join(""), marks };
 }
 
-/** A node of a tree of the probe generators, as far as probeRuns reads it. */
 interface ProbeNode {
   readonly type: string;
   readonly text?: string;
@@ -129,7 +88,6 @@ interface ProbeNode {
   readonly content?: readonly ProbeNode[];
 }
 
-/** The runs of a tree of the probe generators, which must hold one paragraph of text and no block. */
 function probeRuns(tree: {
   readonly name: string;
   readonly block: unknown;
@@ -151,7 +109,6 @@ function probeRuns(tree: {
   });
 }
 
-/** The nine paragraphs of R4 by their number, each run its text and kinds. */
 const R4: readonly (readonly [number, readonly (readonly [string, ...Kind[]])[]])[] = [
   [108, [["x", "S_", "E*"], ["More", "S_", "E_"], ["\t", "E_"], ["d"]]],
   [
@@ -227,8 +184,6 @@ const R4: readonly (readonly [number, readonly (readonly [string, ...Kind[]])[]]
   ],
 ];
 
-/** The trees of gen-u0085-trees.ts that C4 holds: the U+0085 trees of a strong and an emphasis,
- *  by the markers of the first and the second mark, each set of words and the sides it keeps. */
 const C4: { readonly [markers: string]: readonly (readonly [string, readonly string[]])[] } = {
   "**": [
     ["d|e", ["before", "after", "both"]],
@@ -262,7 +217,6 @@ const C4_PAIRS: readonly (readonly [Kind, Kind])[] = [
   ["E_", "S_"],
 ];
 
-/** The `C3 touching U+0085` trees of gen-first-set.ts that C3 holds: kinds and the first word. */
 const C3: readonly string[] = [
   "S*|E* a~",
   "S*|E* ~a",

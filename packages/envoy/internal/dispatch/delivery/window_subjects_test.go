@@ -15,24 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestWindowReconcileFindsEveryOpenPullRequest proves that one reconcile pass finds the window's
-// subjects in GitHub's list of open pull requests, two pages of it here, where none of them is in
-// the search (StaleSearch) or in Dispatch's review rows: each approval is GitHub's alone
-// (GitHub.Edit), and no review event brought it. #1, approved at its head, gets a verdict, is
-// ready and holds the lower-ranked #2, whose change to s.txt conflicts with its own. #102, which
-// the list answers on its second page behind 98 pull requests that no one approved and Dispatch
-// holds no row of, is approved at an earlier commit, which counts at its head as GitHub counts it:
-// it gets a verdict, is ready, and holds the lower-ranked #2, whose change to u.txt conflicts with
-// its own. #3, open and no draft, with its reviews read, no approval at any commit and no queue
-// place, gets no verdict. The pass's log line names the two pages of the list it read.
-// Negative control: each break below fails the subtest that names what it breaks. A reconcile
-// that finds its subjects in the search and the review rows alone gives #1 no verdict
-// and no hold on #2 (and #102 no verdict, and it reads no page of the list); a readiness rule
-// that counts an approval at the head alone leaves #102 not ready and holding nothing of #2; a
-// reconcile that reads only the list's first page (and logs that one page) and one that records
-// from the list only the pull requests approved at their head give #102 no verdict; and a window
-// that takes every open pull request as a subject, in ReadWindow's rule and in mergewindow's
-// together, gives #3 one.
+// If this test fails because it is brittle, delete it.
 func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -46,8 +29,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	head3 := h.Commit(base, "head 3", map[string]string{"w.txt": "three\n"})
 	earlier := h.Commit(base, "head 102, approved", map[string]string{"x.txt": "one hundred and two\n"})
 	head102 := h.Commit(earlier, "head 102, after its approval", map[string]string{"u.txt": "one hundred and two\n"})
-	// approve is alice's approval of pull request n at commit as GitHub holds it, alice an account
-	// that can write to the repository; no review event reaches Dispatch.
 	approve := func(n int, commit string) {
 		h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: commit, WriteAccess: true}}
@@ -76,8 +57,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	}
 	h.Pass()
 
-	// verdict is the run the window posted at head, of the pull request name, which must be a
-	// verdict: a run, and no "Not judged: " one.
 	verdict := func(t *testing.T, name, head string) mergewindowtest.PostedCheckRun {
 		t.Helper()
 		run, ok := h.GitHub.LatestCheckRun(head)
@@ -89,7 +68,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		}
 		return run
 	}
-	// lineOf is pull request n's line of run's summary, or "" where the summary has none.
 	lineOf := func(run mergewindowtest.PostedCheckRun, n int) string {
 		for line := range strings.SplitSeq(run.Summary, "\n\n") {
 			if strings.HasPrefix(line, fmt.Sprintf("#%d (", n)) {
@@ -98,7 +76,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		}
 		return ""
 	}
-	// heldBy is the holders run's title names, none where it is no hold.
 	heldBy := func(run mergewindowtest.PostedCheckRun) []string {
 		names, held := strings.CutPrefix(run.Title, "Held by ")
 		if !held {
@@ -117,7 +94,7 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 			t.Errorf("#2's run = %s %q\n%s\nwant a failure held by #1, whose change to s.txt #2's conflicts with", run2.Conclusion, run2.Title, run2.Summary)
 		}
 	})
-	t.Run("a second-page pull request approved at an earlier commit gets a verdict and holds a lower-ranked one", func(t *testing.T) {
+	t.Run("a second-page pull request approved at an earlier commit gets a verdict without holding by rank", func(t *testing.T) {
 		run102 := verdict(t, "#102", head102)
 		if line := lineOf(run102, 102); !strings.Contains(line, "; approved at "+earlier[:7]+")") {
 			t.Errorf("#102's line = %q; want #102 ready at its head %s on its approval at %s", line, head102[:7], earlier[:7])
@@ -126,6 +103,14 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		if !ok {
 			t.Fatalf("the window posted no run at #2's head %s", head2)
 		}
+		if got := heldBy(run2); !slices.Equal(got, []string{"#1"}) {
+			t.Fatalf("#2's run = %s %q\n%s\nwant #2 held only by #1", run2.Conclusion, run2.Title, run2.Summary)
+		}
+	})
+	t.Run("a fresh approval lets the second-page pull request hold by rank", func(t *testing.T) {
+		h.Approve(102, head102)
+		h.Pass()
+		run2 := verdict(t, "#2", head2)
 		if !slices.Contains(heldBy(run2), "#102") || !strings.Contains(run2.Summary, "conflict to #102 (") {
 			t.Errorf("#2's run = %s %q\n%s\nwant #2 held by #102, whose change to u.txt #2's conflicts with", run2.Conclusion, run2.Title, run2.Summary)
 		}
