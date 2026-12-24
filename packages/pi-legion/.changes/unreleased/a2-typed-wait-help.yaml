@@ -1,0 +1,4 @@
+kind: Changed
+body: The A2 `declare_wait` tool explains how to wait for the answer to one Dispatch ask or for a named child issue's status.
+custom:
+  Issue: INFRA-3570

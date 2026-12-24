@@ -226,6 +226,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
+- For an A2 architect, the runtime reads the work record with its project-bound credential before launch.
+  Dispatch's canonical parent relationship determines the architect kind, not the daemon's compatibility tree.
+  The daemon's session engine sees launch identities, not the resolved work.
+
 - A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.

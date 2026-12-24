@@ -1636,7 +1636,13 @@ export function createLegionTool(deps: {
     ...tool,
     description:
       (reporting ? `${REPORT_WORK_DESCRIPTION} ` : "") +
-      "Call declare_wait with a new waitId and a nonempty endsOn list. Reuse the waitId only to retry the same declaration after a lost reply. Use read_build to inspect builds.",
+      "Call declare_wait with waiting_on and a wake_at deadline. " +
+      "To wait for events, also supply a new waitId and a nonempty endsOn list. " +
+      "For a deadline-only wait, omit both waitId and endsOn. " +
+      "Reuse the waitId only to retry the same declaration after a lost reply. " +
+      "For a person's answer use {type: 'ask.answered', id: ASK_ID}. " +
+      "For a child's status use {type: 'issue.status_changed', id: CHILD_KEY}. " +
+      "Use read_build to inspect the plugin build and the contract version reported by the daemon.",
     parameters: z.object({
       op: z.enum(reporting ? workerOps : architectOps),
       waiting_on: phaseOp.waiting_on,

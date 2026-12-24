@@ -441,6 +441,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
 	}
 	owned := maps.Clone(runtimeOwned)
+	delete(owned, runtime.ArchitectKindVariable)
 	maps.Copy(owned, composed)
 	told := map[string]bool{}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
@@ -465,6 +466,19 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	}
 	if ownedNames["PUBLIC_LEAK_CHECK"] {
 		t.Error("PUBLIC_LEAK_CHECK is in ownedNames, so a spec that points its pane at another copy of the check is refused")
+	}
+}
+
+func TestArchitectPaneUsesResolvedKind(t *testing.T) {
+	t.Parallel()
+	spec := testSpec()
+	spec.Role = claim.RoleArchitect
+	spec.Session.Mode = "a2"
+	spec.Tree = spec.Issue
+	spec.ResolvedArchitectKind = "child"
+	pairs := panePairs(spec, PaneInputs{}, nil)
+	if !slices.Contains(pairs, "LEGION_ARCHITECT_KIND=child") || slices.Contains(pairs, "LEGION_ARCHITECT_KIND=root") {
+		t.Fatalf("pane pairs = %v; want child as resolved by Dispatch", pairs)
 	}
 }
 

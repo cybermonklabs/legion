@@ -2974,11 +2974,15 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
   });
 }
 
-test("an A2 architect declares a typed obligation wait", async () => {
+test.each([
+  { type: "work.obligation_opened" },
+  { type: "ask.answered", id: "1494c83a-cac2-4353-b228-ca237830e649" },
+  { type: "issue.status_changed", id: "LEGION-209" },
+])("an A2 architect declares a $type wait", async (predicate) => {
   const active = claimSession("architect");
   if (active.kind !== "architect") throw new Error("the fixture must hold an architect claim");
   const golden = waitGolden();
-  const endsOn = [{ type: "work.obligation_opened" }];
+  const endsOn = [predicate];
   const waitId = "wait-for-worker-report";
   const posted: unknown[] = [];
   const client = createLegionDaemonClient("http://daemon.test", {
@@ -3011,7 +3015,8 @@ test("an A2 architect declares a typed obligation wait", async () => {
     waitId,
     endsOn,
   };
-  expect((tool.parameters as z.ZodType).safeParse(params).success).toBe(true);
+  const schema = tool.parameters as z.ZodType;
+  expect(schema.parse(params)).toEqual(params);
   const answer = await tool.execute("", params, undefined, undefined, context());
   expect(answer.isError).not.toBe(true);
   expect(posted).toEqual([
@@ -3026,7 +3031,7 @@ test("an A2 architect declares a typed obligation wait", async () => {
     },
   ]);
   expect(declared).toEqual([]);
-  const { waitId: _id, endsOn: _predicates, ...clockOnly } = params;
+  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
   for (const invalid of [
     { ...clockOnly, endsOn },
     { ...clockOnly, waitId },
@@ -3036,11 +3041,17 @@ test("an A2 architect declares a typed obligation wait", async () => {
     expect(rejected.isError).toBe(true);
   }
   expect(posted).toHaveLength(1);
+  expect(schema.parse(clockOnly)).toEqual(clockOnly);
   const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
   expect(clockAnswer.isError).not.toBe(true);
-  expect(posted[1]).toMatchObject({ waitingOn: "a worker report" });
-  expect(posted[1]).not.toHaveProperty("endsOn");
-  expect(posted[1]).not.toHaveProperty("waitId");
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual({
+    claimToken: active.claimToken,
+    sessionId: active.sessionID,
+    secret: active.secret,
+    waitingOn: "a deadline",
+    wakeAt: golden.wait.wakeAt,
+  });
   expect(declared).toEqual([]);
 });
 
