@@ -66,6 +66,19 @@ func attemptsCheckRun(number, j int, name, conclusion string, k int, started, co
 	return run
 }
 
+func attemptsWorkflowJob(head string, attempt rulesWorkflowRun, run map[string]any) map[string]any {
+	return map[string]any{
+		"action": "completed",
+		"workflow_job": map[string]any{
+			"id": run["id"], "run_id": attempt.ID, "run_attempt": attempt.RunAttempt, "head_sha": head, "name": run["name"],
+			"status": run["status"], "conclusion": run["conclusion"], "started_at": run["started_at"], "completed_at": run["completed_at"],
+		},
+		"repository":   rulesRepository(rulesRepo),
+		"installation": map[string]any{"id": rulesInstallations[rulesRepo]},
+		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
+	}
+}
+
 func attemptsCICheck(id, name string) string {
 	return rulesCheckBlock(id, fmt.Sprintf("when=%q ci_check=%q ", "before_merge", name), "The job "+name+" passes at the head.")
 }
@@ -896,6 +909,46 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "requested", rerunSecond)
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "completed", rerunSecond)
 		server.requireStoredAsResults(t, issue, "c-build", rerunHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(rerunLate, 2), 10))
+	})
+
+	const placedLate = 103
+	placedHead := attemptsHead(placedLate)
+	placedFirst := attemptsWorkflowRun(placedLate, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00"))
+	placedSecond := placedFirst
+	placedSecond.RunAttempt, placedSecond.RunStartedAt = 2, attemptsAt("09:30:00")
+	placedRuns := []map[string]any{
+		attemptsCheckRun(placedLate, 1, attemptsBuild, "failure", 1, attemptsAt("09:00:10"), attemptsAt("09:05:00")),
+		attemptsCheckRun(placedLate, 2, attemptsBuild, "success", 1, attemptsAt("09:30:10"), attemptsAt("09:35:00")),
+	}
+
+	t.Run("a one-job suite whose attempt-2 job a workflow_job delivery placed, and whose check_suite counts one run, reads ambiguous, then passes once its late attempt-2 workflow_run lands", func(t *testing.T) {
+		server.github.setRuns(rulesRepo, placedHead, placedRuns...)
+		server.github.setWorkflowRuns(rulesRepo, placedHead, placedSecond)
+		issue := server.attemptsIssue(t, "A re-run whose job's attempt is known before its workflow run's", attemptsCICheck("c-build", attemptsBuild))
+		server.openPullRequestAt(t, issue, rulesRepo, placedLate, placedHead, datedBack)
+		server.listener.postWorkflowRun(t, rulesRepo, placedHead, placedLate, "requested", placedFirst)
+		server.listener.postWorkflowRun(t, rulesRepo, placedHead, placedLate, "completed", placedFirst)
+		for _, run := range placedRuns {
+			server.listener.postCheckRun(t, rulesRepo, placedHead, placedLate, "completed", run)
+		}
+		server.listener.postGitHubWebhook(t, "workflow_job", attemptsWorkflowJob(placedHead, placedSecond, placedRuns[1]))
+		server.listener.postCheckSuites(t, rulesRepo, placedHead, placedLate, placedRuns[1])
+		placed := attemptsCheckRunID(placedLate, 2)
+		testwait.Until(t, fmt.Sprintf("the record of #%d to place run %d in attempt 2", placedLate, placed), func() (string, bool) {
+			state, _ := attemptsRecord(t, records, placedLate, placedHead)
+			for id, attempt := range state.JobAttempts {
+				if int64(id) == placed && attempt == 2 {
+					return "placed", true
+				}
+			}
+			return fmt.Sprintf("job attempts %v", state.JobAttempts), false
+		})
+		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: placedHead, Check: "c-build", Want: attemptsAmbiguous})
+
+		server.attemptsSettled(t, records, issue, placedLate, placedHead)
+		server.listener.postWorkflowRun(t, rulesRepo, placedHead, placedLate, "requested", placedSecond)
+		server.listener.postWorkflowRun(t, rulesRepo, placedHead, placedLate, "completed", placedSecond)
+		server.requireStoredAsResults(t, issue, "c-build", placedHead, "pass", "success", "ci-run:"+strconv.FormatInt(placed, 10))
 	})
 
 	const dispatched = 98
