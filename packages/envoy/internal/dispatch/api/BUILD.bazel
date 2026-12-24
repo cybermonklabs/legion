@@ -186,9 +186,16 @@ ISSUE_LIST_CORPORA = [
     "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
     "TestEachV2IssueFilterReadsOnlyItsOwnRows",
     "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled",
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0",
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1",
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2",
     "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
+    "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
     "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
     "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
+    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
+    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",
     "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
 ]
 
@@ -588,7 +595,7 @@ go_test_part(
     name = "api_issue_list_test",
     size = "medium",
     timeout = "moderate",
-    of = "api_test",
+    of = "api_norace_test",
     args = [
         "-test.run",
         anchored(ISSUE_LIST_CORPORA),
@@ -599,7 +606,6 @@ go_test_part(
         _API_ENV,
         DISPATCH_API_ISSUE_LIST_CORPORA = "1",
     ),
-    services = ["postgres"],
     shared = True,
     tags = [
         "resources:memory:9600",

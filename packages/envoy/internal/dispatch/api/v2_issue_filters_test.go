@@ -1699,12 +1699,46 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 // any text not in the table), reads each under every credential kind over AccessTree, verifies
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
-// a negative control showing it leaks PB's issues to the non-member.
+// a negative control showing it leaks PB's issues to the non-member. Six tests read the rows, each
+// on a corpus of its own: this one and its parts 2 to 6, each the rows whose place in the
+// inventory falls to it (v2InventoryParts), so that none holds Bazel's 60 s case cap. This one
+// also holds the table to the builder and runs the 404 and the negative control.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, new filters
 // are 400 QUERY_KEY_UNKNOWN, and /api/v2/projects/PB/issues answers 200 to non-member).
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 0)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart2(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 1)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart3(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 2)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart4(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 3)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart5(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 4)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
+}
+
+const v2InventoryParts = 6
+
+func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
 
 	roster := &fakeRoster{}
@@ -2129,7 +2163,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	}
 
 	builtTexts := builtV2IssueListTexts(rig.served)
-	if len(builtTexts) > 0 {
+	if part == 0 && len(builtTexts) > 0 {
 		listed := map[string]bool{}
 		for _, row := range inventory {
 			listed[row.name] = true
@@ -2296,8 +2330,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range inventory {
-		if !row.stored {
+	mine := func(at int) bool { return at%v2InventoryParts == part }
+	for at, row := range inventory {
+		if !row.stored && mine(at) {
 			checkRow(row)
 		}
 	}
@@ -2306,18 +2341,21 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		reading.filled.Store(false)
 		reading.rereadAt.Store(0)
 	}
-	for _, row := range inventory {
-		if row.stored {
+	for at, row := range inventory {
+		if row.stored && mine(at) {
 			checkRow(row)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
 		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
 	}
-	for _, row := range inventory {
-		if row.stored {
+	for at, row := range inventory {
+		if row.stored && mine(at) {
 			checkRow(row)
 		}
+	}
+	if part != 0 {
+		return
 	}
 
 	t.Run("private-project-route-404-matches-missing-project", func(t *testing.T) {
