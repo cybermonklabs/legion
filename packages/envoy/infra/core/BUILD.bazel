@@ -11,6 +11,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
@@ -20,7 +21,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
 
-# The migration gate checks that it can read the exact auth.conf that Render writes.
 # keep
 exports_files(
     ["testdata/authorization-callout.golden"],
@@ -225,6 +225,7 @@ go_test(
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
+        "layout_listener_own_keys_live_test.go",
         "layout_todays_operations_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",

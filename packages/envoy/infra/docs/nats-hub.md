@@ -1141,6 +1141,34 @@ it makes only an absent bucket, leaves a bucket that is there as it is, and need
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
 
+### The stream barriers' release
+
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of the context records without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The upgrade:
+
+- replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
+
+- leaves each `aws:NatsService` task as it is, since that service renders only the rules the deployment writes into its `authorization`;
+
+- rolls each `gcp:ClusteredNatsHub` once, one pod at a time, whatever its users, through the pod template's new annotation `envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)): each client reconnects at least once, and at most once per server.
+
+Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
+Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
+`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+
+The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
+They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
+A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
+
+The way back.
+Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.
+End such a rollback with a rollout restart of the hub's pods; the instruction is no proof that a restart occurred.
+A hub rolled back past this release and forward again before that roll reached every pod keeps a pod that never left this release's revision, which Kubernetes reuses with its hash when the StatefulSet goes forward, so `barrier-read` passes that pod though its deny rests on reloads alone.
+That is accepted for the two barrier subjects only, also past the first hold, since a stored barrier message moves no floor; retirement and every other subject need a forced and observed restart, or a proof read from the live configuration.
+Once a stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, roll neither the hub's pin nor the auth service back below this release until that capture is removed: the deny is what keeps every identity but the held operator off the barriers.
+And never roll the auth service back below this release while any hub's render carries a layout step's tag (`accountLayout`): an earlier auth service reads no tag and places every client in the one account `BROKER_NATS_ACCOUNT` names, `$G` by default, which has lost JetStream under a layout step.
+
 ### Moving the hub's nats-server
 
 nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an
@@ -1258,34 +1286,6 @@ fault run at its pushed head, rebased on the module move, with the hooks ported,
 the minimum in a later push. Once the minimum is set, a hub upgrade to any later NATS release
 passes with no release of the services, and a rollback below the minimum is refused unless it is
 to a listed patched build.
-
-### The stream barriers' release
-
-The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of the context records without an explicit deny of each ([The hub's users](#the-hubs-users)).
-So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
-The upgrade:
-
-- replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
-
-- leaves each `aws:NatsService` task as it is, since that service renders only the rules the deployment writes into its `authorization`;
-
-- rolls each `gcp:ClusteredNatsHub` once, one pod at a time, whatever its users, through the pod template's new annotation `envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)): each client reconnects at least once, and at most once per server.
-
-Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
-Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
-
-The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
-They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
-A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
-
-The way back.
-Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.
-End such a rollback with a rollout restart of the hub's pods; the instruction is no proof that a restart occurred.
-A hub rolled back past this release and forward again before that roll reached every pod keeps a pod that never left this release's revision, which Kubernetes reuses with its hash when the StatefulSet goes forward, so `barrier-read` passes that pod though its deny rests on reloads alone.
-That is accepted for the two barrier subjects only, also past the first hold, since a stored barrier message moves no floor; retirement and every other subject need a forced and observed restart, or a proof read from the live configuration.
-Once a stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, roll neither the hub's pin nor the auth service back below this release until that capture is removed: the deny is what keeps every identity but the held operator off the barriers.
-And never roll the auth service back below this release while any hub's render carries a layout step's tag (`accountLayout`): an earlier auth service reads no tag and places every client in the one account `BROKER_NATS_ACCOUNT` names, `$G` by default, which has lost JetStream under a layout step.
 
 ## What a first Google Cloud deployment proves
 
@@ -1689,9 +1689,9 @@ Every store account exports the listeners' prefix under its word, `_INBOX_envoy.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
 `CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the listings of `envoy_private_projects` that Dispatch's writer and every listener but an edge listener make.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
-At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
+At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 
 `accountLayoutEdgeMachines` lists the machine ids of the edge listeners whose inbox prefixes the step's delivery exports name.
 Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES`, its `edge-listener` entries, so each edge listener the auth service admits has its exports.

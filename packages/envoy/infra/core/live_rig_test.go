@@ -523,6 +523,38 @@ func answered(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*n
 	}
 }
 
+// answeredEach is answered for each of subjects, sent together so the requests share one wait.
+func answeredEach(t *testing.T, conn *natsgo.Conn, subjects []string) map[string][]*natsgo.Msg {
+	t.Helper()
+	subs := make(map[string]*natsgo.Subscription, len(subjects))
+	for _, subject := range subjects {
+		inbox := conn.NewInbox()
+		sub, err := conn.SubscribeSync(inbox)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+		require.NoError(t, conn.PublishRequest(subject, inbox, nil))
+		subs[subject] = sub
+	}
+	require.NoError(t, conn.Flush())
+	end := time.Now().Add(noAnswer)
+	got := make(map[string][]*natsgo.Msg, len(subjects))
+	for _, subject := range subjects {
+		for {
+			msg, err := subs[subject].NextMsg(time.Until(end))
+			if errors.Is(err, natsgo.ErrTimeout) {
+				require.NotEmpty(t, got[subject], "no answer to %s within %s", subject, noAnswer)
+				break
+			}
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				continue
+			}
+			require.NoError(t, err)
+			got[subject] = append(got[subject], msg)
+		}
+	}
+	return got
+}
+
 // adminGrant is a test-only store-side grant: the whole JetStream API, every subject, and its own
 // replies.
 var adminGrant = natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}
