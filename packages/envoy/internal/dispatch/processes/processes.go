@@ -603,7 +603,11 @@ const deregisterStatement = `
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
 func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
-	duty.RunLeased(ctx, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
+	runPruneOn(ctx, pool, leases, clock.Real())
+}
+
+func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock) {
+	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
 		pruned, err := prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)

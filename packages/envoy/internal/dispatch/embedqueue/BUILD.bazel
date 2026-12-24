@@ -84,6 +84,7 @@ go_test(
         "-test.skip",
         anchored(ALONE + MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
     data = glob(["testdata/**"]) + [
         "//:files_docs_all",  # keep
         "//docs/site:all_files",  # keep
@@ -124,7 +125,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
 )
 
 # keep
@@ -136,6 +136,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
     package_test_files = False,
@@ -143,7 +144,6 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
 )
 
 # keep
@@ -154,6 +154,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
     env_inherit = [
         "COVERAGE_SCALE_SERVE",
         "DISPATCH_COVERAGE_SCALES",
@@ -163,7 +164,6 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
 )
 
 # keep
