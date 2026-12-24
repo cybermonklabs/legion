@@ -44,7 +44,8 @@ func TestFixedVerifiedProxyPeer(t *testing.T) {
 	if !net.ParseIP(relay.Hostname()).IsLoopback() || relay.Scheme != "http" {
 		t.Fatalf("relay endpoint = %s; want plain HTTP on loopback", relay)
 	}
-	tr := &http.Transport{Proxy: http.ProxyURL(relay)}
+	// Check routing on a fresh connection for each destination.
+	tr := &http.Transport{Proxy: http.ProxyURL(relay), DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
 	for _, tc := range []struct {
