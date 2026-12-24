@@ -389,7 +389,7 @@ func defaultRepositoryWorkload() []historyWorkloadRow {
 				map[string]any{"key": "CHANGED", "name": "CHANGED"}, at("2026-11-21T00:00:00Z"))
 		},
 	}
-	var rows []historyWorkloadRow
+	var pins []historyPin
 	for _, row := range []struct {
 		cut, project string
 		want         any
@@ -410,13 +410,11 @@ func defaultRepositoryWorkload() []historyWorkloadRow {
 		{"2026-11-20T12:00:00Z", "CHANGED", "acme/set", "the newest change at the cut"},
 		{"2026-11-22T00:00:00Z", "CHANGED", nil, "a change that leaves default_repo out clears it"},
 	} {
-		rows = append(rows, historyWorkloadRow{
-			name:  "the default repository of " + row.project + " at " + row.cut + ", " + row.why,
-			steps: steps,
-			pins:  []historyPin{projectPin("default_repo", row.cut, row.project, row.want)},
-		})
+		pin := projectPin("default_repo", row.cut, row.project, row.want)
+		pin.why = "the default repository of " + row.project + " at " + row.cut + ", " + row.why
+		pins = append(pins, pin)
 	}
-	return rows
+	return []historyWorkloadRow{{name: "the default repository of each project at each cut", steps: steps, pins: pins}}
 }
 
 func requireProjectsHistoryCount(w world, what, where string, want int) {

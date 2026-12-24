@@ -471,42 +471,83 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 // payload derivation with the history reader in each. Each workload variant runs on a database of
 // its own, beside the others. A rule's variants that leave its source as seeded only read, so they
 // run in turn on one database, and then one variant that sets the source after the fill; each other
-// variant runs on a database of its own. This test runs the entities that no group of the tests
-// below names, and fails where a group names a table that no registered history holds or two
-// groups name one table; each test's variants fit a test case's time.
+// variant runs on a database of its own. This test runs each entity that no test below runs, and
+// fails where a test below names a table that no registered history holds or two name one table;
+// each test below runs one entity, so that its variants fit a test case's time.
 //
 //nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, ungroupedHistories(t))
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks and their followers.
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks.
 //
 //nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
 func TestAVersionBeforeTheAsksHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, askHistories)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues, their components, their links
-// and their external links.
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks' followers.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheAskFollowersHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, askFollowerHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues.
 //
 //nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
 func TestAVersionBeforeTheIssuesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueHistories)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments and their delivery attempts.
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' components.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheIssueComponentsHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueComponentHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' links.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheIssueLinksHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueLinkHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' external links.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheIssueExternalLinksHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueExternalLinkHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments.
 //
 //nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
 func TestAVersionBeforeTheCommentsHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentHistories)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages and their delivery attempts.
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments' delivery attempts.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheCommentDeliveriesHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentDeliveryHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages.
 //
 //nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
 func TestAVersionBeforeTheMessagesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages' delivery attempts.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheMessageDeliveriesHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageDeliveryHistories)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the projects.
@@ -517,17 +558,24 @@ func TestAVersionBeforeTheProjectsHistoryAnswersAtItsCut(t *testing.T) {
 }
 
 var (
-	askHistories     = []string{"ask_followers", "asks"}
-	issueHistories   = []string{"issue_components", "issue_external_links", "issue_links", "issues"}
-	commentHistories = []string{"comment_deliveries", "comments"}
-	messageHistories = []string{"message_deliveries", "messages"}
-	projectHistories = []string{"projects"}
+	askHistories               = []string{"asks"}
+	askFollowerHistories       = []string{"ask_followers"}
+	issueHistories             = []string{"issues"}
+	issueComponentHistories    = []string{"issue_components"}
+	issueLinkHistories         = []string{"issue_links"}
+	issueExternalLinkHistories = []string{"issue_external_links"}
+	commentHistories           = []string{"comments"}
+	commentDeliveryHistories   = []string{"comment_deliveries"}
+	messageHistories           = []string{"messages"}
+	messageDeliveryHistories   = []string{"message_deliveries"}
+	projectHistories           = []string{"projects"}
 )
 
 func ungroupedHistories(t *testing.T) []string {
 	t.Helper()
 	grouped := map[string]bool{}
-	for _, group := range [][]string{askHistories, issueHistories, commentHistories, messageHistories, projectHistories} {
+	for _, group := range [][]string{askHistories, askFollowerHistories, issueHistories, issueComponentHistories, issueLinkHistories,
+		issueExternalLinkHistories, commentHistories, commentDeliveryHistories, messageHistories, messageDeliveryHistories, projectHistories} {
 		for _, table := range group {
 			if historyEntities[table] == nil {
 				t.Fatalf("a group of TestAVersionBeforeTheHistoryAnswersAtItsCut names %s, which no registered history holds", table)

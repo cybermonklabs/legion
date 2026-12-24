@@ -107,6 +107,7 @@ type historyPin struct {
 	read string
 	args []any
 	want any
+	why  string
 }
 
 type historyRuleRow struct {
@@ -599,6 +600,10 @@ func (r *historyRun) rowsAtEachCut(cuts []asof.Cut, histories store.HistoryDone)
 func (r *historyRun) requirePins(stage string, pins ...historyPin) {
 	r.t.Helper()
 	for _, pin := range pins {
+		stage := stage
+		if pin.why != "" {
+			stage += ", " + pin.why
+		}
 		cut := mustCut(r.t, pin.cut)
 		payload := r.answer("with "+asof.ShadowsWith(cut, 0, r.entity.table)+"\n"+pin.read, pin.args...)
 		if payload != pin.want {
