@@ -462,7 +462,7 @@ def _of(name, of):
 
 def _ci_inner(name):
     rule = native.existing_rule(name)
-    return rule if rule and rule["kind"] == "go_test" and "ci-inner" in (rule.get("tags") or []) else None
+    return rule if rule and rule["kind"] in ["go_test", "go_test_binary"] and "ci-inner" in (rule.get("tags") or []) else None
 
 def _runfile_label(text):
     for prefix in ["$(rootpath ", "$(rlocationpath "]:
