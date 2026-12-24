@@ -160,7 +160,7 @@ bun_test(
 
 bun_test(
     name = "release_smoke_test",
-    size = "medium",
+    size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
     bun_args = ["e2e/release-smoke.test.ts"],
     data = [
@@ -171,6 +171,7 @@ bun_test(
         "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
+    tools = ["tar"],
 )
 
 bun_test(
