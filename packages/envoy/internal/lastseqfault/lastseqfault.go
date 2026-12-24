@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -32,9 +33,8 @@ import (
 // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
 // case its expectations refuse (Case.expectations). It skips t where no report is named
 // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
-// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
-// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
-// test holds one (census).
+// set, it runs no trial: it fails t unless exactly one of the slices it names holds each trial of
+// c, and each slice that names t's test holds a trial (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -42,15 +42,7 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		targets := strings.Fields(given)
-		if list := os.Getenv(outsideEnv); list != "" {
-			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
-			if err != nil {
-				t.Fatal(err)
-			}
-			targets = append(targets, strings.Fields(string(outside))...)
-		}
-		census(t, c, targets)
+		census(t, c, strings.Fields(given))
 		return
 	}
 	if reportPath() == "" {
@@ -67,10 +59,7 @@ func Run(t *testing.T, c Case) {
 	}
 }
 
-const (
-	slicesEnv  = "LASTSEQFAULT_SLICES"
-	outsideEnv = "LASTSEQFAULT_OUTSIDE"
-)
+const slicesEnv = "LASTSEQFAULT_SLICES"
 
 func census(t *testing.T, c Case, targets []string) {
 	t.Helper()
@@ -167,7 +156,7 @@ func (r *Rig) ContenderURL(contender int) string {
 }
 
 // start starts a run's three servers and installs the hooks. It skips t as root.
-func start(t *testing.T) *Rig {
+func start(t *testing.T, memoryStore bool) *Rig {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
@@ -175,14 +164,21 @@ func start(t *testing.T) *Rig {
 	if natsserver.VERSION != "2.15.4" {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
-	cluster := testnats.StartCluster(t, 3)
+	var cluster *testnats.Cluster
+	if memoryStore && runtime.GOOS == "linux" {
+		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
+	} else {
+		cluster = testnats.StartCluster(t, 3)
+	}
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
-	rig := start(t)
+	fastRoleClaim := c.Row == "A4" && run.Fault == EveryCopy &&
+		(run.Placement == BeforeReads || c.Shape == BeforeLanding)
+	rig := start(t, fastRoleClaim)
 	c.Provision(t, rig)
 	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
@@ -192,7 +188,11 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	var failure *testnats.Failure
 
 	write := func(who *entrant) {
-		wctx, cancel := context.WithTimeout(ctx, writeWait)
+		wait := writeWait
+		if who == second && fastRoleClaim {
+			wait = 2 * time.Second
+		}
+		wctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		who.answer = who.Write(wctx)
 		who.answered = true
