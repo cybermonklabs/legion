@@ -1650,7 +1650,7 @@ func decideFallbackCopy(
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
 			if forward.holder != "" {
-				if allowed, err := event.reach.allows(contracts.LegacyAgentSubject(forward.holder), "forward mention fallback to"); err != nil {
+				if allowed, err := event.reach.allowsRoute("session", forward.holder, "forward mention fallback to"); err != nil {
 					return 0, fallbackSend{}, err
 				} else if !allowed {
 					return fallbackSettles, fallbackSend{}, nil

@@ -32,13 +32,9 @@ func controllerAddresses(event model.Event, found *lookups) map[string]struct{} 
 	case "ask.answered":
 		var addressed map[string]struct{}
 		for _, target := range payloadStrings(event.Payload, "named_targets") {
-			route, err := model.ParseRoute(target)
-			if err != nil {
+			subject := routeTopic(target)
+			if subject == "" {
 				continue
-			}
-			subject := contracts.LegacyAgentSubject(route.ID)
-			if route.Kind == "role" {
-				subject = contracts.RoleTopicPrefix + route.ID
 			}
 			if addressed == nil {
 				addressed = make(map[string]struct{})
@@ -78,10 +74,7 @@ func addressedAskAuthorSubject(event model.Event, author string) string {
 	if author == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: author}) {
 		return ""
 	}
-	if route, err := model.ParseRoute("session:" + author); err == nil {
-		return contracts.LegacyAgentSubject(route.ID)
-	}
-	return ""
+	return routeTopic("session:" + author)
 }
 
 func (c *controllerCopies) allows(reach *copyReach, subject, way string, addressed bool) (bool, error) {

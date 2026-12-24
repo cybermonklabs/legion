@@ -47,6 +47,13 @@ func (c *copyReach) allows(subject, way string) (bool, error) {
 			return true, nil
 		}
 	}
+	return c.allowsRoute(kind, id, way)
+}
+
+func (c *copyReach) allowsRoute(kind, id, way string) (bool, error) {
+	if c == nil {
+		return true, nil
+	}
 	if id == "" || strings.ContainsAny(id, "*>") || strings.ContainsFunc(id, unicode.IsSpace) {
 		return false, nil
 	}
