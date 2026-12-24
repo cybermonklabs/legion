@@ -28,11 +28,14 @@ go_test(
     srcs = [
         "census_test.go",
         "faultcases_test.go",
+        "plants_test.go",
         "secondbuild_test.go",
         "window_test.go",
     ],
     data = [
         "//packages/envoy:go_import_tree",
+        "//packages/envoy/internal/lastseqfault:test_files",
+        "//packages/envoy/scripts:forced-order.test.sh",
         "//packages/envoy/scripts:lastseqfault.bzl",
     ],  # keep
     embed = [":window"],

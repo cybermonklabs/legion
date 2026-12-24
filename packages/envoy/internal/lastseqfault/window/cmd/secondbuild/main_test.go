@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 )
 
-// planted writes a checkout whose Envoy go.mod requires stock 2.15.4, outside the two-build window,
-// its runfiles holding each of its files, and the build directory of that closed window's
-// plan; it answers the checkout's root, the runfiles' directory and the build directory.
 func planted(t *testing.T) (root, runfiles, build string) {
 	t.Helper()
 	root, runfiles, build = t.TempDir(), t.TempDir(), t.TempDir()

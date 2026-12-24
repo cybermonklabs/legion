@@ -173,9 +173,6 @@ func (h Head) Judge(r Records, p Placement) []Finding {
 	return found
 }
 
-// cut is the cut h's replace names, by its commit's first seven hex digits, and the cut's record
-// among the head's cut records. A replace by a directory, or by a version that is no
-// pseudo-version, names no cut, and cut answers "" for it.
 func (h Head) cut() (string, cuts.Record, error) {
 	rev, err := module.PseudoVersionRev(h.Replace.New.Version)
 	if h.Replace.New.Version == "" || err != nil || len(rev) < 7 {
@@ -186,7 +183,6 @@ func (h Head) cut() (string, cuts.Record, error) {
 	return commit, record, err
 }
 
-// replaced is the module a replace links, as go.mod writes it.
 func replaced(m module.Version) string {
 	if m.Version == "" {
 		return "the directory " + m.Path

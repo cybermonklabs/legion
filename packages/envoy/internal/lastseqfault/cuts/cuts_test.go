@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// records is the directory of the cut records the repository keeps.
 const records = "../../testnats/testdata/hooked/cuts"
 
 // A cut's record says whether the cut carries the fix's member and whether its base carries the

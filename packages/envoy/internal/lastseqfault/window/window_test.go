@@ -14,23 +14,17 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// The fixtures' pseudo-versions of the fork's cuts: the first cut, 9e6ca93, and two more.
 const (
 	firstCut = "v2.0.0-20261221025907-9e6ca93e0c1f"
 	laterCut = "v2.0.0-20261224093000-abc1234def56"
 	thirdCut = "v2.0.0-20261224094500-def5678abc12"
 )
 
-// A fixture is a head's files, by their path from the root, and the VERSION of the
-// server/const.go of each module a replace can name, by the module's version.
 type fixture struct {
 	files    map[string]string
 	releases map[string]string
 }
 
-// headOf is a fixture whose go.work uses packages/daemon, packages/envoy and tools, whose
-// Envoy go.mod holds envoy's lines and daemon's go.mod daemon's, and whose cut records are
-// records, by commit.
 func headOf(envoy, daemon []string, records map[string]string) fixture {
 	f := fixture{files: map[string]string{
 		"go.work":                "go 1.27.3\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n\t./tools\n)\n",
@@ -60,7 +54,6 @@ func forkAt(version string) string {
 	return "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + version
 }
 
-// at is f with the module a replace names at version declaring VERSION release.
 func (f fixture) at(version, release string) fixture {
 	f.releases[version] = release
 	return f
@@ -98,8 +91,6 @@ func (f fixture) head(t *testing.T) Head {
 	return h
 }
 
-// shippedFix is the records of the answered patch ask and, for each line, a shipped-fix record
-// whose FirstFixed is firstFixed[line].
 func shippedFix(firstFixed map[string]string) map[string]asks.Ask {
 	all := []string{"two_holders", "skipped", "lost"}
 	records := map[string]asks.Ask{"dispatch://EXAMPLE-1/ask/patch": {Answer: asks.AnswerPatch, Kinds: all}}
@@ -109,7 +100,7 @@ func shippedFix(firstFixed map[string]string) map[string]asks.Ask {
 	return records
 }
 
-// withoutWhy is p's printed form less its why line, which says in words what the rest states.
+// The why line says in words what the rest states.
 func withoutWhy(t *testing.T, p Plan) string {
 	t.Helper()
 	var kept []string

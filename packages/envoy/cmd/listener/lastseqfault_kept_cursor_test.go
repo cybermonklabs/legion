@@ -172,12 +172,11 @@ const keptCursorNoControl = "no read of the second walk answered \"not found\", 
 	"which roleKeepLaneCursor.write's PublishCursorAt names), the " +
 	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
 
-// keptCursorExpect is what A3's planted controls show, by shape. Where the planted walk reads the
-// lane's "no message" as drained, or the planted reader trusts a cursor that went back, the walks
-// leave copies unforwarded with no gap told: a skipped message. In the after-landing shape, a
-// planted success after the second walk's reads takes its refused claim as landed, and no member
-// holds that claim: a lost value; and under the transient fault neither planted change has
-// anything to act on, on every build.
+// Where the planted walk reads the lane's "no message" as drained, or the planted reader trusts a
+// cursor that went back, the walks leave copies unforwarded with no gap told: a skipped message. In
+// the after-landing shape, a planted success after the second walk's reads takes its refused claim
+// as landed, and no member holds that claim: a lost value; and under the transient fault neither
+// planted change has anything to act on, on every build.
 var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
 		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},

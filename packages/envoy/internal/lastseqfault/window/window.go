@@ -237,19 +237,15 @@ func (p Plan) RefuseWithoutFix(m module.Version) error {
 	return fmt.Errorf("%s is not the plan's build without the fix, %s (%s)", m, p.WithoutFixModule, p.WithoutFix)
 }
 
-// lineOf is release's line, its major and minor version, "" for no release version.
 func lineOf(release string) string {
 	return strings.TrimPrefix(semver.MajorMinor("v"+release), "v")
 }
 
-// atOrAbove is whether release is at or above first by semver, a pre-release counting as before
-// its release.
 func atOrAbove(release, first string) bool {
 	return semver.Compare("v"+release, "v"+first) >= 0
 }
 
-// firstFixed is the FirstFixed of line's shipped-fix record in records, "" where the line has
-// none: each comparison with the fixed releases reads the record of the release's own line alone.
+// Each comparison with the fixed releases reads the record of the release's own line alone.
 func firstFixed(records map[string]asks.Ask, line string) string {
 	for _, link := range slices.Sorted(maps.Keys(records)) {
 		ask := records[link]

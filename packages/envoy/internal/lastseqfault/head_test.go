@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// The head this test reads: the repository's root, from this package's directory.
 const headRoot = "../../../.."
 
 // The head's own files break no rule of the head judge: the module files' nats-server lines, the
@@ -41,18 +40,12 @@ func TestLastSeqFaultTheHead(t *testing.T) {
 	t.Logf("the head's plan:\n%s", plan)
 }
 
-// The pseudo-versions of the planted heads' cuts: the first cut, 9e6ca93, a later one, abc1234,
-// and one no record names, def5678.
 const (
 	plantedFirstCut = "v2.0.0-20261221025907-9e6ca93e0c1f"
 	plantedLaterCut = "v2.0.0-20261224093000-abc1234def56"
 	plantedNoRecord = "v2.0.0-20261224094500-def5678abc12"
 )
 
-// A plantedHead is a head the judge reads from files: its go.work, which uses packages/daemon,
-// packages/envoy and tools and adds work's lines, the nats-server lines of Envoy's and the
-// daemon's go.mod, the cut records by commit, the VERSION of the module a replace names, the
-// records of asks and their declarations, the hub's rule, and the second build's declaration.
 type plantedHead struct {
 	work          string
 	envoy, daemon []string
@@ -78,8 +71,6 @@ func plantedReplace(version string) string {
 	return "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + version
 }
 
-// plantedRecords are the records of an answered patch ask whose Services are services, of an
-// answered decline, and a shipped-fix record of each line firstFixed names, with its FirstFixed.
 func plantedRecords(services []natsversion.Service, firstFixed map[string]string) map[string]asks.Ask {
 	all := []string{"two_holders", "skipped", "lost"}
 	records := map[string]asks.Ask{
@@ -92,9 +83,7 @@ func plantedRecords(services []natsversion.Service, firstFixed map[string]string
 	return records
 }
 
-// thisHead is a head shaped as this one: Envoy's go.mod and the daemon's replace nats-server with
-// the first cut, a 2.15.4 cut whose record states neither the member nor a fixed base, no line has
-// a shipped-fix record, the hub's rule is unset and both lists are declared.
+// thisHead is shaped as this repository's head.
 func thisHead() plantedHead {
 	return plantedHead{
 		envoy:     []string{plantedRequire("v2.15.4"), plantedReplace(plantedFirstCut)},
@@ -106,9 +95,7 @@ func thisHead() plantedHead {
 	}
 }
 
-// listedHead is a head at T, the pull request that first lists a cut that carries the fix: the
-// replace names that cut, abc1234, the rule lists it with a hold of hold, the answered patch
-// ask's record names services, and declared are the declarations.
+// listedHead is a head at T, the pull request that first lists a cut that carries the fix.
 func listedHead(hold, services []natsversion.Service, declared ...asks.Declaration) plantedHead {
 	p := thisHead()
 	p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
@@ -120,12 +107,10 @@ func listedHead(hold, services []natsversion.Service, declared ...asks.Declarati
 	return p
 }
 
-// declares is a declaration of a row that writer writes, against the record at link.
 func declares(writer, link string) asks.Declaration {
 	return asks.Declaration{Row: "L1", Owner: "EXAMPLE-2", Writer: writer, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: link}
 }
 
-// judged is the rules the head judge finds p breaks, in its order.
 func (p plantedHead) judged(t *testing.T) []window.Rule {
 	t.Helper()
 	root := t.TempDir()

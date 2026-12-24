@@ -66,9 +66,12 @@
 //
 // Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
 // the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
-// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
-// slice of one case's trials, set LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a
-// package's TestForcedOrder rows never selects them.
+// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), one trial
+// a target on build (1) and on build (2), set LASTSEQFAULT_REQUIRE=1, which makes a skip fail, and
+// each build's census target runs no trial and fails unless its targets and the outside script's
+// list hold each trial of each case once and the kinds a case's planted controls state include the
+// harm the case names (window.Census). A run of a package's TestForcedOrder rows never selects
+// them.
 package lastseqfault
 
 import (
@@ -280,12 +283,9 @@ type Expectation struct {
 // code that declared (asks.Declared) declares for its row, by label and writer both, its owner and
 // its shape. The judge takes the writer from c, so a declaration of another program's row of the
 // same label never reaches c. They refuse a case that names no shape, or no outcome of its owner's
-// or no source for it, whose reads leave out its record's subject, and an expectation of no trial
-// of the case, of a harm that is none of harmNames, of a control that shows none and harms both,
-// or that marks a control to show no harm on every build without None. They refuse a planted
-// control that states neither the kind of harm its plant produces nor None, and a ControlsShow
-// that is none of harmNames, missing while a control states a harm, or given while every control
-// shows none; each refusal is a *finding that names the rule it breaks.
+// or no source for it, and an expectation of no trial of the case, of a harm that is none of
+// harmNames, or of a control that shows none and harms both; each refusal is a *finding that names
+// the rule it breaks.
 func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, error) {
 	refuse := func(id rule, format string, args ...any) (map[Trial]Expectation, error) {
 		return nil, &finding{rule: id, text: fmt.Sprintf(format, args...)}
@@ -483,11 +483,14 @@ type Outcome struct {
 	LostWhy           string `json:"lost_why,omitempty"`
 	Harm              bool   `json:"harm"`
 	Interpreted       string `json:"interpreted"`
-	// Expected is the trial's expectation, and Ask and Answer, for expected harm of Envoy's code,
-	// the link of the record of asks.Asks it rests on and the answer that record holds.
-	Expected string `json:"expected"`
-	Ask      string `json:"ask,omitempty"`
-	Answer   string `json:"answer,omitempty"`
+	// Expected is the trial's expectation in words, and ControlExpects, for a planted control, what
+	// that expectation has it show on the run's build, which a reader checks in place of the words.
+	// Ask and Answer are, for expected harm of Envoy's code, the link of the record of asks.Asks it
+	// rests on and the answer that record holds.
+	Expected       string                     `json:"expected"`
+	ControlExpects *window.ControlExpectation `json:"control_expects,omitempty"`
+	Ask            string                     `json:"ask,omitempty"`
+	Answer         string                     `json:"answer,omitempty"`
 }
 
 // A FaultedCall is one load of a block's per-subject state that failed during a run: the hook
@@ -525,12 +528,8 @@ func linkedCommit(version string) string {
 	return ""
 }
 
-// outcome is the record of c's run under run at the commit head, before the run adds what it
-// saw: the case's row, its owner's named outcome and the subjects its writer reads, the trial, the
-// release the head's files link (files), and the build forced-order.sh hands the run, by its
-// module version, the commit linkedCommit reads of it, its build value and build (2)'s identity,
-// which the judge reads (fixedBuild). The test binary names the hooked copy's directory as
-// nats-server's replacement, so no version of it is read from the binary itself.
+// The test binary names the hooked copy's directory as nats-server's replacement, so no version of
+// it is read from the binary itself.
 func (c Case) outcome(run Trial, head string, files window.Head) Outcome {
 	version := os.Getenv(window.EnvNATSVersion)
 	return Outcome{

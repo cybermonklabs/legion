@@ -403,6 +403,41 @@ func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 	}
 }
 
+// A planted control's record says, in structure beside its words (Outcome.Expected), what its
+// expectation has it show on the run's build: the harms it states, none, none on every build, or,
+// on a build with the fix, harm or none, except a control marked to show none on every build;
+// Envoy's code and the faulted read record no such expectation.
+func TestLastSeqFaultRecordsWhatAControlExpects(t *testing.T) {
+	success := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
+	const fixed = "build (1) of the two-build window"
+	both := []string{"lost", "two_holders"}
+	for _, r := range []struct {
+		name   string
+		run    Trial
+		want   Expectation
+		fixed  string
+		expect *window.ControlExpectation
+	}{
+		{"a control that states its harms", success, Expectation{Harms: both}, "",
+			&window.ControlExpectation{Shows: window.ControlHarm, Harms: []string{"two_holders", "lost"}}},
+		{"a control that states its plant shows none", noGate, Expectation{None: "nothing acts"}, "",
+			&window.ControlExpectation{Shows: window.ControlNone}},
+		{"a control that shows none on every build, on a build with the fix", noGate, Expectation{None: "nothing acts", EveryBuild: true}, fixed,
+			&window.ControlExpectation{Shows: window.ControlNoneEveryBuild}},
+		{"a control that states its harms, on a build with the fix", success, Expectation{Harms: both}, fixed,
+			&window.ControlExpectation{Shows: window.ControlFree}},
+		{"a control that states none, on a build with the fix", noGate, Expectation{None: "nothing acts"}, fixed,
+			&window.ControlExpectation{Shows: window.ControlFree}},
+		{"Envoy's code", Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}, Expectation{Harms: both}, "", nil},
+		{"the faulted read", Trial{Fault: Transient, Variant: FaultedRead}, Expectation{NoRead: "no read"}, "", nil},
+	} {
+		if got := controlExpects(r.run, r.want, r.fixed); !reflect.DeepEqual(got, r.expect) {
+			t.Errorf("%s: the record expects %+v, want %+v", r.name, got, r.expect)
+		}
+	}
+}
+
 // The commit a run's nats-server is linked at is read from the version forced-order.sh hands the
 // run (window.EnvNATSVersion): a pseudo-version gives its commit, in the 7 hex digits a server's
 // INFO gives, and a release tag or no version gives none, so that build is listed nowhere.
@@ -757,15 +792,12 @@ func joined(found []finding) string {
 	return strings.Join(texts, "\n")
 }
 
-// The names a planted record gives its two contenders, and the subject of its case's record.
 const (
 	plantedFirst   = "lastseqfault-first"
 	plantedSecond  = "lastseqfault-second"
 	plantedSubject = "$KV.example.key"
 )
 
-// plantedCall is a failed load of subject's last message by the check of client's write, and
-// plantedRead one by client's read.
 func plantedCall(subject, client string) FaultedCall {
 	return FaultedCall{Point: "lastseq.check", Server: "n1", Block: 1, Subject: subject, Client: client, Error: "lastseqfault: the block could not be loaded this once"}
 }
@@ -776,13 +808,9 @@ func plantedRead(subject, client string) FaultedCall {
 	return call
 }
 
-// landedCalls are a fault that landed on the second writer's write of the case's record.
 var landedCalls = []FaultedCall{plantedCall(plantedSubject, plantedSecond)}
 
-// asRecorded is out with what every run's record carries and the planted row leaves unset: both
-// contenders and their answers, the second's a refusal; the case's record subject, its writer's
-// only read; where the second writer wrote, the fault landing on its write (landedCalls); and the
-// head's release as the release the servers announce.
+// Every run's record carries these fields, and a planted row leaves them unset.
 func asRecorded(out Outcome) Outcome {
 	if out.Answers == nil {
 		out.FirstContender, out.SecondContender = plantedFirst, plantedSecond
@@ -800,8 +828,6 @@ func asRecorded(out Outcome) Outcome {
 	return out
 }
 
-// statedControls are the expectations of the planted controls of a case of shape, each stating
-// harms as the kind its plant produces.
 func statedControls(shape Shape, harms ...string) map[Trial]Expectation {
 	controls := map[Trial]Expectation{}
 	for _, trial := range trialSets(shape) {
@@ -812,7 +838,6 @@ func statedControls(shape Shape, harms ...string) map[Trial]Expectation {
 	return controls
 }
 
-// answeredBy is out's record of its contenders' answers: first's and second's.
 func answeredBy(out Outcome, first, second string) Outcome {
 	out.FirstContender, out.SecondContender = plantedFirst, plantedSecond
 	out.Answers = map[string]string{plantedFirst: first, plantedSecond: second}
@@ -860,8 +885,8 @@ type ruleRow struct {
 	keeps  []ruleInput
 }
 
-// judged is the rules the judge finds out, as a run records it (asRecorded), breaks under run,
-// against want, records and the hub's rule hub.
+// judged is the rules the judge finds out breaks under run, against want, records and the hub's
+// rule hub.
 func judged(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) ruleInput {
 	return func(*testing.T) []rule {
 		var broken []rule
@@ -872,8 +897,6 @@ func judged(run Trial, want Expectation, out Outcome, records map[string]asks.As
 	}
 }
 
-// caseJudged is the rules the judge of c's whole run finds its trials' outcomes, each as a run
-// records it, break, against records and the hub's rule hub.
 func caseJudged(c Case, records map[string]asks.Ask, hub natsversion.HubRule, outs ...Outcome) ruleInput {
 	return func(*testing.T) []rule {
 		recorded := make([]Outcome, len(outs))

@@ -517,6 +517,7 @@ _LASTSEQFAULT_BEFORE_LANDING = [
 
 lastseqfault_tests(
     name = "lastseqfault",
+    srcs = _LASTSEQFAULT_SRCS,
     binaries = ":lastseqfault_binaries",
     cases = {
         "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
@@ -530,12 +531,12 @@ lastseqfault_tests(
         "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
     ],
     package = "./internal/lastseqfault/",
-    srcs = _LASTSEQFAULT_SRCS,
     without_fix_binaries = ":lastseqfault_without_fix_binaries",
 )
 
 lastseqfault_tests(
     name = "lastseqfault_listener",
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
     binaries = ":lastseqfault_listener_binaries",
     cases = {
         "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
@@ -550,7 +551,6 @@ lastseqfault_tests(
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
     package = "./cmd/listener/",
-    srcs = _LASTSEQFAULT_LISTENER_SRCS,
     without_fix_binaries = ":lastseqfault_listener_without_fix_binaries",
 )
 
@@ -785,6 +785,9 @@ harness_test(
 )
 
 exports_files(
-    ["lastseqfault.bzl"],
+    [
+        "forced-order.test.sh",
+        "lastseqfault.bzl",
+    ],
     visibility = ["//packages/envoy/internal/lastseqfault:__subpackages__"],
 )

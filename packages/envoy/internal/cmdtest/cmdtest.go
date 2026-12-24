@@ -308,9 +308,8 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 
 const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
 
-// stampedFlags are flags behind the stamp rule's flags, which stamp nats-server's gitCommit, with
-// each -ldflags of flags handed to the rule's helper: go keeps only the last -ldflags it is given,
-// so the helper joins them with its own into one.
+// go keeps only the last -ldflags it is given, so each -ldflags of flags goes to the stamp helper,
+// which joins them with its own into one.
 func stampedFlags(flags []string) ([]string, error) {
 	var linker, rest []string
 	for i := 0; i < len(flags); i++ {

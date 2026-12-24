@@ -36,8 +36,6 @@ func stampValueOf(text string) (string, error) {
 	return lines[0][1], nil
 }
 
-// moduleReplace is the right side of a replace of nats-server: a module and its version, or a
-// directory with no version.
 type moduleReplace struct{ Path, Version string }
 
 func natsServerReplaceOf(gomod string) (moduleReplace, bool, error) {
@@ -90,8 +88,6 @@ func (r moduleReplace) commit() string {
 	return ""
 }
 
-// stampProblems is each way the stamp's value, the linked nats-server's version and the replaces
-// of stampModules disagree with testnats.HubImage's row.
 func stampProblems(value, linked string, row imageRow, replaces map[string]moduleReplace) []string {
 	if row.Version == "" || row.GitCommit == "" {
 		return []string{fmt.Sprintf("testnats.HubImage's row records version %q and git_commit %q: record what its server announces", row.Version, row.GitCommit)}
@@ -221,8 +217,6 @@ func TestTheStampValueIsTheRowsCommit(t *testing.T) {
 	}
 }
 
-// natsdURL starts natsd as cmdtest builds it outside Bazel, with the stamp helper's flags, or as
-// Bazel builds it (ENVOY_TEST_BINARIES), and returns its client URL.
 func natsdURL(t *testing.T) string {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "natsd", Target: "./cmd/natsd"})

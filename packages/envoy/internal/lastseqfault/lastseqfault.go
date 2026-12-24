@@ -71,7 +71,9 @@ func Run(t *testing.T, c Case) {
 		t.Run(run.name(), func(t *testing.T) {
 			out := runOnce(t, c, run, files)
 			want := onBuild(run, expect[run], out.Build)
-			out.Expected, out.Ask, out.Answer = expected(run, want, fixedBuild(out, hub, records)), want.Ask, records[want.Ask].Answer
+			fixed := fixedBuild(out, hub, records)
+			out.Expected, out.ControlExpects = expected(run, want, fixed), controlExpects(run, want, fixed)
+			out.Ask, out.Answer = want.Ask, records[want.Ask].Answer
 			report(t, out)
 			for _, p := range problems(run, expect[run], out, records, hub) {
 				t.Error(p.text)
@@ -86,10 +88,8 @@ func Run(t *testing.T, c Case) {
 	}
 }
 
-// headFiles reads the head of the checkout the run is in (window.ReadHead): the nearest directory
-// above the working directory that holds go.work, since forced-order.sh runs each package's test
-// binary in that package's directory of the checkout. The cut's server/const.go comes from the
-// runfiles window.SourcesEnv names, or from the Go module cache (window.LinkedConstGo).
+// forced-order.sh runs each package's test binary in that package's directory of the checkout, so
+// the head is the nearest directory above it that holds go.work.
 func headFiles() (window.Head, error) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -110,8 +110,6 @@ const (
 	outsideEnv = "LASTSEQFAULT_OUTSIDE"
 )
 
-// censusCase is c, run by the test named test, as the census reads it: each trial, and each
-// planted control with the kinds of harm expect states for it.
 func censusCase(test string, c Case, expect map[Trial]Expectation) window.CensusCase {
 	cc := window.CensusCase{Test: test, ControlsShow: c.ControlsShow}
 	for _, run := range c.Trials() {
@@ -121,8 +119,7 @@ func censusCase(test string, c Case, expect map[Trial]Expectation) window.Census
 	return cc
 }
 
-// expected is run's expectation in words, on a build that fixed names as one with the fix, "" for
-// none.
+// expected is run's expectation in words.
 func expected(run Trial, want Expectation, fixed string) string {
 	switch {
 	case len(want.Varies) > 0:
@@ -406,13 +403,9 @@ func (r *Rig) breakBlock(t *testing.T, c Case, i int) {
 // blockMode is the mode nats-server writes a block's file with (defaultFilePerms).
 const blockMode = 0o600
 
-// faultedCalls are the failed loads of a block's per-subject state on c's stream since mark, on
-// every subject, and whether failure, where one was armed, was taken by the leader's
-// expected-last-subject-sequence check, or by the read of a message get by subject (takenBy). A
-// read's load names the client whose request made it (testnats.Event.Client). The check runs on
-// the stream's leader under no contender's client, and after the second writer started (started)
-// only that writer, second, writes c's subject while a fault stands, the first having landed before
-// it, so a failed check of c's subject after it is the second writer's.
+// The check runs on the stream's leader under no contender's client, and after the second writer
+// started only that writer writes c's subject while a fault stands, the first having landed before
+// it, so a failed check of c's subject after started is the second writer's.
 func (r *Rig) faultedCalls(c Case, mark, started int, second string, failure *testnats.Failure) (calls []FaultedCall, check, read bool) {
 	for _, point := range []testnats.Point{testnats.LastSeqCheck, testnats.LastSeqRead} {
 		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Stream(c.Stream)) {

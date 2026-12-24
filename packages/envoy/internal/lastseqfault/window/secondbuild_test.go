@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// buildDir writes a build directory of forced-order.sh -build-only holding files, by name.
 func buildDir(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -22,9 +21,6 @@ func buildDir(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// The plans of two heads: the first cut, whose record says no member, with no shipped-fix record,
-// outside the window; and a cut whose record says that it carries the member, inside it, and the
-// same once the minimum is set.
 func secondBuildPlans(t *testing.T) (closed, open, minimum Plan) {
 	t.Helper()
 	records := map[string]string{"9e6ca93": "member: no\nbase: no\n", "abc1234": "member: yes\nbase: no\n"}
@@ -88,9 +84,7 @@ func TestATargetOfBuildTwoTakesOnlyTheBuildOfTheHeadsPlan(t *testing.T) {
 	}
 }
 
-// reportLine is a report line as lastseqfault's Outcome writes it, of the fields the report check
-// reads and one it does not.
-func reportLine(fault, placement, variant, build, digest string, harm bool, expected string) string {
+func reportLine(fault, placement, variant, build, digest string, harm bool, expected, control string) string {
 	h := "false"
 	if harm {
 		h = "true"
@@ -102,6 +96,9 @@ func reportLine(fault, placement, variant, build, digest string, harm bool, expe
 	}
 	if digest != "" {
 		parts = append(parts, `"source_digest":"`+digest+`"`)
+	}
+	if control != "" {
+		parts = append(parts, `"control_expects":`+control)
 	}
 	parts = append(parts, `"harm":`+h, `"expected":"`+expected+`"`)
 	return "{" + strings.Join(parts, ",") + "}\n"
@@ -117,37 +114,46 @@ func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 	t.Parallel()
 	controls, other := strings.Repeat("c", 64), strings.Repeat("d", 64)
 	const envoyTrial, controlTrial = "TestLastSeqFaultTheCase/leader-copy/before-reads/envoy", "TestLastSeqFaultTheCase/transient/planted-no-gate"
+	const expectsHarm, expectsNone = `{"shows":"harm","harms":["two_holders","lost"]}`, `{"shows":"none-on-every-build"}`
 	for _, row := range []struct {
 		name, selection, report string
 		fails                   []string
 	}{
 		{"a trial of Envoy's code on build (2), from the controls' source tree", envoyTrial,
-			reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, true, "harm: lost"), nil},
+			reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, true, "harm: lost", ""), nil},
 		{"a control that shows the harm it states", controlTrial,
-			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm: two_holders, lost"), nil},
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm: two_holders, lost", expectsHarm), nil},
 		{"a control that states its plant shows none, and shows none", controlTrial,
-			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "control outcome: none, on every build: the second claim writes nothing"), nil},
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "control outcome: none, on every build: the second claim writes nothing", expectsNone), nil},
+		{"a control that expects none keeps its verdict whatever its expectation's words say", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "harm: two_holders, lost", expectsNone), nil},
 		{"a fault-wide selection's trials", "TestLastSeqFaultTheCase/transient",
-			reportLine("transient", "", "envoy", BuildWithoutFix, controls, false, "no harm") +
-				reportLine("transient", "", "faulted-read", BuildWithoutFix, controls, false, "no harm"), nil},
+			reportLine("transient", "", "envoy", BuildWithoutFix, controls, false, "no harm", "") +
+				reportLine("transient", "", "faulted-read", BuildWithoutFix, controls, false, "no harm", ""), nil},
 
 		{"the other-build plant: a trial whose server was built from another source tree", envoyTrial,
-			reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, other, true, "harm: lost"),
+			reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, other, true, "harm: lost", ""),
 			[]string{"ran on a server built from the source tree " + other + ", and its case's planted controls ran on build (2)'s, " + controls}},
 		{"the fixed-cut own-code plant: a trial of Envoy's code on the fixed cut, which announces the same release", envoyTrial,
-			reportLine("leader-copy", "before-reads", "envoy", BuildLinked, controls, false, "no harm"),
+			reportLine("leader-copy", "before-reads", "envoy", BuildLinked, controls, false, "no harm", ""),
 			[]string{`ran on the build "linked"`}},
 		{"a trial with no build value", envoyTrial,
-			reportLine("leader-copy", "before-reads", "envoy", "", controls, true, "harm: lost"),
+			reportLine("leader-copy", "before-reads", "envoy", "", controls, true, "harm: lost", ""),
 			[]string{`ran on the build ""`}},
 		{"the never-ran plant: the selected trial has no line", envoyTrial,
-			reportLine("leader-copy", "after-reads", "envoy", BuildWithoutFix, controls, true, "harm: lost"),
+			reportLine("leader-copy", "after-reads", "envoy", BuildWithoutFix, controls, true, "harm: lost", ""),
 			[]string{"no trial of " + envoyTrial + " ran", "TestLastSeqFaultTheCase/leader-copy/after-reads/envoy, which the target does not select"}},
 		{"the no-trial wrapper plant: an empty report", envoyTrial, "",
 			[]string{"no trial ran: the report holds no line"}},
 		{"a control that shows no harm where it states one", controlTrial,
-			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "harm: two_holders, lost"),
-			[]string{"the planted control " + controlTrial + " shows no harm on build (2), and states harm: two_holders, lost"}},
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "harm: two_holders, lost", expectsHarm),
+			[]string{"the planted control " + controlTrial + " shows no harm on build (2), and expects harm: two_holders, lost"}},
+		{"a control that expects harm fails with no harm whatever its expectation's words say", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "control outcome: none: worded otherwise", expectsHarm),
+			[]string{"the planted control " + controlTrial + " shows no harm on build (2), and expects harm: two_holders, lost"}},
+		{"a control whose line records no expectation", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm: two_holders, lost", ""),
+			[]string{"the planted control " + controlTrial + " records no expectation"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

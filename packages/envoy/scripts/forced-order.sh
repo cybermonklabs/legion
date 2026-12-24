@@ -5,9 +5,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
-# The values a build of the two-build window hands its run, each by its file in a -build-only
-# directory and its variable (internal/lastseqfault/window's EnvBuild, EnvPatchSHA256, EnvModuleSum
-# and EnvReverted); a build sets only those it has, and none outside the window.
+# The variables are internal/lastseqfault/window's EnvBuild, EnvPatchSHA256, EnvModuleSum and EnvReverted.
 build_files=(build patch-sha256 module-sum reverted)
 build_vars=(ENVOY_FORCED_ORDER_BUILD ENVOY_FORCED_ORDER_PATCH_SHA256 ENVOY_FORCED_ORDER_MODULE_SUM ENVOY_FORCED_ORDER_REVERTED)
 
@@ -420,10 +418,7 @@ if [ "$listed" != "$linked" ]; then
   esac
 fi
 
-# fetch <module>: the directory of module's source, in $fetched_dir, and its h1: module sum, as go
-# mod download gives it, in $fetched_sum, "" where neither gives one: go list -m reads a module the
-# module cache holds, whose sum is beside its go.mod there (.ziphash), and go mod download fetches
-# one the cache does not hold.
+# A module the cache holds has its h1: sum beside its go.mod there (.ziphash).
 fetch() {
   local listing gomod
   fetched_dir=""
@@ -445,16 +440,12 @@ fetch() {
   [ -n "$fetched_dir" ] && [ -d "$fetched_dir" ] || die "neither go list -m nor go mod download found a source for $1"
 }
 
-# release_of <module dir>: the release the module's server/const.go declares as its VERSION.
 release_of() {
   local release
   release="$(sed -n '/^[[:space:]]*VERSION[[:space:]]*=/{s/^[^"]*"\([^"]*\)".*$/\1/p;q;}' "$1/server/const.go")"
   [ -n "$release" ] && echo "$release"
 }
 
-# run_plan <flag>...: the planner of the head's two builds (internal/lastseqfault/window/cmd/plan)
-# on the checkout that holds this script, whose words go to $work/plan.err: FORCED_ORDER_PLAN
-# names a planner built already, and otherwise go runs it from Envoy's module.
 run_plan() {
   local root
   root="$(cd "$envoy/../.." && pwd)"
@@ -467,17 +458,10 @@ run_plan() {
 
 plan_value() { sed -n "s/^$1: //p" <<<"$plan"; }
 
-# reverse <patch> [<patch option>]...: applies patch in reverse to the copy, with no fuzz.
 reverse() {
   patch "${@:2}" --batch --forward --reverse --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
 }
 
-# select_set: sets patch_dir to the one hook set of $hooks_dir that fits the copy. A set, at the
-# directory's top or in a subdirectory named for the change it ports, holds server.patch and
-# zz_measure_write.go; a set whose server.patch hooks lastSeqLocked fits only a copy whose
-# lastSeqLocked is the same, byte for byte, as the one its zz_measure_write.go copies between
-# /*lastSeqLocked and lastSeqLocked*/, and every set only a copy its server.patch applies to with
-# --fuzz=0.
 select_set() {
   local set sets=() fits=() misfits=()
   [ -d "$hooks_dir" ] || die "no hooks for nats-server $base: $hooks_dir does not exist"

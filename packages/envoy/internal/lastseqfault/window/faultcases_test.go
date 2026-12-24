@@ -14,14 +14,10 @@ import (
 	"testing"
 )
 
-// root is the repository's root, from this package's directory.
 const root = "../../../../.."
 
-// lastseqfaultImport is the import path of the package whose Case a fault case declares.
 const lastseqfaultImport = "github.com/sjawhar/envoy/internal/lastseqfault"
 
-// declaresACase is whether the Go file data declares a lastseqfault.Case: a composite literal of
-// that type, by whatever name the file imports the package.
 func declaresACase(t *testing.T, path string, data []byte) bool {
 	t.Helper()
 	if !bytes.Contains(data, []byte(strconv.Quote(lastseqfaultImport))) {
@@ -57,8 +53,7 @@ func declaresACase(t *testing.T, path string, data []byte) bool {
 	return found
 }
 
-// faultCasePackages are the packages of Envoy's module, as forced-order.sh names them from its
-// directory (./<dir>/), any of whose Go files declare a lastseqfault.Case.
+// Each package is named as forced-order.sh names it from its directory (./<dir>/).
 func faultCasePackages(t *testing.T, envoy string) []string {
 	t.Helper()
 	found := map[string]bool{}

@@ -8,9 +8,8 @@ import (
 
 const censusTest = "TestLastSeqFaultTheCase"
 
-// afterLanding is an after-landing case of A4's form: its trials by their paths under its test,
-// each planted control with the kinds of harm it states, and two holders the harm its controls
-// must show together. Only the control the outside script runs states two holders.
+// Only the control the outside script runs states two holders, so a census that ignores the outside
+// script's controls fails this case.
 func afterLanding() CensusCase {
 	return CensusCase{Test: censusTest, ControlsShow: "two_holders", Trials: []CensusTrial{
 		{Path: "leader-copy/before-reads/envoy"},
@@ -27,10 +26,8 @@ func afterLanding() CensusCase {
 	}}
 }
 
-// outsideTrials are the trials of afterLanding the outside script runs, a line each.
 var outsideTrials = []string{censusTest + "/every-copy/before-reads/envoy", censusTest + "/every-copy/before-reads/planted-success"}
 
-// sliceTargets are one target for each trial of c but those the outside script runs.
 func sliceTargets(c CensusCase) []string {
 	var targets []string
 	for _, trial := range c.Trials {
@@ -45,7 +42,6 @@ func without(all []string, drop ...string) []string {
 	return slices.DeleteFunc(slices.Clone(all), func(s string) bool { return slices.Contains(drop, s) })
 }
 
-// stating is c with the control at path stating states.
 func stating(c CensusCase, path string, states ...string) CensusCase {
 	for i, trial := range c.Trials {
 		if trial.Path == path {

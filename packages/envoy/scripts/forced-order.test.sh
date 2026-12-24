@@ -40,7 +40,6 @@ go_version=${go_version#go}
 nats=github.com/nats-io/nats-server/v2
 fork=github.com/sjawhar/nats-server/v2
 
-# h1 <text>: an h1: sum, the form of go.sum's, of text: each fixture module's sum in the cache.
 h1() {
   local hex
   hex=$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)
@@ -48,10 +47,7 @@ h1() {
   printf "h1:%s\n" "$(printf "$(sed 's/../\\x&/g' <<<"$hex")" | base64)"
 }
 
-# module <path> <version> <release> <source>: puts <path>@<version> in the fixture module cache,
-# as go mod download leaves a module there: a nats-server whose server/const.go declares VERSION
-# <release> and whose server/filestore.go is the fixture's, without the fix (unfixed), with the
-# fix's member (fixed: fix.patch applied) or with its lastSeqLocked changed (changed.patch).
+# Lays out <path>@<version> as go mod download leaves a module in the cache.
 module() {
   local path=$1 version=$2 release=$3 source=$4 dir download
   dir=$GOMODCACHE/$path@$version
@@ -71,14 +67,13 @@ module() {
   chmod -R a-w "$dir"
 }
 
-# pseudo <12 hex digits>: the pseudo-version of the fork's cut at that commit.
 pseudo() { echo "v2.0.0-20261224000000-$1"; }
 
-nofix=abc1234def56     # the first cut's shape: base 2.15.4, without the fix's member
-member=bcd2345ef067    # base 2.15.4 with the fix's member
-changed=cde3456f0078   # base 2.15.4 with its lastSeqLocked changed
-fixedbase=def4567a0189 # base 2.15.6, a fixed release, with the fix
-laterbase=ef05678b129a # base 2.15.7, a later fixed release, with the fix
+nofix=abc1234def56
+member=bcd2345ef067
+changed=cde3456f0078
+fixedbase=def4567a0189
+laterbase=ef05678b129a
 reverted_commit=0123456789abcdef0123456789abcdef01234567
 
 module "$nats" v2.15.4 2.15.4 unfixed
@@ -93,21 +88,16 @@ module "$fork" "$(pseudo $changed)" 2.15.4 changed
 module "$fork" "$(pseudo $fixedbase)" 2.15.6 fixed
 module "$fork" "$(pseudo $laterbase)" 2.15.7 fixed
 
-# set_of <kind> <hooks> <set>: a hook set at <hooks>/<set>: stock hooks the read without the fix,
-# fixed the read the fix's member changes; each holds the fixture's lastSeqLocked as its copy, and
-# a build it hooks reports <kind>@<set> as its set (MeasureSet).
+# stock hooks the read without the fix, fixed the read the fix's member changes.
 set_of() {
   mkdir -p "$2/$3"
   cp "$fixtures/sets/$1/server.patch" "$fixtures/sets/$1/zz_measure_write.go" "$2/$3/"
   sed -i "s|^const measureSet = .*|const measureSet = \"$1@$3\"|" "$2/$3/zz_measure_write.go"
 }
 
-# hooks <dir>: the fixture's hooks, laid out as internal/testnats/testdata/hooked: the stock set
-# at each base's top and the ported set for the fix's member in loadlastseq-fix/, the member's
-# own diff beside them, and for 2.16.0, a line with no release before its first fixed one, the
-# commit its tag brings the fix in, as revert.patch and revert.commits. The fixed bases 2.15.6 and
-# 2.15.7 keep the member's diff too, so a source read made there would find the fix's hunk, and
-# the pre-release 2.15.6-rc.1 has a set, so only the refusal of build (2) keeps it from a build.
+# Laid out as internal/testnats/testdata/hooked. The fixed bases 2.15.6 and 2.15.7 keep the
+# member's diff too, so a source read made there would find the fix's hunk, and the pre-release
+# 2.15.6-rc.1 has a set, so only the refusal of build (2) keeps it from a build.
 hooks() {
   local dir=$1
   mkdir -p "$dir/cuts"
@@ -127,9 +117,6 @@ hooks() {
   echo "$reverted_commit" >"$dir/v2.16.0/revert.commits"
 }
 
-# checkout <name> <require> [<cut> <member> <base>]: a fixture checkout at $work/<name>, whose
-# Envoy go.mod requires nats-server <require> and, with a cut, replaces it with the fork's cut,
-# whose record says member: <member> and base: <base>; it prints the checkout's root.
 checkout() {
   local root=$work/$1 require=$2 commit=${3:-}
   local envoy=$root/packages/envoy
@@ -146,19 +133,19 @@ checkout() {
   echo "$root"
 }
 
-shipped_fix() { # <line> <first fixed>: a shipped-fix record of the line, as asks.Asks holds one
+shipped_fix() { # the JSON form of an asks.Asks entry
   printf '"https://github.com/nats-io/nats-server/releases/tag/v%s": {"Answer": "the check'"'"'s minimum", "Kinds": ["two_holders", "skipped", "lost"], "Line": "%s", "FirstFixed": "%s"}' "$2" "$1" "$2"
 }
 
-# records <name> <asks> [<hub rule>]: a records file for the planner, window.Records as JSON.
+# The planner reads this file as window.Records in JSON.
 records() {
   printf '{"Asks": {%s}, "Hub": {%s}}\n' "$2" "${3:-}" >"$work/$1.json"
   echo "$work/$1.json"
 }
 
-# planner <records> [<module>]: a planner command of the records; with a module, one that prints
-# that module as the plan's build without the fix while it still refuses, with the plan's own
-# rule, each module forced-order.sh hands it (a forged build (2) candidate).
+# With a module, the planner prints that module as the plan's build without the fix while it still
+# refuses, with the plan's own rule, each module forced-order.sh hands it: a forged build (2)
+# candidate.
 planner() {
   local wrapper
   wrapper=$(mktemp "$work/plan.XXXXXX")
@@ -172,8 +159,6 @@ planner() {
   echo "$wrapper"
 }
 
-# build <root> <planner> <dir> <flag>...: forced-order.sh -build-only <dir> of the probe in the
-# checkout, its output in $out and its status in $status.
 build() {
   local root=$1 plan=$2 dir=$3
   shift 3
@@ -181,8 +166,6 @@ build() {
     -norace "$@" -build-only "$dir" ./probe/ 2>&1); then status=0; else status=$?; fi
 }
 
-# probe <root> <dir>: runs the probe's test binary of <dir> with forced-order.sh -binaries, its
-# output in $out and its status in $status.
 probe() {
   if out=$(bash "$1/packages/envoy/scripts/forced-order.sh" -C "$1/packages/envoy" -binaries "$2" ./probe/ 2>&1); then
     status=0
@@ -191,11 +174,10 @@ probe() {
   fi
 }
 
-value() { # <dir> <file>: what a -build-only directory's file holds, "absent" where it has none
+value() {
   if [ -f "$1/$2" ]; then cat "$1/$2"; else echo absent; fi
 }
 
-# said <name>: the value the probe printed for name, "" where it printed none.
 said() { sed -n "/probe $1=/{s/.*probe $1=\([^ \"]*\).*/\1/p;q}" <<<"$out"; }
 
 refused() { [ "$status" -ne 0 ] && echo true || echo false; }

@@ -400,9 +400,8 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 	})
 }
 
-// afterLandingExpect is what the after-landing shape's planted controls of rows A1 and A2 show:
-// each planted reader hands the pass a record moved past role messages that no pass copied, so they
-// stay off the role's kept lane with no gap told, a skipped message.
+// Each planted reader hands the pass a record moved past role messages that no pass copied, so they
+// stay off the role's kept lane with no gap told: a skipped message.
 func afterLandingExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
 	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
 	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
@@ -414,7 +413,7 @@ func afterLandingExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
 }
 
 // inFlightExpect is what the in-flight shape's trials show where it is not the default: each
-// planted control shows no harm, for inFlightNoControl's reason, so the case needs no control.
+// planted control shows no harm, for inFlightNoControl's reason.
 func inFlightExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
 	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
 	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.BeforeLanding}).Trials() {

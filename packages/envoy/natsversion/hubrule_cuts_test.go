@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// cutRecords is the directory of the records of the cuts of nats-server's release line.
 const cutRecords = "../internal/testnats/testdata/hooked/cuts"
 
-// listedWithoutTheMember is why rule lists a patched build whose cut record, in dir, does not say
-// that the cut carries the fix's member, or nil.
 func listedWithoutTheMember(rule natsversion.HubRule, dir string) error {
 	for _, build := range rule.Patched {
 		record, err := cuts.Read(dir, build.GitCommit)

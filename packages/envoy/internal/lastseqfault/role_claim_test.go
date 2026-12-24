@@ -99,15 +99,15 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	}
 }
 
-// claimSubject is faultRole's claim's subject, the one subject A4's second claim reads and writes.
+// A4's second claim reads and writes this one subject.
 const claimSubject = "$KV." + bus.RoleClaimBucket + "." + faultRole
 
-// roleClaimExpect is what A4's planted controls show, by shape. Each planted change that can act
-// has both sessions act as the holder on their claims' answers, while only one claim stands, so
-// the other session's claim, told landed, is on no member: two holders and a lost value. In
-// the after-landing shape the second claim reads the first and writes nothing under the transient
-// fault, so the planted claim there has nothing to act on, on every build. A4's harm of Envoy's
-// code, the first claim lost under the second's write, is in asks.Declared.
+// Each planted change that can act has both sessions act as the holder on their claims' answers,
+// while only one claim stands, so the other session's claim, told landed, is on no member: two
+// holders and a lost value. In the after-landing shape the second claim reads the first and writes
+// nothing under the transient fault, so the planted claim there has nothing to act on, on every
+// build. A4's harm of Envoy's code, the first claim lost under the second's write, is in
+// asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
 		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},

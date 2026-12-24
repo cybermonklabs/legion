@@ -151,99 +151,45 @@ func lost(stored map[string][]string, contenders []standing) []string {
 type rule int
 
 const (
-	// ruleShape: the trial's hook events show another shape than its case's.
 	ruleShape rule = iota
-	// ruleHubRuleInvalid: under Envoy's code, the hub's rule is one no release may carry.
 	ruleHubRuleInvalid
-	// ruleVariesNotLanded: Envoy's code is declared to vary, and its second writer wrote nothing,
-	// so no fault met a write.
 	ruleVariesNotLanded
-	// ruleVariesOtherKind: Envoy's code is declared to vary, and shows harm of a kind it does not
-	// name.
 	ruleVariesOtherKind
-	// ruleEnvoyHarm: Envoy's code shows other harm than the case declares, or, on build (1), any
-	// harm.
 	ruleEnvoyHarm
-	// ruleFixedBuild: harm of Envoy's code is declared, and the run's nats-server carries the fix.
 	ruleFixedBuild
-	// ruleAskUnrecorded: a declared harm's ask is one no record holds.
 	ruleAskUnrecorded
-	// ruleMinimumPage: a declared harm rests on a minimum record under another link than its
-	// release's page.
 	ruleMinimumPage
-	// rulePatchNotHeld: in a row a service writes, a declared harm rests on a patch while the hub's
-	// rule does not hold that service on a listed patched build.
 	rulePatchNotHeld
-	// ruleMinimumNotPassed: in a row a service writes, or once the hub's rule sets a minimum, a
-	// declared harm rests on a minimum record whose release that minimum does not pass.
 	ruleMinimumNotPassed
-	// ruleAskUnanswered: a declared harm's record holds no answer of the person's.
 	ruleAskUnanswered
-	// ruleKindUnrecorded: a declared harm is of a kind its ask's record does not name.
 	ruleKindUnrecorded
-	// ruleNotLanded: Envoy's second writer made a call, and no load of its call on a subject it
-	// reads failed; under the transient fault the check did not take the fault.
 	ruleNotLanded
-	// ruleSecondSucceeded: on a build with the fix, Envoy's second writer wrote and was answered
-	// success.
 	ruleSecondSucceeded
-	// ruleAnswerMissing: the trial's record lacks a contender's answer.
 	ruleAnswerMissing
-	// ruleAnnouncedRelease: the trial's servers announce another release than its build runs: the
-	// head's release on the first build, build (2)'s on build (2).
 	ruleAnnouncedRelease
-	// ruleReadNotMet: the faulted read of a case whose second writer reads met no read.
 	ruleReadNotMet
-	// ruleReadMetNoRead: the faulted read of a case whose second writer makes no read met one.
 	ruleReadMetNoRead
-	// ruleReadCheckTook: the faulted read's failure was taken by the check.
 	ruleReadCheckTook
-	// ruleReadHarm: the faulted read shows other harm than its expectation.
 	ruleReadHarm
-	// ruleControlNoneHarmed: a control expected to show no harm shows harm.
 	ruleControlNoneHarmed
-	// ruleControlNoHarm: a control expected to show harm shows none.
 	ruleControlNoHarm
-	// ruleControlHarm: a control shows another kind of harm than it expects.
 	ruleControlHarm
-	// ruleControlsNotShown: on a build without the fix, no planted control of the case shows the
-	// harm the case names (Case.ControlsShow).
 	ruleControlsNotShown
-	// ruleNoShape: a case names no shape.
 	ruleNoShape
-	// ruleNoNamedOutcome: a case names no outcome of its owner's, or no source for it.
 	ruleNoNamedOutcome
-	// ruleCaseWriter: a case's writer is none of the four.
 	ruleCaseWriter
-	// ruleOwnEnvoy: a case's own Expect names Envoy's code.
 	ruleOwnEnvoy
-	// ruleOwnFaultedRead: a case's own Expect names the faulted read.
 	ruleOwnFaultedRead
-	// ruleDeclaredWriter: a declaration for the case's row names a writer that is none of the four.
 	ruleDeclaredWriter
-	// ruleDeclaredNoTrial: a declaration for the case names no trial of it.
 	ruleDeclaredNoTrial
-	// ruleDeclaredVaries: a declaration for the case varies with harms of its own or no file of
-	// recorded runs.
 	ruleDeclaredVaries
-	// ruleDeclaredTwice: two declarations for the case name one trial.
 	ruleDeclaredTwice
-	// ruleExpectNoTrial: an expectation names no trial of the case.
 	ruleExpectNoTrial
-	// ruleExpectHarmName: an expectation names a harm that is none of harmNames.
 	ruleExpectHarmName
-	// ruleExpectNoneHarms: an expectation gives None and harms both.
 	ruleExpectNoneHarms
-	// ruleEveryBuildNoNone: an expectation marks a control to show no harm on every build and
-	// gives no None.
 	ruleEveryBuildNoNone
-	// ruleControlNoKind: a planted control of the case states neither the kind of harm its plant
-	// produces nor None.
 	ruleControlNoKind
-	// ruleControlsShow: a case's ControlsShow is none of harmNames, or is missing while a control
-	// states a harm, or is given while every control shows none.
 	ruleControlsShow
-	// ruleReadsNoSubject: a case's Reads do not hold its record's subject.
 	ruleReadsNoSubject
 
 	ruleCount
@@ -319,17 +265,8 @@ func (f *finding) Error() string { return f.text }
 // code. And at a build with the fix, by the nats-server the run itself linked (Outcome.NATSServer
 // and Outcome.NATSCommit) and never by a record's release, every declared harm fails: a patched
 // build hub lists, a release at or above hub's Minimum, or, while it has none, at or above the
-// release of a minimum record in records (fixedBuild). On build (1) of the two-build window
-// (window.BuildLinked) no declaration applies (onBuild), so any harm of Envoy's code fails there;
-// build (2) (window.BuildWithoutFix) is never a build with the fix, so the declarations apply
-// there with no regression rule. On every build with the fix, Envoy's second writer that wrote may
-// not be answered success, and a planted control may show harm or not, but for one marked to show
-// none on every build (Expectation.EveryBuild); on any other build each control shows the kind it
-// states, or none where it gives None. Every trial of Envoy's code whose second writer made a call
-// shows the fault landing on that call (landed). Every trial, a control's too, fails where its
-// hook events show it ran another shape than its case's (Outcome.ObservedShape), where its record
-// lacks a contender's answer, and where its servers announce another release than its build runs
-// (announcedRelease).
+// release of a minimum record in records (fixedBuild). Every trial, a control's too, fails where
+// its hook events show it ran another shape than its case's (Outcome.ObservedShape).
 func problems(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) []finding {
 	var found []finding
 	add := func(id rule, format string, args ...any) {
@@ -433,11 +370,10 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 	return found
 }
 
-// noAnswer is a contender's answer, as the outcome records it, where its write never returned.
 const noAnswer = "no answer"
 
-// onBuild is want as it applies on build, the run's build value: on build (1) every declaration
-// applies to build (2) only, so Envoy's code expects no harm there, whatever asks.Declared says.
+// Every declaration applies to build (2) only, so on build (1) Envoy's code expects no harm,
+// whatever asks.Declared says.
 func onBuild(run Trial, want Expectation, build string) Expectation {
 	if run.Variant == Envoy && build == window.BuildLinked {
 		return Expectation{Writer: want.Writer}
@@ -445,10 +381,20 @@ func onBuild(run Trial, want Expectation, build string) Expectation {
 	return want
 }
 
-// landed is whether the run's fault landed on a call of the second writer's: a failed load of a
-// subject the case's writer reads (Outcome.Reads) by that writer's own client, which under the
-// transient fault is the expected-last-subject-sequence check's that took the fault on the leader.
-// A writer that wrote nothing made no such call, so no fault landed on one.
+func controlExpects(run Trial, want Expectation, fixed string) *window.ControlExpectation {
+	switch {
+	case run.Variant != PlantedSuccess && run.Variant != PlantedNoGate:
+		return nil
+	case want.None != "" && want.EveryBuild:
+		return &window.ControlExpectation{Shows: window.ControlNoneEveryBuild}
+	case fixed != "":
+		return &window.ControlExpectation{Shows: window.ControlFree}
+	case want.None != "":
+		return &window.ControlExpectation{Shows: window.ControlNone}
+	}
+	return &window.ControlExpectation{Shows: window.ControlHarm, Harms: sortedHarms(want.Harms)}
+}
+
 func landed(run Trial, out Outcome) bool {
 	if out.WroteNothing || run.Fault == Transient && !out.FaultedTheCheck {
 		return false
@@ -458,12 +404,8 @@ func landed(run Trial, out Outcome) bool {
 	})
 }
 
-// announcedRelease is the release out's servers must announce, and whose it is in words. Build (2)
-// announces the release it runs: the module version forced-order.sh names, or, where that names the
-// cut whose member build (2) reverses, the cut's VERSION, the head's release. The first build,
-// build (1) or the one build outside the window, announces the head's release (Outcome.HeadRelease),
-// which catches a raise that no file names; the release alone is compared, since a hooked build
-// announces no git_commit.
+// The first build is held to the head's release, which catches a raise that no file names; the
+// release alone is compared, since a hooked build announces no git_commit.
 func announcedRelease(out Outcome) (string, string) {
 	switch {
 	case out.Build == window.BuildWithoutFix && out.NATSCommit == "":
@@ -474,12 +416,10 @@ func announcedRelease(out Outcome) (string, string) {
 	return out.HeadRelease, "the head's release, which the first build's servers announce, is " + out.HeadRelease
 }
 
-// fixedBuild names how out's build carries the fix, "" where it does not. Build (1) of the
-// two-build window carries it by its build value, whatever hub lists, and build (2) never does: it
-// is the release it runs, unlisted. Otherwise the nats-server the run linked (Outcome.NATSServer
-// and Outcome.NATSCommit) carries it as a patched build hub lists, by version and commit both; at
-// or above hub's Minimum where it is set; and otherwise at or above the release of any minimum
-// record in records, a shipped fix the hub's rule has not taken as its minimum yet.
+// fixedBuild names how out's build carries the fix, "" where it does not: a patched build hub
+// lists, by version and commit both; at or above hub's Minimum where it is set; and otherwise at or
+// above the release of any minimum record in records, a shipped fix the hub's rule has not taken as
+// its minimum yet.
 func fixedBuild(out Outcome, hub natsversion.HubRule, records map[string]asks.Ask) string {
 	switch out.Build {
 	case window.BuildLinked:
@@ -507,11 +447,7 @@ func fixedBuild(out Outcome, hub natsversion.HubRule, records map[string]asks.As
 	return ""
 }
 
-// controlsProblems are the ways c's trials, by their outcomes outs, do not show together the harm
-// c names for its planted controls (Case.ControlsShow): on a build without the fix, where each
-// control must show the kind its plant produces, no planted control shows that harm. Each control
-// states its own kind, and only together must they show c's. A case that needs no control, and the
-// trials of a build with the fix (fixedBuild), where a control is free, have none.
+// Each control states its own kind, and only together must the controls show c's.
 func controlsProblems(c Case, outs []Outcome, records map[string]asks.Ask, hub natsversion.HubRule) []finding {
 	if c.ControlsShow == "" {
 		return nil

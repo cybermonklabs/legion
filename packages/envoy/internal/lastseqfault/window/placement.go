@@ -61,7 +61,6 @@ func ReadPlacement(root string) (Placement, error) {
 
 var quoted = regexp.MustCompile(`^"(?:[^"\\\n]|\\.)*"`)
 
-// stringList is the strings of the Starlark list text, which holds nothing else.
 func stringList(text string) ([]string, error) {
 	rest, ok := strings.CutSuffix(strings.TrimSpace(strings.TrimPrefix(text, "[")), "]")
 	if !ok {

@@ -132,8 +132,6 @@ func buildEnvoy(command string) (string, error) {
 	return binary, nil
 }
 
-// natsServerStamp is the stamp rule's flags, which every build outside Bazel of a command that
-// links nats-server takes from the envoy module's helper.
 func natsServerStamp(module string) ([]string, error) {
 	helper := filepath.Join(module, "scripts", "nats-server-stamp.sh")
 	out, err := exec.Command("bash", helper).Output()

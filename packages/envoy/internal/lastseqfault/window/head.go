@@ -122,7 +122,6 @@ func natsReplaces(replaces []*modfile.Replace) []Replace {
 	return found
 }
 
-// releaseOf is the release a nats-server server/const.go declares as its VERSION.
 func releaseOf(constGo []byte) (string, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), "const.go", constGo, parser.SkipObjectResolution)
 	if err != nil {

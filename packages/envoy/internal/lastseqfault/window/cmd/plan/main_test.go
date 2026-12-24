@@ -12,9 +12,6 @@ import (
 
 const cut = "v2.0.0-20261224093000-abc1234def56"
 
-// planted writes a head whose Envoy go.mod replaces nats-server with the fork's cut abc1234,
-// whose record is record, and the cut's source, whose const.go declares 2.15.4; it answers the
-// root and the source's directory.
 func planted(t *testing.T, record string) (root, source string) {
 	t.Helper()
 	root, source = t.TempDir(), t.TempDir()

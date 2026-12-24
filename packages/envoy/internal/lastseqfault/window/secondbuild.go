@@ -12,10 +12,6 @@ import (
 	"strings"
 )
 
-// The files of a build directory of forced-order.sh -build-only, hooked_test_binaries' output,
-// that a target of build (2) reads: the plan of the window the build was made under, the manifest
-// of test binaries only a build holds, the build value and the digest of the hooked source tree
-// the build's server was compiled from.
 const (
 	buildPlan     = "plan"
 	buildManifest = "manifest"
@@ -63,20 +59,33 @@ func ReadSourceDigest(dir string) (string, error) {
 	return "", fmt.Errorf("the build directory %s records no source digest", dir)
 }
 
-// A reportEntry is what the report check reads of one line of lastseqfault's report (its Outcome).
-type reportEntry struct {
-	Fault        string `json:"fault"`
-	Placement    string `json:"placement"`
-	Variant      string `json:"variant"`
-	Build        string `json:"build"`
-	SourceDigest string `json:"source_digest"`
-	Harm         bool   `json:"harm"`
-	Expected     string `json:"expected"`
+// A ControlExpectation is what a planted control's trial expects on the build it ran on, as the
+// report records it beside the expectation's words (lastseqfault's Outcome.ControlExpects): Shows is
+// ControlHarm, with Harms the kinds its plant produces; ControlNone or ControlNoneEveryBuild where
+// it states that its plant shows none; or ControlFree on a build with the fix, where a control may
+// show harm or not.
+type ControlExpectation struct {
+	Shows string   `json:"shows"`
+	Harms []string `json:"harms,omitempty"`
 }
 
-// expectedNone begins the expectation a report line gives a planted control that states that its
-// plant shows no harm.
-const expectedNone = "control outcome: none"
+// The values of ControlExpectation.Shows.
+const (
+	ControlHarm           = "harm"
+	ControlNone           = "none"
+	ControlNoneEveryBuild = "none-on-every-build"
+	ControlFree           = "harm-or-none"
+)
+
+type reportEntry struct {
+	Fault          string              `json:"fault"`
+	Placement      string              `json:"placement"`
+	Variant        string              `json:"variant"`
+	Build          string              `json:"build"`
+	SourceDigest   string              `json:"source_digest"`
+	Harm           bool                `json:"harm"`
+	ControlExpects *ControlExpectation `json:"control_expects"`
+}
 
 // CheckReport is each way report, the report one target of build (2) wrote, fails it. selection is
 // the target's forced-order.sh -tests, a subtest path of one test, and digest the source digest
@@ -84,7 +93,8 @@ const expectedNone = "control outcome: none"
 // controls' among them. A report with no line is a target that ran no trial, and a selection no
 // line answers a trial that never ran; each line is of a trial the selection holds, ran on
 // BuildWithoutFix and on a server compiled from that digest's source tree, and a planted control
-// shows harm unless it states that its plant shows none. It refuses a line that is no JSON.
+// records what it expects and shows harm where that is ControlHarm. It refuses a line that is no
+// JSON.
 func CheckReport(report []byte, selection, digest string) ([]string, error) {
 	test, _, _ := strings.Cut(selection, "/")
 	var found []string
@@ -114,8 +124,13 @@ func CheckReport(report []byte, selection, digest string) ([]string, error) {
 		if l.SourceDigest != digest {
 			found = append(found, fmt.Sprintf("%s ran on a server built from the source tree %s, and its case's planted controls ran on build (2)'s, %s", name, l.SourceDigest, digest))
 		}
-		if (l.Variant == "planted-success" || l.Variant == "planted-no-gate") && !l.Harm && !strings.HasPrefix(l.Expected, expectedNone) {
-			found = append(found, fmt.Sprintf("the planted control %s shows no harm on build (2), and states %s", name, l.Expected))
+		if l.Variant == "planted-success" || l.Variant == "planted-no-gate" {
+			switch c := l.ControlExpects; {
+			case c == nil:
+				found = append(found, fmt.Sprintf("the planted control %s records no expectation", name))
+			case c.Shows == ControlHarm && !l.Harm:
+				found = append(found, fmt.Sprintf("the planted control %s shows no harm on build (2), and expects harm: %s", name, strings.Join(c.Harms, ", ")))
+			}
 		}
 	}
 	switch {
@@ -131,9 +146,9 @@ func CheckReport(report []byte, selection, digest string) ([]string, error) {
 // cut records (CutRecords) that forced-order.sh applies and the window reads.
 const HookedDir = "packages/envoy/internal/testnats/testdata/hooked"
 
-// secondBuildFiles are the inputs of build (2) beside the module files, the hooked directory and
-// the planner's packages: the shipped-fix records, the hub rule's minimum and general value, the
-// declaration of the second build, and the recipe and wrapper that make and run it.
+// Each decides the window or the build without the fix: the shipped-fix records, the hub rule's
+// minimum and general value, the declaration of the second build, and the recipe and wrapper that
+// make and run it.
 var secondBuildFiles = []string{
 	"packages/envoy/internal/lastseqfault/asks/asks.go",
 	"packages/envoy/natsversion/hubbuild.go",
@@ -145,8 +160,7 @@ var secondBuildFiles = []string{
 	"packages/envoy/scripts/lastseqfault-without-fix.sh",
 }
 
-// plannerDirs are the packages, from the root, whose Go sources the planner (cmd/plan) compiles
-// beside asks and natsversion.
+// The planner compiles these packages' Go sources beside asks and natsversion.
 var plannerDirs = []string{
 	"packages/envoy/internal/lastseqfault/cuts",
 	"packages/envoy/internal/lastseqfault/window",
