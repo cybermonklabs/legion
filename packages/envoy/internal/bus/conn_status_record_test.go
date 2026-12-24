@@ -55,6 +55,17 @@ func TestARequestUnderALockWhileAWriteHoldsTheConnectionLockIsSent(t *testing.T)
 	if first != "admitted" {
 		t.Fatalf("a request under a lock on a connection that stayed connected while a write held its lock %s, want it admitted while the lock is held", first)
 	}
+	window := time.NewTimer(3 * ConnLockWait)
+	defer window.Stop()
+	select {
+	case err := <-answered:
+		t.Fatalf("admitted request answered %v during a live write after %d sends, want it to wait for the lock", err, sends.Load())
+	case <-window.C:
+	}
+	testnats.RequireLockHeld(t, client.Connection())
+	if life := followed(client.Connection()); life == nil || !life.reportsUp() {
+		t.Fatal("the connection did not stay up during the held write")
+	}
 	release()
 	if err := testwait.Receive(t, "the request's answer once the write let the lock go", answered); err != nil || sends.Load() != 1 {
 		t.Fatalf("the admitted request answered %v after %d sends, want nil after one send", err, sends.Load())

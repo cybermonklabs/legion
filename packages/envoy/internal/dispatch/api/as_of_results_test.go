@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -387,6 +388,73 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 			now.Version, now.SHA256, number, pass.CheckSHA256)
 	}
 	requireLeftOut(t, fmt.Sprintf("after the reconciliation indexed version %d", number))
+}
+
+func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
+	t.Parallel()
+	const (
+		project = "RAPV"
+		v1Words = "The command exits successfully."
+		v2Words = "The command exits successfully and prints a receipt."
+		added   = "The receipt identifies the command."
+	)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	owner := "/api/v1/issues/" + issue.Key
+	document := uploadDocument(t, handler, owner, "verification.md", checkStatesBlock("k1", ciCheckOrdinary, v1Words)).Artifact.ID
+	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
+	approveVersion(t, handler, document, "alice", 1)
+	record := func(verdict, commit string) string {
+		t.Helper()
+		response := recordResult(t, handler, issue.Key, resultBody("k1", verdict, commit, nil))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record %s for k1: status=%d body=%s", verdict, response.Code, response.Body.String())
+		}
+		return decodeBody[recordedResult](t, response).Result.ID
+	}
+	pass := record("pass", headCommit)
+	firstApproval := settledResultsCut(t, database, served)
+
+	uploadDocument(t, handler, owner, "verification.md", checkStatesBlock("k1", ciCheckOrdinary, v2Words)+"\n"+
+		checkStatesBlock("k2", ciCheckOrdinary, added))
+	draft := settledResultsCut(t, database, served)
+	approveVersion(t, handler, document, "alice", 2)
+	fail := record("fail", newHeadCommit)
+	secondApproval := settledResultsCut(t, database, served)
+
+	publishGatedSteps(t, handler, project, []string{})
+	for _, stage := range []struct {
+		name      string
+		cut       asof.Cut
+		checks    map[string]string
+		resultIDs map[string]bool
+	}{
+		{"before drafting v2", firstApproval, map[string]string{"k1": v1Words}, map[string]bool{pass: true}},
+		{"after drafting v2 before approving it", draft, map[string]string{"k1": v1Words}, map[string]bool{pass: true}},
+		{"after approving v2", secondApproval, map[string]string{"k1": v2Words, "k2": added}, map[string]bool{pass: true, fail: true}},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			checks, absent := readChecksAtTheCut(t, handler, owner+"/results", stage.cut)
+			words := make(map[string]string, len(checks))
+			for id, check := range checks {
+				words[id], _ = check.members["text"].(string)
+				requireTheDigestLeftOut(t, stage.name, check, absent)
+			}
+			if !maps.Equal(words, stage.checks) {
+				t.Errorf("checks at the cut = %v, want %v", words, stage.checks)
+			}
+			k1 := checks["k1"]
+			resultIDs := make(map[string]bool, len(k1.results))
+			for _, result := range k1.results {
+				id, _ := result["id"].(string)
+				resultIDs[id] = true
+			}
+			if len(k1.results) != len(stage.resultIDs) || !maps.Equal(resultIDs, stage.resultIDs) {
+				t.Errorf("k1 results at the cut = %v, want IDs %v", resultIDs, stage.resultIDs)
+			}
+		})
+	}
 }
 
 type checkReadAtTheCut struct {

@@ -10,6 +10,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
+func TestStagingStartRejectsAnAdmissionSupersededDuringSelection(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	var changed bool
+	r.tokens.onAccess = func() {
+		if changed {
+			return
+		}
+		changed = true
+		if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='new-peer-gap', completed='' where repo=$1`, stagingRepo); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.p.Exec(t.Context(), `insert into merge_window_decisions (repo,number,head,verdict,peer_read_until)
+			values ($1,1,'head-1','unread',now()+interval '15 minutes')`, stagingRepo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.step(t)
+	if !changed {
+		t.Fatal("control did not supersede the selected window input during the credential read")
+	}
+	if got := r.all(t); len(got) != 0 {
+		t.Fatalf("a stale Free group started after the peer-gap judgement: %+v", got)
+	}
+}
+
 func TestStagingNewerJudgementAtTheSameInputKeepsItsVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)

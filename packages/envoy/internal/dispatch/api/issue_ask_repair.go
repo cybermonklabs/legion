@@ -290,7 +290,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		if err != nil {
 			return repair, err
 		}
-		if events, err = s.recordRestoredAsksTx(documentCtx, ledger, issueKey, restore, reopener); err != nil {
+		if events, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, issueKey, restore, reopener); err != nil {
 			return repair, err
 		}
 		repair.Restored = len(restore.restored)

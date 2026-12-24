@@ -82,6 +82,9 @@ No private text and no private identifier was printed or written.
 The two `live-elided` files are public text: their 512000-byte `text` is replaced by a marker string naming its length, to keep the files small. That breaks `len(text) == byteSize`, which `isTruncated` true already decides.
 `gh api graphql --include -f owner=cybermonklabs -f name=legion -f e0=main -f p0=packages/envoy/CHANGELOG.md -f query='<the query above>'` gives the whole answer again.
 
+The `CONTRIBUTING.md` text of `public-text-at-branch.live.json`, `public-text-at-commit.live.json` and the two `mutated` files made from it holds two lines fewer than the blob GitHub sent, each a pointer to a file this repository does not hold.
+Their `byteSize` is GitHub's own 4212, so `len(text) == byteSize` does not hold for these four; the fake GitHub reads only their headers.
+
 ## Rate-limited answers: not captured
 
 A live rate-limited answer would need the quota spent, which the brief forbids, and GitHub publishes no example body for one.

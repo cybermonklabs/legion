@@ -11,6 +11,7 @@ It carries:
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
+  The image also carries `legiond` from the same commit at `/opt/legion/bin/legiond`, beside `legion`.
   It embeds Legion's role prompts under `packages/daemon/internal/prompts`.
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);

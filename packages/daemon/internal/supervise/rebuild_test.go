@@ -402,6 +402,7 @@ var rebuildFields = map[string]string{
 	"outstanding":           built,
 	"answeredBusy":          built,
 	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
+	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again (writeOwedWorkerEvents)",
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -285,6 +286,32 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 		}
 	}))
 	return out
+}
+
+func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bool, error) {
+	progress, err := r.watcher.WaitCaughtUp(ctx, time.Second)
+	if err != nil {
+		return false, err
+	}
+	if !progress.CaughtUp {
+		return false, fmt.Errorf("interest view at revision %d has not caught up through revision %d", progress.Applied, progress.LastSeq)
+	}
+	if err := r.Servable(); err != nil {
+		return false, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, subject := range subjects {
+		if subject == "" {
+			continue
+		}
+		matched := false
+		r.index.matchAllMachines(subject, func(string) { matched = true })
+		if matched {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // List returns all cached interests sorted by SessionID for deterministic output, or

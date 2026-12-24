@@ -172,6 +172,7 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 }
 
 func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		role    claim.Role

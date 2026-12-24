@@ -16,8 +16,13 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
 }
 
+// The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
+	version, err := approvedVerificationVersion(ctx, s.deps.Store.Pool, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, version, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}

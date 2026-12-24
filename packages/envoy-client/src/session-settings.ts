@@ -142,7 +142,7 @@ export async function sessionDispatchSettings(
   env: DispatchEnvironment,
   options: {
     readonly cwd: string;
-    readonly commands?: CommandMode | undefined;
+    readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly tokenFiles?: boolean | undefined;
   } & SessionNameOption
 ): Promise<SessionDispatch> {

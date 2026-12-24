@@ -387,7 +387,7 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
     ],
-    env = {},
+    env = _DAEMON_TEST_ENV,
     services = [],
     shared = True,
     tags = ["x86_64"],
@@ -438,4 +438,13 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
+)
+
+# keep
+exports_files(
+    [
+        "issue_reconcile.go",
+        "outbox.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

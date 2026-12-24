@@ -11,8 +11,8 @@ import {
 } from "node:fs"
 import { basename, join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "../src/codex/codex-runtime"
-import { processStarted } from "../src/session-identity"
 
 const makeDirectory = temporaryDirectories("codex-runtime")
 

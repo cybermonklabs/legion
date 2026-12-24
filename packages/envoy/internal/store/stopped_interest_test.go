@@ -114,6 +114,32 @@ func TestAStoppedRowIsRoutedByNoListener(t *testing.T) {
 	}
 }
 
+func TestCIFollowerLookupIncludesStoppedRowsAndFencesTheLatestWrite(t *testing.T) {
+	t.Parallel()
+	clock := &manualClock{at: registryClockStart}
+	reg, kv := clockedRegistry(t, clock)
+	const follower = "notifications.github.acme.widgets.ci.>"
+	const subject = "notifications.github.acme.widgets.ci.workflow_job.completed"
+	putInterest(t, kv, Interest{SessionID: "ses_wide", MachineID: "m1", UpdatedAt: clock.Now().UnixMilli(),
+		Topics: []string{"notifications.github.acme.widgets.>"}}, reg.now)
+	if got, err := reg.CaughtUpInterest(t.Context(), subject); err != nil || got {
+		t.Fatalf("repository wildcard counted as an explicit CI follower: %t, %v", got, err)
+	}
+	putInterest(t, kv, Interest{SessionID: "ses_ci", MachineID: "m1", UpdatedAt: clock.Now().UnixMilli(),
+		Topics: []string{follower}}, reg.now)
+	if got, err := reg.CaughtUpInterest(t.Context(), subject); err != nil || !got {
+		t.Fatalf("registration was acknowledged before the lookup, got %t, %v", got, err)
+	}
+	putInterest(t, kv, Interest{SessionID: "ses_ci", Stopped: true, UpdatedAt: clock.Now().UnixMilli(),
+		Topics: []string{follower}}, reg.now)
+	if got, err := reg.CaughtUpInterest(t.Context(), subject); err != nil || !got {
+		t.Fatalf("stopped session lost its retained subscription: %t, %v", got, err)
+	}
+	if live := reg.Match("m1", subject); len(live) != 0 {
+		t.Fatalf("live-roster control did not miss the stopped session: %+v", live)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing.T) {
 	t.Parallel()

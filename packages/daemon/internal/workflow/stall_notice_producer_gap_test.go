@@ -49,11 +49,8 @@ func stallGapNotice(t *testing.T, to claim.Role, at phase.Phase, head string) re
 	}
 }
 
-func stallGapNoMergeMessages(t *testing.T, pool *pgxpool.Pool) {
+func stallGapNoChecksRedNotice(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	if got := mergeForwardMessages(t, pool); len(got) != 0 {
-		t.Fatalf("merge-forward messages = %+v, want none", got)
-	}
 	if got := noticeCount(t, pool, "checks-red"); got != 0 {
 		t.Fatalf("architect checks-red rows = %d, want none", got)
 	}
@@ -62,7 +59,7 @@ func stallGapNoMergeMessages(t *testing.T, pool *pgxpool.Pool) {
 func TestStallProducerEarlyBaseAnswerKeepsOriginalFirstRead(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
-	read := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
+	read := conflictingRead()
 	applyRefusingNothing(t, pool, readsAfter(0), read)
 	var baseReads []string
 	engine := readingEngine(&baseReads)
@@ -75,8 +72,8 @@ func TestStallProducerEarlyBaseAnswerKeepsOriginalFirstRead(t *testing.T) {
 	if first := pr.ConflictRead; first == nil || first.Head != conflictHead || first.Base != "main" || !first.At.Equal(firstConflictRead) {
 		t.Fatalf("first read after early base answer = %+v, want original read of %s on main at %s", first, conflictHead, firstConflictRead)
 	}
-	if pr.ConflictingHead != "" || pr.ConflictNotice != nil || pr.MergeForward != nil {
-		t.Fatalf("early base answer confirmed %q, assigned %+v, asked %+v; want none", pr.ConflictingHead, pr.ConflictNotice, pr.MergeForward)
+	if pr.ConflictingHead != "" || pr.ConflictNotice != nil {
+		t.Fatalf("early base answer confirmed %q and assigned %+v; want neither", pr.ConflictingHead, pr.ConflictNotice)
 	}
 	if due := conflictConfirms(t, pool); len(due) != 1 || !due[0].Equal(firstConflictRead.Add(time.Minute)) {
 		t.Fatalf("confirmation due at %v, want only the original minute deadline", due)
@@ -91,7 +88,7 @@ func TestStallProducerEarlyBaseAnswerKeepsOriginalFirstRead(t *testing.T) {
 		t.Fatalf("confirmation rows = %+v, want one tied to the original read of #42 at %s", confirms, conflictHead)
 	}
 	stallGapAssertNotices(t, pool)
-	stallGapNoMergeMessages(t, pool)
+	stallGapNoChecksRedNotice(t, pool)
 
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), read)
 	if got := recordedPR(t, pool, stallGapIssue); got.ConflictingHead != conflictHead || got.ConflictRead != nil {
@@ -99,59 +96,36 @@ func TestStallProducerEarlyBaseAnswerKeepsOriginalFirstRead(t *testing.T) {
 	}
 	assertPhase(t, pool, phase.Testing)
 	stallGapAssertNotices(t, pool, stallGapNotice(t, claim.RoleTester, phase.Testing, conflictHead))
-	stallGapNoMergeMessages(t, pool)
+	stallGapNoChecksRedNotice(t, pool)
 }
 
-func TestStallProducerWithdrawsImplementerAskOnTesting(t *testing.T) {
+func TestAConflictNoticeFollowsTheWorkIntoTesting(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		rules  *record.BaseRules
-		why    record.ConflictWhy
-		checks []string
-	}{
-		{"missing_ci", &record.BaseRules{Required: []string{"ci"}}, record.ConflictCheckNotGreen, []string{"ci"}},
-		{"strict_only", &record.BaseRules{Strict: true}, record.ConflictRequiresCurrent, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer", "tester")
-			confirmsConflict(t, pool, tc.rules)
-			askedOnce(t, pool, phase.Implementing, "in_progress", tc.why, "", tc.checks...)
-			stallGapAssertNotices(t, pool)
-			ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead,
-				Base: "main", Phase: phase.Implementing, Repo: "sjawhar/legion", PullRequest: 42, Why: tc.why, Checks: tc.checks}
+	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer", "tester")
+	confirmsConflict(t, pool)
+	implementer := stallGapNotice(t, claim.RoleImplementer, phase.Implementing, conflictHead)
+	stallGapAssertNotices(t, pool, implementer)
 
-			completesImplementingAt(t, pool)
-			assertPhase(t, pool, phase.Testing)
-			pr := recordedPR(t, pool, stallGapIssue)
-			if pr.ConflictingHead != conflictHead || pr.MergeForward == nil || !pr.MergeForward.Withdrawn ||
-				pr.MergeForward.Head != conflictHead || pr.MergeForward.Asked() != claim.RoleImplementer || pr.MergeForward.Phase != phase.Implementing {
-				t.Fatalf("after entry to testing: conflict %q, merge forward %+v; want the original withdraw-marked ask", pr.ConflictingHead, pr.MergeForward)
-			}
-			want := []record.MergeForwardMessage{ask, withdrawnIn(phase.Testing, tc.why)}
-			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-				t.Fatalf("merge-forward rows = %+v, want only %+v", got, want)
-			}
-			stallGapAssertNotices(t, pool, stallGapNotice(t, claim.RoleTester, phase.Testing, conflictHead))
-			if got := noticeCount(t, pool, "checks-red"); got != 0 {
-				t.Fatalf("architect checks-red rows = %d, want none", got)
-			}
-		})
+	completesImplementingAt(t, pool)
+	assertPhase(t, pool, phase.Testing)
+	if pr := recordedPR(t, pool, stallGapIssue); pr.ConflictingHead != conflictHead {
+		t.Fatalf("after entry to testing, conflict = %q, want %s", pr.ConflictingHead, conflictHead)
 	}
+	stallGapAssertNotices(t, pool, implementer, stallGapNotice(t, claim.RoleTester, phase.Testing, conflictHead))
+	stallGapNoChecksRedNotice(t, pool)
 }
 
 func TestStallProducerPlannerAfterImplementer(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Planning, settledGreen("lint"), "implementer", "planner", "tester")
-	if pr := recordedPR(t, pool, stallGapIssue); pr.MergeForward != nil || pr.ConflictingHead != "" {
-		t.Fatalf("before confirmation: ask = %+v, conflict = %q; want neither", pr.MergeForward, pr.ConflictingHead)
+	if pr := recordedPR(t, pool, stallGapIssue); pr.ConflictingHead != "" {
+		t.Fatalf("before confirmation, conflict = %q, want none", pr.ConflictingHead)
 	}
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	askedOnce(t, pool, phase.Planning, "in_progress", record.ConflictCheckNotGreen, claim.RolePlanner, "ci")
-	stallGapAssertNotices(t, pool)
-	want := "the head " + conflictHead + " conflicts with main (required-check-not-green): the implementer is asked to merge main forward, and the issue stays in planning"
-	if reason, at := checksRedNotice(t, pool); reason != want || at != phase.Planning {
-		t.Fatalf("checks-red phase %s reason %q, want planning: %q", at, reason, want)
+	confirmsConflict(t, pool)
+	stallGapAssertNotices(t, pool, stallGapNotice(t, claim.RolePlanner, phase.Planning, conflictHead))
+	stallGapNoChecksRedNotice(t, pool)
+	if pr := recordedPR(t, pool, stallGapIssue); pr.ConflictingHead != conflictHead {
+		t.Fatalf("after confirmation, conflict = %q, want %s", pr.ConflictingHead, conflictHead)
 	}
 }
 
@@ -178,14 +152,14 @@ func TestStallProducerAttempt8CurrentPolicy(t *testing.T) {
 	if pr := recordedPR(t, pool, stallGapIssue); pr.HeadSHA != heads[0] || pr.State != record.PullRequestOpen {
 		t.Fatalf("opened pull request = %+v, want open at %s", pr, heads[0])
 	}
-	rules := &record.BaseRules{Required: []string{"ci"}}
-	confirmsConflict(t, pool, rules)
+	confirmsConflict(t, pool)
 	check(phase.Implementing, heads[0], record.MergeabilityConflicting, true)
 	completesImplementingAt(t, pool)
 	check(phase.Testing, heads[0], record.MergeabilityConflicting, true)
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.ClaimReady{Issue: stallGapIssue, Role: claim.RoleTester, Launch: 1},
-		conflictingRead(rules))
-	stallGapAssertNotices(t, pool, stallGapNotice(t, claim.RoleTester, phase.Testing, heads[0]))
+		conflictingRead())
+	implementer := stallGapNotice(t, claim.RoleImplementer, phase.Implementing, heads[0])
+	stallGapAssertNotices(t, pool, implementer, stallGapNotice(t, claim.RoleTester, phase.Testing, heads[0]))
 
 	for i, head := range heads[1:] {
 		elapsed := time.Duration(i+1) * time.Hour
@@ -197,7 +171,7 @@ func TestStallProducerAttempt8CurrentPolicy(t *testing.T) {
 			t.Fatalf("synchronize %d recorded head %q, want %s", i+1, got, head)
 		}
 		if i == 0 {
-			read := conflictingRead(rules)
+			read := conflictingRead()
 			read.HeadSHA = head
 			applyRefusingNothing(t, pool, readsAfter(elapsed+time.Second), read)
 			applyRefusingNothing(t, pool, readsAfter(elapsed+time.Second+time.Minute), read)
@@ -215,28 +189,22 @@ func TestStallProducerAttempt8CurrentPolicy(t *testing.T) {
 	if !reflect.DeepEqual(baseReads, []string{"sjawhar/legion#42"}) {
 		t.Fatalf("base-only push asked for reads of %v, want [sjawhar/legion#42]", baseReads)
 	}
-	read := conflictingRead(rules)
+	read := conflictingRead()
 	read.HeadSHA = heads[3]
 	applyRefusingNothing(t, pool, engine, read)
 	applyRefusingNothing(t, pool, readsAfter(4*time.Hour+time.Minute), read)
 	check(phase.Testing, heads[3], record.MergeabilityConflicting, true)
-	testerRows := []record.RoleMessage{
+	notices := []record.RoleMessage{
+		implementer,
 		stallGapNotice(t, claim.RoleTester, phase.Testing, heads[0]),
 		stallGapNotice(t, claim.RoleTester, phase.Testing, heads[1]),
 		stallGapNotice(t, claim.RoleTester, phase.Testing, heads[3]),
 	}
-	stallGapAssertNotices(t, pool, testerRows...)
+	stallGapAssertNotices(t, pool, notices...)
 
 	applyRefusingNothing(t, pool, readsAfter(4*time.Hour+2*time.Minute), stallGapTesterReport(t, heads[3], "fail"))
 	check(phase.Implementing, heads[3], record.MergeabilityConflicting, true)
-	stallGapAssertNotices(t, pool, append(testerRows, stallGapNotice(t, claim.RoleImplementer, phase.Implementing, heads[3]))...)
-	want := []record.MergeForwardMessage{
-		withChecks(implementerAsked(phase.Implementing, record.ConflictCheckNotGreen), "ci"),
-		withdrawnIn(phase.Testing, record.ConflictCheckNotGreen),
-	}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("undrained incident's merge-forward rows = %+v, want %+v", got, want)
-	}
+	stallGapAssertNotices(t, pool, append(notices, stallGapNotice(t, claim.RoleImplementer, phase.Implementing, heads[3]))...)
 	if got := noticeCount(t, pool, "checks-red"); got != 0 {
 		t.Fatalf("undrained incident queued %d architect checks-red rows, want none", got)
 	}
@@ -300,7 +268,7 @@ func stallGapAssertNoPullRequest(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("pull requests of %s = %d, error %v; want none", stallGapIssue, count, err)
 	}
 	stallGapAssertNotices(t, pool)
-	stallGapNoMergeMessages(t, pool)
+	stallGapNoChecksRedNotice(t, pool)
 }
 
 func TestStallProducerHeldMergeClearsHoldAndVerifies(t *testing.T) {
@@ -320,11 +288,11 @@ func TestStallProducerHeldMergeClearsHoldAndVerifies(t *testing.T) {
 		HeadSHA: conflictHead, MergeSHA: mergeSHA, MergedAt: engine.now()})
 	assertPhase(t, pool, phase.Verifying)
 	if pr := recordedPR(t, pool, stallGapIssue); pr.State != record.PullRequestMerged || pr.HeadSHA != conflictHead || pr.MergeSHA != mergeSHA ||
-		pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.MergeForward != nil || pr.ConflictNotice != nil {
+		pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.ConflictNotice != nil {
 		t.Fatalf("record after held merge does not stand merged at %s (%s) without conflict state: %+v", conflictHead, mergeSHA, pr)
 	}
 	stallGapAssertNotices(t, pool)
-	stallGapNoMergeMessages(t, pool)
+	stallGapNoChecksRedNotice(t, pool)
 	if issue := storedIssue(t, pool, stallGapIssue); issue.Hold != nil {
 		t.Fatalf("the merge entered verifying with a hold: %+v", issue.Hold)
 	}
@@ -338,7 +306,7 @@ func TestStallProducerHeldMergeClearsHoldAndVerifies(t *testing.T) {
 		t.Fatalf("terminal issue retains hold: %+v", issue.Hold)
 	}
 	stallGapAssertNotices(t, pool)
-	stallGapNoMergeMessages(t, pool)
+	stallGapNoChecksRedNotice(t, pool)
 }
 
 func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
@@ -353,7 +321,7 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 			applyRefusingNothing(t, pool, readsAfter(0), stallGapCleanRead(conflictHead, 0))
 			applyRefusingNothing(t, pool, readsAfter(time.Minute), reviewerCompletesAt(conflictHead))
 			assertPhase(t, pool, phase.Reviewing)
-			read := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
+			read := conflictingRead()
 			read.Mergeable, read.MergeState, read.ReadAt = tc.value, tc.state, firstConflictRead.Add(2*time.Minute)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), read)
 			pr := recordedPR(t, pool, stallGapIssue)
@@ -382,108 +350,27 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 				t.Fatalf("approval = %+v, want recorded approval waiting on the read, not a rejected webhook", decision)
 			}
 			stallGapAssertNotices(t, pool)
-			stallGapNoMergeMessages(t, pool)
+			stallGapNoChecksRedNotice(t, pool)
 			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), stallGapCleanRead(conflictHead, 3*time.Minute))
 			assertPhase(t, pool, phase.Accepting)
 		})
 	}
 }
 
-func TestStallProducerAsksAfterTechnicalReviewBeforeConfirmation(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
-	applyRefusingNothing(t, pool, readsAfter(-time.Minute), reviewerCompletesAt(conflictHead))
-	assertPhase(t, pool, phase.Reviewing)
-	stallGapNoMergeMessages(t, pool)
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	stallGapAssertReviewedAsk(t, pool)
-	stallGapAssertNotices(t, pool)
-}
-
-func stallGapAssertReviewedAsk(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	assertPhase(t, pool, phase.Reviewing)
-	pr := recordedPR(t, pool, stallGapIssue)
-	ask := pr.MergeForward
-	if pr.ConflictingHead != conflictHead || pr.HeadChecks != record.HeadChecksConcluded || ask == nil ||
-		ask.Head != conflictHead || ask.Asked() != claim.RoleImplementer || ask.Phase != phase.Reviewing ||
-		ask.Why != record.ConflictCheckNotGreen || !reflect.DeepEqual(ask.Checks, []string{"ci"}) {
-		t.Fatalf("review conflict = %q, rollup = %s, ask = %+v; want the implementer's missing-ci ask of confirmed %s",
-			pr.ConflictingHead, pr.HeadChecks, ask, conflictHead)
-	}
-	want := []record.MergeForwardMessage{
-		withChecks(implementerAsked(phase.Reviewing, record.ConflictCheckNotGreen), "ci"),
-		withChecks(heldIn(claim.RoleReviewer, phase.Reviewing, record.ConflictCheckNotGreen), "ci"),
-	}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("review merge-forward rows = %+v, want exactly %+v", got, want)
-	}
-	if got := noticeCount(t, pool, "checks-red"); got != 1 {
-		t.Fatalf("architect checks-red rows = %d, want one", got)
-	}
-	wantReason := "the head " + conflictHead + " conflicts with main (required-check-not-green): the implementer is asked to merge main forward, and the issue stays in reviewing"
-	if reason, at := checksRedNotice(t, pool); reason != wantReason || at != phase.Reviewing {
-		t.Fatalf("checks-red phase %s reason %q, want reviewing: %q", at, reason, wantReason)
-	}
-}
-
-func TestStallProducerConcludedRedCheckDoesNotAskAfterReview(t *testing.T) {
+func TestAFailedCheckRemainsRecordedWhenAReviewHeadConflicts(t *testing.T) {
 	t.Parallel()
 	pr := settledGreen("ci")
 	pr.CheckRuns[0].Conclusion, pr.Failing = record.RunFailed, []string{"ci"}
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
 	applyRefusingNothing(t, pool, readsAfter(-time.Minute), reviewerCompletesAt(conflictHead), basePushOntoMain)
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool)
 	assertPhase(t, pool, phase.Reviewing)
 	got := recordedPR(t, pool, stallGapIssue)
-	if got.ConflictingHead != conflictHead || got.MergeForward != nil || got.HeadChecks != record.HeadChecksConcluded ||
-		len(got.CheckRuns) != 1 || got.CheckRuns[0].Name != "ci" || got.CheckRuns[0].Head != conflictHead || got.CheckRuns[0].Conclusion != record.RunFailed {
-		t.Fatalf("reviewed conflict = %q, ask = %+v, rollup = %s, runs = %+v; want confirmed %s, failed ci result, no ask",
-			got.ConflictingHead, got.MergeForward, got.HeadChecks, got.CheckRuns, conflictHead)
+	if got.ConflictingHead != conflictHead || len(got.CheckRuns) != 1 || got.CheckRuns[0].Name != "ci" ||
+		got.CheckRuns[0].Head != conflictHead || got.CheckRuns[0].Conclusion != record.RunFailed {
+		t.Fatalf("reviewed conflict = %q, runs = %+v; want confirmed %s and failed ci on that head",
+			got.ConflictingHead, got.CheckRuns, conflictHead)
 	}
-	stallGapNoMergeMessages(t, pool)
+	stallGapNoChecksRedNotice(t, pool)
 	stallGapAssertNotices(t, pool, stallGapNotice(t, claim.RoleReviewer, phase.Reviewing, conflictHead))
-}
-
-func TestStallProducerOwedAskConsumesDeferredReview(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("lint"))
-	rules := &record.BaseRules{Required: []string{"ci"}}
-	read := conflictingRead(rules)
-	read.HeadChecks = record.HeadChecksUnread
-	applyRefusingNothing(t, pool, readsAfter(0), read)
-	applyRefusingNothing(t, pool, readsAfter(time.Minute), read)
-	stallGapNoMergeMessages(t, pool)
-	notice := stallGapNotice(t, claim.RoleReviewer, phase.Reviewing, conflictHead)
-	stallGapAssertNotices(t, pool, notice)
-	var requested []PullRequestKey
-	engine := readsAfter(2 * time.Minute)
-	engine.cfg.ReadMergeState = func(key PullRequestKey) { requested = append(requested, key) }
-	applyRefusingNothing(t, pool, engine, reviewerCompletesAt(conflictHead))
-	if !reflect.DeepEqual(requested, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
-		t.Fatalf("technical handoff asked for reads of %v, want one for sjawhar/legion#42", requested)
-	}
-	decision := reviewerDecision(t, pool)
-	if decision == nil || decision.DeferredStuck == nil || decision.DeferredStuck.Head != conflictHead ||
-		decision.DeferredStuck.Repo != "sjawhar/legion" || decision.DeferredStuck.Number != 42 ||
-		decision.DeferredStuck.HandoffRecord != "review-1" || decision.DeferredStuck.HandoffVersion != 1 {
-		t.Fatalf("review decision before the decisive read = %+v, want deferred notice of review-1 at %s", decision, conflictHead)
-	}
-	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
-		t.Fatalf("before the decisive read, review-stuck rows = %d, want none", got)
-	}
-
-	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
-	stallGapAssertReviewedAsk(t, pool)
-	stallGapAssertNotices(t, pool, notice)
-	if decision := reviewerDecision(t, pool); decision != nil && decision.DeferredStuck != nil {
-		t.Fatalf("owed ask retained deferred review: %+v", decision.DeferredStuck)
-	}
-	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
-		t.Fatalf("the owed ask also queued %d review-stuck notices, want none", got)
-	}
-	applyRefusingNothing(t, pool, readsAfter(3*time.Minute+classify.NullMergeableTellAfter), intake.EntrySweep{})
-	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
-		t.Fatalf("the deadline sweep queued %d review-stuck notices after the ask consumed the wait", got)
-	}
 }

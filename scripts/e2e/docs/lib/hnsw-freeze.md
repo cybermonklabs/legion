@@ -146,7 +146,7 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `index-cleanup-on` changes only the VACUUM's `INDEX_CLEANUP OFF` to `ON`; case a must reject the reported index scan.
 
-- `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, in a run with no checkpoint between the tables' creation and the pass.
+- `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, whether or not a checkpoint runs before the pass.
 
 - `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
 

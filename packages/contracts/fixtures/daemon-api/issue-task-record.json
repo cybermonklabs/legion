@@ -29,7 +29,7 @@
       "number": 1251,
       "head": "head-b",
       "state": "open",
-      "mergeState": "behind",
+      "mergeState": "draft",
       "task": "b",
       "linked": false
     }
@@ -96,17 +96,17 @@
         "number": 1251,
         "head": "head-b",
         "state": "open",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "reviewDecision": "approved"
       },
       "mergeWait": {
         "waitsOn": "head-b",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "stateReadAt": "2126-11-22T09:00:00Z",
         "headUpdatedAt": "2126-11-22T08:59:00Z",
         "checkRuns": 2,
         "toldHead": "head-b",
-        "toldState": "behind"
+        "toldState": "draft"
       },
       "counts": {
         "pass": 0

@@ -124,6 +124,7 @@ func legSetup(job string) []Check {
 		setup(job, "Fetch HEAD's and main's history, without their files"),
 		setup(job, "Download this run's selection"),
 		setup(job, "Read what this leg's part needs"),
+		setup(job, "Give Bazel the staged change base"),
 	}
 }
 
@@ -140,6 +141,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
 		setup("targets", "Set up Bazel"),
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),
+		setup("targets", "Stage the base files used by sandboxed tests"),
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
 

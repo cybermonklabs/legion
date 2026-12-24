@@ -50,5 +50,14 @@ func gitCacheOf(spec corev1.PodSpec) string {
 			}
 		}
 	}
-	return ""
+	if !poolGuestSpec(spec) {
+		return ""
+	}
+	base, named := sidecarFlag(spec, "--git-cache")
+	written, _ := sidecarFlag(spec, "--repo")
+	repo, err := ghrepo.Parse("--repo", written)
+	if !named || err != nil {
+		return ""
+	}
+	return gitCacheRepository(base, repo)
 }

@@ -22,9 +22,10 @@ import (
 type routeAuth string
 
 const (
-	authPublic routeAuth = "public"
-	authAny    routeAuth = "any"
-	authBearer routeAuth = "bearer"
+	authPublic  routeAuth = "public"
+	authAny     routeAuth = "any"
+	authBearer  routeAuth = "bearer"
+	authBrowser routeAuth = "browser"
 )
 
 type writeScope string

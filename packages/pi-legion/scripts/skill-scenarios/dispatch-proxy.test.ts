@@ -2,9 +2,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
@@ -13,7 +15,8 @@ import {
   type PlansAnswerSource,
 } from "./scored-runs-contracts";
 
-setDefaultTimeout(60_000);
+const ROW_GUARD_MS = 60_000;
+setDefaultTimeout(ROW_GUARD_MS);
 
 const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
@@ -92,20 +95,24 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
   let text = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) {
-      const code = await child.exited;
-      const stderr = await new Response(child.stderr).text();
-      throw new Error(`the proxy exited ${code} before it listened: ${stderr}`);
-    }
-    text += decoder.decode(value, { stream: true });
-    const match = /^listening on (http:\/\/127\.0\.0\.1:\d+)$/m.exec(text);
-    if (match?.[1] !== undefined) {
-      reader.releaseLock();
-      return match[1];
-    }
-  }
+  const url = await settled(
+    "the proxy's listening line",
+    (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) {
+          const code = await child.exited;
+          const stderr = await new Response(child.stderr).text();
+          throw new Error(`the proxy exited ${code} before it listened: ${stderr}`);
+        }
+        text += decoder.decode(value, { stream: true });
+        const match = /^listening on (http:\/\/127\.0\.0\.1:\d+)$/m.exec(text);
+        if (match?.[1] !== undefined) return match[1];
+      }
+    })()
+  );
+  reader.releaseLock();
+  return url;
 }
 
 async function withProxy(
@@ -179,6 +186,7 @@ test("a recording that is not JSON stops the proxy before it listens, naming it"
 });
 
 test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {
+  useRowGuard(ROW_GUARD_MS);
   const dir = freshDir();
   const writes = path.join(dir, "dispatch-writes.jsonl");
   const tokenFile = path.join(dir, "token");
@@ -328,6 +336,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
 });
 
 test("with --writes, only successful document edits log the redacted reply evidence", async () => {
+  useRowGuard(ROW_GUARD_MS);
   const dir = freshDir();
   const writes = path.join(dir, "dispatch-writes.jsonl");
   const tokenFile = path.join(dir, "token");
@@ -427,6 +436,7 @@ test("with --writes, only successful document edits log the redacted reply evide
 test.each([false, true])(
   "with --writes, an accepted cookie write is other even with own bearer (%s)",
   async (withOwn) => {
+    useRowGuard(ROW_GUARD_MS);
     const dir = freshDir();
     const writes = path.join(dir, "dispatch-writes.jsonl");
     const tokenFile = path.join(dir, "token");
@@ -490,6 +500,7 @@ test.each([false, true])(
 );
 
 test("with --writes, multipart evidence keeps ordered UTF-8 parts without replaying the request", async () => {
+  useRowGuard(ROW_GUARD_MS);
   const dir = freshDir();
   const writes = path.join(dir, "dispatch-writes.jsonl");
   const tokenFile = path.join(dir, "token");

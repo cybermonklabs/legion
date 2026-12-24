@@ -1,6 +1,6 @@
 # lib/rig.sh
 
-The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
+The host-side helpers a stage proof sources for its rig: the pinned Bun, bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
 Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
 [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
@@ -131,7 +131,7 @@ Each item below names a function, then what it does.
   [`host_tools`](./host-tools.md#libhost-toolssh) links a directory of the same kind by another rule.
   A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
   Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
-  the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory
+  the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux` behind its launcher directory, and links the binary `pinned_bun` (below) names into that directory as `bun`
 
 - `legion_path STATE_DIR [PATH]`
 
@@ -139,3 +139,14 @@ Each item below names a function, then what it does.
   A tmux daemon's boot and `legion config check` both refuse a PATH that does not lead with that directory (`tmux.CheckLauncherFirst`), since every pane's gh, git and jj are the wrappers the daemon writes there and an agent finds them on PATH, and a `runtime.tmux.pane_env` PATH is held to the same rule.
   It makes no directory: the daemon writes its own at its first boot.
   The operator walkthrough recorder (`docs/site/media/walkthroughs/legion-operator/record-casts.sh`) starts its daemon under it, with its own tools behind the launcher directory, and names `LEGION_E2E_RUN` and the panes' XDG directories in its `runtime.tmux.pane_env`.
+
+- `pinned_bun REASON`
+
+  prints, by its absolute path, the binary the first `bun` on `PATH` runs (its `process.execPath`), once that bun has said it is the release `$root/.bun-version` pins.
+  A caller starts that binary by its path, since the first `bun` can be a version manager's shim, which runs a Bun only where it finds its own configuration.
+  The Claude Code backend proof starts `bun` by name in two places: `check_github_apps` ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh), through `read_app_logins`) and the reading of its step records (`read_step_models`), under a `PATH` whose first `bun` is the binary this prints, which the proof links into `real_bin_path`'s directory.
+  One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
+  It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
+  It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
+  The Claude Code backend proof, [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh)'s `proof_prerequisites`, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
+  A test that runs the skill-scenario rig's functions without its top sets `bun_bin` with `bunBinLine` (`packages/pi-legion/scripts/skill-scenarios/rig-test-fixtures.ts`).

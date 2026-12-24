@@ -1,3 +1,4 @@
+import { Badge, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -5,17 +6,17 @@ import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
-import { badgeLow, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  disclosureButtonText,
   linkHoverText,
   linkText,
   textMutedOnSurface,
@@ -89,29 +90,26 @@ export function ComponentDetails({
       />
     ));
   const headingId = `component-details-${component.id}`;
-  const dependencies = (component.depends_on ?? []).map((id) => ({
+  const edges: readonly ArchitectureTreeDependency[] =
+    component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
+  const dependencies = edges.map(({ id, kind }) => ({
     id,
+    kind,
     title: (tree.components ?? []).find((candidate) => candidate.id === id)?.title,
   }));
   return (
     <section
       aria-labelledby={headingId}
-      className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+      className={`rounded-lg border p-4 ${card} ${borderDefault}`}
       data-testid="component-details"
       ref={section}
     >
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {component.title}
         </h2>
         <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
-        {component.external ? (
-          <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            external
-          </span>
-        ) : null}
+        {component.external ? <Badge>external</Badge> : null}
         {component.external ? null : (
           <span className={`text-sm ${textSecondaryOnSurface}`}>
             {component.done}/{component.total} issues done
@@ -199,7 +197,10 @@ export function ComponentDetails({
           {dependencies.length === 0 ? (
             <span className={textMutedOnSurface}>Nothing</span>
           ) : (
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+            <ul
+              aria-label={`${component.title} depends on`}
+              className="flex flex-wrap gap-x-3 gap-y-1"
+            >
               {dependencies.map((dependency) => (
                 <li key={dependency.id}>
                   {dependency.title === undefined ? (
@@ -213,6 +214,9 @@ export function ComponentDetails({
                     >
                       {dependency.title}
                     </Link>
+                  )}
+                  {dependency.kind === null ? null : (
+                    <span className={`text-xs ${textMutedOnSurface}`}> {dependency.kind}</span>
                   )}
                 </li>
               ))}
@@ -251,18 +255,13 @@ function WorkRow({
 }): ReactNode {
   return (
     <li className={`rounded-lg border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1">
-        <button
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2">
+        <IconButton
           aria-expanded={expanded}
-          aria-label={
-            expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`
-          }
-          className={`grid size-11 shrink-0 place-items-center rounded md:size-8 ${disclosureButtonText}`}
+          icon={expanded ? "chevron-down" : "chevron-right"}
+          label={expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`}
           onClick={onToggle}
-          type="button"
-        >
-          <ChevronIcon expanded={expanded} />
-        </button>
+        />
         {}
         <div className="flex min-w-0 flex-1 basis-[calc(100%-3.5rem)] items-center sm:basis-0">
           <Link
@@ -319,7 +318,7 @@ function IssueChildren({
     return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>No child issues.</p>;
   }
   return (
-    <ul aria-label={`Children of ${parent}`} className="space-y-1 px-3 pb-2 pl-12">
+    <ul aria-label={`Children of ${parent}`} className="space-y-1 px-3 pb-2 pl-8">
       {children.map((child) => {
         const placement = placeChild(tree, component, child.key);
         const dimmed = placement.kind !== "here";

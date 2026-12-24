@@ -818,7 +818,6 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
 before its approval request: what no program decides in the proposed statements, checks and terms,
 and the line form of its answer.
-`claude-envoy:sdd` carries the single-session Legion workflow instructions and the script that builds its worker briefs.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
@@ -830,7 +829,6 @@ The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
 A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
-The generated role plugins omit skills the base plugin already provides.
 Link another root skill here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers

@@ -74,7 +74,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	claimed := false
 	for _, root := range candidates {
 		measure := quiet[root.Key]
-		if from, _ := floor.count(measure.MovedAt); now.Sub(from) <= a.stalledTreeNotice {
+		if now.Sub(floor.count(measure.MovedAt)) <= a.stalledTreeNotice {
 			continue
 		}
 		if told := root.TreeStalledToldAt; told != nil && !measure.MovedAt.After(*told) {

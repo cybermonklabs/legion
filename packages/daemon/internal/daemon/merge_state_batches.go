@@ -490,7 +490,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 				"repo", r.pr.Repo, "pullRequest", r.pr.Number, "issue", r.pr.Issue, "error", err)
 		}
 		r.pr = current
-		fact, err := w.applyMergeabilityAnswer(ctx, got.github, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
+		fact, err := w.applyMergeabilityAnswer(ctx, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
 		state := fact.MergeState
 		if err != nil {
 			if ctx.Err() == nil {

@@ -35,6 +35,8 @@ func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 	for _, lane := range []struct{ stream, durable, filter, subject string }{
 		{bus.Stream, dispatch.Durable, "", "notifications.github.example.legion.ci.receipt"},
 		{"ENVOY_CI_EVENTS", "clickhouse-ci", "notifications.ci.>", "notifications.ci.example.legion.workflow_job"},
+		{"ENVOY_CI_COPIES", "dispatch-ci", "envoy.ci.copies.>", "envoy.ci.copies.example.legion.workflow_job.completed"},
+		{"ENVOY_CI_RECEIPTS", "dispatch-ci-receipts", "envoy.ci.receipts.>", "envoy.ci.receipts.example.legion.workflow_job.completed"},
 	} {
 		t.Run(lane.durable, func(t *testing.T) {
 			if lane.stream != bus.Stream {
@@ -43,6 +45,7 @@ func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 					t.Fatalf("%s is not a stream", lane.stream)
 				}
 				config := *row.Stream
+				config.MaxBytes = 1 << 20
 				config.Replicas = 1
 				if _, err := js.AddStream(&config); err != nil {
 					t.Fatalf("create %s alongside notifications: %v", lane.stream, err)
@@ -73,6 +76,35 @@ func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 				t.Fatalf("%s received %v, want one message on %s containing %q", lane.durable, got, lane.subject, payload)
 			}
 		})
+	}
+}
+
+func TestDedicatedCICopiesRefuseAnInteriorDelete(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stream = "ENVOY_CI_COPIES"
+	cfg := rowNamed(t, stream).Config()
+	cfg.Replicas, cfg.MaxBytes = 1, 1<<20
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		ack, err := js.Publish("envoy.ci.copies.acme.widgets.workflow_job.completed", []byte{byte(i)})
+		if err != nil || ack.Sequence != uint64(i+1) {
+			t.Fatalf("publish %d: %v, %v", i, ack, err)
+		}
+	}
+	if err := js.DeleteMsg(stream, 2); err == nil {
+		t.Fatal("JetStream deleted an interior sequence from the copy stream")
+	}
+	if got, err := js.GetMsg(stream, 2); err != nil || got.Sequence != 2 || !bytes.Equal(got.Data, []byte{1}) {
+		t.Fatalf("refused delete did not preserve sequence 2: %v, %v", got, err)
 	}
 }
 

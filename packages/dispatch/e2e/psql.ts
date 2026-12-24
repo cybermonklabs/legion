@@ -119,8 +119,8 @@ type Session = {
 let session: Session | null = null;
 process.once("exit", () => session?.child.kill());
 
-function startSession(): Session {
-  const command = psqlCommand(databaseUrl(), ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
+function startSession(url: string): Session {
+  const command = psqlCommand(url, ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
   const child = spawn("psql", command.args, { env: command.env });
   const started: Session = {
     child,
@@ -175,9 +175,7 @@ async function send(
   return { errors, failed: verdict.trim().split(/\s+/).includes("true"), out };
 }
 
-async function runStatements(statements: readonly string[]): Promise<string> {
-  if (session === null) session = startSession();
-  const open = session;
+async function runStatements(open: Session, statements: readonly string[]): Promise<string> {
   const output: string[] = [];
   for (const statement of statements) {
     const { out, errors, failed } = await send(open, statement);
@@ -201,10 +199,26 @@ export async function sql(...statements: string[]): Promise<string> {
   if (busy) return sqlAt(databaseUrl(), statements);
   busy = true;
   try {
-    return await runStatements(statements);
+    session ??= startSession(databaseUrl());
+    return await runStatements(session, statements);
   } finally {
     busy = false;
   }
+}
+
+export interface PsqlConnection {
+  query(...statements: string[]): Promise<string>;
+  close(): void;
+}
+
+export function openPsql(url: string): PsqlConnection {
+  const open = startSession(url);
+  return {
+    query: (...statements: string[]) => runStatements(open, statements),
+    close: () => {
+      open.child.kill();
+    },
+  };
 }
 
 export async function sqlAt(

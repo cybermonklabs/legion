@@ -771,7 +771,7 @@ func seedOtherIssue(t *testing.T, database *store.Store) {
 	textversionstest.Commit(t, database, func(tx pgx.Tx) { textversionstest.InsertIssue(t, tx, 2, "Audit the verifiers") })
 }
 
-func commitComment(t *testing.T, database *store.Store, broker *events.Broker, issue string) committedEvent {
+func commitComment(t testing.TB, database *store.Store, broker *events.Broker, issue string) committedEvent {
 	t.Helper()
 	var committed committedEvent
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
@@ -781,7 +781,7 @@ func commitComment(t *testing.T, database *store.Store, broker *events.Broker, i
 	return committed
 }
 
-func appendComment(t *testing.T, tx pgx.Tx, broker *events.Broker, issue string, startedAt time.Time) int64 {
+func appendComment(t testing.TB, tx pgx.Tx, broker *events.Broker, issue string, startedAt time.Time) int64 {
 	t.Helper()
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,

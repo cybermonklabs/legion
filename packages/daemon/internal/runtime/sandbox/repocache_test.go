@@ -2371,7 +2371,7 @@ func TestAnIssuePodGetsNoCacheAddressFromAServiceThatIsNotTheCaches(t *testing.T
 			logs := &logBuffer{}
 			g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), service}, withLog(logs), withTestBootTimeout())
 
-			err := spawnPastTheBootTimeout(t, g, spec)
+			err := spawnPastTheCacheServiceTimeout(t, g, spec, logs)
 			if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache) || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, tc.says)
 			}
@@ -2402,7 +2402,7 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
 	says := "cannot be checked: the Service store may be stale"
 
-	err := spawnPastTheBootTimeout(t, g, spec)
+	err := spawnPastTheCacheServiceTimeout(t, g, spec, logs)
 	if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache+" "+says) {
 		t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, says)
 	}
@@ -2423,12 +2423,15 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	}
 }
 
-func spawnPastTheBootTimeout(t *testing.T, g *rig, spec runtime.SpawnSpec) error {
+func spawnPastTheCacheServiceTimeout(t *testing.T, g *rig, spec runtime.SpawnSpec, logs *logBuffer) error {
 	t.Helper()
 	fc := clocktest.New(rigNow)
 	g.r.clock = fc
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
-	g.stepTo(fc, rigNow.Add(g.r.bootTimeout+time.Second), func() bool { return len(result) > 0 })
+	testwait.Eventually(t, "the launch to reach the cache Service wait", func() bool {
+		return len(result) > 0 || strings.Contains(logs.String(), "the repository cache's Service is not the cache's")
+	})
+	fc.Advance(g.r.bootTimeout)
 	return testwait.Receive(t, "the launch", result)
 }

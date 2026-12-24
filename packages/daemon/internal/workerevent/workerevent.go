@@ -30,6 +30,7 @@ const (
 )
 
 type Event struct {
+	ID         string `json:"-"`
 	Kind       string `json:"kind"`
 	Issue      string `json:"issue"`
 	Role       string `json:"role"`

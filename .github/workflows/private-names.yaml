@@ -64,7 +64,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
-      # why: .github/ci-notes/private-names.md#what-is-checked-when
       - name: Choose the rules the text step applies to this edit
         id: text-rules
         if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
@@ -73,7 +72,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
 
-      # why: .github/ci-notes/private-names.md#what-is-checked-when
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:

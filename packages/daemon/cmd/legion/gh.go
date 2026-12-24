@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -27,7 +28,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	started := time.Now()
 	environ := ghRoutedEnviron(os.Environ())
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	steps := openGhSteps(env[ghStepFileVar], started)
 	defer steps.close()
 	_ = os.Unsetenv(ghStepFileVar)

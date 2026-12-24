@@ -637,7 +637,7 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 		on conflict (issue, tree, generation, arm) do nothing
 		returning issue, tree, generation, arm`, issues, trees, generations, arms, at)
 	if err != nil {
-		return nil, fmt.Errorf("mark the controller told of %d architect stalls: %w", len(stalls), err)
+		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
 	}
 	defer rows.Close()
 	written := make(map[ArchitectStall]bool, len(stalls))
@@ -652,7 +652,7 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 		written[mark] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("mark the controller told of %d architect stalls: %w", len(stalls), err)
+		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
 	}
 	for i, stall := range stalls {
 		key := ArchitectStall{Issue: stall.Issue, Tree: stall.Tree, Generation: stall.Generation, Arm: stall.Arm}
@@ -676,6 +676,26 @@ func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls 
 		return false, fmt.Errorf("read whether any of %d architect stalls is untold: %w", len(stalls), err)
 	}
 	return untold, nil
+}
+
+func (s *Postgres) DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error {
+	const mark = `where issue = $1 and tree = $1 and generation = $2 and arm = $3`
+	// The original and a re-held copy can overlap. Lock the mark before deleting a row so
+	// two drops cannot both see the other copy and leave a mark with no reminder queued.
+	if _, err := tx.Exec(ctx, `select 1 from architect_stalled_notices `+mark+` for update`,
+		row.Issue, int64(generation), string(ArchitectSlowBeforeGate)); err != nil {
+		return fmt.Errorf("lock the design-gate reminder mark for %s: %w", row.Issue, err)
+	}
+	if err := s.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `delete from architect_stalled_notices `+mark+`
+		and not exists (select 1 from outbox where issue = $1 and kind = 'notice'
+			and payload->>'kind' = $4 and payload->'treeGeneration' = to_jsonb($2::bigint))`,
+		row.Issue, int64(generation), string(ArchitectSlowBeforeGate), string(DesignGateOverdueNotice)); err != nil {
+		return fmt.Errorf("clear the design-gate reminder mark for %s: %w", row.Issue, err)
+	}
+	return nil
 }
 
 func architectStallKeys(stalls []ArchitectStall) (issues, trees []string, generations []int64, arms []string) {

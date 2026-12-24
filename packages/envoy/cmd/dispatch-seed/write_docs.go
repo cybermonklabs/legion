@@ -130,7 +130,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 
 	latest := drawn.latest()
-	located := text.ExtractAt(latest.markdown, seedOrigins)
+	located := refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins))
 	for _, rendered := range drawn.indexed {
 		var citations []text.Located
 		if rendered.number == document.Versions {

@@ -109,7 +109,7 @@ func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testi
 	cache := clockedCache(&now)
 	checks := "repos/acme/web/commits/" + headSHA + "/check-runs"
 	runs := "repos/acme/web/actions/runs?head_sha=" + headSHA
-	const oldRuns = `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI"}]}`
+	const oldRuns = `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","path":".github/workflows/ci.yml"}]}`
 	const runsETag = `"runs"`
 	var checksReads, runsReads atomic.Int32
 	fake.read = func(w http.ResponseWriter, r *http.Request) {

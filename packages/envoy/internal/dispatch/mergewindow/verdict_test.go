@@ -3,6 +3,8 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -12,10 +14,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -213,6 +217,121 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 	ended, err := r.store.EndStaging(t.Context(), mergewindowtest.Repo, id, 0, 0, verdict, left, nil, mergebot.ModeStage)
 	if err != nil || !ended {
 		t.Fatalf("end staging %s with %s: ended %t, %v", id, verdict, ended, err)
+	}
+}
+
+func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unread_head", "unread_head_journal", "pending_mergeable", "expired", "worker_crosses_bound", "subject_refused", "real_holder"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newVerdictRig(t)
+			r.h.Clock = clocktest.New(r.h.Clock.Now().UTC().Truncate(time.Microsecond))
+			r.h.Evaluator.Clock = r.h.Clock
+			r.issue("ACME-1", "ACME", 2, "0035")
+			r.issue("ACME-2", "ACME", 1, "0020")
+			subject := r.open(1, "ACME-1", true, "s.txt")
+			peer := r.open(2, "ACME-2", true, "other.txt")
+			r.pass(true)
+			before, ok := r.h.GitHub.LatestCheckRun(subject)
+			if !ok || before.Conclusion != "success" {
+				t.Fatalf("initial verdict: %+v, present %t", before, ok)
+			}
+
+			if name == "subject_refused" {
+				r.results.reject("ACME-1")
+			}
+			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
+			if name == "unread_head" || name == "unread_head_journal" {
+				r.h.PushUnread(2, next)
+				r.pass(false)
+			} else {
+				r.h.Push(2, next)
+				r.h.Settle(2, next)
+				r.h.Approve(2, next)
+				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) {
+					p.Mergeable = mergewindow.MergeableUnknown
+					if name == "real_holder" {
+						p.Mergeable = mergewindow.MergeableYes
+					}
+				})
+				r.pass(true)
+			}
+			if name == "expired" || name == "worker_crosses_bound" {
+				kept, _ := r.h.GitHub.LatestCheckRun(subject)
+				if kept.ID != before.ID {
+					t.Errorf("the check flipped before the bound: %+v", kept)
+				}
+				if name == "worker_crosses_bound" {
+					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
+					load := r.h.Evaluator.Load
+					r.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+						s, err := load(ctx, repo, now)
+						s.BaseSHA = newBase
+						return s, err
+					}
+					worker := conflicts.NewHandler(t.TempDir(), r.h.Origin.URL(), 4)
+					var crossed sync.Once
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						crossed.Do(func() { r.h.Clock.Advance(2 * time.Second) })
+						worker.ServeHTTP(w, req)
+					}))
+					t.Cleanup(server.Close)
+					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+				} else {
+					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+				}
+				r.pass(false)
+			}
+			e, _ := r.last(t)
+			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+				return a.Number == 1 && a.Kind == mergewindow.Free
+			}) {
+				t.Fatal("the subject entered admission despite the conflicting peer")
+			}
+			after, ok := r.h.GitHub.LatestCheckRun(subject)
+			if !ok {
+				t.Fatal("the subject lost its published check")
+			}
+			switch name {
+			case "real_holder":
+				r.requireHeld(t, "read peer", 1, 2)
+				if after.Conclusion != "failure" {
+					t.Fatalf("confirmed hold did not replace success: %+v", after)
+				}
+			case "expired", "worker_crosses_bound", "subject_refused":
+				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("expired peer read did not replace success: %+v", after)
+				}
+				if name == "subject_refused" {
+					v, _ := r.verdict(t, 1)
+					if !v.PeerReadUntil.IsZero() {
+						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
+					}
+				}
+			default:
+				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
+					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
+				}
+				if name == "unread_head_journal" {
+					var got time.Time
+					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
+						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
+						mergewindowtest.Repo, subject).Scan(&got)
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
+					}
+				}
+				r.h.Settle(2, next)
+				r.h.Approve(2, next)
+				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+				r.pass(true)
+				r.requireHeld(t, "peer recovered as a confirmed holder", 1, 2)
+			}
+		})
 	}
 }
 

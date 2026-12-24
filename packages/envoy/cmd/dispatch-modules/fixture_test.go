@@ -92,7 +92,7 @@ func moduleNote(id string, dependsOn []string, claims ...string) (string, string
 func noteText(parent string, dependsOn []string, claims ...string) string {
 	text := "---\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
-		text += "depends_on: [" + strings.Join(dependsOn, ", ") + "]\n"
+		text += "depends_on: {" + strings.Join(dependsOn, ": build, ") + ": build}\n"
 	}
 	text += "paths:\n"
 	for _, name := range claims {

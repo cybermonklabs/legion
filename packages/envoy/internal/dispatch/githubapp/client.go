@@ -171,6 +171,7 @@ type cachedToken struct {
 	token       string
 	expires     time.Time
 	permissions auth.AppPerms
+	granted     TokenGrants
 }
 
 type mintedToken struct {
@@ -1012,10 +1013,41 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 	if c == nil {
 		return "", false, ErrNoAppKey
 	}
+	token, minted, err := c.repositoryTokenGrants(ctx, owner, repo)
+	return token, minted.permissions.Statuses == "read", err
+}
+
+// TokenGrants is the permissions GitHub granted an installation token, by GitHub's name of each
+// (pull_requests, checks, actions, ...), as the mint answered them. It is shared: no caller
+// changes it.
+type TokenGrants map[string]string
+
+// Reads reports whether the token may read what permission guards.
+func (g TokenGrants) Reads(permission string) bool {
+	access := g[permission]
+	return access == "read" || access == "write"
+}
+
+// RepositoryTokenGrants is RepositoryToken with the permissions GitHub granted that token, for a
+// caller that answers a read from what Dispatch stores and must hold the grant GitHub's read would
+// need. A repository reader's token, whose grants this client never sees, holds none.
+func (c *Client) RepositoryTokenGrants(ctx context.Context, owner, repo string) (string, TokenGrants, error) {
+	if c != nil && c.repositoryTokens != nil {
+		token, err := c.RepositoryToken(ctx, owner, repo)
+		return token, nil, err
+	}
+	if c == nil {
+		return "", nil, ErrNoAppKey
+	}
+	token, minted, err := c.repositoryTokenGrants(ctx, owner, repo)
+	return token, minted.granted, err
+}
+
+func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) (string, cachedToken, error) {
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", false, err
+		return "", cachedToken{}, err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
@@ -1023,9 +1055,9 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		if !errors.As(err, &refused) {
 			c.repositories.forget(name)
 		}
-		return "", false, err
+		return "", cachedToken{}, err
 	}
-	return minted.token, minted.permissions.Statuses == "read", nil
+	return minted.token, minted, nil
 }
 
 const installationRepositoriesPerPage = 100
@@ -1405,7 +1437,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if past := pastReads(granted, asked); past != "" {
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
-	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
+	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions, granted: granted}
 	c.mu.Lock()
 	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh

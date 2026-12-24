@@ -41,6 +41,7 @@ go_library(
         "published_notice_keys.go",
         "release_cancel.go",
         "release_records.go",
+        "retired_outbox.go",
         "role_holders.go",
         "scoped.go",
         "state_events.go",

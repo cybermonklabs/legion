@@ -50,6 +50,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   holder_state: "whether the claim's holder runs now",
   last_seen: "when the claim's holder was last seen",
   takeable_at: "when another session may take the claim",
+  claim_liveness: "the liveness of the claim's holder now",
   design_gates: "the design gates",
   pull_request: "the pull request",
   referenced_by_count: "how many nodes reference each item now",

@@ -23,11 +23,12 @@ type Identity interface {
 }
 
 type CookieIdentity struct {
-	SigningKey auth.SigningKeys
-	Sessions   auth.SessionStore
-	Membership *Membership
-	Cache      *Cache
-	Principals auth.PrincipalStore
+	SigningKey    auth.SigningKeys
+	Sessions      auth.SessionStore
+	Membership    *Membership
+	RecordRequest func(context.Context, string) error
+	Cache         *Cache
+	Principals    auth.PrincipalStore
 }
 
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
@@ -78,9 +79,18 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
 			return err
 		}
+	} else if i.RecordRequest != nil {
+		if err := i.RecordRequest(ctx, session.Login); err != nil {
+			return err
+		}
 	}
 	i.Cache.KeepSession(session.Login, generation, read, stands)
 	return nil
+}
+
+func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
+	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	return ok && session.Login == login && session.Generation == generation
 }
 
 const UserHeader = "X-Dispatch-User"
@@ -136,8 +146,19 @@ func Refusal(err error) (apicode.Code, string) {
 }
 
 func WriteError(w http.ResponseWriter, err error) {
+	WriteErrorWithFields(w, err, nil)
+}
+
+// WriteErrorWithFields includes route-specific fields in the identity error response.
+// It takes ownership of fields so the refusal can reuse the same JSON object.
+func WriteErrorWithFields(w http.ResponseWriter, err error, fields map[string]any) {
+	if fields == nil {
+		fields = make(map[string]any, 2)
+	}
 	code, message := Refusal(err)
+	fields["code"] = code.V1Name()
+	fields["error"] = message
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
+	_ = json.NewEncoder(w).Encode(fields)
 }

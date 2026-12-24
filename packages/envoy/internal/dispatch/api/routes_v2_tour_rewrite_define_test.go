@@ -45,6 +45,7 @@ func rewriteDefineTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"ask_id": tour.ask(t, tour.issue(t)), "words": []string{"tour"}}, As: alice}
 			},
+			ReplayMoves: []string{"state", "definitions", "failure", "calls"},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/definitions/{id}", Status: http.StatusOK,

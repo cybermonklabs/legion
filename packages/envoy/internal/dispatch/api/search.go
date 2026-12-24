@@ -1553,6 +1553,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	parameters.ownKeys = keys
 	if len(keys) == 0 {
+		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)

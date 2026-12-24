@@ -366,8 +366,7 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing)
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4",
-		MergeForward: &record.MergeForward{Head: "h4", Base: "b2", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: epoch}})
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update plan_tasks set needs = '{b}', join_unmerged = true where issue = $1`, issueKey); err != nil {
 			return err
@@ -380,8 +379,8 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
 	if !reflect.DeepEqual(task.Needs, []string{"b"}) || !task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
-		!reflect.DeepEqual(task.PullMergeForward, workflow.MergeForward{Head: "h4", Base: "b2", Role: "implementer", Phase: workflow.Reviewing}) {
-		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward", task)
+		task.PullRepo != "sjawhar/legion" || task.PullNumber != 42 {
+		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request sjawhar/legion#42 open at h4", task)
 	}
 	if !s.OutOfWorkflow {
 		t.Error("the issue's status is outside the workflow, but the core reads it as in the workflow")

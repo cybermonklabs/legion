@@ -229,6 +229,12 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "parent-approvals" && method === "POST") {
+      return response(
+        { reviews: [{ id: "parent-review", version: 2, artifact_id: artifactBody().id }] },
+        201
+      );
+    }
     if (rest === "" && method === "PATCH") {
       const sent: { needs_add?: string[]; needs_remove?: string[] } =
         typeof body === "string" ? JSON.parse(body) : {};
@@ -534,6 +540,7 @@ const writeCommands = [
   "dispatch_doc_edit",
   "dispatch_request_approval",
   "dispatch_plan_approve",
+  "dispatch_parent_approve",
   "dispatch_review",
   "dispatch_result",
   "dispatch_deploy",

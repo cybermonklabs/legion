@@ -121,6 +121,13 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
 	}
+	if o.paneLegion == "" && cfg.Runtime.Name == "tmux" {
+		var err error
+		o.paneLegion, err = os.Executable()
+		if err != nil {
+			panic(fmt.Errorf("resolve the test executable for the pane launcher: %w", err))
+		}
+	}
 	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {
 		o.environ = sharedScratchBroker().withDaemonIdentity(o.environment())
 	}
@@ -2403,14 +2410,25 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
+	}
+}
+
+func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
+	t.Parallel()
+	opts := tmuxOptions(config.Config{}, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	if opts.Executable == nil {
+		t.Fatal("tmux has no pane legion executable and would use the daemon executable")
+	}
+	if got, err := opts.Executable(); err != nil || got != "/test/legion" {
+		t.Fatalf("pane executable = %q, %v; want /test/legion", got, err)
 	}
 }
 
@@ -2420,11 +2438,11 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
-	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger(), "/test/legion").DispatchTokenBroker {
 		t.Error("the tmux runtime is not told dispatch_token_broker, which the configuration sets")
 	}
 	cfg.DispatchTokenBroker = false
-	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger(), "/test/legion").DispatchTokenBroker {
 		t.Error("the tmux runtime is told dispatch_token_broker, which the configuration leaves out")
 	}
 }
@@ -2440,10 +2458,10 @@ func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testi
 	broker := cfg
 	broker.DispatchTokenBroker = true
 	const want = "tmux runtime: pane variable AGENT_SECRETS_PANE_REGISTRAR is one the runtime sets on every pane itself"
-	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err == nil || !strings.Contains(err.Error(), want) {
+	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost(), ""); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("legion config check under dispatch_token_broker answered %v, want the refusal %q", err, want)
 	}
-	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err != nil {
+	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost(), ""); err != nil {
 		t.Errorf("legion config check without dispatch_token_broker answered %v, want a pass", err)
 	}
 }

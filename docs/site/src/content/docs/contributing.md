@@ -83,7 +83,8 @@ generators, and `bun run generate` (part of `dev` and `build`) runs them under t
 - **Invocation.** It runs from the repository root as `<generator> <absolute content dir>`, where
   the content directory is `docs/site/src/content/docs`. A `.ts` generator runs through Bun.
 - **Inputs.** Bazel builds the binaries from the same commit, and the generator runner puts them
-  first on `PATH`: `legion`, `envoy-dispatch`, `envoy-broker`, `agent-secrets` and `agent-secrets-helper`.
+  first on `PATH`: `legion`, `legiond`, `envoy-dispatch`, `envoy-broker`, `agent-secrets` and
+  `agent-secrets-helper`.
   Bazel runs `cipher-refgen` separately; the broker generator installs the pages it wrote.
 - **Output.** It writes its pages, with frontmatter like any other page, under
   `<content dir>/<section>/reference/`. That directory is emptied before the generators run and is

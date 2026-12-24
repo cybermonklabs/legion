@@ -34,7 +34,10 @@ The run's work directory is under `TMPDIR` too, and the daemon's tmux server lis
 `MULTI_TASK_RELEASE_TREE` names a git checkout of the release under test: a published tag's commit or any other.
 Unset, it is this checkout.
 `prerequisites` refuses a tree that is no git checkout, one whose tracked files have changes, and one that holds no `.omp-pin`, no `scripts/e2e/lib/install-plugin-profile.sh` and no daemon, Dispatch or listener command.
-The run builds `legion`, the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree, packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh`, runs the Oh My Pi build its `.omp-pin` names, and notes the commit, every tag at it and the build stamps of `legion`, the listener and Dispatch ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)), which the evidence keeps as `release.txt`.
+The run builds `legion` and, if the release has `cmd/legiond`, builds `legiond` beside it. An older release starts its daemon in `legion` itself.
+The run also builds the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree.
+It packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh` and runs the Oh My Pi build its `.omp-pin` names.
+The evidence keeps the release commit, its tags and the verified build stamps of `legion`, `legiond` when built, the listener and Dispatch in `release.txt` ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)).
 This checkout's script and libraries drive it, so one harness judges every release by the same checks: main, the release before the one that carries a feature, and that release.
 Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it; a release that reads no such setting ignores it.
 

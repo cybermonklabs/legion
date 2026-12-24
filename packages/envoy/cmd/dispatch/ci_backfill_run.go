@@ -30,9 +30,10 @@ const backfillStatusPages = 10
 const backfillPerPage = 100
 
 type backfillLane struct {
-	boundary func(ctx context.Context) (seq uint64, epoch int64, err error)
-	publish  func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
-	durable  string
+	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
+	answerBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
+	publish        func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
+	durable        string
 }
 
 type backfillList struct {
@@ -261,9 +262,18 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return read
 	}
 	owner, name, _ := strings.Cut(h.repo, "/")
-	seq, epoch, err := r.lane.boundary(ctx)
+	seq, epoch, err := r.lane.copyBoundary(ctx)
 	if err != nil {
-		return fail("read the stream's boundary", err)
+		return fail("read the copy boundary", err)
+	}
+	// A cover proves that its read started after an activation on the notification stream.
+	// Component answers instead carry the copy boundary used to compare GitHub evidence.
+	answerSeq, answerEpoch, err := r.lane.answerBoundary(ctx)
+	if err != nil {
+		return fail("read the notification boundary", err)
+	}
+	if r.lastEpoch != 0 && answerEpoch != r.lastEpoch {
+		return fail("read the notification boundary", errors.New("the stream changed while the backfill published answers"))
 	}
 	if err := r.pace.open(ctx); err != nil {
 		return fail("wait for the window", err)
@@ -284,7 +294,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 		r.published++
 		read.answered++
-		r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
+		r.lastSeq, r.lastEpoch = max(r.lastSeq, last), answerEpoch
 		return nil
 	}
 	ready := func() error { return r.pace.ready(ctx, inst) }
@@ -349,7 +359,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return fail("read the status list", listErr)
 	}
 	if cold && end {
-		if err := r.publishCover(ctx, subject, h, seq, epoch, activation, components); err != nil {
+		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, activation, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
 		read.covered = true
@@ -478,6 +488,13 @@ func listedObjects(page []byte, member string) ([]listedObject, error) {
 }
 
 func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
+	_, epoch, err := r.lane.answerBoundary(ctx)
+	if err != nil {
+		return err
+	}
+	if epoch != r.lastEpoch {
+		return fmt.Errorf("the notification stream is on epoch %d, not the epoch %d the run published on", epoch, r.lastEpoch)
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	said := time.Now()

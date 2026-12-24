@@ -1368,7 +1368,7 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				WithCICopies(true), WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+				withFixtureCICopies(), WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
 			rec := serveSigned(handler, "workflow_run", uuid.NewString(), raw, "", "")
 			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
 				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)

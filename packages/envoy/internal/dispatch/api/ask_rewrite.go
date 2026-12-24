@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-
 const sideQuestionPoll = 250 * time.Millisecond
 
 var reviewerActor = model.Actor{Kind: "system", ID: "dispatch-reviewer"}

@@ -65,12 +65,13 @@ const maxEventIDs = 50
 
 type referencesV2Query struct {
 	pageQuery
-	To     string    `query:"to"`
-	From   string    `query:"from"`
-	Kind   []string  `query:"kind,comma"`
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	To             string    `query:"to"`
+	From           string    `query:"from"`
+	Kind           []string  `query:"kind,comma"`
+	DependencyKind string    `query:"dependency_kind" enum:"build,runtime"`
+	After          *string   `query:"after"`
+	Before         *string   `query:"before"`
+	Sort           querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -392,7 +393,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return

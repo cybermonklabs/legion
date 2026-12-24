@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -62,9 +61,9 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 				return
 			}
 
-			treeClearSeedDeferredReview(t, pool)
-			if !treeClearDeferredSelected(t, pool) {
-				t.Fatalf("premise: the deferred-review read does not select %s's reviewer row waiting on a deferred round", tcMember)
+			treeClearSeedReview(t, pool)
+			if at, noDecision := treeClearRowState(t, pool, claim.RoleReviewer); at.IsZero() || noDecision {
+				t.Fatalf("premise: review completed_at %v, decision null %t; want a completed review with a decision", at, noDecision)
 			}
 			applyFact(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: tcRoot, ResolvedRepo: "acme/widgets", Seq: 2,
 				Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed})
@@ -109,16 +108,10 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 					mergerAt, mergerNoDecision, clearedAt, clearedNoDecision)
 			}
 			reviewerAt, reviewerNoDecision := treeClearRowState(t, pool, claim.RoleReviewer)
-			if !reviewerAt.Equal(clearedAt) || !reviewerNoDecision || treeClearDeferredSelected(t, pool) {
-				t.Fatalf("after the reset the reviewer's row reads completed_at %v, decision null %t, selected by the deferred-review read %t; want it cleared and not selected",
-					reviewerAt, reviewerNoDecision, treeClearDeferredSelected(t, pool))
+			if !reviewerAt.Equal(clearedAt) || !reviewerNoDecision {
+				t.Fatalf("after the reset the reviewer's row reads completed_at %v, decision null %t; want both cleared",
+					reviewerAt, reviewerNoDecision)
 			}
-			treeClearSetDeferral(t, pool, true)
-			if !treeClearDeferredSelected(t, pool) {
-				t.Fatalf("control: with its deferral written back, the cleared reviewer row of %s is not selected by the deferred-review read; the check cannot select it", tcMember)
-			}
-			treeClearSetDeferral(t, pool, false)
-			t.Logf("control: the cleared reviewer row is selected by the deferred-review read only with its deferral written back")
 			if tc.restart != "" {
 				treeClearRestart(t, pool, admission, top, tc.restart)
 				return
@@ -455,49 +448,15 @@ func treeClearTold(kinds []string, kind string) bool {
 	return false
 }
 
-var treeClearDeferral = &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{Repo: "acme/widgets", Number: tcPull, Head: tcHead,
-	HandoffRecord: "reviewer-661", HandoffVersion: 1}}
-
-func treeClearSeedDeferredReview(t *testing.T, pool *pgxpool.Pool) {
+func treeClearSeedReview(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: tcMember, Role: claim.RoleReviewer,
 			Claim: roleToken(t, tcMember, claim.RoleReviewer), HandoffCommit: tcHead, HandoffRecord: "reviewer-661", HandoffVersion: 1,
-			Decision: treeClearDeferral, CompletedAt: fixedNow.Add(-100 * time.Minute)}); err != nil {
-			t.Fatalf("seed the deferred review of %s: %v", tcMember, err)
+			Decision: &record.ReviewDecision{State: "approved", Head: tcHead}, CompletedAt: fixedNow.Add(-100 * time.Minute)}); err != nil {
+			t.Fatalf("seed the review of %s: %v", tcMember, err)
 		}
 	})
-}
-
-func treeClearDeferredSelected(t *testing.T, pool *pgxpool.Pool) bool {
-	t.Helper()
-	selected := false
-	inTx(t, pool, func(tx pgx.Tx) {
-		rows, err := record.NewStore().DeferredReviewRows(context.Background(), tx, testProject, fixedNow)
-		if err != nil {
-			t.Fatalf("run the deferred-review read: %v", err)
-		}
-		for _, row := range rows {
-			selected = selected || (row.Issue == tcMember && row.Role == claim.RoleReviewer)
-		}
-	})
-	return selected
-}
-
-func treeClearSetDeferral(t *testing.T, pool *pgxpool.Pool, on bool) {
-	t.Helper()
-	decision := []byte("null")
-	if on {
-		encoded, err := json.Marshal(treeClearDeferral)
-		if err != nil {
-			t.Fatalf("encode the deferral of %s: %v", tcMember, err)
-		}
-		decision = encoded
-	}
-	if _, err := pool.Exec(context.Background(), `update phases set decision = nullif($3::text, 'null')::jsonb where issue = $1 and role = $2`,
-		tcMember, string(claim.RoleReviewer), string(decision)); err != nil {
-		t.Fatalf("write the decision of %s's reviewer row: %v", tcMember, err)
-	}
 }
 
 func treeClearRowState(t *testing.T, pool *pgxpool.Pool, role claim.Role) (time.Time, bool) {

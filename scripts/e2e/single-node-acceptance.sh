@@ -726,6 +726,7 @@ if [ "$model_route" = key-file ]; then
   rm -f "$work/agent-model-key"
 fi
 write_role_apps
+bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 read_app_logins
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 require_proof_human
@@ -737,10 +738,19 @@ if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"
   (cd "$source_root/packages/daemon" && go build -o "$kit/legion" ./cmd/legion)
+
+  if [ -d "$source_root/packages/daemon/cmd/legiond" ]; then
+    (cd "$source_root/packages/daemon" && go build -o "$kit/legiond" ./cmd/legiond)
+  fi
   (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
 fi
-for binary in legion envoy-dispatch; do [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"; done
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" "$kit/envoy-dispatch") ||
+kit_binaries=(legion)
+[ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
+kit_binaries+=(envoy-dispatch)
+for binary in "${kit_binaries[@]}"; do
+  [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
+done
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"

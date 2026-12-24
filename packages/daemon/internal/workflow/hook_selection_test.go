@@ -61,41 +61,40 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 			reviewLoop: []int{3},
 		},
 		{
-			moved: "a review's request for changes while the merge request of the head is open, which raises no pair",
+			moved: "a review's request for changes at a conflicting head, the 6th move back and the 4th review",
 			drive: func() {
 				marksConflicting(t, pool, engine, headOne)
-				asksMergeAfterTechnicalReview(t, pool, engine, "conflict", headOne)
-				reviewAppRequestsChanges(t, pool, engine, "conflict", headOne)
+				reviewerRequestsChanges(t, pool, engine, "conflict", headOne)
 			},
 			everyMove:  []int{5},
 			reviewLoop: []int{3},
 		},
 		{
-			moved:      "a review's request for changes, the 6th move back and the 4th the review-loop hook counts",
+			moved:      "a review's request for changes, the 7th move back and the 5th review",
 			drive:      func() { reviewerRequestsChanges(t, pool, engine, "4", headOne) },
 			everyMove:  []int{5},
 			reviewLoop: []int{3},
 		},
 		{
-			moved:      "a review's request for changes, the 7th move back and the 5th the review-loop hook counts",
+			moved:      "a review's request for changes, the 8th move back and the 6th review",
 			drive:      func() { reviewerRequestsChanges(t, pool, engine, "5", headOne) },
 			everyMove:  []int{5},
-			reviewLoop: []int{3},
+			reviewLoop: []int{3, 6},
 		},
 		{
-			moved:      "a review's request for changes, the 8th move back and the 6th the review-loop hook counts",
+			moved:      "a review's request for changes, the 9th move back and the 7th review",
 			drive:      func() { reviewerRequestsChanges(t, pool, engine, "6", headOne) },
 			everyMove:  []int{5},
 			reviewLoop: []int{3, 6},
 		},
 		{
-			moved:      "the architect's move back to the plan, the 9th move back and the 6th the review-loop hook counts",
+			moved:      "the architect's move back to the plan, the 10th move back and the 7th review",
 			drive:      func() { architectMovesBack(t, pool, engine, phase.Planning) },
-			everyMove:  []int{5},
+			everyMove:  []int{5, 10},
 			reviewLoop: []int{3, 6},
 		},
 		{
-			moved:      "a tester's fail, the 10th move back and the 6th the review-loop hook counts",
+			moved:      "a tester's fail, the 11th move back and the 7th review",
 			drive:      func() { testerFails(t, pool, engine, "3") },
 			everyMove:  []int{5, 10},
 			reviewLoop: []int{3, 6},
@@ -117,8 +116,8 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	for _, count := range moves {
 		counted += count
 	}
-	if counted != 10 || moves["reviewing-implementing"] != 6 {
-		t.Fatalf("the issue counts %d moves back of which %d reviews, want 10 and 6: the two hooks fired on those two numbers; the whole count is %v",
+	if counted != 11 || moves["reviewing-implementing"] != 7 {
+		t.Fatalf("the issue counts %d moves back of which %d reviews, want 11 and 7; the whole count is %v",
 			counted, moves["reviewing-implementing"], moves)
 	}
 	var prompts int

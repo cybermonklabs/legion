@@ -555,6 +555,7 @@ if [ "$1" = install ]; then
 	mkdir -p node_modules/typescript/lib && : > node_modules/typescript/lib/typescript.js
 	exit $?
 fi
+unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
 exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 `
 	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -389,10 +388,11 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				scope, ok, err := engine.issueOfPullRequest(ctx, tx, pr)
 				if err != nil {
 					return err
 				}
+				at, hold := scope.standing()
 				want := phase.Testing
 				if held {
 					want = phase.Held
@@ -400,24 +400,17 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
 					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
 				}
-				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, nil, pr) {
-					t.Fatal("the testing round requested head checks, want it to continue without them")
-				}
 				return nil
 			})
-			applyRefusingNothing(t, pool, engine, conflictingRead(&record.BaseRules{Strict: true}))
-			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got != nil {
-				t.Fatalf("the conflict asked for %+v, want no merge while task b's testing round stands", got)
+			applyRefusingNothing(t, pool, engine, conflictingRead())
+			pr = ownTaskPullRequest(t, pool, "b")
+			if got := pr.ConflictNotice; got == nil || got.Phase != phase.Testing || got.Owner != agentClaim(t, root.Key, "tester") {
+				t.Fatalf("conflict notice = %+v, want one addressed to b's tester", got)
 			}
-			pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer,
-				Phase: phase.Testing, Why: record.ConflictRequiresCurrent, AskedAt: firstConflictRead}
-			seedPR(t, pool, pr)
-			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				return engine.mergeForwardOnEntry(ctx, tx, s)
-			})
-			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got == nil || !got.Withdrawn {
-				t.Fatalf("the testing entry kept %+v, want the implementer's earlier ask withdrawn", got)
-			}
+			assertRoleMessages(t, pool, root.Key, []record.RoleMessage{{
+				Role: string(agentClaim(t, root.Key, "tester")), Body: record.ConflictNotice(&pr),
+			}})
+			assertPhase(t, pool, phase.Implementing)
 		})
 	}
 }

@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -69,9 +72,55 @@ func (r *Reader) Mentions(body string) []text.Located {
 	located, err := mentions.Mentions(body, r.origins, r)
 	if err != nil {
 		r.failed("resolve the references of a text", err)
-		return text.ExtractAt(body, r.origins)
+		located = text.ExtractAt(body, r.origins)
 	}
-	return located
+	if r.kind == "artifact" {
+		located = DocumentIndexed(body, located)
+	}
+	return text.Indexed(located)
+}
+
+// DocumentIndexed is the mentions of a document's markdown that its index holds: located, less
+// each written inside the `selected` or `answer` value of an ask block's opening line
+// (pmdoc.AnswerAttributeSpans). Those two values are a copy of a person's answer that a version
+// written while a build that kept an answered ask's words in its opener served keeps, and the ask
+// is that answer's one source (AskIndexedText), so the document reads no reference in either.
+//
+// Reader.Mentions of a document source answers it, and the seed, which writes a document's edges
+// itself, reads the same through it (cmd/dispatch-seed). It costs the block scan of the markdown
+// only where the markdown holds a `:::` line, which opens an ask block, and an `answer=` or a
+// `selected=`, which an opener needs to record a range.
+func DocumentIndexed(markdown string, located []text.Located) []text.Located {
+	if len(located) == 0 || !strings.Contains(markdown, ":::") ||
+		!strings.Contains(markdown, "answer=") && !strings.Contains(markdown, "selected=") {
+		return located
+	}
+	spans := pmdoc.AnswerAttributeSpans(markdown)
+	if len(spans) == 0 {
+		return located
+	}
+	kept := make([]text.Located, 0, len(located))
+	for _, mention := range located {
+		if !inAnswerSpan(spans, mention.Offset) {
+			kept = append(kept, mention)
+		}
+	}
+	return kept
+}
+
+// inAnswerSpan reports whether offset falls in one of spans, which AnswerAttributeSpans wrote in
+// byte order: the mention starting there was written inside an ask opener's answer attribute.
+func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
+	_, found := slices.BinarySearchFunc(spans, offset, func(span pmdoc.AnswerSpan, offset int) int {
+		switch {
+		case span.End <= offset:
+			return -1
+		case span.Start > offset:
+			return 1
+		}
+		return 0
+	})
+	return found
 }
 
 func (r *Reader) Issues(keys []string) (map[string]bool, error) {

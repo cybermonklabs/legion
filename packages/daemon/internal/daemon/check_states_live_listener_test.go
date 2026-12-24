@@ -46,7 +46,7 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	if binary == "" {
 		binary = testbuild.EnvoyBinary(t, "./cmd/listener")
 	}
-	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-ci-evidence")
 	socket, port := heldSocket(t)
 	l := &statesListener{t: t, binary: binary, natsURL: natsURL, home: t.TempDir(), socket: socket,
 		base: fmt.Sprintf("http://127.0.0.1:%d", port), log: io.Discard}
@@ -68,7 +68,6 @@ func (l *statesListener) start() {
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on",
-		"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true",
 		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
 	}
 	command.ExtraFiles = []*os.File{l.socket}

@@ -67,6 +67,7 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 
 var askReferenceQueues = []string{
 	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
+	refs.RefsResultFormsOwed.Table(), refs.RefsOneSourceOwed.Table(), refs.RefsOneSourceSeedOwed.Table(),
 	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 

@@ -169,3 +169,9 @@ go_srcs(
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":workflow_test"],
 )
+
+# keep
+exports_files(
+    ["engine_dispatch.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

@@ -429,7 +429,7 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
 		return err
 	}
 	return e.waitEntered(ctx, tx, issue, view, pr)

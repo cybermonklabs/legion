@@ -646,7 +646,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 
 func TestMergeWaitForJoinedReviewAtTesting(t *testing.T) {
 	reviewer := record.PhaseRow{Decision: &record.ReviewDecision{State: "approved", Head: "h1"}}
-	pr := &record.PullRequest{HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateBehind}
+	pr := &record.PullRequest{HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateDraft}
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
@@ -719,7 +719,7 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pr := &record.PullRequest{Issue: key, HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateBehind}
+	pr := &record.PullRequest{Issue: key, HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateDraft}
 	act := record.RunningStep{Phase: phase.Testing, Role: claim.RoleTester}
 	for i, want := range []bool{true, false} {
 		view := taskView(&issue, &tasks[i], act, pr, rows, runs, nil, "legion")

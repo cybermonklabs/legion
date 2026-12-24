@@ -62,7 +62,11 @@ type CIConsumerState struct {
 // bound, on a subject Dispatch's grant holds ($JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>).
 // A durable or stream the server does not hold answers Exists false and no error.
 func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumerState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.CONSUMER.INFO."+Stream+"."+durable, nil)
+	return c.CIConsumerInfoOn(ctx, Stream, durable)
+}
+
+func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (CIConsumerState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.CONSUMER.INFO."+stream+"."+durable, nil)
 	if err != nil {
 		return CIConsumerState{}, err
 	}
@@ -71,7 +75,7 @@ func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumer
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", Stream, durable, err)
+		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
 	}
 	if response.Error != nil {
 		switch response.Error.ErrorCode {
@@ -80,7 +84,7 @@ func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumer
 		case jetstream.JSErrCodeStreamNotFound:
 			return CIConsumerState{StreamAbsent: true}, nil
 		}
-		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", Stream, durable, response.Error)
+		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, response.Error)
 	}
 	return CIConsumerState{
 		Exists:             true,
@@ -115,6 +119,10 @@ const ciPullMargin = time.Second
 // header and no body is the pull's own status, never a stored message: a stored message carries its
 // stream metadata in its reply subject.
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
+	return c.FetchCIFrom(ctx, Stream, durable, max, wait)
+}
+
+func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
 		return nil, errCINotConnected
@@ -133,7 +141,7 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 	if err != nil {
 		return nil, err
 	}
-	subject := "$JS.API.CONSUMER.MSG.NEXT." + Stream + "." + durable
+	subject := "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable
 	if err := conn.PublishRequest(subject, inbox, request); err != nil {
 		return nil, fmt.Errorf("bus: send the CI durable's pull: %w", err)
 	}

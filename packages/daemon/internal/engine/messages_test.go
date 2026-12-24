@@ -72,7 +72,9 @@ func send(t *testing.T, e *engine.Engine, st *store.Store, from, to engine.Key, 
 }
 
 // A message whose sender committed and whose wake was lost with its engine is delivered once by
-// the next engine's pump, and a third engine's pump finds nothing to deliver.
+// the next engine's pump. A third engine's pump then delivers a later message to the same key and
+// does not deliver the first again: a pump delivers a key's messages in order, so the later one
+// comes after any earlier one still there.
 func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -87,8 +89,12 @@ func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 		return count(t, st, `select count(*) from handled`) == 1
 	})
 	stop()
-	stop = pump(t, messageEngine(t, st, nil))
-	time.Sleep(300 * time.Millisecond)
+	third := messageEngine(t, st, nil)
+	stop = pump(t, third)
+	send(t, third, st, engine.Tree("A"), engine.Tree("B"), `{"n":2}`, time.Time{})
+	testwait.Eventually(t, "the third engine delivers a later message to the key", func() bool {
+		return count(t, st, `select count(*) from handled where v = 'tree/B {"n":2}'`) == 1
+	})
 	stop()
 	if got := count(t, st, `select count(*) from handled where v = 'tree/B {"n":1}'`); got != 1 {
 		t.Fatalf("the message was handled %d times across three engines, want once", got)
@@ -121,7 +127,9 @@ func TestAnOutboxOutageDelaysNoMessage(t *testing.T) {
 }
 
 // A timer whose engine stopped before it fell due is delivered once by the next engine, and not
-// before it is due.
+// before it is due. That engine then delivers a later message to the same key and does not deliver
+// the timer again: a pump delivers a key's messages in order, so the later one comes after the
+// timer if it were still there.
 func TestADueTimerIsDeliveredOnceAcrossACrash(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null, at timestamptz not null default clock_timestamp())`)
@@ -133,13 +141,17 @@ func TestADueTimerIsDeliveredOnceAcrossACrash(t *testing.T) {
 	if got := count(t, st, `select count(*) from messages`); got != 1 {
 		t.Fatalf("the stopped engine left %d timers, want its one timer kept", got)
 	}
-	pump(t, messageEngine(t, st, nil))
+	second := messageEngine(t, st, nil)
+	pump(t, second)
 	testwait.Eventually(t, "the timer is delivered", func() bool { return count(t, st, `select count(*) from handled`) == 1 })
 	if got := count(t, st, `select count(*) from handled where at < $1`, due); got != 0 {
 		t.Fatal("the timer was delivered before it was due")
 	}
-	time.Sleep(300 * time.Millisecond)
-	if got := count(t, st, `select count(*) from handled`); got != 1 {
+	send(t, second, st, engine.Tree("A"), engine.Tree("B"), `{"n":2}`, time.Time{})
+	testwait.Eventually(t, "a later message to the key is delivered", func() bool {
+		return count(t, st, `select count(*) from handled where v = 'tree/B {"n":2}'`) == 1
+	})
+	if got := count(t, st, `select count(*) from handled where v = 'tree/B {}'`); got != 1 {
 		t.Fatalf("the timer was delivered %d times, want once", got)
 	}
 }

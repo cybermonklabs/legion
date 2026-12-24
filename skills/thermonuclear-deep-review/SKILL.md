@@ -20,9 +20,9 @@ Rate unrelated improvements Minor.
 
 ## Scope
 
-Audit the supplied range, or the checked-out branch against its base when no range is supplied.
-Report defects the pull request causes in changed code, consumers it breaks, or claims in its body.
-Include such defects in earlier commits of the pull request even when the supplied range starts later.
+Audit the supplied range, else the branch against its base.
+Report defects the pull request causes in code, consumers or body claims.
+On a repeat, check the open findings and only what the diff since your last review can affect. Report a blocking defect that you notice elsewhere, but do not search for one.
 
 ## Checks
 

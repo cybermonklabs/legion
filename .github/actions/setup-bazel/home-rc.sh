@@ -20,13 +20,7 @@ esac
 
 cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 
-# `common` applies an option to each command that takes it (Bazel 8), so a query uses both as a
-# build does, with or without --config=ci. The repository cache is under /tmp, not $RUNNER_TEMP:
-# the runner gives a container job's steps $RUNNER_TEMP as /__w/_temp, and the action's restore
-# hashes the cache's path into the entry's version, so a path under it would miss in a container
-# every entry a bare fill saved (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
 # Cache lookups can wait in parallel; keep the default local CPU and RAM scheduling budgets.
-# why: .github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   echo "common --repo_contents_cache=/tmp/legion-bazel/repository-contents"

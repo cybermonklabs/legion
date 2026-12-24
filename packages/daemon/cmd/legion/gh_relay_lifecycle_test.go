@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,14 +67,7 @@ func ghHoldRelayLock(t *testing.T, dir string) ghHeldRelayLock {
 	}
 	path := filepath.Join(dir, ".lock")
 	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheCacheLockHolder$")
-	env := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-		switch name, _, _ := strings.Cut(entry, "="); name {
-		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
-			return true
-		}
-		return false
-	})
-	cmd.Env = append(env, "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
+	cmd.Env = append(unshardedTestChildEnv(cmd), "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
 	var stderr testlog.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()

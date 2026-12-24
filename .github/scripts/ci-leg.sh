@@ -219,7 +219,6 @@
 #             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
-#             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part> --action-logs leg/ordinary/action-stderr` over leg/ordinary/bep.json, which
@@ -1106,7 +1105,6 @@ cmd_ordinary() {
   # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
   # out each test whose timeout is long or eternal and each external one, and these filters hold
   # Bazel to the same rule, so the merge group or the train runs those once.
-  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
   local fast=()
   if fast_only; then
     fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
@@ -1462,7 +1460,6 @@ cmd_restores() {
   # A leg that runs its fast tests alone (fast_only) restores no host Go cache. Every test that runs
   # the job's host go over its module cache is external: it runs in the checkout (no-sandbox, not
   # cacheable) or fetches modules (requires-network).
-  # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
   if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
     whole=true
   fi

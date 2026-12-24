@@ -291,7 +291,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	lane := &bootReadsLane{t: t, js: js}
+	lane := &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
 	at := bootReadsBackfillTimes{before: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
 	github := newBootReadsBackfillGitHub(t)
 	seed := func(i int) {
@@ -344,9 +344,9 @@ func bootReadsBackfillStep(t *testing.T) {
 		return info.State.LastSeq
 	}
 	gap := func(label string) {
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
-			t.Fatalf("read %s: %v", bus.Stream, err)
+			t.Fatalf("read %s: %v", cievidence.CopiesStream, err)
 		}
 		gapTo := time.Now()
 		if _, err := database.Pool.Exec(testwait.Context(t), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
@@ -430,7 +430,38 @@ func bootReadsBackfillStep(t *testing.T) {
 		if cmd.ProcessState.ExitCode() != 0 {
 			t.Fatalf("envoy-dispatch ci-backfill %s exited %d: %v", strings.Join(args, " "), cmd.ProcessState.ExitCode(), err)
 		}
-		lane.awaitApplied(lastSeq())
+		copies, err := js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notifications, err := js.StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lastAnswer uint64
+		for _, repair := range lane.repairs(from) {
+			if repair.read.Reason != contracts.RepairColdStart || !strings.HasPrefix(repair.id, "backfill:") {
+				continue
+			}
+			want := copies.Created.UnixMicro()
+			if repair.read.Kind == contracts.GithubLaneStartCoverKind {
+				want = notifications.Created.UnixMicro()
+			}
+			if repair.read.BoundaryEpoch != want {
+				t.Errorf("backfill answer %s used epoch %d, want %d for %s", repair.id, repair.read.BoundaryEpoch, want, repair.read.Kind)
+			}
+			lastAnswer = repair.seq
+		}
+		if lastAnswer == 0 {
+			t.Fatal("the backfill stored no answers on the notification stream")
+		}
+		bootReadsAwait(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
+			info, err := js.ConsumerInfo(bus.Stream, bus.DispatchCINotificationsDurable)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= lastAnswer
+		})
 		return string(output), github.counter.Requests()[seen:], from
 	}
 	waitPast := func(activation time.Time) {

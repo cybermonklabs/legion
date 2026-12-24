@@ -40,9 +40,9 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion", MergeWindowAppID: app},
 		BodyBudget: bodybudget.DefaultBodyBudget,
-	}, nil, nil)
+	}, nil, nil, nil)
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, nil, ciStore, nil)
+	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil)
 
 	key := cistore.Key(owner, "widgets", "7", sha)
 	if err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,

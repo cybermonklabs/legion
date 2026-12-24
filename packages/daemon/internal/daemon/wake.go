@@ -264,8 +264,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
 			"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
-			"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
-			"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
+			"completed", facts.RowCompleted, "merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 		return nil
 	}
 	return r.armReleasedBackstop(ctx, issue.Key, c.Token, c.Role,
@@ -321,12 +320,11 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 	facts := []pods.IdleClaim{{Token: c.Token, Role: run.Role,
 		WorkTask: run.Ref.Task().String(), WorkRole: run.Role, WorkPhase: at}}
 	facts[0].ReadServing(c, generation, at)
-	if err := record.FillIdleClaimsAt(ctx, records, tx, issue, at, facts); err != nil {
+	if err := record.FillIdleClaimsAt(ctx, records, tx, issue.Key, generation, at, facts); err != nil {
 		return pods.IdleClaim{}, backstopNotOwed, err
 	}
 	f := facts[0]
-	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
-		f.MergeForwardHeld, f.MergedInMerging)
+	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted, f.MergedInMerging)
 	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation)) {
 		return f, backstopArmed, nil
 	}
@@ -355,8 +353,7 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 	behind := record.EntriesDiffer(f.ServingEntry, f.RowEntry) && f.ServingEntry < f.RowEntry
 	earlierRun := f.ServingGeneration != 0 && f.ServingGeneration < generation
 	return p != nil && p.StillWorked(generation, at, c.State) && (behind || earlierRun) &&
-		record.PhaseOwed(generation, generation, f.RowEntry, f.RowEntry, f.RowCompleted, f.MergeForwardHeld,
-			f.MergedInMerging)
+		record.PhaseOwed(generation, generation, f.RowEntry, f.RowEntry, f.RowCompleted, f.MergedInMerging)
 }
 
 func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint64) bool {

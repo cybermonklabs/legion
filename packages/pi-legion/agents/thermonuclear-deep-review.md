@@ -22,7 +22,7 @@ Review only the supplied diff and changed-file context. Return findings with fil
 ## Boundaries
 
 Report defects the pull request causes, including defects in consumers that it leaves unchanged.
-The supplied range limits required reading, not findings in earlier commits of this pull request.
+On a repeat, check the open findings and only what the supplied diff can affect. Report a blocking defect that you notice elsewhere, but do not search for one.
 Report intentional breakage only when its scope or consequences are unclear.
 Ground each finding in evidence.
 

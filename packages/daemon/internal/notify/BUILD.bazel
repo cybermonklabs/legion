@@ -39,3 +39,9 @@ go_test(
         "//packages/envoy/listenerwire",
     ],
 )
+
+# keep
+exports_files(
+    ["notify.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

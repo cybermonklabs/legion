@@ -72,6 +72,7 @@ func outageIssueProjects(value string) ([]string, error) {
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
+	boot.Push = collectPushSettings(env, problems)
 	boot.VerdictAppID, err = verdictAppID(env)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
 	boot.RedeliveryHook, err = redeliveryHook(env)

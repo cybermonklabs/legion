@@ -21,7 +21,7 @@ Review only the supplied diff and changed-file context. Return findings with fil
 
 ## Boundaries
 
-Do not demand abstraction before two real change axes exist. Do not flag code the pull request leaves unchanged. A range your task names limits what you must read, not what you flag: a smell you see in code the pull request changed before that range is a finding. Do not make claims without evidence.
+Do not demand abstraction before two real change axes exist. Do not flag code the pull request leaves unchanged. On a repeat, check the open findings and only what the supplied diff can affect. Report a blocking defect that you notice elsewhere, but do not search for one. Do not make claims without evidence.
 
 - **CI read once.**
   If your assignment needs CI status, read the assigned head's checks once.

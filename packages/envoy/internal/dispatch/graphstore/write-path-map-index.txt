@@ -208,6 +208,7 @@ sql	refs/blocks.go	BlockIndexing.Queue	insert into document_blocks#1	W128	`Block
 call	refs/comment_nodes.go	CommentWrite.Queue	graphstore.QueueWrite#1	W129	`CommentWrite.Queue` (`refs/comment_nodes.go:162-173`)
 sql	refs/comment_nodes.go	CommentWrite.Queue	update comments#1	W129	`CommentWrite.Queue` (`refs/comment_nodes.go:162-173`)
 call	refs/decision_nodes.go	DecisionIndexing.Queue	graphstore.QueueNodes#1	W62	`refs.PlanDecisionNodes` (`refs/decision_nodes.go:485`) → `DecisionIndexing.Queue` (`:593`
+sql	refs/one_source_seed.go	oweOneSourceQuery	insert into refs_one_source_seed_owed#1	W144	`oweOneSourceQuery` → `SeedOneSourceBatch`
 sql	refs/rebuild.go	RebuildMarkStatement	insert into document_block_versions#1	W52	`RebuildMarkStatement` (`refs/rebuild.go:169-175`)
 migration	store/migrations/0009_project_artifacts.up.sql	-	-	W140	`store/migrations/0009_project_artifacts.up.sql:23`
 migration	store/migrations/0029_ask_followers.up.sql	-	-	W140	`store/migrations/0029_ask_followers.up.sql:12-23`
@@ -252,6 +253,11 @@ migration	store/migrations/20261201081635_graph_supertags_check_ci_repo.up.sql	-
 migration	store/migrations/20261201193844_graph_supertags_version_15.up.sql	-	-	W82	`store/migrations/20261201193844_graph_supertags_version_15.up.sql:105-162`
 trigger	store/migrations/20261206140100_refs_forms_store_relay_trigger.up.sql	refs_store_forms_relay	insert into refs_store_forms_owed#1	W127	`store/migrations/20261206140100_refs_forms_store_relay_trigger.up.sql:37-56` adds function `refs_store_forms_relay()`
 trigger	store/migrations/20261211023100_refs_forms_result_relay_trigger.up.sql	refs_result_forms_relay	insert into refs_result_forms_owed#1	W142	`store/migrations/20261211023100_refs_forms_result_relay_trigger.up.sql` adds function `refs_result_forms_relay()`
+trigger	store/migrations/20261224033129_refs_forms_one_source_relay_trigger.up.sql	refs_one_source_relay	insert into refs_one_source_owed#1	W144	`refs_one_source_relay()`
+migration	store/migrations/20261224033130_refs_one_source_seed_cursor.up.sql	-	-	W144	`refs_one_source_seed_cursor`
+trigger	store/migrations/20261224033131_document_blocks_asks_refs_forms_trigger.up.sql	document_blocks_owe_asks_added	insert into refs_forms_owed#1	W144	`document_blocks_owe_asks_added()`
+trigger	store/migrations/20261224033131_document_blocks_asks_refs_forms_trigger.up.sql	document_blocks_owe_asks_gone	insert into refs_forms_owed#1	W144	`document_blocks_owe_asks_gone()`
+trigger	store/migrations/20261224033131_document_blocks_asks_refs_forms_trigger.up.sql	document_blocks_owe_asks_moved	insert into refs_forms_owed#1	W144	`document_blocks_owe_asks_moved()`
 sql	store/storetest/send_request_key_column.go	SendRequestKeyColumnInsert	insert into messages#1	W138	`SendRequestKeyColumnInsert` (`store/storetest/send_request_key_column.go:32-34`
 sql	textversions/textversionstest/textversionstest.go	InsertIssue	insert into artifacts#1	W138	`InsertIssue` (`textversions/textversionstest/textversionstest.go:210-234`
 sql	textversions/textversionstest/textversionstest.go	InsertIssue	insert into issues#1	W138	`InsertIssue` (`textversions/textversionstest/textversionstest.go:210-234`

@@ -761,7 +761,6 @@ type PullRequestMergeability struct {
 	ReviewsRequested *int
 	HeadChecks       record.HeadChecks
 	ReadAt           time.Time
-	Rules            *record.BaseRules
 }
 
 func (PullRequestMergeability) namedIssue() (string, bool) { return "", false }

@@ -379,7 +379,7 @@ func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	if got := nextBM25CountsFillBatch(200, cheap); got != 1 {
 		t.Fatalf("no writes: next batch = %d, want 1", got)
 	}
-	if old := nextSearchItemsFillBatch(200, SearchItemsFillBatch, cheap.held, false); old != 200 {
+	if old := NextTimedBatch(200, SearchItemsFillBatch, cheap.held, SearchItemsFillBatchTarget, false); old != 200 {
 		t.Fatalf("control: original sizing = %d, want 200", old)
 	}
 	sparse := searchItemsFillBatchResult{written: 1, held: time.Millisecond}
