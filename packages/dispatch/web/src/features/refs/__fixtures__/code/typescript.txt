@@ -42,3 +42,6 @@ function describe5(rows: readonly Row5[]): string {
 }
 const row5 = { id: 5, enabled: true } satisfies Row5;
 console.log(describe5([row5]));
+
+const greet = (name) => `hello ${name}`;
+const greetTyped = (name: string) => `hello ${name}`;

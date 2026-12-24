@@ -5,6 +5,7 @@ import { drawnSources } from "./drawn-sources";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 const CACHE_LIMIT = 32;
+const HIGHLIGHT_JOB_LIMIT_MS = 6000;
 const tokensBySource = new Map<string, readonly CodeToken[]>();
 
 interface HighlightJob extends WorkerJob {
@@ -31,7 +32,7 @@ const highlighting = new WorkerQueue<
       type: "module",
     });
   },
-  limitMs: () => undefined,
+  limitMs: () => HIGHLIGHT_JOB_LIMIT_MS,
   noWorkerFrom(error) {
     console.error("Showing code without syntax colours, the highlighter is unavailable", error);
   },

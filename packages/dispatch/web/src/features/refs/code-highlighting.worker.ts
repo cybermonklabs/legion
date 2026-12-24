@@ -94,9 +94,13 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
       nextRegistration.set(highlighterReady, ++next);
     }
     const themes = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
+    // Translating a grammar's regexes happens while its first line is tokenized.
+    // Give the JavaScript engine time to compile them; the queue bounds the full job.
+    const tokenizeTimeLimit = ONIGURUMA_LANGUAGES.includes(data.language) ? 500 : 2000;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,
       themes,
+      tokenizeTimeLimit,
     });
     const lightForeground = highlighterReady.getTheme(themes.light).fg;
     const darkForeground = highlighterReady.getTheme(themes.dark).fg;

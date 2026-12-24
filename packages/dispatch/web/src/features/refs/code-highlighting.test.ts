@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { CodeToken } from "@legion/proof-editor";
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import {
   drawCodeHighlights,
   requestCodeHighlighting,
@@ -110,6 +111,29 @@ test("failed reader blocks can retry while a success draws before a slow block f
   } finally {
     cancel();
   }
+});
+
+test("an overdue highlight leaves plain code and releases the next block", async () => {
+  await onFakeClock(async () => {
+    const root = body("stalled", "next");
+    const cancel = drawCodeHighlights(root);
+    try {
+      const first = FakeWorker.created[0];
+      first.reply({ ready: true });
+      await jump(5900);
+      expect(first.terminated).toBe(false);
+      await jump(200);
+      expect(first.terminated).toBe(true);
+      expect(root.firstElementChild).toHaveTextContent("stalled");
+      const replacement = FakeWorker.created[1];
+      replacement.reply({ ready: true });
+      expect(replacement.sent.map(({ text }) => text)).toEqual(["next"]);
+      succeed(replacement, 0);
+      expect(colours(root)).toEqual(["next"]);
+    } finally {
+      cancel();
+    }
+  });
 });
 
 test("abandoned streaming bodies release every queued block and keep only the latest snapshot", async () => {

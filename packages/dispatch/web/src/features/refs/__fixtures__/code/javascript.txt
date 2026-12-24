@@ -42,3 +42,5 @@ export function first5(rows = []) {
   }
   return `missing: ${5}`;
 }
+
+const greet = (name) => `hello ${name}`;
