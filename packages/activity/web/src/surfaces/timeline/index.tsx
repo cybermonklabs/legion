@@ -6,6 +6,7 @@ import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tan
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -63,6 +64,59 @@ interface RowData {
   id: string;
   target: Target;
 }
+
+type Open = (
+  target: Target,
+  tab: "summary" | "events",
+  button: HTMLElement,
+  markerWindow?: Window
+) => void;
+
+// A lane draws many marks, so it is drawn again only when its own inputs change.
+const TargetLane = memo(function TargetLane({
+  target,
+  ceiling,
+  bucketMs,
+  duration,
+  activityFrom,
+  to,
+  open,
+}: {
+  target: Target;
+  ceiling: number;
+  bucketMs: number;
+  duration: number;
+  activityFrom: string;
+  to: number;
+  open: Open;
+}) {
+  const { group } = target;
+  const data = targetData(target);
+  const from = Date.parse(activityFrom);
+  return (
+    <Lane
+      buckets={duration >= activityResolutionMs ? data.buckets : null}
+      ceiling={ceiling}
+      marks={target.kind === "group" && group.kind === "issue" ? group.row.marks : undefined}
+      inspect={(button, range) =>
+        open(
+          target,
+          "events",
+          button,
+          range && {
+            from: new Date(from + range.first * bucketMs).toISOString(),
+            to: new Date(Math.min(to, from + (range.last + 1) * bucketMs)).toISOString(),
+          }
+        )
+      }
+      label={group.key}
+      bucketMs={bucketMs}
+      duration={duration}
+      activityFrom={activityFrom}
+      activityThrough={data.activityThrough}
+    />
+  );
+});
 
 function TimelineRows({
   first,
@@ -128,26 +182,54 @@ function TimelineRows({
     role !== undefined
   );
 
+  // Each level keeps its row objects while another level changes, so a lane whose data did not
+  // change is not drawn again when a row expands.
+  const groupRows = useMemo(
+    () =>
+      groups.map((group): RowData => {
+        const target: Target = { kind: "group", group };
+        return { id: targetKey(target), target };
+      }),
+    [groups]
+  );
+  const roleRows = useMemo(() => {
+    const group =
+      expandedGroup &&
+      groups.find(({ kind, key }) => kind === expandedGroup.kind && key === expandedGroup.key);
+    if (group === undefined) return [];
+    return (roles.data?.roles ?? []).map((roleRow): RowData => {
+      const target: Target = { kind: "role", group, role: roleRow };
+      return { id: targetKey(target), target };
+    });
+  }, [groups, expandedGroup, roles.data]);
+  const sessionRows = useMemo(() => {
+    const parent = roleRows.find(
+      ({ target }) => target.kind === "role" && target.role.role === role
+    );
+    if (parent?.target.kind !== "role") return [];
+    const { group, role: roleRow } = parent.target;
+    return (sessions.data?.pages ?? []).flatMap(({ sessions: page }) =>
+      page.rows.map((session): RowData => {
+        const target: Target = { kind: "session", group, role: roleRow, session };
+        return { id: targetKey(target), target };
+      })
+    );
+  }, [roleRows, role, sessions.data]);
   const rows = useMemo(() => {
     const rows: RowData[] = [];
-    function add(target: Target) {
-      rows.push({ id: targetKey(target), target });
-    }
-    for (const group of groups) {
-      add({ kind: "group", group });
+    for (const row of groupRows) {
+      rows.push(row);
+      const { group } = row.target;
       if (!expandedGroup || group.kind !== expandedGroup.kind || group.key !== expandedGroup.key)
         continue;
-      for (const roleRow of roles.data?.roles ?? []) {
-        add({ kind: "role", group, role: roleRow });
-        if (roleRow.role !== role) continue;
-        for (const page of sessions.data?.pages ?? []) {
-          for (const session of page.sessions.rows)
-            add({ kind: "session", group, role: roleRow, session });
-        }
+      for (const roleRow of roleRows) {
+        rows.push(roleRow);
+        if (roleRow.target.kind === "role" && roleRow.target.role.role === role)
+          rows.push(...sessionRows);
       }
     }
     return rows;
-  }, [groups, expandedGroup, role, roles.data, sessions.data]);
+  }, [groupRows, roleRows, sessionRows, expandedGroup, role]);
 
   const open = useCallback(
     (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) => {
@@ -249,35 +331,17 @@ function TimelineRows({
           row: {
             original: { target },
           },
-        }) => {
-          const { group } = target;
-          const data = targetData(target);
-          return (
-            <Lane
-              buckets={duration >= activityResolutionMs ? data.buckets : null}
-              ceiling={ceiling}
-              marks={
-                target.kind === "group" && group.kind === "issue" ? group.row.marks : undefined
-              }
-              inspect={(button, range) =>
-                open(
-                  target,
-                  "events",
-                  button,
-                  range && {
-                    from: new Date(from + range.first * bucketMs).toISOString(),
-                    to: new Date(Math.min(to, from + (range.last + 1) * bucketMs)).toISOString(),
-                  }
-                )
-              }
-              label={group.key}
-              bucketMs={bucketMs}
-              duration={duration}
-              activityFrom={activityFrom}
-              activityThrough={data.activityThrough}
-            />
-          );
-        },
+        }) => (
+          <TargetLane
+            target={target}
+            ceiling={ceiling}
+            bucketMs={bucketMs}
+            duration={duration}
+            activityFrom={activityFrom}
+            to={to}
+            open={open}
+          />
+        ),
       },
       {
         id: "effort",
@@ -314,7 +378,7 @@ function TimelineRows({
         },
       },
     ],
-    [expandedGroup, role, groupKind, ceiling, bucketMs, activityFrom, from, to, duration, open]
+    [expandedGroup, role, groupKind, ceiling, bucketMs, activityFrom, to, duration, open]
   );
   const table = useReactTable({
     data: rows,
