@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -225,22 +226,50 @@ func TestMalformedExportFailsImport(t *testing.T) {
 	}
 }
 
-func TestBazelReadsTheBundleFromTheCheckoutCopy(t *testing.T) {
-	checkout, bundle := bundleFixture(t)
+func TestBazelReadsTheBundleInItsRunfiles(t *testing.T) {
 	const declared = "packages/envoy/internal/dispatch/api/guard-inputs"
-	runfiles := t.TempDir()
-	linkEachFile(t, bundle, filepath.Join(runfiles, "_main", declared))
-	copyEachFile(t, bundle, filepath.Join(checkout, declared))
-	t.Setenv("TEST_SRCDIR", runfiles)
-	t.Setenv("TEST_WORKSPACE", "_main")
-	t.Setenv("TEST_TARGET", "//packages/envoy/internal/dispatch/api:api_write_guards_test")
-	t.Setenv(BundleEnv, "_main/"+declared)
-	listed, err := FromEnvironment(checkout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CompilerImporter(token.NewFileSet(), listed).Import("example.invalid/shared"); err != nil {
-		t.Fatal(err)
+	for _, layout := range []struct {
+		name    string
+		place   func(t *testing.T, from, to string)
+		refused bool
+	}{
+		{name: "linked to the built bundle", place: linkEachFile},
+		{name: "copied into the runfiles", place: copyEachFile},
+		{name: "copied with an export linked outside the bundle", place: func(t *testing.T, from, to string) {
+			copyEachFile(t, from, to)
+			outside := filepath.Join(t.TempDir(), "shared.a")
+			copyEachFile(t, filepath.Join(from, "exports"), filepath.Dir(outside))
+			export := filepath.Join(to, "exports/shared.a")
+			if err := os.Remove(export); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, export); err != nil {
+				t.Fatal(err)
+			}
+		}, refused: true},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			checkout, bundle := bundleFixture(t)
+			runfiles := t.TempDir()
+			layout.place(t, bundle, filepath.Join(runfiles, "_main", declared))
+			t.Setenv("TEST_SRCDIR", runfiles)
+			t.Setenv("TEST_WORKSPACE", "_main")
+			t.Setenv("TEST_TARGET", "//packages/envoy/internal/dispatch/api:api_write_guards_test")
+			t.Setenv(BundleEnv, "_main/"+declared)
+			listed, err := FromEnvironment(checkout)
+			if layout.refused {
+				if err == nil || !strings.Contains(err.Error(), "resolves outside its declared root") {
+					t.Fatalf("an export outside the bundle: %v, want it refused as outside the bundle's root", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CompilerImporter(token.NewFileSet(), listed).Import("example.invalid/shared"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

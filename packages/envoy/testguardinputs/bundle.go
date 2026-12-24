@@ -104,13 +104,17 @@ func FromEnvironment(checkout string) (map[string]Package, error) {
 		return nil, fmt.Errorf("Bazel requires the declared %s bundle", BundleEnv)
 	}
 	if !filepath.IsAbs(bundle) {
-		declared, ok := strings.CutPrefix(filepath.ToSlash(bundle), workspace+"/")
-		if workspace == "" || !ok {
-			return nil, fmt.Errorf("%s names %s, which is no path of the workspace %q", BundleEnv, bundle, workspace)
+		runfiles := os.Getenv("TEST_SRCDIR")
+		if workspace == "" || runfiles == "" || !strings.HasPrefix(filepath.ToSlash(bundle), workspace+"/") {
+			return nil, fmt.Errorf("%s names %s, which is no runfile of the workspace %q", BundleEnv, bundle, workspace)
 		}
-		bundle = filepath.Join(checkout, filepath.FromSlash(declared))
+		bundle = filepath.Join(runfiles, filepath.FromSlash(bundle))
 	}
-	return Read(checkout, bundle)
+	metadata, err := filepath.EvalSymlinks(filepath.Join(bundle, "packages.json"))
+	if err != nil {
+		return nil, fmt.Errorf("resolve guard input metadata: %w", err)
+	}
+	return Read(checkout, filepath.Dir(metadata))
 }
 
 func Read(checkout, bundle string) (map[string]Package, error) {
