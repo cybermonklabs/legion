@@ -255,6 +255,8 @@ func Run(ctx context.Context, cfg Config) error {
 	// processes, but anything else started in the container (a `kubectl exec` and what it leaves
 	// behind) is this process's. The reaper never waits on a generation's own process, whose exit
 	// its manager reads.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if os.Getpid() == 1 {
 		exits := make(chan os.Signal, 1)
 		signal.Notify(exits, syscall.SIGCHLD)
@@ -273,8 +275,11 @@ func Run(ctx context.Context, cfg Config) error {
 		// listens (metadataEnv), as the roles form's below. Its lines are the role's own
 		// (manager.logf), since this form has no roles log, and its server is waited on before
 		// Run returns, as the memory watch is.
-		metadata := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		err := managers[0].serveUntil(ctx, address, dial)
+		metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
+		if err != nil {
+			return err
+		}
+		err = managers[0].serveUntil(ctx, address, dial)
 		if metadata != nil {
 			<-metadata
 		}
@@ -305,7 +310,10 @@ func Run(ctx context.Context, cfg Config) error {
 	// The pod-local metadata endpoint, before any role starts: a role's first Google client finds
 	// it listening, and a role is told its address only once it listens (metadataEnv). Its server
 	// is waited on with the roles below, as the test database's ticker is.
-	metadata := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
+	metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
+	if err != nil {
+		return err
+	}
 	// The pod's watchman, jj's file monitor for the issue's workspace, started here, before any role
 	// starts and after the lock sweep's first pass, whose rule is that no process of the container
 	// holds a lock yet: watchman's first snapshot runs jj. No role start waits for it (watchman.go
@@ -368,15 +376,18 @@ func Run(ctx context.Context, cfg Config) error {
 // pidGuard, and tells each of managers the address it serves at, which every generation they start
 // is told (metadataEnv). It answers the channel serveMetadata does, nil where cfg asks for no
 // endpoint.
-func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) <-chan struct{} {
+func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) (<-chan struct{}, error) {
 	if cfg.Metadata == nil {
-		return nil
+		return nil, nil
 	}
 	metadata, address := serveMetadata(ctx, cfg, managers[0].guard.starter(), logf)
+	if address == "" && cfg.Metadata.ServiceAccount != "" {
+		return nil, errors.New("launcher: could not start the configured Google service account metadata endpoint")
+	}
 	for _, m := range managers {
 		m.metadataAddress = address
 	}
-	return metadata
+	return metadata, nil
 }
 
 // serveVolumeTrim runs the pod's cache trimmer until ctx ends or the trimmer switches itself off
@@ -679,6 +690,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		case shimwire.LauncherStart:
 			answer = m.start(ctx, command, next.mark)
 			commands.answered(command.Generation, next.mark)
+		case shimwire.LauncherProbe:
+			answer = m.runActorImageProbe(ctx, command)
 		case shimwire.LauncherEndChildren:
 			if m.cfg.ActorActivation == nil {
 				return true, errors.New("end children requires an actor launcher")
@@ -948,6 +961,14 @@ func (c Config) validateMetadata() error {
 		namedFlag{"--metadata-workload-pool", c.Metadata.WorkloadPool},
 		namedFlag{"--metadata-identity-provider", c.Metadata.IdentityProvider}); err != nil {
 		return err
+	}
+	if c.Metadata.ServiceAccount != "" {
+		if _, ok := ompsessions.ServiceAccountLogin(c.Metadata.ServiceAccount); !ok {
+			return errors.New("launcher: --metadata-service-account requires a Google service account email")
+		}
+		if c.SessionDatabase != (ompsessions.Database{}) && c.SessionDatabase.WriterAudience == "" {
+			return errors.New("launcher: --metadata-service-account requires --session-writer-audience for a Cloud SQL session database")
+		}
 	}
 	if !c.MicroVM {
 		return errors.New("launcher: the metadata endpoint serves a microVM's pod: it needs --microvm")

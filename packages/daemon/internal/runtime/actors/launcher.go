@@ -74,10 +74,12 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		var err error
 		if r.opts.ResolveLauncher != nil {
 			row, err = r.opts.ResolveLauncher(ctx, hello)
-		} else {
+		} else if r.opts.AllowInterimLauncher {
 			// Interim authentication is used only before the Cipher bootstrap is wired.
 			hash := sha256.Sum256([]byte(hello.Token))
 			row, err = r.store.ActorOwnerByStartToken(ctx, r.project, hash[:])
+		} else {
+			return nil, shimwire.LauncherHelloAck{}, "actor launcher authentication is not configured"
 		}
 		role := claim.Role(hello.Role)
 		if err != nil || row.Key.Project != r.project || row.Atespace != r.atespace || row.ActorUID == "" ||
@@ -262,6 +264,8 @@ func responseKey(frame shimwire.Frame) string {
 	case shimwire.LauncherNonceResult:
 		id = f.ID
 	case shimwire.ReadUnpushedResult:
+		id = f.ID
+	case shimwire.LauncherProbeResult:
 		id = f.ID
 	case shimwire.WorkspaceWorkResult:
 		id = f.ID

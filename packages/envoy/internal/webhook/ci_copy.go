@@ -20,11 +20,8 @@ func WithCICopies(on bool) GitHubOption {
 	return func(o *githubOptions) { o.ciCopies = on }
 }
 
-// WithStatusApp names appID the App whose webhook alone may deliver a `status` the route publishes
-// a copy of (githubAppWebhook): the merge window's App, ENVOY_MERGE_WINDOW_APP_ID
-// (GitHubWebhook.MergeWindowAppID). A route without the option, or with an empty appID, publishes
-// no status's copy. The copy carries GitHub's body and not the hook target headers, so no reader of
-// it can tell afterwards which webhook delivered it.
+// WithStatusApp names the App whose webhook may record and copy commit statuses.
+// An empty App ID disables both paths for statuses.
 func WithStatusApp(appID string) GitHubOption {
 	return func(o *githubOptions) { o.statusApp = appID }
 }

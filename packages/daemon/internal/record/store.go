@@ -120,8 +120,7 @@ func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok
 }
 
 func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
-	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2)
-		on conflict (source, event_id) do nothing`, source, eventID)
+	tag, err := tx.Exec(ctx, markProcessed, source, eventID)
 	if err != nil {
 		return false, fmt.Errorf("mark %s event %s processed: %w", source, eventID, err)
 	}
@@ -134,7 +133,7 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 // next report of that same look (dispatch://INFRA-714/spec R12) — and for a fact a handler left
 // unspent (intake.Result.Unspent).
 func (s *Postgres) ForgetProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) error {
-	if _, err := tx.Exec(ctx, "delete from processed_events where source = $1 and event_id = $2", source, eventID); err != nil {
+	if _, err := tx.Exec(ctx, forgetProcessed, source, eventID); err != nil {
 		return fmt.Errorf("forget processed event %s/%s: %w", source, eventID, err)
 	}
 	return nil
@@ -212,6 +211,8 @@ var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") +
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
 
 var issuesSQL builtSQL = "select " + issueColumns + " from issues order by key"
+
+var projectIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 order by key"
 
 var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and (phase <> 'done' or status = 'todo')
@@ -625,8 +626,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	}
 	issue.Generation = uint64(generation)
 	issue.ObservedStepRole = claim.Role(observedStepRole)
-	// Decode running steps only where the stored standing names a step.
-	if standsAtStep(PlacedAt(issue)) {
+	if standsAtStep(StandsAt(issue)) {
 		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)

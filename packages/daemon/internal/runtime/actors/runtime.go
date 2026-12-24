@@ -46,6 +46,7 @@ type Options struct {
 	BuildStart      func(context.Context, store.ActorOwnerRecord, runtime.SpawnSpec) (shimwire.LauncherStart, error)
 	PrepareRole     func(context.Context, store.ActorOwnerRecord, runtime.SpawnSpec, *shimwire.LauncherStart) error
 	ResolveLauncher func(context.Context, shimwire.LauncherHello) (store.ActorOwnerRecord, error)
+	AllowInterimLauncher bool
 	LauncherDrain   func(store.ActorOwnerRecord)
 	Reconcile       func(context.Context, *Runtime, store.ActorOwnerRecord, *ateapi.Actor) (handled bool, err error)
 	Ran             func(string)

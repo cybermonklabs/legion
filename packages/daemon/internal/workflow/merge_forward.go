@@ -22,7 +22,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	issue, w := s.issue, s.walk
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
-	place, _ := w.placeIn(record.PlacedAtOf(current, hold))
+	place, _ := w.placeIn(at)
 	if pr.State != record.PullRequestOpen || !mergeForwardStands(w, place) {
 		return nil
 	}
@@ -889,7 +889,7 @@ func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.Pull
 		return withdrawnAt{}, err
 	}
 	at := s.standsAt()
-	place, _ := s.walk.placeIn(s.placedAt())
+	place, _ := s.walk.placeIn(at)
 	if !mergeForwardStands(s.walk, place) {
 		return withdrawnAt{}, nil
 	}
@@ -916,6 +916,9 @@ func (e *Engine) conflictConfirmDone(ctx context.Context, tx pgx.Tx, fact intake
 	first := *pr.ConflictRead
 	pr.ConflictRead = nil
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: a second read did not confirm the conflict",

@@ -25,7 +25,8 @@ type Actors struct {
 	StartTokenImage       string      `yaml:"start_token_image"`
 	StreamCAFile          string      `yaml:"stream_ca_file"`
 	VolumeIssuerURL       string      `yaml:"volume_issuer_url"`
-	VolumeIssuerAudience  string      `yaml:"volume_issuer_audience"`
+	VolumeIssuerTokenFile string      `yaml:"volume_issuer_token_file"`
+	VolumeIssuerCAFile    string      `yaml:"volume_issuer_ca_file"`
 	StartTokenWorkerClass string      `yaml:"start_token_worker_class"`
 }
 

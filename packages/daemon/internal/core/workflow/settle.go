@@ -21,7 +21,6 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
 	return st.s, st.effects
@@ -92,6 +91,47 @@ func (st *stepping) returnLacking() {
 	}
 }
 
+func (st *stepping) settleSignOffs() {
+	if st.s.Lingers || signOffHeld(st.s) {
+		return
+	}
+	for ti := range st.s.Tasks {
+		t := st.s.Tasks[ti]
+		if !SignedOff(st.s, t) {
+			continue
+		}
+		step, _ := stepAt(t, t.At)
+		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+		_, worked := endingOf(st.s, t, Accepting, row, entry)
+		owed := len(st.effects)
+		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+func signOffHeld(s State) bool {
+	_, _, holds := acceptanceHoldOf(s)
+	return holds
+}
+
+// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait
+// and the acceptance's row completed, which is how the loader presents the owner's sign-off. A
+// sign-off is of one visit: the store clears a place's sign-off when that place's next run starts,
+// and the entry into the acceptance (enter) and a rejoin into it (rejoinedRow) clear its row's
+// completion, which the save then deletes from the store, so a completed row of the acceptance t
+// stands at is a sign-off of this visit. The settle's sign-off pass moves such a task, and the
+// loader reads its pull request for that move.
+func SignedOff(s State, t Task) bool {
+	step, ok := stepAt(t, t.At)
+	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&
+		rowAt(s.Rows, t.ID, t.At, step.Role).Completed != 0
+}
+
+func acceptedReport(s State, t Task) Handoff {
+	return reportAt(s, t, t.At-1)
+}
+
 func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.endOverRuns(&starting)
@@ -145,7 +185,7 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 }
 
 func stepStanding(t Task) (int64, bool) {
-	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
+	if t.State != TaskRunning || t.Wait != "" {
 		return 0, false
 	}
 	if _, ok := stepAt(t, t.At); !ok {
@@ -160,31 +200,7 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	})
 }
 
-func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		if _, ok := stepAt(t, t.At); !ok || t.State != TaskHeldForChildren {
-			continue
-		}
-		if _, at := heldBefore(t); !at {
-			continue
-		}
-		if hold, holds := retroHoldOf(st.s, t); holds {
-			st.holdRetro(ti, t, hold, Notice{})
-			continue
-		}
-		t.State, t.RetroHeldMovedBack = TaskRunning, false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.s.MovedAt = st.at
-		st.enter(t, false, lastReport(st.s, t), "", Notice{})
-	}
-}
-
-func lastReport(s State, t Task) Handoff {
-	place := stepCount(t)
+func reportAt(s State, t Task, place int64) Handoff {
 	step, ok := stepAt(t, place)
 	if !ok {
 		return Handoff{}

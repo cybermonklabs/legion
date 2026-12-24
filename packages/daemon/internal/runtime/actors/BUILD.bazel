@@ -7,6 +7,7 @@ go_library(
         "client.go",
         "command.go",
         "freeze.go",
+        "image_probe.go",
         "launcher.go",
         "maintenance.go",
         "policy.go",
@@ -21,6 +22,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
@@ -56,7 +58,9 @@ go_test(
     name = "actors_test",
     srcs = [
         "client_test.go",
+        "image_probe_test.go",
         "maintenance_test.go",
+        "reconcile_test.go",
         "recovery_test.go",
         "suspend_live_test.go",
         "suspend_test.go",

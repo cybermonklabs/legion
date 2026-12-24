@@ -51,19 +51,21 @@ type sandboxShape struct {
 type sandboxMetadataShape struct {
 	WorkloadPool     string          `json:"workload_pool"`
 	IdentityProvider string          `json:"identity_provider"`
+	ServiceAccount   string          `json:"service_account,omitempty"`
 	LauncherEnv      []corev1.EnvVar `json:"launcher_env,omitempty"`
 }
 
-func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
+func podShape(r *Runtime, kind podKind, microVM *MicroVM, virtual bool) string {
 	var where *sandboxShape
 	if microVM != nil {
 		where = &sandboxShape{
 			RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
-			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM),
+			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM, virtual),
 		}
-		if endpoint := microVM.Metadata; endpoint != nil {
+		if endpoint := metadataEndpointForPod(r, kind, microVM); endpoint != nil {
 			where.Metadata = &sandboxMetadataShape{
 				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				ServiceAccount: endpoint.ServiceAccount,
 				LauncherEnv: r.appendLauncherMetadataEnv(nil),
 			}
 		}
@@ -86,17 +88,19 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 type podShapeKey struct {
 	kind    podKind
 	sandbox SandboxType
+	virtual bool
 }
 
 func podShapes(r *Runtime) map[podShapeKey]string {
 	shapes := map[podShapeKey]string{
-		{kind: issuePod{}, sandbox: SandboxGVisor}:      podShape(r, issuePod{}, nil),
-		{kind: controllerPod{}, sandbox: SandboxGVisor}: podShape(r, controllerPod{}, nil),
+		{kind: issuePod{}, sandbox: SandboxGVisor}:      podShape(r, issuePod{}, nil, false),
+		{kind: controllerPod{}, sandbox: SandboxGVisor}: podShape(r, controllerPod{}, nil, false),
 	}
 	if microVM := r.sandboxConfig.MicroVM; microVM != nil {
-		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM)
+		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM, false)
+		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, virtual: true}] = podShape(r, issuePod{}, microVM, true)
 		if r.sandboxConfig.Controller() == SandboxMicroVM {
-			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM)
+			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM, false)
 		}
 	}
 	return shapes
@@ -104,14 +108,15 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 
 func (l launch) shapeKey() podShapeKey {
 	if l.microVM != nil {
-		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM}
+		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil}
 	}
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
 
-func (r *Runtime) storedShapeKey(u *unstructured.Unstructured) podShapeKey {
+func (r *Runtime) storedShapeKey(u *unstructured.Unstructured, pod *corev1.Pod) podShapeKey {
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	return podShapeKey{kind: issuePod{}, sandbox: r.sandboxConfig.ofIssueLabel(label)}
+	where := r.sandboxConfig.ofIssueLabel(label)
+	return podShapeKey{kind: issuePod{}, sandbox: where, virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual}
 }
 
 func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
@@ -256,7 +261,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		return nil, nil
 	}
 	var drifted runtime.DriftReasons
-	shape := r.storedShapeKey(u)
+	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
 		s, err := decodeSandbox(u)

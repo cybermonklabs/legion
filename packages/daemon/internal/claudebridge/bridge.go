@@ -62,6 +62,7 @@ type delivery struct {
 	message string
 	content string
 	blocks  []json.RawMessage
+	carried string
 	answer  chan<- InboxAnswer
 }
 
@@ -99,6 +100,7 @@ type bridge struct {
 	watches                    map[*turnWatch]struct{}
 	reports                    *turnReports
 	promptRun                  string
+	turnCarried                string
 	turnOwn                    ownResult
 	hasTurnOwn                 bool
 	command                    string
@@ -455,15 +457,18 @@ func (b *bridge) sendQueued() {
 	b.taking = append(b.taking, d)
 	if b.turn != "" {
 		b.step(d.content, d.blocks, d.uuid)
-		return
+	} else {
+		b.startRun(d.content, d.blocks, "", d.uuid)
 	}
-	b.startRun(d.content, d.blocks, "", d.uuid)
+	if d.carried != "" {
+		b.turnCarried = d.carried
+	}
 }
 
 func (b *bridge) beginRun(prompt string) {
 	var id [16]byte
 	_, _ = rand.Read(id[:])
-	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, ownResult{}, false
+	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn, b.turnCarried = hex.EncodeToString(id[:]), prompt, ownResult{}, false, ""
 	b.emit(shimwire.AgentStart{})
 	b.publishTurn()
 }
@@ -636,14 +641,6 @@ type contentBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
-func blocksOf(message json.RawMessage) []contentBlock {
-	var m struct {
-		Content []contentBlock `json:"content"`
-	}
-	_ = json.Unmarshal(message, &m)
-	return m.Content
-}
-
 func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	var m struct {
 		Content []contentBlock `json:"content"`
@@ -734,7 +731,7 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 	if b.hasTurnOwn && b.turnOwn.sequence == 0 {
 		b.turnOwn.sequence = b.reports.reserve()
 	}
-	b.reports.turnEnded(0, refusal, res.httpStatus, false)
+	b.reports.turnEnded(0, refusal, res.httpStatus, false, "")
 	b.foreignTurn = false
 	if !b.native.hasDeferred {
 		b.native.deferred, b.native.hasDeferred = res, true
@@ -792,7 +789,11 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	b.emit(shimwire.AgentEnd{})
 	var sequence uint64
 	if ran {
-		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "")
+		carried := ""
+		if b.promptRun == "" {
+			carried = b.turnCarried
+		}
+		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "", carried)
 	}
 	if prompt := b.promptRun; prompt != "" {
 		b.promptRun = ""

@@ -9,6 +9,7 @@ go_library(
         "env.go",
         "frames.go",
         "procstat.go",
+        "image_probe.go",
         "reader.go",
         "recovery.go",
         "shimargv.go",

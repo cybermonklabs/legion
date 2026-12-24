@@ -410,34 +410,6 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 	})
 }
 
-func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := migratedStore(t)
-	records := NewStore()
-	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	const base, repo = "legion/LEGION-200", "acme/widgets"
-	inTx(t, st, func(tx pgx.Tx) {
-		for at, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
-			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Title: "another project",
-			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
-			seedAt(t, tx, issue, issue.Phase)
-			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43 + at,
-				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
-			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		for project, key := range map[string]string{"LEGION": "LEGION-208", "OTHER": "OTHER-1"} {
-			waits, err := records.StackedCheckWaits(ctx, tx, project, "Acme/Widgets", base)
-			must(t, err)
-			if len(waits) != 1 || waits[0].Issue != key || !waits[0].After.Equal(after) {
-				t.Errorf("%s's waits on %s = %+v, want only %s after %s", project, base, waits, key, after)
-			}
-		}
-	})
-}
-
 func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -603,7 +575,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			{Context: "test", State: CommitStatusSuccess, CreatedAt: updatedAt.Add(-2 * time.Minute), Head: "b1c2d3"}},
 		Snapshot: "snapshot-4", Pushes: pushes, Moves: []Move{{Before: "9f8e7d", SHA: "a0b1c2"},
 			{Before: "a0b1c2", SHA: "b1c2d3", Pushed: true, Repeats: []ClassifiedPush{{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true}, {SHA: "b1c2d3", Before: "a0b1c2", Sender: "legion-implement[bot]"}}}},
-		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedIntoIssueBase: true, MergedAsOwn: true,
+		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedAsOwn: true,
 		Base: "main", BaseMoved: "f0e1d2",
 		ReviewSeen:         ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)},
 		Mergeability:       MergeabilityMergeable,
@@ -1131,7 +1103,7 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.Statuses, want.Statuses) &&
 		reflect.DeepEqual(got.Pushes, want.Pushes) && reflect.DeepEqual(got.Moves, want.Moves) &&
 		reflect.DeepEqual(got.Run, want.Run) && got.MergeSHA == want.MergeSHA &&
-		got.MergedAt.Equal(want.MergedAt) && got.MergedIntoIssueBase == want.MergedIntoIssueBase && got.MergedAsOwn == want.MergedAsOwn &&
+		got.MergedAt.Equal(want.MergedAt) && got.MergedAsOwn == want.MergedAsOwn &&
 		got.ReviewSeen.ID == want.ReviewSeen.ID && got.ReviewSeen.SubmittedAt.Equal(want.ReviewSeen.SubmittedAt) &&
 		got.State == want.State &&
 		got.Mergeability == want.Mergeability && got.MergeState == want.MergeState &&

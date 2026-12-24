@@ -263,7 +263,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: 42, merges: []int{42},
+			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: deployLink.Number, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				seedAt(t, r.pool, root, phase.Merging)

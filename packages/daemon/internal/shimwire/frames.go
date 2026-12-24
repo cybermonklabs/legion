@@ -2034,6 +2034,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherHelloAck](trimmed)
 	case TypeLauncherState:
 		return decodeInto[LauncherState](trimmed)
+	case TypeLauncherProbe:
+		return decodeInto[LauncherProbe](trimmed)
+	case TypeLauncherProbeResult:
+		return decodeInto[LauncherProbeResult](trimmed)
 	case TypeLauncherEndChildren:
 		return decodeInto[LauncherEndChildren](trimmed)
 	case TypeLauncherChildrenEnded:

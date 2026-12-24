@@ -55,6 +55,10 @@ The council studies the plan Legion runs, not a draft.
      Name any outcome that disappeared or was deferred without a way to restart it.
      Distinguish missing work from an approved decision, work a child issue carries, delivered work and work that is still scheduled.
      Name missing `serves` links and links on tasks that no longer deliver their requirement.
+     Which task the records show as running has made no progress since the last goal check: no step run, commit, review or message?
+     For each open task with no worker, why is it not running now?
+     If it waits on something, has that already happened, has the task's own result already been delivered, or does it not need the wait at all?
+     Weigh starting it against the work in progress: name it when it can start without causing rework.
 
    - **Loop breaker.**
      Which earlier shortcut causes repeated work, lost results or a longer wait?
@@ -96,7 +100,8 @@ The council studies the plan Legion runs, not a draft.
    For a list you confirm is empty, write `None`.
 
 7. **Write `goal-check.md`.**
-   Use the form below and name the spec and plan versions the council read.
+   Use the form in `skill://legion-goal-check/assets/goal-check.md` and name the spec and plan versions the council read.
+   Use `Plan: default task\` for a confirmed default task, or `Plan: unavailable\` if you could not read the plan.
    If the decision uses a newer spec, add `Decision spec version: <N>\` below `Spec version:`.
    Read `date -u` for `Checked at`.
    Keep `Outcome` at or below 800 characters.
@@ -110,41 +115,3 @@ The council studies the plan Legion runs, not a draft.
    Leave recipients unspecified and read the recipients line after each write.
    The replacement is confirmed quiet when the line says nobody.
    If a replacement names recipients or gives no audience, report what the write returned.
-
-## Document form
-
-```markdown
-# Goal check of <ROOT>
-
-Spec version: <N>\
-Plan: <DOCUMENT>@v<VERSION>\
-Checked at: <date -u output>
-
-## Outcome
-
-<plan decision and its reason>
-
-## State
-
-### Next required results
-
-- <next required result>
-
-### Holds
-
-- <hold>. Evidence: <link>. Since: <recorded time or unknown>. Who can act: <person or role>.
-
-## Critical-path skeptic
-
-<findings and evidence>
-
-## Dropped-work check
-
-<findings and evidence>
-
-## Loop breaker
-
-<findings and evidence>
-```
-
-Use `Plan: default task\` for a confirmed default task, or `Plan: unavailable\` if you could not read the plan.

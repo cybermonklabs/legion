@@ -3,17 +3,20 @@ package actors
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
-	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 )
 
 type claimRequest struct {
@@ -34,24 +37,30 @@ type claimAnswer struct {
 }
 
 type VolumeClaimClient struct {
-	endpoint string
-	client   *http.Client
-	control  ateapi.ControlClient
+	endpoint  string
+	tokenFile string
+	client    *http.Client
+	control   ateapi.ControlClient
 }
 
-func NewVolumeClaimClient(ctx context.Context, endpoint, audience string, control ateapi.ControlClient) (VolumeClaimClient, error) {
+func NewVolumeClaimClient(endpoint, tokenFile, caFile string, control ateapi.ControlClient) (VolumeClaimClient, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path == "" || audience == "" {
-		return VolumeClaimClient{}, errors.New("the actor volume issuer requires its exact HTTPS endpoint and Google audience")
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" ||
+		u.Fragment != "" || u.EscapedPath() != "/v1/actor-claims" || !filepath.IsAbs(tokenFile) || !filepath.IsAbs(caFile) || control == nil {
+		return VolumeClaimClient{}, errors.New("the actor volume issuer requires its exact HTTPS claim endpoint, projected token file and serving CA")
 	}
-	source, err := idtoken.NewTokenSource(ctx, audience)
+	pem, err := os.ReadFile(caFile)
 	if err != nil {
-		return VolumeClaimClient{}, fmt.Errorf("prepare actor volume issuer identity: %w", err)
+		return VolumeClaimClient{}, fmt.Errorf("read actor volume issuer serving CA: %w", err)
 	}
-	client := oauth2.NewClient(ctx, source)
-	client.Timeout = 30 * time.Second
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return VolumeClaimClient{endpoint: endpoint, client: client, control: control}, nil
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return VolumeClaimClient{}, errors.New("actor volume issuer serving CA contains no certificates")
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return VolumeClaimClient{endpoint: endpoint, tokenFile: tokenFile, client: client, control: control}, nil
 }
 
 func (c VolumeClaimClient) StartTokenClaim(ctx context.Context, actor *ateapi.Actor) (BoundActorVolume, error) {
@@ -82,6 +91,11 @@ func (c VolumeClaimClient) StartTokenClaim(ctx context.Context, actor *ateapi.Ac
 		return none, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	token, err := config.ReadSecretPointer("actor volume issuer token", c.tokenFile)
+	if err != nil {
+		return none, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return none, fmt.Errorf("request actor's start-token claim: %w", err)
@@ -95,6 +109,9 @@ func (c VolumeClaimClient) StartTokenClaim(ctx context.Context, actor *ateapi.Ac
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&got); err != nil {
 		return none, errors.New("the actor volume issuer returned an invalid claim")
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return none, errors.New("the actor volume issuer returned extra claim data")
 	}
 	if got.ActorUID != m.GetUid() || got.ExternalVolumeUID != vm.GetUid() || got.Namespace != startTokenNamespace ||
 		got.ClaimName == "" || got.ClaimUID == "" || got.VolumeName == "" || got.ReadOnly == nil || *got.ReadOnly {
