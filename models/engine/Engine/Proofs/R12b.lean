@@ -1,1 +1,1 @@
-import Engine.Proofs.R12b.EarlyWakeScript
+import Engine.Proofs.R12b.WakeOriginal
