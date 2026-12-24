@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -119,6 +120,10 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 		r.evidence = filepath.Dir(daemonLog)
 	}
 	r.github = startStatesGitHub(t)
+	// This proof starts one Dispatch, so its own boot can migrate the database.
+	if os.Getenv(statesDispatchBinEnv) == "" {
+		t.Setenv(statesDispatchBinEnv, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
+	}
 	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence, nil)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)

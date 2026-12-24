@@ -16,7 +16,10 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster.
 `LEGION_TEST_PG_DSN` is required and means what it means for [`check-states.sh`](./check-states.md#check-statessh): the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`, and its host must be loopback.
 The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
-The four checks of the run are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s; the `driver` check builds `TestLeftIssueReadsLive` (`internal/daemon/left_issue_reads_live_test.go` and `internal/daemon/dispatch_front_live_test.go`, `-tags e2e`), unless `LEFT_ISSUE_READS_DRIVER` names a driver built that way, and the driver builds `./cmd/dispatch` from this checkout's `packages/envoy`, unless `CHECK_STATES_DISPATCH_BIN` names a binary built from it, as it does for `check-states.sh`.
+The four checks of the run are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s.
+The driver check builds `TestLeftIssueReadsLive` (`-tags e2e`), unless `LEFT_ISSUE_READS_DRIVER` supplies it.
+The driver uses Bazel's declared `envoy-dispatch`, builds `./cmd/dispatch` from the checkout outside Bazel, or uses `CHECK_STATES_DISPATCH_BIN` if set.
+One Dispatch process starts and migrates its own database.
 
 The driver runs the real `envoy-dispatch` as a process of its own, on a database of its own, with its events on the run's broker and a GitHub App of the run's own, a client id and a key made for the run, whose every call goes to the check states proof's stand-in of GitHub's REST API.
 It boots the whole daemon through `run` over the fake runtime, which takes Dispatch's events off the broker and launches no agent, with `production_check` at the tester.
