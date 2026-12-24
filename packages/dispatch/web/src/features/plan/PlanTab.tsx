@@ -1,6 +1,6 @@
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
 import type {
@@ -91,11 +91,13 @@ function RunDisclosure({
   addressed,
   children,
   label,
+  loading,
   onOpen,
 }: {
   addressed: boolean;
   children: ReactNode;
   label: string;
+  loading: boolean;
   onOpen: () => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDetailsElement>(null);
@@ -105,6 +107,9 @@ function RunDisclosure({
     setOpen(true);
     disclosure.current?.scrollIntoView?.({ block: "start" });
   }, [addressed]);
+  useLayoutEffect(() => {
+    if (open && !loading) disclosure.current?.scrollIntoView?.({ block: "start" });
+  }, [loading, open]);
   return (
     <details
       className="min-w-0 scroll-mt-20 space-y-2"
@@ -257,9 +262,15 @@ function Tasks({
     ((target !== undefined && otherTasks.some((task) => task.task === target)) ||
       (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0))));
   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
+  const loadingRuns = query.data === undefined && !query.isError;
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
-    <RunDisclosure addressed={otherAddressed} label="Other task runs" onOpen={receiveRuns}>
+    <RunDisclosure
+      addressed={otherAddressed}
+      label="Other task runs"
+      loading={loadingRuns}
+      onOpen={receiveRuns}
+    >
       {notice}
       {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
     </RunDisclosure>
@@ -312,6 +323,7 @@ function Tasks({
               <RunDisclosure
                 addressed={active && target === task.id}
                 label="Steps and runs"
+                loading={loadingRuns}
                 onOpen={receiveRuns}
               >
                 {notice}
