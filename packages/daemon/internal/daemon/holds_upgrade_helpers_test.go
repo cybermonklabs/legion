@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -83,33 +82,19 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "testing", AgentKey: "checks", Agent: "checks"},
 	}
-	visits := []struct {
-		step   record.PlanStep
-		token  claim.Token
-		starts int64
-		entry  record.RunEntry
-		at     time.Time
-		run    record.StepRun
-	}{
-		{step: steps[0], token: mustClaimToken(t, key, claim.RoleImplementer), starts: 1, at: now.Add(-4 * time.Minute), run: record.RunEnded},
-		{step: steps[1], token: mustClaimToken(t, key, role), starts: 1, at: now.Add(-3 * time.Minute), run: record.RunEnded},
-		{step: steps[1], token: token, starts: 2, entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Implementing},
-			at: now, run: record.RunOpen},
+	visits := []legacyStepRun{
+		{Step: steps[0], Claim: mustClaimToken(t, key, claim.RoleImplementer), Starts: 1, StartedAt: now.Add(-4 * time.Minute), Mark: record.RunEnded},
+		{Step: steps[1], Claim: mustClaimToken(t, key, role), Starts: 1, StartedAt: now.Add(-3 * time.Minute), Mark: record.RunEnded},
+		{Step: steps[1], Claim: token, Starts: 2, Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Implementing},
+			StartedAt: now, Mark: record.RunOpen},
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		for _, v := range visits {
-			step := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: v.step.Position}
-			kept := record.StepRecord{ID: workflow.StepID(key, generation, step, v.starts), Task: task, Step: step.Place, Kind: step.Kind,
-				Role: v.step.Role, Type: string(v.step.Type), Agent: string(v.token), Generation: generation, StartedAt: &v.at}
-			if _, err := tx.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at,
-				run, record, entry, entry_task, given_task, entry_from, plan_artifact, plan_version, branch, role)
-				values ($1, $2, $3, 'step', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-				key, generation, task, step.Place, v.starts, string(v.token), v.at, v.run, kept, v.entry.Entry, v.entry.Task,
-				v.entry.Given, string(v.entry.From), version.ArtifactID, version.Version, branch, v.step.Role); err != nil {
-				return fmt.Errorf("seed %s's predecessor run at step %d, start %d: %w", key, step.Place, v.starts, err)
+		for _, visit := range visits {
+			if err := putLegacyStepRun(ctx, tx, version, branch, visit); err != nil {
+				return err
 			}
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: task,

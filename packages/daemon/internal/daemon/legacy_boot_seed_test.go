@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func putLegacyPlan(ctx context.Context, tx pgx.Tx, version record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
@@ -53,11 +53,67 @@ func putLegacyPlan(ctx context.Context, tx pgx.Tx, version record.PlanVersion, t
 	return nil
 }
 
+type legacyStepRun struct {
+	Step        record.PlanStep
+	Kind        string
+	Claim       claim.Token
+	Starts      int64
+	Entry       record.RunEntry
+	StartedAt   time.Time
+	Mark        record.StepRun
+	PullRequest *record.RunPullRequest
+	StartCommit string
+	EndCommit   string
+}
+
+func putLegacyStepRun(ctx context.Context, tx pgx.Tx, version record.PlanVersion, branch string, run legacyStepRun) error {
+	kind, position := run.Kind, run.Step.Position
+	switch kind {
+	case "":
+		kind = record.PlaceStep
+	case record.PlaceRetro, record.PlaceMerge:
+		position = 0
+	}
+	step := record.StepPlace{Task: run.Step.Task, Kind: kind, Place: position}
+	role := record.PlaceRole(kind, run.Step)
+	keptRole := run.Step.Role
+	if kind != record.PlaceStep {
+		keptRole = string(role)
+	}
+	kept := record.StepRecord{ID: workflow.StepID(version.Issue, version.Generation, step, run.Starts), Task: step.Task,
+		Step: step.Place, Kind: kind, Role: keptRole, Type: string(run.Step.Type), Agent: string(run.Claim),
+		Generation: version.Generation, StartedAt: &run.StartedAt}
+	if run.StartCommit != "" {
+		kept.StartCommit = &run.StartCommit
+	}
+	var repo *string
+	var number *int
+	if pr := run.PullRequest; pr != nil {
+		repo, number = &pr.Repo, &pr.Number
+	}
+	entry := run.Entry
+	if _, err := tx.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at,
+		run, record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, role,
+		pr_repo, pr_number, start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+			$20, $21, $22, $23, $24, $25, $26)`, version.Issue, int64(version.Generation), step.Task, kind, position,
+		run.Starts, string(run.Claim), run.StartedAt, run.Mark, kept, entry.Entry, entry.Task, entry.Given, string(entry.From),
+		entry.MovedBack, version.ArtifactID, version.Version, branch, role,
+		repo, number, run.StartCommit, run.EndCommit, entry.GivenPull.Known, entry.GivenPull.Repo, entry.GivenPull.Number); err != nil {
+		return fmt.Errorf("seed %s's predecessor run of task %s at %s %d, start %d: %w",
+			version.Issue, step.Task, kind, position, run.Starts, err)
+	}
+	return nil
+}
+
 func seedLegacyBootIssue(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	switch issue.Phase {
-	case phase.Admitted, phase.Done:
-		_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-		return err
+	case phase.Admitted:
+		issue.OwnState = record.IssueAdmitted
+		return records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase})
+	case phase.Done:
+		issue.OwnState = record.IssueDone
+		return records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase})
 	}
 	steps := record.NameAgents(nil, nil, nil, record.TodaysSteps)
 	for i := range steps {
@@ -82,26 +138,21 @@ func seedLegacyBootIssue(ctx context.Context, tx pgx.Tx, records record.Store, i
 	for i, at := range line {
 		p, _ := record.PlaceOn(line, at)
 		step, _ := record.StepAt(steps, p)
+		step.Task = task.Task
 		role := record.PlaceRole(p.Kind, step)
 		token, err := claim.NewToken(project, issue.Key, role)
 		if err != nil {
 			return err
 		}
 		started := version.GivenAt.Add(-time.Duration(len(line)-i) * time.Minute)
-		kept := record.StepRecord{ID: uuid.NewString(), Task: task.Task, Step: p.Position, Kind: p.Kind, Role: string(role),
-			Type: string(step.Type), Agent: string(token), Generation: issue.Generation, StartedAt: &started}
-		if p.Kind == record.PlaceStep {
-			kept.Role = step.Role
-		}
-		run := record.RunEnded
+		mark := record.RunEnded
 		if p == place {
-			run = record.RunOpen
+			mark = record.RunOpen
 		}
-		if _, err := tx.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at,
-			run, record, entry, branch, role)
-			values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, $10, $11)`, issue.Key, int64(issue.Generation), task.Task,
-			p.Kind, p.Position, string(token), started, run, kept, task.Branch, role); err != nil {
-			return fmt.Errorf("seed legacy %s run of %s: %w", at, issue.Key, err)
+		if err := putLegacyStepRun(ctx, tx, version, task.Branch, legacyStepRun{
+			Step: step, Kind: p.Kind, Claim: token, Starts: 1, StartedAt: started, Mark: mark,
+		}); err != nil {
+			return err
 		}
 		if p == place {
 			break
