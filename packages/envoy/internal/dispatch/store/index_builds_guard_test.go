@@ -2355,10 +2355,7 @@ var pendingLanded = []int{
 func TestThePendingLandedMigrationsPassTheGuardAtOneByte(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.MigrateThrough(ctx, 20261220122548); err != nil {
-		t.Fatalf("migrate through 20261220122548: %v", err)
-	}
+	store := openMigratedTestStore(t, 20261220122548)
 	migrations := shippedMigrations(t)
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {

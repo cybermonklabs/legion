@@ -54,7 +54,16 @@ func setWith(t *testing.T, files ...string) []pgmigrate.Migration {
 	if newest := set[len(set)-1].Version; len(added) > 0 && added[0].Version <= newest {
 		t.Fatalf("the added migrations start at %d, not after the embedded set's newest, %d", added[0].Version, newest)
 	}
-	return append(slices.Clone(set), added...)
+	return append(markedBuildMigrations(set), added...)
+}
+
+func markedBuildMigrations(set []pgmigrate.Migration) []pgmigrate.Migration {
+	versions := map[int]bool{}
+	for _, b := range markedBuildsOf(inVersionOrder(set)) {
+		versions[b.Version] = true
+		versions[b.droppedBy] = true
+	}
+	return slices.DeleteFunc(slices.Clone(set), func(m pgmigrate.Migration) bool { return !versions[m.Version] })
 }
 
 type wantRefusal struct{ at, index string }
@@ -189,7 +198,9 @@ func baselineRows(t *testing.T, rule func(set []pgmigrate.Migration) []string, w
 // of a function a later migration calls, and each statement whose target no check can read. The
 // four landed drops are its exceptions, and the list of indexes no longer owed or the retired list
 // lifts it. A retirement is refused unless the list of indexes no longer owed holds the index too,
-// and a baseline's text is never read.
+// and a baseline's text is never read. Each row's migrations follow only the embedded migrations
+// that make or drop a marked build's index (markedBuildMigrations), which hold the same owed
+// builds as the whole set, so no row follows every call of the set again.
 func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
@@ -747,7 +758,9 @@ func TestAddedMigrationsOnConflictInEveryQueryShapeReliesOnTheMarkedKey(t *testi
 
 // The release before a release may still serve, and its job builds and its check reports each
 // index its own set owes, so a later migration takes a marked build's index out of the owed set
-// only once a released build lists it as no longer owed.
+// only once a released build lists it as no longer owed. The embedded set passes whole, and each
+// row's migrations follow only the embedded migrations that make or drop a marked build's index
+// (markedBuildMigrations), which hold the same owed builds as the whole set.
 func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
