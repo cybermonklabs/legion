@@ -434,14 +434,11 @@ func (s *Server) cleanup(t testing.TB) {
 		s.stop(t)
 		return
 	}
-	end := time.Now().Add(testwait.CleanupShare())
+	end, cutoff := time.Now().Add(testwait.CleanupShare()), "when its cleanup allowance ended"
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
-		if latest.Before(end) {
-			end = latest
-		}
+		end, cutoff = testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare()), "a cleanup share before its test binary's deadline"
 	}
-	s.stopBy(t, end, true, "when its cleanup allowance ended")
+	s.stopBy(t, end, true, cutoff)
 }
 
 func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
@@ -900,8 +897,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 
 const unbounded = time.Duration(math.MaxInt64)
 
-const startMargin = 30 * time.Second
-
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -911,7 +906,7 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 		return time.Time{}, false
 	}
 	remaining := max(time.Until(deadline), 0)
-	return deadline.Add(-min(startMargin, remaining/2)), true
+	return deadline.Add(-min(testwait.Margin(), remaining/2)), true
 }
 
 type waitEnd struct {

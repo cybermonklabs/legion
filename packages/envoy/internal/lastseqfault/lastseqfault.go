@@ -180,7 +180,11 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	var failure *testnats.Failure
 
 	write := func(who *entrant) {
-		wctx, cancel := context.WithTimeout(ctx, writeWait)
+		wait := writeWait
+		if who == second && run.Fault == EveryCopy {
+			wait = everyCopyWriteWait
+		}
+		wctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		who.answer = who.Write(wctx)
 		who.answered = true
@@ -311,9 +315,13 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	return out
 }
 
-// writeWait bounds each contender's write: a write the leader takes and cannot store draws no
-// answer, and nats.go's own wait for an acknowledgement is 5 s.
-const writeWait = 15 * time.Second
+// writeWait bounds each contender's write but the second under the every-copy fault, which
+// everyCopyWriteWait bounds: a write the leader takes and cannot store draws no answer, and
+// nats.go's own wait for an acknowledgement is 5 s.
+const (
+	writeWait          = 15 * time.Second
+	everyCopyWriteWait = 5 * time.Second
+)
 
 // errTransient is the error the transient fault puts in place of the load of the block.
 var errTransient = errors.New("lastseqfault: the block could not be loaded this once")
