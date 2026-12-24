@@ -419,6 +419,7 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 }
 
 func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
+	const chainLinks = 64
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
 	seed(t, db, `
@@ -428,9 +429,9 @@ func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
 	`, MaxClosure+2)
 	seed(t, db, `
 		insert into issue_links (issue_key, kind, target_key)
-		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
+		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || case when n <= $2::int then n else 2 end
 		from generate_series(1, $1::int) n
-	`, MaxClosure+1)
+	`, MaxClosure+1, chainLinks)
 
 	starting := []string{"CORE-1"}
 	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, Readable{projects: []string{"CORE"}})
