@@ -40,9 +40,9 @@ FULL_STUB_PROJECTS = [
     "stub-phone",
 ]
 
-# The projects of the full lane by stack, as .github/scripts/dispatch-browser-shard-suite.sh
-# selects them: its one `projects=` list, a `--project=stub*` for the stub stack and every other
-# project for the real stack.
+# The projects of the full lane by stack, as the group targets' runner,
+# dispatch-browser-shard-suite.sh, selects them: its one `projects=` list, a `--project=stub*` for
+# the stub stack and every other project for the real stack.
 _LANE_PROJECTS = {
     "full": {
         "real": [
