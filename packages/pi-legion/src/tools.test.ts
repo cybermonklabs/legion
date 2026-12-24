@@ -2263,7 +2263,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       undefined,
-      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give",
+      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the commit the work it reports was done against, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, and the fields your role's instructions give",
     ],
     [
       paneJj(STANDING, false),
@@ -2278,7 +2278,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       reportNaming(),
-      'your implement report names no head: complete again with the report\'s `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
+      'your implement report names no head: complete again with the report\'s `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
     ],
   ] as const;
   for (const [jj, report, message] of reportRefusals) {
