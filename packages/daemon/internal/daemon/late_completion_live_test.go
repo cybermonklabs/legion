@@ -105,17 +105,30 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+const (
+	lateCompletionDaemonClone    = "LEGION_TEST_LATE_COMPLETION_DAEMON_CLONE"
+	lateCompletionDispatchClone  = "LEGION_TEST_LATE_COMPLETION_DISPATCH_CLONE"
+	lateCompletionDispatchBinary = "LEGION_TEST_LATE_COMPLETION_DISPATCH_BINARY"
+)
+
 //nolint:paralleltest // Only the Bazel parent can run in parallel; the subprocess and non-Bazel proof own their process environment.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
+	var env []string
 	if os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE") != "" && os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		t.Parallel()
+		binary, dsn := scratchDispatchClone(t, proofCheckoutRoot(t))
+		env = []string{
+			lateCompletionDaemonClone + "=" + testDSN(t),
+			lateCompletionDispatchClone + "=" + dsn,
+			lateCompletionDispatchBinary + "=" + binary,
+		}
 	}
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
 	runOwnedOmpProof(t, func(homeRoot string) {
 		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
-	})
+	}, env...)
 }
 
 func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
@@ -199,7 +212,13 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			}
 			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 		}
-		proof = newLiveProofOn(t, testnats.InProcessURL(t))
+		natsURL := testnats.InProcessURL(t)
+		if dsn := os.Getenv(lateCompletionDaemonClone); dsn != "" {
+			cfg := workflowConfigWith(t, testConfigOn(t, dsn), natsURL, workflowDispatch)
+			proof = newLiveProofWithConfig(t, cfg, true, false)
+		} else {
+			proof = newLiveProofOn(t, natsURL)
+		}
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
@@ -247,7 +266,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 
 	root := proofCheckoutRoot(t)
-	r.dispatch = startHandoffDispatch(t, root)
+	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
+		root:     root,
+		binary:   os.Getenv(lateCompletionDispatchBinary),
+		database: os.Getenv(lateCompletionDispatchClone),
+	})
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}

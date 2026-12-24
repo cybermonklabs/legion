@@ -267,7 +267,7 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -299,7 +299,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "moderate",
             of = "dispatch_test",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -467,12 +467,12 @@ go_test(
         anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
-    data = _DISPATCH_TEST_DATA,  # keep
+    data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tools = [
         "git",
@@ -902,7 +902,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
 )
 

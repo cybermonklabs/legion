@@ -23,11 +23,18 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
         data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
     )
 
-def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
+def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None, shard_resources = {}):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
     names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
+    for shard, overrides in shard_resources.items():
+        if type(shard) != "int" or shard < 1 or shard > shards:
+            fail("%s: shard_resources key %r is not in 1..%s" % (name, shard, shards))
+        for resource, amount in overrides.items():
+            if resource not in ["cpu", "memory"] or type(amount) != "int" or amount < 1:
+                fail("%s: shard %d requires a positive integer cpu or memory override, not %r=%r" % (name, shard, resource, amount))
     for index, public_name in enumerate(names):
+        public_tags = _shard_tags(tags, shard_resources.get(index + 1, {}))
         runner_args = []
         runner_data = []
         if tagged:
@@ -44,14 +51,14 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
         run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
         if services:
-            _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
+            _service_go_test(public_name, inner, src, args, declared.data, public_tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
             continue
         run = dict(
             name = public_name,
             deadline = deadline,
             data = declared.data,
             args = args,
-            tags = tags,
+            tags = public_tags,
             cacheable = cacheable,
             target_compatible_with = target_compatible_with,
             **run_attrs
@@ -60,6 +67,23 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
             with_tools_test(test = src, tools = tools, images = images, race_memory_limit_kb = race_memory_limit_kb, **run)
         else:
             deadline_test(src = src, **run)
+
+def _shard_tags(tags, overrides):
+    if not overrides:
+        return tags
+    cpu = overrides.get("cpu")
+    memory = overrides.get("memory")
+    result = [
+        tag
+        for tag in tags
+        if not (cpu and (tag.startswith("cpu:") or tag.startswith("resources:cpu:"))) and
+           not (memory and tag.startswith("resources:memory:"))
+    ]
+    if cpu:
+        result.append("cpu:%d" % cpu)
+    if memory:
+        result.append("resources:memory:%d" % memory)
+    return result
 
 def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb):
     env = dict(public.get("env") or {})

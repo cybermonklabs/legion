@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -45,7 +46,7 @@ const (
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
 	p := &refusalProof{}
-	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, supervising: p.supervising})
+	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: testsupport.RigModelStandin, supervising: p.supervising})
 	p.rig = r
 	p.key = r.cfg.Project + "-1"
 	p.merger, p.architect, p.controller = r.token(p.key, claim.RoleMerger), r.token(p.key, claim.RoleArchitect), claim.ControllerToken(r.project)

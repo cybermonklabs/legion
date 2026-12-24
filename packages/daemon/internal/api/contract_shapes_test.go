@@ -363,7 +363,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	for i, reason := range heldWords {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
 	}
-	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
+	settings := apifixture.LoadSettings(t, apifixture.SettingsFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker = true
 	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}

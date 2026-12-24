@@ -21,7 +21,9 @@ go_test(
         "recorder_test.go",
         "rooms_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":go_files",  # keep
+    ],
     deps = [
         "@com_github_stretchr_testify//require",
     ] + select({

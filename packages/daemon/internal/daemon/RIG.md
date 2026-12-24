@@ -2,7 +2,7 @@
 
 The daemon's live proofs run on one rig: the whole daemon, as `localruntime_live_test.go` boots it, among the real parts production runs around it.
 This note is how a proof uses the rig.
-The rig is `rig_live_test.go`, `rig_nats_live_test.go` and `rig_runtime_live_test.go`, each behind the `e2e` build tag, with `rig_model_test.go` and `rig_notices_test.go`, which carry no tag, so their tests run in the package's ordinary `go test` and the tagged rig reads the same types.
+The `e2e` build tag selects the rig in `rig_live_test.go`, `rig_nats_live_test.go` and `rig_runtime_live_test.go`, and its shared model and notice helpers in [`testsupport`](testsupport).
 Each file's header says what it holds.
 `packages/daemon/internal/testenvoy` starts the listener, `scripts/e2e/lib/live-rig.sh` makes the run around a driver, and `scripts/e2e/live-rig-smoke.sh` runs the rig's own proof, `rig_smoke_live_test.go`, which drives each part the rig carries once.
 
@@ -20,7 +20,7 @@ Each file's header says what it holds.
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
-| The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
+| The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, as selected by `testsupport.RigModelFor` | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
 | The run's mark | `LEGION_E2E_RUN`, the run's work directory, which `lib/live-rig.sh` exports; the panes are told it (`localRuntime.environment`), and the listener and the nats-server carry it from the driver | `rigRunEnv`, `marked_processes` |
 
@@ -55,7 +55,7 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | by default, refuses a binary `testenvoy.CheckPinned` refuses; the head-listener proof builds and verifies its own instead |
 | `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
-| `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
+| `LEGION_E2E_RIG_MODEL` | `standin` or `gateway`, the model the run took | `testsupport.RigModelFor` refuses an unset or unknown value, and one the proof does not take |
 | `LEGION_E2E_RIG_LEAVE_OUT` (`rigLeaveOutEnv`) | the part a control leaves out | refuses any value but `listener` and the empty one |
 | `LEGION_E2E_DAEMON_LOG` | `daemon.log` in the evidence | writes the daemon's log there, and beside it the nats-server's log, each pane's log and what a step keeps |
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
@@ -114,7 +114,7 @@ The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAI
 - `either`: the gateway when the run names a key, and the stand-in when it names none.
 
 The run names its choice to the driver in `LEGION_E2E_RIG_MODEL`, unsets the key variables for a stand-in run, and writes `model.txt` to the evidence: the model, and on the gateway its base URL, its model id and whether its key came from a file or a command, never the key.
-The driver holds that choice to the proof's own `rigOptions.model` (`rigModelFor`): `rigModelStandin` for a proof whose claims must each do what it scripts, `rigModelGateway` for one that needs a real model's turns, and `rigModelEither` for one that passes on either.
+`testsupport.RigModelFor` checks `rigOptions.model`: `testsupport.RigModelStandin` requires the scripted stand-in, `testsupport.RigModelGateway` requires the live model, and `testsupport.RigModelEither` accepts either.
 So the entry script's `MODEL` and the proof's `rigOptions.model` name the same model, and no run passes on a model it did not mean.
 A gateway run's profile names the key as an Oh My Pi command, `!cat <file>` or the command given, which Oh My Pi runs at each call: the key is written into no file of the run, and a key file its volume refreshes is read afresh.
 
@@ -143,10 +143,12 @@ Use the stand-in on a host without model-routing credentials.
 
 ## Starting the rig in Go
 
+Import `github.com/sjawhar/legion/daemon/internal/daemon/testsupport` for the model option.
+
 ```go
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/<proof>.sh", model: rigModelEither})
+	r := startRig(t, rigOptions{script: "scripts/e2e/<proof>.sh", model: testsupport.RigModelEither})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
 	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer,
@@ -250,7 +252,7 @@ The smoke's steps, in order:
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
-| A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
+| A role's notices | `r.noticesFor(session, kind)` reads each notice of that kind the listener stored for the session with `testsupport.NoticeIn` and keeps the stored bytes. `r.roleNotices(token, kind)` looks up the live holder of that role first and fails if there is none. | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.rt.current(token)`, a claim's latest launch: the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec beside its boot token written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
 | The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |

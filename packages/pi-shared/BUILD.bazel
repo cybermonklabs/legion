@@ -7,8 +7,6 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
     "//packages/test-fixtures:srcs",
-    "//scripts:pi-plugin-prepack.sh",
-    "//skills:tree",
 ]
 
 bun_test(
@@ -18,7 +16,10 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
     ),
-    data = _LANE_DATA,
+    data = _LANE_DATA + [
+        "//scripts:pi-plugin-prepack.sh",
+        "//skills:tree",
+    ],
     script = "test:main",
     tools = ["jj"],
 )

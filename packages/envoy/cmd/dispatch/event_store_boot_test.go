@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -50,8 +53,24 @@ func TestDispatchEventStore(t *testing.T) {
 	})
 }
 
+func openEventStorePostgres(t *testing.T) *store.Store {
+	t.Helper()
+	if os.Getenv(storetest.DatabaseURLEnv) != "" {
+		return storetest.Open(t)
+	}
+	database, err := store.Open(t.Context(), telemetrytest.DispatchDatabaseURL(t))
+	if err != nil {
+		t.Fatalf("open Dispatch's database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("apply Dispatch's migrations: %v", err)
+	}
+	return database
+}
+
 func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store) {
-	databaseURL := telemetrytest.DispatchDatabaseURL(t)
+	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
 	settings := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,

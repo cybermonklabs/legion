@@ -60,10 +60,9 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workflow/workflow_test.tsv",
     data = [
         "handoff_line_extract.txt",  # keep
+        ":go_files",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
-        "//packages/daemon/internal/intake:all_files",  # keep
+        "//packages/daemon/internal/intake:workflow_event_fixtures",  # keep
     ],
     deadline = 300,  # keep
     embed = [":workflow"],
@@ -155,7 +154,10 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = [":workflow_source_exports"],
+    data = [
+        ":go_files",
+        ":workflow_source_exports",
+    ],
     deadline = 60,
     env = {"WORKFLOW_SOURCE_EXPORTS": "$(rlocationpath :workflow_source_exports)"},
     services = [],

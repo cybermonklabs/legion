@@ -1,4 +1,4 @@
-package daemon
+package testsupport
 
 import (
 	"flag"
@@ -13,21 +13,21 @@ import (
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const daemonTestParallelism = 4
 
 var processDSN string
 
-func TestMain(m *testing.M) {
+func ProcessDSN() string { return processDSN }
+
+func Main(m *testing.M, idleRigChild bool, withFixtures func(func() int) int) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if os.Getenv(idleRigURLVariable) != "" {
+	if idleRigChild {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()
@@ -59,11 +59,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	status := testpg.Main("legion_daemon_test", func() int {
-		return testbuild.Main(func() int {
-			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
-		})
-	})
+	status := withFixtures(func() int { return testnats.Main(m) })
 	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {
 		if err := checkStepModelsEvidence(evidence); err != nil {
 			fmt.Fprintln(os.Stderr, err)

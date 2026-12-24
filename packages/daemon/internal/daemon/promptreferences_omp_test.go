@@ -235,6 +235,17 @@ func packedPlugin(t *testing.T, name string) string {
 
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "" {
+		root, runfile := os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_PACKED_PLUGINS")
+		if root == "" || runfile == "" {
+			t.Fatal("the Bazel plugin test must declare its packed archives")
+		}
+		tarball := filepath.Join(root, filepath.FromSlash(runfile), name+".tgz")
+		if info, err := os.Stat(tarball); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("the declared plugin archive %s is not a readable regular file: %v", tarball, err)
+		}
+		return tarball
+	}
 	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	held := func() *packedTarball {
 		t.Helper()

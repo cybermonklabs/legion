@@ -40,6 +40,7 @@ go_test(
         "specifiers_test.go",
     ],
     data = [
+        "testdata/modulemerge/proxy.json",  # keep
         ":legion-carry",  # keep
         "//tools/moves/internal/splittest:programs",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep

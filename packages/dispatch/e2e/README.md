@@ -259,6 +259,15 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 
+Bazel can run independent browser targets together. Each full shard keeps its writable files
+in its own test directory and holds its loopback ports until its services stop. Its `cpu:N`
+tag reserves CPUs according to measured use. The shard's Dispatch servers divide that
+reservation among their stacks, with at least one Go scheduler thread per server. The Chromium,
+Firefox and WebKit clock targets still run alone: their assertions include any time another
+test takes from the browser. Visual, GitHub bodies, the layout shards and full shards 1077 and
+1082 (`_BROWSER_ALONE_SHARDS`) also still run alone: next to the other full shards they ran past
+their deadlines, or for 1077 past its board's 2-second wait.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run

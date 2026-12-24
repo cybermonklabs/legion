@@ -2,7 +2,5 @@
 set -euo pipefail
 
 output=$1
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-bun packages/claude-envoy/scripts/build.ts --out "$scratch/plugin" --reads "$output/build-reads.json"
-tar -cf "$output/claude-envoy-built.tar" -C "$scratch/plugin" dist legion
+bun packages/claude-envoy/scripts/build.ts --out "$output/plugin" --reads "$output/build-reads.json"
+tar -cf "$output/claude-envoy-built.tar" -C "$output/plugin" dist legion

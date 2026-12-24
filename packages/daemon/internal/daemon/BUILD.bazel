@@ -42,6 +42,9 @@ go_library(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/daemon/foreground",
+        "//packages/daemon/internal/daemon/intakelimit",
+        "//packages/daemon/internal/daemon/startfailure",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
@@ -120,8 +123,6 @@ go_library(
         "@io_k8s_client_go//tools/clientcmd",
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
-        "@org_golang_x_sys//unix",
-        "@org_golang_x_term//:term",
     ],
 )
 
@@ -155,7 +156,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
-    "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
@@ -165,7 +165,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
-    "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
 ] + _DAEMON_TEST_BINARIES
 
@@ -185,13 +184,38 @@ go_test(
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
-        "postgres",
+        "postgres_daemon",
     ],
+    shard_resources = {
+        16: {
+            "cpu": 20,
+            "memory": 4608,
+        },
+        29: {
+            "cpu": 20,
+            "memory": 4096,
+        },
+        31: {
+            "cpu": 28,
+            "memory": 7168,
+        },
+        32: {"memory": 3072},
+        45: {"memory": 3072},
+        50: {
+            "cpu": 16,
+            "memory": 4096,
+        },
+        81: {"cpu": 16},
+        90: {"memory": 3072},
+        92: {"memory": 3072},
+        94: {"cpu": 12},
+        104: {"memory": 3584},
+    },  # keep
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:10",
+        "resources:memory:2560",
         "x86_64",
     ],  # keep
     tools = [
@@ -220,6 +244,7 @@ go_test(
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/daemon/testsupport",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",
@@ -326,7 +351,6 @@ go_test(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
-        "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",

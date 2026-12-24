@@ -140,7 +140,10 @@ go_test(
         "-test.parallel=4",
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
-    data = glob(["testdata/**"]) + [
+    data = glob(["testdata/**"]) + glob(
+        ["gh*.go"],
+        exclude = ["*_test.go"],
+    ) + [
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
@@ -154,7 +157,7 @@ go_test(
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
-    ],
+    ],  # keep
     deadline = 300,  # keep
     embed = [":legion_lib"],
     env = {

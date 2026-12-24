@@ -845,6 +845,9 @@ func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
 
 func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	t.Helper()
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
+		t.Errorf("git HEAD immediately after restoring the worktree = %s, want %s, where jj left it and its view records it", git, p.head)
+	}
 	runSetup(t, p.dir, fixturegit.PinnedJJ(t), "status")
 	if at := commitOf(t, p.dir, "@"); at != p.rewritten {
 		t.Errorf("the working copy's @ is %s after one more jj command, want the rebased commit of its change %s", at, p.rewritten)

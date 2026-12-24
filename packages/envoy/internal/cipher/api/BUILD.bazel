@@ -2,9 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:exclude settings_backend_count_test.go
 
-# keep
-filegroup(name = "test_files")
-
 go_library(
     name = "api",
     srcs = [

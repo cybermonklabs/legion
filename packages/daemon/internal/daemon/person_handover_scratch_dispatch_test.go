@@ -1340,6 +1340,19 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
 	t.Logf("the person labelled %s at Dispatch's sequence %d before the daemon's first boot", booted.Key, labelled.LastSeq)
+	labelEvent := r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq })
+	board, err := pgx.Connect(t.Context(), r.scratch.database)
+	if err != nil {
+		t.Fatalf("connect to the scratch Dispatch database: %v", err)
+	}
+	t.Cleanup(func() { _ = board.Close(context.Background()) })
+	testwait.Eventually(t, "Dispatch to publish the person's label before the daemon boots", func() bool {
+		var published bool
+		if err := board.QueryRow(t.Context(), "select published_at is not null from events where id = $1", labelEvent.ID).Scan(&published); err != nil {
+			t.Fatalf("read publication of the label event %d: %v", labelEvent.ID, err)
+		}
+		return published
+	})
 
 	r.boot()
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {

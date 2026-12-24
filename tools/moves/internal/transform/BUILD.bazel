@@ -44,7 +44,7 @@ go_test(
         "typescript_internal_test.go",
         "typescript_test.go",
     ],
-    data = glob(["testdata/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
+    data = glob(["testdata/modpath/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 60,  # keep
     embed = [":transform"],
     env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep

@@ -20,5 +20,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_workflow_test", func() int { return testnats.Main(m) }))
+	os.Exit(testpg.Main("legion_workflow_test", func() int {
+		return legacyStepRuns.template.Main(legacyStepRunsPrefix, prepareBeforeStepRuns, func() int {
+			return testnats.Main(m)
+		})
+	}))
 }

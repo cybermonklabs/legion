@@ -660,8 +660,8 @@ func liveCLICheckout(t *testing.T) string {
 }
 
 func dispatchCLI(root string) string {
-	if plugins := proofPluginsDir(); plugins != "" {
-		return filepath.Join(plugins, "claude-envoy", "dist", "dispatch.js")
+	if plugin := proofClaudePluginDir(); plugin != "" {
+		return filepath.Join(plugin, "dist", "dispatch.js")
 	}
 	return filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
 }
@@ -1020,7 +1020,11 @@ type handoffDispatch struct {
 
 func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	t.Helper()
-	options := scratchDispatchOptions{root: root}
+	return startHandoffDispatchOn(t, scratchDispatchOptions{root: root})
+}
+
+func startHandoffDispatchOn(t *testing.T, options scratchDispatchOptions) *handoffDispatch {
+	t.Helper()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
