@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
@@ -209,7 +209,7 @@ exports_files(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "forced_order_test",
     size = "small",
     src = "forced-order.test.sh",
@@ -217,6 +217,7 @@ harness_test(
         "forced-order.sh",
         "forced-order-prepare.sh",
     ],
+    tools = ["jq"],
 )
 
 # keep
