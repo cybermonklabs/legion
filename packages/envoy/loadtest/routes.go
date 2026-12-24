@@ -24,6 +24,7 @@ type route struct {
 	Weight    float64
 	Caller    string
 	Identity  identity
+	Group     int
 	person    string
 	Template  string
 	holes     []string
@@ -57,6 +58,20 @@ type routeMix struct {
 	Source string
 	Routes []route
 	total  float64
+	groups []float64
+}
+
+const groupMarker = "group="
+
+func (m routeMix) groupCount() int { return max(0, len(m.groups)-1) }
+
+func parseGroupMarker(word string) (int, error) {
+	value := strings.TrimPrefix(word, groupMarker)
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || strconv.Itoa(n) != value {
+		return 0, fmt.Errorf("group marker %q is not %s<n>, n a whole number from 1 with no sign or leading zero", word, groupMarker)
+	}
+	return n, nil
 }
 
 type routeMixError struct {
@@ -142,8 +157,19 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
+		group := 0
+		if last := len(f) - 1; last >= 5 && strings.HasPrefix(f[last], groupMarker) {
+			g, err := parseGroupMarker(f[last])
+			if err != nil {
+				return fail("%v", err)
+			}
+			group, f = g, f[:last]
+		}
 		if len(f) < 5 || len(f) > 8 {
-			return fail("has %d fields, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]]", len(f))
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
+		}
+		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
+			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
@@ -176,7 +202,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident, person: person,
+		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, person: person,
 			Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if err := r.initCycle(); err != nil {
 			return fail("%v", err)
@@ -187,9 +213,18 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		seen[r.Name] = n
 		m.Routes = append(m.Routes, r)
 		m.total += w
+		if group >= len(m.groups) {
+			m.groups = append(m.groups, make([]float64, group+1-len(m.groups))...)
+		}
+		m.groups[group] += w
 	}
 	if len(m.Routes) == 0 {
 		return routeMix{}, fmt.Errorf("route mix %s has no routes", source)
+	}
+	for g := 1; g < len(m.groups); g++ {
+		if !slices.ContainsFunc(m.Routes, func(r route) bool { return r.Group == g }) {
+			return routeMix{}, fmt.Errorf("route mix %s: group %d has no row, and its groups run one after another from group 1", source, g)
+		}
 	}
 	return m, nil
 }
@@ -442,4 +477,35 @@ func (m routeMix) pick(x float64) *route {
 		x -= m.Routes[i].Weight
 	}
 	return &m.Routes[len(m.Routes)-1]
+}
+
+func (m routeMix) running(group int) float64 {
+	if m.groupCount() == 0 {
+		return m.total
+	}
+	w := m.groups[0]
+	if group > 0 {
+		w += m.groups[group]
+	}
+	return w
+}
+
+func (m routeMix) pickIn(x float64, group int) *route {
+	if m.groupCount() == 0 {
+		return m.pick(x)
+	}
+	x *= m.running(group)
+	var last *route
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		if rt.Group != 0 && rt.Group != group {
+			continue
+		}
+		if x < rt.Weight {
+			return rt
+		}
+		x -= rt.Weight
+		last = rt
+	}
+	return last
 }

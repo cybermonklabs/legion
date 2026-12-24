@@ -160,10 +160,10 @@ func (r *route) nextRequest() *route {
 	return request
 }
 
-func resetIssueListCycles(mix routeMix) {
+func resetIssueListCycles(mix routeMix, group int) {
 	for i := range mix.Routes {
 		rt := &mix.Routes[i]
-		if rt.cycle == nil {
+		if rt.cycle == nil || rt.Group != group {
 			continue
 		}
 		old := rt.cycle
@@ -426,6 +426,7 @@ func (r route) writeIssueList(b *strings.Builder, hole string) {
 type issueListFormLine struct {
 	Form         string               `json:"form"`
 	Rate         float64              `json:"rate"`
+	Group        int                  `json:"group,omitempty"`
 	Path         string               `json:"path"`
 	Identity     string               `json:"identity"`
 	Encoding     string               `json:"encoding"`
@@ -487,7 +488,7 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 		if rt.form.gzip {
 			encoding = encodingGzip
 		}
-		line := issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Path: rt.render(seedIssue{}, "", ""), Identity: ident,
+		line := issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Group: rt.Group, Path: rt.render(seedIssue{}, "", ""), Identity: ident,
 			Encoding: encoding, Trees: rt.form.trees, PriorityPage: templateForm(rt.Template).priorityPage}
 		if rt.cycle != nil {
 			for _, request := range rt.cycle.routes {

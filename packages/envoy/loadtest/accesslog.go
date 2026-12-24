@@ -386,6 +386,7 @@ func runAccessLog(args []string) error {
 	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
 	expectHead := fs.Bool("expect-head", false, "judge the issue list's run as the head's: a form whose answers streamed (stream_fetches) fails on any 499, since no client of the run closes a request (default: the base's, whose 499 answers are counted and not judged)")
 	v2Forms := fs.Bool("v2-forms", false, "give the issue list's report of a -mix of /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold): the /api/v2 routes, the filters and the forms, with no size class and no list of one priority, each row over the whole window and, beside it, over the window's last 5 minutes alone (to -to, or to the log's last line), with -summary each form's pages, last pages and pager faults over the whole window, and under -judge each form judged on the read limits as a route is over both, but for the served share over the last 5 minutes, whose offers summary.json does not count, and with -summary failed where its pager reached no last page in the window; a mix with a line of GET /api/v1/issues is refused")
+	groupWarmup := fs.Duration("group-warmup", 0, "with -v2-forms and a -mix whose rows run in groups (a row's group=<n>), each group's warm-up, as loadgen run -group-warmup ran it: -from and -to are the measured window, from group 1's judged start to the last group's judged end, and each group's judged minutes are the window less the later groups' warm-ups, over the groups, each after its warm-up; no line of a warm-up counts on any row, each route, filter and form with no group is judged over the groups' judged minutes together and over the window's last 5 minutes, and each form of a group over its group's judged minutes and their last 5 minutes, in a table of its own (default 0)")
 	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible, autovacuum_count and tries, the tries its analyze of issues took), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. Under -judge it refuses a reading at the window's start whose analyze took more than one try, since it waited for an autovacuum, or that gives no tries, and, under -expect-head, a skipped start state (default: none)")
 	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; and served at least 95% of what was offered) and exit 1 when one fails. The issue list's report judges its routes, the list of one priority and the filters so, fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
 	if err := parseArgs(fs, args); err != nil {
@@ -424,6 +425,12 @@ func runAccessLog(args []string) error {
 	if *visibilityPath != "" && !*v2Forms {
 		return errors.New("-visibility is read by the /api/v2 forms' report alone: give -v2-forms")
 	}
+	if *groupWarmup != 0 && (!*v2Forms || mix == nil || mix.groupCount() == 0) {
+		return errors.New("-group-warmup is read by the /api/v2 forms' report of a -mix whose rows run in groups alone: give -v2-forms and such a -mix")
+	}
+	if *groupWarmup < 0 {
+		return errors.New("-group-warmup must be 0 or more")
+	}
 	var offered map[string]int
 	var pagers map[string]*cursorSummary
 	if *summaryPath != "" {
@@ -451,17 +458,17 @@ func runAccessLog(args []string) error {
 		window = fmt.Sprintf("%s to %s", *fromFlag, *toFlag)
 	}
 	if listReport {
-		rep, err := issueListReportOf(lines, mix, offered)
+		report := issueListReportOf
+		if *v2Forms {
+			report = func(lines []accessLine, mix *routeMix, offered map[string]int) (issueListReport, error) {
+				return v2FormsReportOf(lines, mix, offered, from, to, *groupWarmup)
+			}
+		}
+		rep, err := report(lines, mix, offered)
 		if err != nil {
 			return err
 		}
 		if *v2Forms {
-			if err := rep.keepV2Forms(mix); err != nil {
-				return err
-			}
-			if err := rep.withLastSpan(lines, mix, to); err != nil {
-				return err
-			}
 			if offered != nil {
 				rep.withPagers(mix, pagers)
 			}

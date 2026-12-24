@@ -288,6 +288,14 @@ type issueListReport struct {
 	StartSkipped bool
 	PagersKnown  bool
 	ValuesRead   bool
+	WholeSpan    string
+	LastOf       string
+	Groups       []issueListGroup
+}
+
+type issueListGroup struct {
+	Span   groupSpan
+	Report issueListReport
 }
 
 func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int) (issueListReport, error) {
@@ -485,6 +493,105 @@ func (rep *issueListReport) keepV2Forms(mix *routeMix) error {
 
 const lastSpan = 5 * time.Minute
 
+func v2FormsReportOf(lines []accessLine, mix *routeMix, offered map[string]int, from, to time.Time, groupWarmup time.Duration) (issueListReport, error) {
+	groups := 0
+	if mix != nil {
+		groups = mix.groupCount()
+	}
+	if groups == 0 {
+		return v2SpanReportOf(lines, mix, offered, to, 0)
+	}
+	first, last := from, to
+	for _, l := range lines {
+		if from.IsZero() && (first.IsZero() || l.At.Before(first)) {
+			first = l.At
+		}
+		if to.IsZero() && l.At.After(last) {
+			last = l.At
+		}
+	}
+	from, to = first, last
+	if to.After(from) && groupJudged(groups, to.Sub(from), groupWarmup) <= 0 {
+		return issueListReport{}, fmt.Errorf("the window %s to %s leaves no judged minutes to the %d groups of %s once the later groups' warm-ups of %s are out of it",
+			from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano), groups, mix.Source, groupWarmup)
+	}
+	spans := groupSpans(groups, from, to, groupWarmup)
+	within := func(l accessLine, s groupSpan) bool { return !l.At.Before(s.From) && l.At.Before(s.To) }
+	var judged []accessLine
+	for _, l := range lines {
+		if slices.ContainsFunc(spans, func(s groupSpan) bool { return within(l, s) }) {
+			judged = append(judged, l)
+		}
+	}
+	rep, err := v2SpanReportOf(judged, mix, offered, to, 0)
+	if err != nil {
+		return issueListReport{}, err
+	}
+	rep.WholeSpan = "the groups' judged minutes together"
+	for _, s := range spans {
+		var span []accessLine
+		for _, l := range judged {
+			if within(l, s) {
+				span = append(span, l)
+			}
+		}
+		g, err := v2SpanReportOf(span, mix, offered, s.To, s.Group)
+		if err != nil {
+			return issueListReport{}, err
+		}
+		g.Routes, g.Last.Routes = nil, nil
+		g.WholeSpan = fmt.Sprintf("group %d's judged minutes, %s to %s", s.Group, s.From.UTC().Format(time.RFC3339Nano), s.To.UTC().Format(time.RFC3339Nano))
+		g.LastOf = fmt.Sprintf("group %d's", s.Group)
+		rep.Groups = append(rep.Groups, issueListGroup{Span: s, Report: g})
+	}
+	return rep, nil
+}
+
+func v2SpanReportOf(lines []accessLine, mix *routeMix, offered map[string]int, end time.Time, group int) (issueListReport, error) {
+	rep, err := issueListReportOf(lines, mix, offered)
+	if err != nil {
+		return issueListReport{}, err
+	}
+	if err := rep.keepV2Forms(mix); err != nil {
+		return issueListReport{}, err
+	}
+	if err := rep.withLastSpan(lines, mix, end); err != nil {
+		return issueListReport{}, err
+	}
+	if mix.groupCount() > 0 {
+		rep.keepGroup(mix, group)
+		rep.Last.keepGroup(mix, group)
+	}
+	return rep, nil
+}
+
+func (rep *issueListReport) keepGroup(mix *routeMix, group int) {
+	groupOf := make(map[string]int, len(mix.Routes))
+	for _, rt := range mix.Routes {
+		groupOf[rt.Caller] = rt.Group
+	}
+	other := func(r issueListRow) bool {
+		form, _, _ := strings.Cut(r.Route, "/")
+		return groupOf[form] != group
+	}
+	rep.Forms = slices.DeleteFunc(rep.Forms, other)
+	rep.Values = slices.DeleteFunc(rep.Values, other)
+}
+
+func (rep *issueListReport) wholeWords() string {
+	if rep.WholeSpan == "" {
+		return "the whole window"
+	}
+	return rep.WholeSpan
+}
+
+func (rep *issueListReport) spanName() string {
+	if rep.WholeSpan == "" {
+		return "the window"
+	}
+	return rep.WholeSpan
+}
+
 func (rep *issueListReport) withLastSpan(lines []accessLine, mix *routeMix, end time.Time) error {
 	if end.IsZero() {
 		for _, l := range lines {
@@ -513,7 +620,11 @@ func (rep *issueListReport) withLastSpan(lines []accessLine, mix *routeMix, end 
 }
 
 func (rep *issueListReport) lastSpanWords() string {
-	return fmt.Sprintf("the window's last %g minutes, %s to %s", lastSpan.Minutes(), rep.LastFrom.UTC().Format(time.RFC3339Nano), rep.LastTo.UTC().Format(time.RFC3339Nano))
+	of := rep.LastOf
+	if of == "" {
+		of = "the window's"
+	}
+	return fmt.Sprintf("%s last %g minutes, %s to %s", of, lastSpan.Minutes(), rep.LastFrom.UTC().Format(time.RFC3339Nano), rep.LastTo.UTC().Format(time.RFC3339Nano))
 }
 
 type visibilityReading struct {
@@ -552,6 +663,13 @@ func (rep *issueListReport) withPagers(mix *routeMix, pagers map[string]*cursorS
 			}
 		}
 	}
+	rep.setPagers(byForm)
+	for i := range rep.Groups {
+		rep.Groups[i].Report.setPagers(byForm)
+	}
+}
+
+func (rep *issueListReport) setPagers(byForm map[string]*cursorSummary) {
 	for i := range rep.Forms {
 		rep.Forms[i].Pager = byForm[rep.Forms[i].Route]
 	}
@@ -563,13 +681,14 @@ func (rep *issueListReport) withPagers(mix *routeMix, pagers map[string]*cursorS
 
 func (rep *issueListReport) judgePagers() []string {
 	var unpaged []string
+	in := "in " + rep.spanName()
 	for i := range rep.Forms {
 		r := &rep.Forms[i]
 		switch {
 		case r.Pager == nil:
-			r.Failures = append(r.Failures, "its pager reached no last page in the window: summary.json holds no cursor of it")
+			r.Failures = append(r.Failures, "its pager reached no last page "+in+": summary.json holds no cursor of it")
 		case r.Pager.LastPages == 0:
-			r.Failures = append(r.Failures, fmt.Sprintf("its pager reached no last page in the window: %d pages and 0 last pages", r.Pager.Pages))
+			r.Failures = append(r.Failures, fmt.Sprintf("its pager reached no last page %s: %d pages and 0 last pages", in, r.Pager.Pages))
 		default:
 			continue
 		}
@@ -580,11 +699,11 @@ func (rep *issueListReport) judgePagers() []string {
 		own := strings.HasSuffix(r.Route, "/0") || strings.HasSuffix(r.Route, "/id")
 		switch {
 		case own && (r.RequiredOffsets == 0 || r.OffsetsRead < r.RequiredOffsets):
-			r.Failures = append(r.Failures, "the original value did not read every ordered page in the window")
+			r.Failures = append(r.Failures, "the original value did not read every ordered page "+in)
 		case r.Pager == nil || r.Pager.LastPages == 0:
-			r.Failures = append(r.Failures, "its value pager reached no last page in the window")
+			r.Failures = append(r.Failures, "its value pager reached no last page "+in)
 		case !r.FirstOffset || !r.EndOffset:
-			r.Failures = append(r.Failures, "its value pages did not span first through last offset in the window")
+			r.Failures = append(r.Failures, "its value pages did not span first through last offset "+in)
 		case r.FirstQuarterMs.N == 0 || r.LastQuarterMs.N == 0:
 			r.Failures = append(r.Failures, "its first or last quarter of offsets was unmeasured")
 		default:
@@ -833,6 +952,61 @@ func (rep *issueListReport) writeStreams(md *markdown) {
 	}
 }
 
+type v2FormTitles struct {
+	forms, values, coverage, lastCoverage, subject string
+}
+
+func (g issueListGroup) spanWords() string {
+	return g.Span.From.UTC().Format(time.RFC3339Nano) + " to " + g.Span.To.UTC().Format(time.RFC3339Nano)
+}
+
+func (rep *issueListReport) groupSpansWords() string {
+	spans := make([]string, len(rep.Groups))
+	for i, g := range rep.Groups {
+		spans[i] = fmt.Sprintf("group %d, %s", g.Span.Group, g.spanWords())
+	}
+	return strings.Join(spans, "; ")
+}
+
+func (rep *issueListReport) lastColumnsWords() string {
+	return fmt.Sprintf(" The columns of the last %g minutes are the row's lines over %s alone, judged on the same read limits but for the share of the offered requests served, which summary.json counts over %s alone; a row with no line there fails there as unmeasured.", lastSpan.Minutes(), rep.lastSpanWords(), rep.wholeWords())
+}
+
+func (rep *issueListReport) writeV2Forms(md *markdown, t v2FormTitles, judge bool) {
+	var lastForms, lastValues []issueListRow
+	span := ""
+	if rep.Last != nil {
+		lastForms, lastValues = rep.Last.Forms, rep.Last.Values
+		span = rep.lastColumnsWords()
+	}
+	pagers := ""
+	if rep.PagersKnown {
+		pagers = fmt.Sprintf(" `pages`, `last pages` and `pager faults` are what the form's answers did to its pager over %s (summary.json's cursor of its line): the pages it read on from, the last pages, after each of which it read its answer from its first page again, and its faults; a form whose pager reached no last page in %s fails, and its faults are not judged here, since the 5xx limit judges them.", rep.wholeWords(), rep.spanName())
+	}
+	writeIssueListRows(md, t.forms, t.subject+", by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+pagers+span, rep.Forms, lastForms, judge, true, rep.PagersKnown)
+	if len(rep.Values) == 0 {
+		return
+	}
+	valueSpan := ""
+	if rep.Last != nil {
+		valueSpan = fmt.Sprintf(" A value set is judged over %s alone: its columns of the last %g minutes, %s, are a reading with no verdict, since it takes a share of its form's requests and its p95 there rests on its slowest two or three.", rep.wholeWords(), lastSpan.Minutes(), rep.lastSpanWords())
+	}
+	writeIssueListRows(md, t.values, "Each fixed-cycle value has its own count and read-limit verdict; no query values or priority IDs identify these rows."+valueSpan, rep.Values, lastValues, judge, false, rep.PagersKnown)
+	md.line("\n### %s\n", t.coverage)
+	md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
+	for _, r := range rep.Values {
+		md.row(r.Route, strconv.Itoa(r.PageCount), strconv.FormatInt(r.LastOffset, 10), percentileP95(r.FirstQuarterMs), percentileP95(r.LastQuarterMs))
+	}
+	if rep.Last == nil {
+		return
+	}
+	md.line("\n### %s\n", t.lastCoverage)
+	md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
+	for _, r := range rep.Last.Values {
+		md.row(r.Route, strconv.Itoa(r.PageCount), strconv.FormatInt(r.LastOffset, 10), percentileP95(r.FirstQuarterMs), percentileP95(r.LastQuarterMs))
+	}
+}
+
 func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnown bool) error {
 	var md markdown
 	var verdict error
@@ -846,53 +1020,48 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		}
 	}
 	failed, lastFailed := 0, 0
+	groupFailed := make([][2]int, len(rep.Groups))
 	var unpaged []string
 	if judge {
 		failed = rep.judgeRows(head)
 		if rep.Last != nil {
 			lastFailed = rep.Last.judgeRows(head)
 		}
+		for i := range rep.Groups {
+			g := &rep.Groups[i].Report
+			groupFailed[i] = [2]int{g.judgeRows(head), g.Last.judgeRows(head)}
+		}
 		if rep.V2Forms && rep.PagersKnown {
 			unpaged = rep.judgePagers()
+			for i := range rep.Groups {
+				unpaged = append(unpaged, rep.Groups[i].Report.judgePagers()...)
+			}
 		}
 	}
 	subject := "the issue list"
 	if rep.V2Forms {
 		subject = "the /api/v2 issue list"
-		var lastRoutes, lastForms []issueListRow
+		var lastRoutes []issueListRow
 		span := ""
 		if rep.Last != nil {
-			lastRoutes, lastForms = rep.Last.Routes, rep.Last.Forms
-			span = fmt.Sprintf(" The columns of the last %g minutes are the row's lines over %s alone, judged on the same read limits but for the share of the offered requests served, which summary.json counts over the whole window alone; a row with no line there fails there as unmeasured.", lastSpan.Minutes(), rep.lastSpanWords())
+			lastRoutes = rep.Last.Routes
+			span = rep.lastColumnsWords()
 		}
-		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+span, rep.Routes, lastRoutes, judge, true, false)
-		pagers := ""
-		if rep.PagersKnown {
-			pagers = " `pages`, `last pages` and `pager faults` are what the form's answers did to its pager over the whole window (summary.json's cursor of its line): the pages it read on from, the last pages, after each of which it read its answer from its first page again, and its faults; a form whose pager reached no last page in the window fails, and its faults are not judged here, since the 5xx limit judges them."
+		groups := ""
+		if len(rep.Groups) > 0 {
+			groups = fmt.Sprintf(" Each route and filter, and each form that runs throughout, is judged over the groups' judged minutes together (%s), and each form of a group over its group's: no line of a group's warm-up counts on any row.", rep.groupSpansWords())
 		}
-		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+pagers+span, rep.Forms, lastForms, judge, true, rep.PagersKnown)
-		var lastValues []issueListRow
-		if rep.Last != nil {
-			lastValues = rep.Last.Values
+		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+groups+span, rep.Routes, lastRoutes, judge, true, false)
+		titles := v2FormTitles{forms: "The forms", values: "The value sets", coverage: "Value paging coverage", lastCoverage: "Last five minutes: value paging coverage", subject: "Each form of the mix"}
+		if len(rep.Groups) > 0 {
+			titles.forms, titles.values, titles.subject = "The forms that run throughout", "The value sets that run throughout", "Each form that runs throughout"
 		}
-		if len(rep.Values) > 0 {
-			valueSpan := ""
-			if rep.Last != nil {
-				valueSpan = fmt.Sprintf(" A value set is judged over the whole window alone: its columns of the last %g minutes, %s, are a reading with no verdict, since it takes a share of its form's requests and its p95 there rests on its slowest two or three.", lastSpan.Minutes(), rep.lastSpanWords())
-			}
-			writeIssueListRows(&md, "The value sets", "Each fixed-cycle value has its own count and read-limit verdict; no query values or priority IDs identify these rows."+valueSpan, rep.Values, lastValues, judge, false, rep.PagersKnown)
-			md.line("\n### Value paging coverage\n")
-			md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
-			for _, r := range rep.Values {
-				md.row(r.Route, strconv.Itoa(r.PageCount), strconv.FormatInt(r.LastOffset, 10), percentileP95(r.FirstQuarterMs), percentileP95(r.LastQuarterMs))
-			}
-		}
-		if rep.Last != nil && len(rep.Values) > 0 {
-			md.line("\n### Last five minutes: value paging coverage\n")
-			md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
-			for _, r := range rep.Last.Values {
-				md.row(r.Route, strconv.Itoa(r.PageCount), strconv.FormatInt(r.LastOffset, 10), percentileP95(r.FirstQuarterMs), percentileP95(r.LastQuarterMs))
-			}
+		rep.writeV2Forms(&md, titles, judge)
+		for _, g := range rep.Groups {
+			n, words := g.Span.Group, g.spanWords()
+			g.Report.writeV2Forms(&md, v2FormTitles{forms: fmt.Sprintf("Group %d's forms, %s", n, words), values: fmt.Sprintf("Group %d's value sets, %s", n, words),
+				coverage: fmt.Sprintf("Group %d's value paging coverage", n), lastCoverage: fmt.Sprintf("Group %d's last five minutes: value paging coverage", n),
+				subject: fmt.Sprintf("Each form of group %d", n)}, judge)
 		}
 	} else {
 		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
@@ -911,7 +1080,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		}
 		whole, both := "", ""
 		if rep.Last != nil {
-			whole = " over the whole window"
+			whole = " over " + rep.wholeWords()
 			both = " over the whole window, and over " + rep.lastSpanWords() + ", judged alone"
 			if len(rep.Values) > 0 {
 				both += ", each value set over the whole window alone"
@@ -924,20 +1093,36 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		if lastFailed > 0 {
 			fails = append(fails, fmt.Sprintf("%d of %d rows of %s fail the read limits over %s", lastFailed, rep.Last.rows(), subject, rep.lastSpanWords()))
 		}
+		rows, forms := rep.rows(), len(rep.Forms)
+		for i, g := range rep.Groups {
+			rows, forms = rows+g.Report.rows(), forms+len(g.Report.Forms)
+			if groupFailed[i][0] > 0 {
+				fails = append(fails, fmt.Sprintf("%d of %d rows of %s fail the read limits over %s", groupFailed[i][0], g.Report.rows(), subject, g.Report.wholeWords()))
+			}
+			if groupFailed[i][1] > 0 {
+				fails = append(fails, fmt.Sprintf("%d of %d rows of %s fail the read limits over %s", groupFailed[i][1], g.Report.Last.rows(), subject, g.Report.lastSpanWords()))
+			}
+		}
 		switch {
 		case len(fails) > 0:
+		case rep.V2Forms && len(rep.Groups) > 0:
+			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits over the time each is judged and over that time's last 5 minutes, judged alone: each /api/v2 route, each filter and each form that runs throughout over %s and over %s, and each form of a group over its group's judged minutes and their last 5 minutes (%s), each value set over its form's judged minutes alone (a line judged to its first byte where it carries one)", rows, rep.wholeWords(), rep.lastSpanWords(), rep.groupSpansWords())
 		case rep.V2Forms:
 			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows(), both)
 		default:
 			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
 		}
+		each, it := "in the window", "in the window"
+		if len(rep.Groups) > 0 {
+			each, it = "in the time each is judged", "in the time it is judged"
+		}
 		switch {
 		case len(unpaged) > 0:
-			said := fmt.Sprintf("%d forms of the /api/v2 issue list reached no last page of their answer in the window: %s", len(unpaged), strings.Join(unpaged, ", "))
+			said := fmt.Sprintf("%d forms of the /api/v2 issue list reached no last page of their answer %s: %s", len(unpaged), each, strings.Join(unpaged, ", "))
 			md.line("\nFAIL: %s.", said)
 			fails = append(fails, said)
 		case rep.V2Forms && rep.PagersKnown:
-			md.line("\nPASS: every one of %d forms of the /api/v2 issue list reached a last page of its answer in the window, its pager having read its whole answer.", len(rep.Forms))
+			md.line("\nPASS: every one of %d forms of the /api/v2 issue list reached a last page of its answer %s, its pager having read its whole answer.", forms, it)
 		}
 		switch {
 		case !rep.V2Forms || rep.Visibility == nil:

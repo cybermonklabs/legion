@@ -29,7 +29,7 @@ same step before and after its change, and compares the two rows.
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
 | `rosterfront.go` | `loadgen roster-front`: the front of the listener that pads its session list (The roster front, below) |
 | `accesslog.go` | `loadgen accesslog`: Dispatch's access lines read, reported by route and judged on the read limits, each line to its `first_byte_ms` where it carries one (The access-log report, below) |
-| `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the whole window and over its last 5 minutes, with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
+| `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the time it is judged and over that time's last 5 minutes (the whole window, or for a mix of groups the groups' judged minutes for each route and throughout form and its group's for a form of a group, each group's forms in a table of its own), with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
@@ -124,7 +124,7 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-INFRA-7293.txt` | The route mix of [INFRA-7293](dispatch://INFRA-7293)'s read limits: each of its routes at its rate a second (The INFRA-7293 mix, below) |
 | `routes-INFRA-7548.txt` | The route mix of [INFRA-7548](dispatch://INFRA-7548)'s issue list: each form of the issue list at its rate a second, with the encoding and the headers of the clients that send it (The INFRA-7548 mix, below) |
-| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second, read with a person's token as the reader who sees every project but the private one, the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project, and as the restricted reader, who sees one small project alone, and the `priority=none`, four-level and `priority=3` forms as the walk reader `person-11`, who sees the largest project alone, each paging through its whole answer, which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second while it runs, read with a person's token as the reader who sees every project but the private one, the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project, and as the restricted reader, who sees one small project alone, and the `priority=none`, four-level and `priority=3` forms as the walk reader `person-11`, who sees the largest project alone, each paging through its whole answer; the plain, `ancestor=`, `changed_after=` and `key=` forms run throughout and every other form in one of three groups of 30 (`group=<n>`), which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps and its reader may read, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-priority-gate.txt` | The query-plan gate's priority forms at ten times the data: `GET /api/v2/issues` and the largest project's route, each with `priority=none`, with every priority level (`priority=0` to `3` and `none`), with the four levels without `none` (`priority=0` to `3`), with `priority=3` and with `advances=none`, as c-v2-tenfold's three readers and as the walk reader `person-11`, whom the Tenfold seed lists on the largest project alone; a form the v2 mix names too is the same line there, and the `advances=none` forms are the gate's alone; the Job's `v2-explain` mode reads it after the v2 mix, with the boot fills of `priority_members` and `issue_resolved` done and then held not done, and no step runs it (The issue list's checks in a Job, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
@@ -410,6 +410,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--requests` | required | GET requests per second. `0` sends no requests. With `--schedule`, the 1x rate. |
 | `--duration` | `180s` | The measured window. More than 0. With `--schedule`, the schedule's total; a `--duration` given must equal it, or `loadgen run` refuses the step. |
 | `--warmup` | `30s` | Load before the window. Nothing in it is counted. It runs at 1x under a schedule. |
+| `--group-warmup` | `0s` | Only with a `--route-mix` whose rows run in groups (Route mix, below): each group's warm-up, at most `--warmup`. The groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of `--warmup`; the window runs from group 1's judged start to the last group's judged end, so each group's judged minutes are `--duration` less the later groups' warm-ups, over the groups. A row of a group runs in its group's span alone, a row with no group throughout, and no request of a warm-up is counted. |
 | `--grace` | `20s` | The wait for late receipts after the generators stop. |
 | `--event-mix` | `production-2026-10-26` | A preset name or `kind=weight,...` (Event mix, below). |
 | `--route-mix` | the committed `routes-2026-10-26-1719Z.txt` | A route-mix file (Route mix, below). It must be a file. |
@@ -1818,7 +1819,7 @@ The request generator sends GET requests at `--requests` per second, picked from
 One route per line. Blank lines and lines that start with `#` are skipped.
 
 ```text
-<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]]
+<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [group=<n>]
 22 browser person GET /api/v1/issues/{key}
 0.5 v1-advances person GET /api/v1/issues?advances={il_largest_priority} gzip trees
 ```
@@ -1851,6 +1852,15 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   The value is a label, never a priority id; `-1` means no total has been observed yet.
   `loadgen issue-list-forms` lists scheduled forms with their nested value paths;
   `-concrete-values` lists those paths separately, with no additional scheduled rate.
+- `group=<n>` as a line's last word puts the line in group n, a whole number from 1 written with
+  no sign or leading zero; a mix's groups are numbered from 1 with none skipped, and a line with
+  no marker runs throughout. Under `--group-warmup` the groups run one after another, each for its
+  warm-up and its judged minutes: the generator sends at `--requests` times the share of the mix's
+  weight that runs at that moment, the lines with no group and the running group's, so each line
+  keeps its own rate, and draws among those lines alone. A request in a warm-up is sent and not
+  counted, and a group's value cycles restart at its judged start, as the other lines' do at the
+  window's start. `loadgen issue-list-forms` gives each line's `group`. A marker of no number, of 0,
+  with a sign or a leading zero, or anywhere but the line's last word is refused by its line.
 - A route's name in `summary.json` and `TABLES.md` is `<caller> GET <path template>`.
 - Placeholders:
   - `{key}`: the key of a random issue among the issues in use.
@@ -2061,7 +2071,7 @@ set again.
 
 `routes-INFRA-7548-v2-tenfold.txt` is R7's mix of the `/api/v2` list at ten times the data,
 over the corpus `seed-issue-lists -profile tenfold` writes:
-each form c-v2-tenfold names, one line a form at 1 a second, `--requests 102` in all.
+each form c-v2-tenfold names, one line a form at 1 a second while it runs, `--requests 102` in all, the lines' rates summed.
 `GET /api/v2/issues` and `GET /api/v2/projects/{il_big_project}/issues` are each read with no filter
 and with each of `status`, `parent`, `label`, `priority`, `advances` with and without `own`, `open`,
 `moved`, `pinned` (as `person:person-0`), `route_status`, the `updated` and `closed` windows,
@@ -2088,6 +2098,12 @@ and `person:person-10` on its own project's route (`v2-q`, `v2-listed-q`, `v2-pr
 The `claim=takeable` forms' totals are read with the `route_status` forms, between the two reads of the listener's roster.
 The plain forms are 1 a second too: ten times their baseline means
 (297 and 3 requests in the 24 hours from 2026-11-30T04:00Z) are below 1 a second.
+The plain, `ancestor=`, `changed_after=` and `key=` forms, each reader's among them, 12 lines, carry no group marker and run throughout the window;
+every other form is in one of three groups of 30 (`group=1` to `group=3`, Route mix, above), each reader's form in the group of the form it repeats:
+group 1 the `priority` forms, the Board's `q=Cursor`, `roots` and `open_asks` forms, and `status` and `parent` on both routes;
+group 2 the `advances` forms, the Board's `q` of a key, `unread` and `claim=takeable` forms, and `label` and `open` on both routes;
+group 3 the `advances` with `own` forms, the Board's `q` of no match and `claim=unclaimed` forms, `moved`, `pinned`, `route_status`, the `updated` and `closed` windows on both routes, `ref` and `project`.
+So a chain walk of `priority=` or `advances=` and a text match of `q` run in each group, and 42 forms run at a time.
 Each form pages through its own value set's whole answer in order within the window, then starts again:
 by offset (`offset={il_page_offset}`), as the deployed readers page it,
 and the six `changed_after` forms by `changed_through` (`changed_after={il_page_cursor}`) to `changed_complete` (Route mix, above).
@@ -2100,12 +2116,14 @@ Each value set has an independent pager.
 The added sets use offset strides, including their first and last pages; later passes shift the stride's start.
 The report gives each value set's count, p50, p95 and p99, pages read, last-page offset,
 and p95 for the first and last quarters of offsets.
-Each form must meet the read limits over the whole window and over its last 5 minutes.
-Each value set must meet them over the whole window;
+Each route and filter, and each form that runs throughout, must meet the read limits over the three groups' judged minutes together and over the window's last 5 minutes,
+and each form of a group over its group's judged minutes and their last 5 minutes; no line of a group's warm-up counts.
+Each value set must meet them over its form's judged minutes;
 its last 5 minutes are a reading, since a value set takes a share of its form's requests and its p95 there rests on its slowest two or three.
 The issue list's Job's `v2-explain` mode explains each form at its first page and at its last,
 and its `v2-tenfold` mode runs the mix for c-v2-tenfold (The issue list's checks in a Job, below).
 `TestTheV2TenfoldMixNamesEveryFormAtOneASecond` holds the file to those forms, their readers and their pagers,
+`TestTheV2TenfoldMixRunsTheThroughoutFormsAndThreeGroupsOfTheRest` to its groups,
 and both mixes are held to the checks every issue-list mix keeps (`checkIssueListMix`):
 each form named once, each placeholder one the corpus fills, and the rates summed to the header's `--requests`.
 
@@ -2117,8 +2135,9 @@ as `internal/dispatch/api` defines the `/api/v2` filters
 over the projects its reader may read: the public projects for a token,
 every project for `person-0` and `person-7`, the one project `person-10` owns or is listed on,
 and the largest project, the one project `person-11` is listed on;
-a chain each statement reads ends at the first issue its reader may not read,
-so `priority=`, `advances=`, `own=true` and `ancestor=` take nothing from above a hidden issue;
+`priority=` climbs the whole stored chain, whatever its reader may read, so every reader of an issue reads the priority the chain resolves to,
+and every other chain a statement reads ends at the first issue its reader may not read,
+so `advances=`, `own=true` and `ancestor=` take nothing from above a hidden issue;
 a null row for each `changed_after` form, whose `total` is null;
 and five checks of the readers: the one private project is the corpus's `private_project`,
 each token's person is a full member on no private project's list,
@@ -2138,7 +2157,8 @@ and `open=`, `person-7`'s `advances=`, `pinned=` and `key=` against the corpus's
 that the walk reader's `priority=none` counts the same on both routes,
 and that on each route its four levels and its `priority=none` add up to the largest project's issues;
 `route_status=no_holder`'s over three rosters: none, the corpus's role held, and that role held with every session it routes to reached;
-that the token reader's `priority=` and `advances=` count fewer issues on both routes than the same filters with whole chains, the cut;
+that the token reader's `advances=` counts fewer issues on both routes than the same filter with whole chains, the cut,
+and that its `priority=` counts the same as the same filter with whole chains, its statement with the readable filter put back in its climb counting fewer;
 and the first page of every form but the `changed_after` and `route_status` forms against the total of a Dispatch built from the tree,
 each read as its own reader. The Job's run proves the rest against the server's totals.
 
@@ -4362,7 +4382,7 @@ unresponsive session.
 ```bash
 packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <RFC 3339>] [-to <RFC 3339>] \
   [-mix <route-mix file>] [-summary <summary.json>] [-samples <samples.json>] [-issue-list] \
-  [-expect-head] [-v2-forms [-visibility <readings.jsonl>]] [-judge]
+  [-expect-head] [-v2-forms [-visibility <readings.jsonl>] [-group-warmup <duration>]] [-judge]
 ```
 
 - `-from` and `-to` bound the lines by their `time`, both bounds included: a step's window is its
@@ -4495,8 +4515,24 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   readings>`. It prints `PASS: every one of N rows of the /api/v2 issue list meets the read limits
   over the whole window, and over the window's last 5 minutes, ..., judged alone (...)` where the
   rows pass, and a `PASS:` or `FAIL:` line of each other verdict it judges. A mix with a line of
-  `GET /api/v1/issues`, and no mix, are refused. `TestTheV2FormsJudgeHoldsEachFormToTheReadLimits`,
+  `GET /api/v1/issues`, and no mix, are refused.
+  With a `-mix` whose rows run in groups (Route mix, above), `-from` and `-to` are the measured
+  window, from group 1's judged start to the last group's judged end, and `-group-warmup` each
+  group's warm-up, as `loadgen run -group-warmup` ran them: each group's judged minutes are the
+  window less the later groups' warm-ups, over the groups, each after its warm-up, and no line of a
+  warm-up counts on any row. Each route and filter, and each form with no group, is judged over the
+  groups' judged minutes together and over the window's last 5 minutes, and its pager over those
+  minutes; each form of a group over its group's judged minutes and their last 5 minutes, in a
+  table of its own, `Group <n>'s forms, <from> to <to>`, beside `Group <n>'s value sets` and its
+  coverage, after `The forms that run throughout`. A failed span is named as `the groups' judged
+  minutes together`, `group <n>'s judged minutes, <from> to <to>` or `group <n>'s last 5 minutes,
+  <from> to <to>`, an unpaged form as reaching no last page `in the time each is judged`, and the
+  rows' `PASS:` line reads `over the time each is judged and over that time's last 5 minutes`.
+  Without `-from` or `-to` the window takes the log's first or last line, as every report does;
+  a window that leaves no judged minutes once the later groups' warm-ups are out of it is refused, and so is `-group-warmup` without such a mix.
+  `TestTheV2FormsJudgeHoldsEachFormToTheReadLimits`,
   `TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone`,
+  `TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan`,
   `TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage`,
   `TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsStartAndEnd`,
   `TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover`,
@@ -4786,8 +4822,11 @@ mode, which the script's header describes in full:
 - `v2-tenfold`, c-v2-tenfold, R7's run of the `/api/v2` list at ten times the data,
   at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
   `v2-explain`'s setup and seed with `routes-INFRA-7548-v2-tenfold.txt` over `Tenfold`'s corpus, no `EXPLAIN`,
-  and `load`'s step, its sessions, writes and 5-minute warm-up, and a 30-minute window,
-  the mix at its 102 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
+  and `load`'s step, its sessions and writes, the mix's rates summing to 102 requests a second, each form at 1 a second while it runs (the plain forms too, as the mix's header says):
+  the plain, `ancestor=`, `changed_after=` and `key=` forms throughout, and every other form in one of three groups of 30 (The INFRA-7548 mix, above),
+  one group after another, each for 35 minutes, its first 5 a warm-up (`run-step.sh --group-warmup`, `ISSUE_LIST_WARMUP`; the step's 5-minute warm-up is group 1's) and its last 30 its judged minutes,
+  so 42 requests a second at a time and 105 minutes of load;
+  the window, from group 1's judged start to group 3's judged end, is 100 minutes (`ISSUE_LIST_DURATION`), and the step records no request of a warm-up;
   each form paging through its own value set's whole answer at `limit=250` in order,
   by offset and the `changed_after` forms by `changed_through` (The INFRA-7548 mix, above),
   every form with a person's token, as the reader who sees every project but the private one,
@@ -4812,15 +4851,17 @@ mode, which the script's header describes in full:
   (so that a reading never cancels an autovacuum), with its `autovacuum_count` of `pg_stat_user_tables`
   and the tries its analyze took (`tries`)
   (`visibility/readings.jsonl`, after the start state's reading).
-  Then `loadgen accesslog -judge -v2-forms -visibility <those readings>` over the window with the step's `summary.json` and `samples.json`,
+  Then `loadgen accesslog -judge -v2-forms -visibility <those readings> -group-warmup 5m` over the window with the step's `summary.json` and `samples.json`,
   and `-expect-head` on the head side (The access-log report, above):
   for each `/api/v2` route, filter and form, its offered and completed counts,
   the p50, p95 and p99 of its server time and of its `db_ms`, and its 5xx count,
-  over the whole window and over its last 5 minutes alone,
-  each form judged on the read limits over both;
-  each form's pages, last pages and pager faults over the whole window from `summary.json`,
+  over the time it is judged and over that time's last 5 minutes alone, each judged on the read limits over both:
+  each route, filter and throughout form over the three groups' judged minutes together and the window's last 5 minutes,
+  and each form of a group over its group's 30 judged minutes and their last 5 minutes, in a table of the group's own,
+  no line of a warm-up counting on any row;
+  each form's pages, last pages and pager faults over the time it is judged from `summary.json`,
   and each cycled value set's counts, pages, last-page offset and offset-quarter p95,
-  each value set judged on the read limits over the whole window alone, its last 5 minutes a reading;
+  each value set judged on the read limits over its form's judged minutes alone, its last 5 minutes a reading;
   an incomplete original-value pass or an added value set that missed its first or last page fails;
   and the three readings with the autovacuum runs on `issues` between them,
   the visibility recovery judged as a verdict of its own beside the read limits:
@@ -4855,10 +4896,10 @@ mode, which the script's header describes in full:
   with the corpus's and the stack's own seed's among them (164,710 at `Tenfold`: the corpus's 163,710 and the seed's 1,000),
   the judge's report and then the totals' table;
   and `v2-tenfold.json`: the run, the commits, the corpus, the database's issues (`database_issues`), the window, the all-visible readings,
-  the judge's command, rows and verdict (each row over the whole window and its last 5 minutes),
+  the judge's command, rows and verdict (each row over the time it is judged and that time's last 5 minutes), its rows by group (`judge.groups`: each group's number, judged span, forms and value sets),
   and each form's count, pages, each page's verdict, and totals,
   beside `totals-pages.jsonl`, `totals-counts.tsv` and the totals' `totals-dispatch.log`.
-  It passes only when every row meets the read limits over both spans, each form's own value set completed its ordered pass,
+  It passes only when every row meets the read limits over its own two spans, each form's own value set completed its ordered pass,
   each added value set read its first and last pages, the visibility of `issues` recovered
   (where the start state made its updates) and every page's `total` is its value set's count;
   the last line of a failed run names each verdict that failed, from the judge's error.
@@ -4938,7 +4979,7 @@ mode, which the script's header describes in full:
   at most the larger base value plus the larger of the two base runs' difference of it and one 8 KiB page (8,192 bytes),
   its line giving the base values, which allowance it took and each head run's value
   (a head run that lacks such an index fails (c), and (b) does not judge that index in it);
-  (c) its indexes of `issues` the base's and `issues_list_order`, `issues_project_list_order` and `issues_claimed`, which R7's pages need, and no other,
+  (c) its indexes of `issues` the base's and `issues_list_order`, `issues_project_list_order`, `issues_claimed` and `issues_cross_parents`, which R7's pages need, and no other,
   and each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
   and failed when its definition names a column the append writes
   (`last_seq`, `last_event_at`, `last_event_at_seq` or `updated_at`, which `QueueAppendWithLogins` in `internal/dispatch/events/broker.go` writes);
@@ -5024,7 +5065,7 @@ that still holds a `${NAME}`.
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
 `heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 51 minutes with the kinds phase, its quiet gate's 10 minutes at most and each kind's row counts' minute at most to settle among them (`render_mode`'s row),
 `v2-explain` likewise with a 4.5-hour deadline, which holds two runs of a base side, about 90 minutes each, whose EXPLAINs run to their statement timeout, where a head's run took 33 to 41 minutes (`render_mode`'s row),
-`v2-tenfold` likewise with a 5-hour deadline, which holds two runs of about 2 h 25 min: `v2-explain-1`'s measured seed, the step, the judge and the totals, each with the page past its end (`render_mode`'s row).
+`v2-tenfold` likewise with a 7-hour-20-minute deadline, which holds two runs of about 3 h 35 min: `v2-explain-1`'s measured seed, the step's 105 minutes of load, the judge and the totals, each with the page past its end (`render_mode`'s row).
 The other modes run on Spot.
 `check-stream` uses the native Spot class with a 6-hour deadline; `v1-same` has a 6.5-hour deadline.
 Each holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).

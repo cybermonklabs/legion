@@ -179,9 +179,17 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 102 requests a second (each form at 1 a second, the plain
-#                 forms too, as the mix's header says), load's sessions, writes and 5-minute
-#                 warm-up, and a 30-minute window. Each form pages through its whole answer at
+#                 load's step with the mix's rates summed, 102 requests a second (each form at 1 a
+#                 second while it runs, the plain forms too, as the mix's header says), load's
+#                 sessions and writes, and its forms run as the mix's group markers set: the plain,
+#                 ancestor, changed_after and key forms throughout, and every other form in one of
+#                 three groups of 30 forms, one group after another, each for 35 minutes, its first
+#                 5 a warm-up (run-step.sh --group-warmup, ISSUE_LIST_WARMUP; the step's 5-minute
+#                 warm-up is group 1's) and its last 30 its judged minutes, so 42 requests a second
+#                 at a time and 105 minutes of load. The window, from group 1's judged start to
+#                 group 3's judged end, is 100 minutes (ISSUE_LIST_DURATION), and the step records
+#                 no request of a warm-up. A group's value cycles restart at its judged start, as
+#                 the throughout forms' do at the window's. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
 #                 (loadtest/issuelist.go, formPager): by offset, as the deployed readers page it,
 #                 and the changed_after forms by changed_through to changed_complete. Every form
@@ -210,16 +218,19 @@
 #                 issues, asked again while an autovacuum holds the table) with its
 #                 autovacuum_count of pg_stat_user_tables, the tries its analyze took and the scans,
 #                 entries read and heap fetches of issues_list_order (pg_stat_user_indexes). Then
-#                 loadgen accesslog -judge -v2-forms over the window with the step's summary.json
-#                 and samples.json and the three readings (-visibility; -expect-head on the head
-#                 side): for each /api/v2 route,
-#                 filter and form, its offered and completed counts, the p50, p95 and p99 of its
-#                 server time and of its db_ms, and its 5xx count, over the whole window and,
-#                 beside them, over its last 5 minutes alone, each form judged on the read limits
-#                 over both (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000); each
-#                 form's pages, last pages and pager faults over the whole window (summary.json's
-#                 cursor of its line), a form whose pager reached no last page in the window
-#                 failing, its faults not judged; and the all-visible share after the updates and
+#                 loadgen accesslog -judge -v2-forms -group-warmup over the window with the step's
+#                 summary.json and samples.json and the three readings (-visibility; -expect-head on
+#                 the head side): for each /api/v2 route, filter and form, its offered and
+#                 completed counts, the p50, p95 and p99 of its server time and of its db_ms, and
+#                 its 5xx count, over the time it is judged and, beside them, over that time's last
+#                 5 minutes alone, each judged on the read limits over both (p95 at most 300 ms, p99
+#                 at most 1 s, at most one 5xx in 1,000): each route, filter and throughout form over
+#                 the three groups' judged minutes together and the window's last 5 minutes, and each
+#                 form of a group over its group's 30 judged minutes and their last 5 minutes, in a
+#                 table of the group's own; no line of a warm-up counts on any row. Each form's
+#                 pages, last pages and pager faults over the time it is judged (summary.json's
+#                 cursor of its line), a form whose pager reached no last page then failing, its
+#                 faults not judged; and the all-visible share after the updates and
 #                 at the window's start and end, with the autovacuum runs on issues from the first
 #                 reading to the window's start and in the window, the judge holding the visibility
 #                 recovery of issues as a verdict of its own beside latency: at least 50% of its
@@ -257,10 +268,11 @@
 #                 corpus's and the stack's own seed's, read by select count(*), then the judge's
 #                 report, then the totals' table) and v2-tenfold.json (the run, the commits, the
 #                 corpus, the database's issues, the window, the all-visible readings, the judge's
-#                 command, rows and verdict, and each form's count, pages and totals), and passes
-#                 only when the judge passes (every row within
-#                 the read limits over both spans, each form's pager at a last page in the window,
-#                 and the visibility recovered) and every page's total is its count; a failed
+#                 command, rows, rows by group (judge.groups: each group's judged span, forms and
+#                 value sets) and verdict, and each form's count, pages and totals), and passes
+#                 only when the judge passes (every row within the read limits over its own two
+#                 spans, each form's pager at a last page in the time it is judged, and the
+#                 visibility recovered) and every page's total is its count; a failed
 #                 run's last line names each verdict that failed, from the judge's error.
 #                 Its negative controls run the same Job at ISSUE_LIST_SIDE=base: with
 #                 ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d, the head of
@@ -332,8 +344,8 @@
 #                 base runs' difference of it and one 8 KiB page (8,192 bytes), its line giving the
 #                 base values, which allowance it took and each head run's value (a head run that
 #                 lacks such an index fails (c) and is not judged on its size); (c) its
-#                 indexes of issues the base's and issues_list_order, issues_project_list_order
-#                 and issues_claimed and no other, and each index of issues the base lacks reported at both snapshots
+#                 indexes of issues the base's and issues_list_order, issues_project_list_order,
+#                 issues_claimed and issues_cross_parents and no other, and each index of issues the base lacks reported at both snapshots
 #                 and failed when its definition names a column the append writes (last_seq,
 #                 last_event_at, last_event_at_seq or updated_at); and (d) for each kind of the
 #                 kinds phase (append, create, status, rank), per write over the kind's range, as
@@ -427,8 +439,10 @@
 #                           its deadline; set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
 #                           load's, heap-only's and v2-tenfold's writes a second, sessions, warm-up
-#                           and window: 20.6, 1000, 5m, and 30m for load and v2-tenfold and 10m for
-#                           heap-only
+#                           and window: 20.6, 1000, 5m, and 30m for load, 10m for heap-only and
+#                           100m for v2-tenfold, whose warm-up is each group's too (--group-warmup)
+#                           and whose window holds three groups' 30 judged minutes and the two later
+#                           groups' warm-ups
 #   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
 #                           the node's other pods (loadtest/README.md, "A quiet box before each step");
@@ -614,7 +628,7 @@ render_mode() {
 
 
 
-      class=build-nosandbox disk=local-ssd deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
+      class=build-nosandbox disk=local-ssd deadline=26400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
 
@@ -1872,15 +1886,16 @@ fills_done() {
 
 load_step() {
   local f
-  local -a before=()
-  [ -z "${1:-}" ] || before=(--before-window "$1")
+  local -a flags=()
+  [ -z "${1:-}" ] || flags=(--before-window "$1")
+  [ "$mode" != v2-tenfold ] || flags+=(--group-warmup "$warmup")
 
 
   step=$LOADTEST_ROOT/runs/issue-lists
   case $mode in load | v2-tenfold) disk_watch_start ;; esac
   cgroup_reading >"$out/cgroup-start.txt"
   logged step "$lt/run-step.sh" issue-lists --events "$events" --sessions "$sessions" --requests "$requests" \
-    --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe "${before[@]}" --out "$step" ||
+    --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe "${flags[@]}" --out "$step" ||
     {
       disk_watch_stop
       [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"
@@ -2334,7 +2349,7 @@ v2_chain_pages=2000
 v2_claim_grace_ms=1200000
 
 
-v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of priority=, advances= and own=true cuts at the first issue the reader may not read; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, and person-11, the walk reader, the largest project, their chains cut alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, person-10 not a restricted member who reads one project, and person-11 not a restricted member who reads the largest project alone. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
+v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of advances= and own=true cuts at the first issue the reader may not read, while a count of priority= climbs the whole stored chain; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, and person-11, the walk reader, the largest project, their chains cut and climbed alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, person-10 not a restricted member who reads one project, and person-11 not a restricted member who reads the largest project alone. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
 
 
 
@@ -2532,7 +2547,14 @@ v2_judge_rows_def='def judge_rows:
             server_ms: ms($c["last 5 minutes: judged ms p50 / p95 / p99"]), db_ms: ms($c["last 5 minutes: db_ms p50 / p95 / p99"]),
             faults_5xx: count($c["last 5 minutes: 5xx"]), refused_4xx: count($c["last 5 minutes: 4xx"]), verdict: $c["last 5 minutes: verdict"]}} else {} end]
     else . end)
-  | .rows;'
+  | .rows;
+def judge_groups: judge_rows
+  | map(select((.table // "") | test("^Group [0-9]+.s (forms|value sets), "))
+    | . + (.table | capture("^Group (?<group>[0-9]+).s (?<kind>forms|value sets), (?<from>\\S+) to (?<to>\\S+)$")))
+  | group_by(.group | tonumber)
+  | map({group: (.[0].group | tonumber), from: .[0].from, to: .[0].to,
+      forms: map(select(.kind == "forms") | del(.table, .group, .kind, .from, .to)),
+      value_sets: map(select(.kind == "value sets") | del(.table, .group, .kind, .from, .to))});'
 
 
 
@@ -2761,7 +2783,7 @@ v2_start_state() {
 
 
 run_v2_tenfold() {
-  local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues non_ascii
+  local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues non_ascii groups_said
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
@@ -2779,7 +2801,7 @@ run_v2_tenfold() {
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json"
-    -visibility "$out/visibility/readings.jsonl" -judge -v2-forms)
+    -visibility "$out/visibility/readings.jsonl" -group-warmup "$warmup" -judge -v2-forms)
   [ "$side" != head ] || judge+=(-expect-head)
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   if grep -qE '^PASS: every one of [0-9]+ rows of the /api/v2 issue list meets the read limits' "$out/report.log" && ((verdict == 0)); then
@@ -2792,8 +2814,13 @@ run_v2_tenfold() {
 
   v2_totals
   totals_failed=$(jq '[.[] | select(.pass | not)] | length' "$out/totals.json") || fail "could not read the totals' verdicts (totals.json)"
+  # shellcheck disable=SC2016 # jq's string interpolation
+  groups_said=$(jq -rs --arg warmup "$warmup" '([.[] | select(.group == null) | .rate] | add) as $throughout
+    | [group_by(.group)[] | select(.[0].group != null) | "group \(.[0].group) at \([.[].rate] | add)"]
+    | "; the rows with no group at \($throughout) requests/s throughout, and \(join(", ")) requests/s, one group after another, each after a \($warmup) warm-up"' "$scheduled_forms") ||
+    fail "could not read the mix's groups (issue-list-scheduled-forms.jsonl)"
   {
-    report_head c-v2-tenfold " ($from to $to)"
+    report_head c-v2-tenfold " ($from to $to$groups_said)"
     printf 'The database: the seeded template every reset clones holds %s issues (select count(*) from issues), the corpus'"'"'s %s (issue-list-corpus.json) and %s of the stack'"'"'s own seed; %s of its titles (%s%%) hold a character outside ASCII.\n\n' \
       "$db_issues" "$corpus_issues" "$((db_issues - corpus_issues))" "$non_ascii" "$(awk -v n="$non_ascii" -v d="$db_issues" 'BEGIN { printf "%.2f", 100 * n / d }')"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
@@ -2817,8 +2844,8 @@ run_v2_tenfold() {
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
      database_issues: $database_issues, database_non_ascii_titles: $database_non_ascii_titles,
      window: {from: $from, to: $to}, start_state: $start[0], visibility: $visibility,
-     judge: {command: $command, verdict: $judged, rows: ($report | judge_rows),
-       value_paging_report: ($report | split("\n") | map(select(startswith("| v2-") or startswith("### Value paging") or startswith("### Last five minutes: value paging"))))},
+     judge: {command: $command, verdict: $judged, rows: ($report | judge_rows), groups: ($report | judge_groups),
+       value_paging_report: ($report | split("\n") | map(select(startswith("| v2-") or startswith("### Value paging") or startswith("### Last five minutes: value paging") or startswith("### Group "))))},
      totals: {how: $how, verdict: (if all($totals[0][]; .pass) then "pass" else "fail" end), forms: [$totals[0][] | .pages |= ((. // []) | map(del(.form)))]}}' \
     >"$out/v2-tenfold.json" || fail "could not write v2-tenfold.json (report.log, totals.json, visibility/readings.jsonl, start-state.json)"
   cp -- "$out/totals/pages.jsonl" "$out/totals-pages.jsonl"
@@ -2854,7 +2881,7 @@ heap_only_lsn='
 heap_only_append_columns="last_seq last_event_at last_event_at_seq updated_at"
 
 
-heap_only_added_indexes="issues_list_order issues_project_list_order issues_claimed"
+heap_only_added_indexes="issues_list_order issues_project_list_order issues_claimed issues_cross_parents"
 
 
 
@@ -3826,12 +3853,12 @@ heap_only_judge() {
       # (b) The heap of issues and each index of issues that the base has.
       size("the heap of issues at the first snapshot"; .issues.heap_bytes[0]),
       ($based[] as $i | size("the index \($i) of issues at the first snapshot"; .issues.indexes[$i][0])),
-      # (c) The indexes of issues are the base runs and the two that the list order of R7 needs, and
+      # (c) The indexes of issues are the base runs and the indexes the pages of R7 need, and
       # no other: with them, (1) and (2) of (d) bound every index entry of issues. Each added index
       # is reported at both snapshots and names no column that the append writes.
       (($based + $added | unique) as $want
         | {name: "the indexes of issues: those of the base and \($added | join(" and ")), and no other",
-           said: "the base runs have \($based | join(", ")), and the list order of R7 needs \($added | join(" and "))",
+           said: "the base runs have \($based | join(", ")), and the pages of R7 need \($added | join(" and "))",
            heads: [$head[] | ((.issues.indexes // {}) | keys) as $have | ($have - $want) as $more | ($want - $have) as $less
              | {run, value: "has \($have | join(", "))\(if $more == [] then "" else "; adds \($more | join(", "))" end)\(if $less == [] then "" else "; lacks \($less | join(", "))" end)",
                 pass: ($more == [] and $less == [])}]}),
@@ -3926,6 +3953,7 @@ warmup=${ISSUE_LIST_WARMUP:-5m}
 
 case $mode in
   heap-only) duration=${ISSUE_LIST_DURATION:-10m} ;;
+  v2-tenfold) duration=${ISSUE_LIST_DURATION:-100m} ;;
   *) duration=${ISSUE_LIST_DURATION:-30m} ;;
 esac
 

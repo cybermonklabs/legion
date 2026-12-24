@@ -1066,6 +1066,208 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 	}
 }
 
+// TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan: under -v2-forms, a -mix whose
+// rows run in groups (routes-INFRA-7548-v2-tenfold.txt) is judged by span (v2FormsReportOf). Over
+// a measured window of 100 minutes from 12:05 and a group warm-up of 5 minutes, the groups are
+// judged from 12:05 to 12:35, 12:40 to 13:10 and 13:15 to 13:45, each after its 5-minute warm-up.
+// Each route, filter and form that runs throughout is judged over the three judged spans together
+// and over the window's last 5 minutes; each form of a group over its group's judged span and that
+// span's last 5 minutes, in a table of its own whose title names the group and its span. No line of
+// a warm-up counts on any row: each form's warm-up lines take 2,000 ms, one of them a 5xx, and the
+// control passes. Over 100 lines of each form in each span it is judged over, at 40 ms with 20 of
+// them in the span's last 5 minutes: a form of group 1 two of whose last 20 lines take 400 ms
+// fails group 1's last 5 minutes alone; a form of group 2 six of whose earlier lines take 400 ms
+// fails group 2's judged span alone; a throughout form six of whose earlier lines in each span
+// take 400 ms fails the judged spans together alone; a form of group 3 whose lines all fall in
+// group 1's span fails its group's span and that span's last 5 minutes as unmeasured; each verdict
+// names its span, and the control's PASS names each form's own spans.
+func TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := fixtureText(t, "issue-list-production.txt")[6]
+	from := time.Date(2026, 12, 4, 12, 5, 0, 0, time.UTC)
+	to := from.Add(100 * time.Minute)
+	spans := []groupSpan{
+		{Group: 1, Start: from.Add(-5 * time.Minute), From: from, To: from.Add(30 * time.Minute)},
+		{Group: 2, Start: from.Add(30 * time.Minute), From: from.Add(35 * time.Minute), To: from.Add(65 * time.Minute)},
+		{Group: 3, Start: from.Add(65 * time.Minute), From: from.Add(70 * time.Minute), To: to},
+	}
+	formOf := func(group int) string {
+		i := slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Group == group && rt.cycle == nil })
+		if i < 0 {
+			t.Fatalf("group %d holds no form without a value cycle", group)
+		}
+		return mix.Routes[i].Caller
+	}
+	group1, group2, group3 := formOf(1), formOf(2), formOf(3)
+	logWith := func(form string, early, late int, moved bool) []accessLine {
+		var text []string
+		add := func(rt route, at time.Time, ms, status int) {
+			fields := map[string]string{"time": lineTime(at), "user_agent": formAgent(rt.Caller), "elapsed_ms": strconv.Itoa(ms), "db_ms": strconv.Itoa(ms / 2), "status": strconv.Itoa(status)}
+			if templateForm(rt.Template).route == issueListProjectRoute {
+				fields["route"], fields["path"] = "/api/v2/projects/{key}/issues", "/api/v2/projects/P01/issues"
+			}
+			text = append(text, withFields(v2, fields))
+			if rt.cycle != nil {
+				for _, request := range rt.cycle.routes {
+					valueFields := maps.Clone(fields)
+					valueFields["user_agent"] += "/" + request.value + "/0/1/250"
+					text = append(text, withFields(v2, valueFields))
+				}
+			}
+		}
+		for _, rt := range mix.Routes {
+			for _, s := range spans {
+				if rt.Group != 0 && rt.Group != s.Group {
+					continue
+				}
+				if rt.Caller == form && moved {
+					s = spans[0]
+				}
+				for i := range 10 {
+					status := http.StatusOK
+					if i == 0 {
+						status = http.StatusInternalServerError
+					}
+					add(rt, s.Start.Add(time.Duration(i)*20*time.Second), 2000, status)
+				}
+				for i := range 100 {
+					at, ms := s.From.Add(time.Duration(i)*15*time.Second), 40
+					if i >= 80 {
+						at = s.To.Add(-lastSpan + time.Duration(i-80)*15*time.Second)
+					}
+					if rt.Caller == form && (i < early || i >= 80 && i-80 < late) {
+						ms = 400
+					}
+					add(rt, at, ms, http.StatusOK)
+				}
+			}
+		}
+		return linesOf(t, text...)
+	}
+	const (
+		group1Whole = "group 1's judged minutes, 2026-12-04T12:05:00Z to 2026-12-04T12:35:00Z"
+		group1Last  = "group 1's last 5 minutes, 2026-12-04T12:30:00Z to 2026-12-04T12:35:00Z"
+		group2Whole = "group 2's judged minutes, 2026-12-04T12:40:00Z to 2026-12-04T13:10:00Z"
+		group3Whole = "group 3's judged minutes, 2026-12-04T13:15:00Z to 2026-12-04T13:45:00Z"
+		group3Last  = "group 3's last 5 minutes, 2026-12-04T13:40:00Z to 2026-12-04T13:45:00Z"
+		together    = "the groups' judged minutes together"
+		windowLast  = "the window's last 5 minutes, 2026-12-04T13:40:00Z to 2026-12-04T13:45:00Z"
+	)
+	slow := "p95 400 ms is over 300 ms"
+	for _, c := range []struct {
+		name, form  string
+		early, late int
+		moved       bool
+		fails       map[string]string
+		lines       map[string]int
+	}{
+		{"a form of group 1 slow in its group's last 5 minutes", group1, 0, 2, false,
+			map[string]string{group1Last: slow}, map[string]int{group1Whole: 100, group1Last: 20}},
+		{"a form of group 2 slow before its group's last 5 minutes", group2, 6, 0, false,
+			map[string]string{group2Whole: slow}, map[string]int{group2Whole: 100}},
+		{"a throughout form slow before each group's last 5 minutes", "v2-plain", 6, 0, false,
+			map[string]string{together: slow}, map[string]int{together: 300, windowLast: 20}},
+		{"a form of group 3 whose lines fall in group 1's span", group3, 0, 0, true,
+			map[string]string{group3Whole: unmeasured, group3Last: unmeasured}, map[string]int{group3Whole: 0, group3Last: 0}},
+		{"the control", "v2-changed-after", 0, 0, false, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := logWith(c.form, c.early, c.late, c.moved)
+			rep, err := v2FormsReportOf(lines, &mix, nil, from, to, 5*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			verdict := issueListVerdict(&out, &rep, true, true, false)
+			text := out.String()
+			if len(rep.Groups) != len(spans) {
+				t.Fatalf("the report holds %d groups, want %d:\n%s", len(rep.Groups), len(spans), text)
+			}
+			type judged struct {
+				words string
+				rep   *issueListReport
+				forms []issueListRow
+			}
+			all := []judged{{together, &rep, rep.Forms}, {windowLast, rep.Last, rep.Last.Forms}}
+			for k, g := range rep.Groups {
+				if g.Span.Group != spans[k].Group || !g.Span.From.Equal(spans[k].From) || !g.Span.To.Equal(spans[k].To) {
+					t.Fatalf("group %d is judged over %+v, want %+v", k+1, g.Span, spans[k])
+				}
+				for _, r := range g.Report.Forms {
+					rt := mix.Routes[slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Caller == r.Route })]
+					if rt.Group != g.Span.Group {
+						t.Errorf("group %d's table holds %s, of group %d", g.Span.Group, r.Route, rt.Group)
+					}
+				}
+				whole := fmt.Sprintf("group %d's judged minutes, %s to %s", k+1, spans[k].From.Format(time.RFC3339), spans[k].To.Format(time.RFC3339))
+				last := fmt.Sprintf("group %d's last 5 minutes, %s to %s", k+1, spans[k].To.Add(-lastSpan).Format(time.RFC3339), spans[k].To.Format(time.RFC3339))
+				all = append(all, judged{whole, &g.Report, g.Report.Forms}, judged{last, g.Report.Last, g.Report.Last.Forms})
+			}
+			for _, r := range rep.Forms {
+				if rt := mix.Routes[slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Caller == r.Route })]; rt.Group != 0 {
+					t.Errorf("the throughout forms' table holds %s, of group %d", r.Route, rt.Group)
+				}
+			}
+			var want []string
+			for _, j := range all {
+				failed := 0
+				for _, r := range append(slices.Clone(j.rep.Routes), j.forms...) {
+					failures := strings.Join(r.Failures, "; ")
+					fail, named := c.fails[j.words]
+					switch {
+					case r.Route == c.form && named && !strings.Contains(failures, fail):
+						t.Errorf("over %s the form %s judged %q, want %q", j.words, r.Route, failures, fail)
+					case (r.Route != c.form || !named) && failures != "":
+						t.Errorf("over %s %s judged %q, want a pass", j.words, r.Route, failures)
+					}
+					if failures != "" {
+						failed++
+					}
+					if n, ok := c.lines[j.words]; ok && r.Route == c.form && r.Completed != n {
+						t.Errorf("over %s the form %s holds %d lines, want %d", j.words, r.Route, r.Completed, n)
+					}
+				}
+				if _, named := c.fails[j.words]; named {
+					want = append(want, fmt.Sprintf("%d of %d rows of the /api/v2 issue list fail the read limits over %s", failed, j.rep.rows(), j.words))
+				}
+			}
+			if c.fails == nil {
+				rows := rep.rows()
+				for _, g := range rep.Groups {
+					rows += g.Report.rows()
+				}
+				if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits over the time each is judged", rows); verdict != nil || !strings.Contains(text, want) {
+					t.Fatalf("the control's verdict is %v, want %q:\n%s", verdict, want, text)
+				}
+				at := func(heading string) int {
+					i := strings.Index(text, "\n## "+heading+"\n")
+					if i < 0 {
+						t.Fatalf("the report has no table %q:\n%s", heading, text)
+					}
+					return i
+				}
+				throughoutAt := at("The forms that run throughout")
+				groupAt := []int{at("Group 1's forms, 2026-12-04T12:05:00Z to 2026-12-04T12:35:00Z"), at("Group 2's forms, 2026-12-04T12:40:00Z to 2026-12-04T13:10:00Z"), at("Group 3's forms, 2026-12-04T13:15:00Z to 2026-12-04T13:45:00Z")}
+				for _, f := range []struct {
+					form       string
+					from, upTo int
+				}{{"v2-plain", throughoutAt, groupAt[0]}, {group1, groupAt[0], groupAt[1]}, {group2, groupAt[1], groupAt[2]}, {group3, groupAt[2], len(text)}} {
+					if i := strings.Index(text[f.from:f.upTo], "\n| `"+f.form+"` |"); i < 0 {
+						t.Errorf("the form %s's row is not in its table:\n%s", f.form, text)
+					}
+				}
+				return
+			}
+			if verdict == nil || verdict.Error() != strings.Join(want, "; ") {
+				t.Fatalf("the verdict is %v, want %q:\n%s", verdict, strings.Join(want, "; "), text)
+			}
+		})
+	}
+}
+
 // TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsStartAndEnd: under
 // -v2-forms with -visibility (withVisibility), the report gives, right after the start state's
 // updates, at the window's start and at its end, the share of the heap pages of issues that are
