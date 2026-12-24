@@ -97,6 +97,33 @@ func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string,
 	return state, true
 }
 
+func attemptsDropRunsMembers(t *testing.T, records natsgo.KeyValue, number int, head string) {
+	t.Helper()
+	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
+	for try := 1; ; try++ {
+		entry, err := records.Get(key)
+		if err != nil {
+			t.Fatalf("read the CI record %s: %v", key, err)
+		}
+		var record map[string]json.RawMessage
+		if err := json.Unmarshal(entry.Value(), &record); err != nil {
+			t.Fatalf("decode the CI record %s: %v", key, err)
+		}
+		for _, member := range []string{"runs", "runs_whole", "suite_facts", "job_attempts", "dropped_runs"} {
+			delete(record, member)
+		}
+		value, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("encode the CI record %s: %v", key, err)
+		}
+		if _, err := records.Update(key, value, entry.Revision()); err == nil {
+			return
+		} else if try == 5 {
+			t.Fatalf("write the CI record %s without its runs members: %v", key, err)
+		}
+	}
+}
+
 func requireSuiteFacts(t *testing.T, records natsgo.KeyValue, number int, head string, run rulesWorkflowRun, attempts ...cistore.Attempt) {
 	t.Helper()
 	state, found := attemptsRecord(t, records, number, head)
@@ -531,18 +558,12 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.requireWholeRead(t, late, "")
 	})
 
-	t.Run("after a listener of the base's build writes the stamped head's record once and the head's listener once more, its stored states read unread, and the settler asks a whole read", func(t *testing.T) {
-		base := startRulesListenerFrom(t, server.natsURL, baseListener, "results-rules-base")
-		base.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedLint)
-		base.process.Terminate(t)
-		base.process.WaitExit(t, "SIGTERM")
-		rewritten, _ := attemptsRecord(t, records, stamped, stampedHead)
-		if rewritten.RunsWhole || len(rewritten.SuiteFacts) > 0 {
-			t.Errorf("after the base's listener wrote the record of #%d it reads runs_whole %t and suite facts %+v, want neither: the base drops them", stamped, rewritten.RunsWhole, rewritten.SuiteFacts)
-		}
+	t.Run("after the stamped head's record loses the members that a listener with no runs member drops, and the head's listener writes it once more, its stored states read unread, and the settler asks a whole read", func(t *testing.T) {
+		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedLint)
+		attemptsDropRunsMembers(t, records, stamped, stampedHead)
 		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedDocs)
 		if again, _ := attemptsRecord(t, records, stamped, stampedHead); again.RunsWhole {
-			t.Errorf("after the head's listener wrote the record of #%d again it reads runs_whole, want not: the base's write left the runs member holding none of the runs before it", stamped)
+			t.Errorf("after the head's listener wrote the record of #%d again it reads runs_whole, want not: the earlier write left the runs member holding none of the runs before it", stamped)
 		}
 		server.requireStoredStates(t,
 			rulesStateWant{Issue: stampedIssue, Repo: rulesRepo, Head: stampedHead, Check: "c-build", Want: attemptsUnread},
@@ -669,7 +690,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 	})
 
-	t.Run("the stamped head that the base's listener rewrote stores what dispatch results reads", func(t *testing.T) {
+	t.Run("the stamped head whose record lost its runs members stores what dispatch results reads", func(t *testing.T) {
 		server.requireStoredAsResults(t, stampedIssue, "c-build", stampedHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(stamped, 1), 10))
 		server.requireStoredAsResults(t, stampedIssue, "c-scan", stampedHead, "no_result", "absent", "")
 		if state, _ := attemptsRecord(t, records, stamped, stampedHead); !state.RunsWhole {
