@@ -22,6 +22,7 @@ go_test(
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
+        "role_receipt_test.go",
     ],
     data = ["//packages/envoy/internal/dispatch/envoy:reads_listenerwire"],  # keep
     embed = [":listenerwire"],

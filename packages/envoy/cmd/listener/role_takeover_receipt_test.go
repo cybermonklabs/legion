@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (rig *copiesRig) publishOwing(t *testing.T, role, holder, key string) contracts.Envelope {
@@ -22,7 +23,7 @@ func (rig *copiesRig) receiptsOf(t *testing.T, eventID string) []contracts.Envel
 	t.Helper()
 	var found []contracts.Envelope
 	for _, item := range reportsOn(t, rig.harness.client, receiptReports) {
-		if item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, receiptKeyPrefix) && item.SourceEventID == eventID {
+		if item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, listenerwire.RoleReceiptKeyPrefix) && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
 	}

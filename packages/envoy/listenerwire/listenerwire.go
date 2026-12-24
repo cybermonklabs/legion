@@ -36,6 +36,8 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -259,6 +261,33 @@ type PublishRequest struct {
 	KeepFor string `json:"keep_for,omitempty"`
 
 	DispatchPost *DispatchPost `json:"dispatch_post,omitempty"`
+}
+
+const (
+	RoleReceiptKeyPrefix     = "envoy.receipt."
+	boundedRoleReceiptPrefix = "bounded:"
+)
+
+func RoleReceiptKey(role, forwardID string, takeBefore int64) string {
+	if takeBefore == 0 {
+		return RoleReceiptKeyPrefix + role + "." + forwardID
+	}
+	var millis [20]byte
+	return RoleReceiptKeyPrefix + role + "." + boundedRoleReceiptPrefix +
+		string(strconv.AppendInt(millis[:0], takeBefore, 10)) + ":" + forwardID
+}
+
+func ParseRoleReceiptSuffix(suffix string) (forwardID string, takeBefore int64, ok bool) {
+	bounded, ok := strings.CutPrefix(suffix, boundedRoleReceiptPrefix)
+	if !ok {
+		return suffix, 0, suffix != ""
+	}
+	deadline, forward, found := strings.Cut(bounded, ":")
+	ms, err := strconv.ParseInt(deadline, 10, 64)
+	if !found || forward == "" || err != nil || ms <= 0 {
+		return "", 0, false
+	}
+	return forward, ms, true
 }
 
 // The kinds of Dispatch post a role publish delivers (DispatchPost.Kind): a comment's mention of a

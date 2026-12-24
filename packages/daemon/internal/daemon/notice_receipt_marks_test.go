@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -11,7 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -98,7 +102,7 @@ func TestARunningProjectReleaseCreditsOnlyATakeAndKeepsRefusalsOnTheirIssue(t *t
 				}
 				return
 			}
-			reportTakingSession(t, runner, published[0], "ses-implementer", bound.UnixMilli())
+			replayBoundedReceipt(t, runner, published[0], "ses-implementer", bound.UnixMilli())
 			if err := runner.execute(t.Context(), row); err != nil {
 				t.Fatalf("finish the taken ask: %v", err)
 			}
@@ -106,6 +110,47 @@ func TestARunningProjectReleaseCreditsOnlyATakeAndKeepsRefusalsOnTheirIssue(t *t
 				t.Fatalf("the take credited %v with %d publishes, want the original role and no repeat", reached, len(publisher.publishes()))
 			}
 		})
+	}
+}
+
+func replayBoundedReceipt(t *testing.T, runner *outbox, sent outboxPublish, session string, deadline int64) {
+	t.Helper()
+	role, ok := strings.CutPrefix(sent.topic, notify.RoleTopicPrefix)
+	if !ok {
+		t.Fatalf("not a role topic: %s", sent.topic)
+	}
+	project := runner.dispatchProject
+	topic := "notifications.legion." + project + ".reports"
+	at := runner.now()
+	key := listenerwire.RoleReceiptKey(role, "publish."+sent.key+":notifications.agent."+session, deadline)
+	data, err := json.Marshal(listenerwire.Envelope{
+		Source: "envoy", Topic: topic, EventID: "bounded-release-take", SourceEventID: "release-ask",
+		DedupeKey: key, SourceDedupeKey: sent.key, IssuedAt: at.UnixMilli(),
+		PayloadSummary: "a role took the release ask", Payload: "a role took the release ask", TraceID: "release-take",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		given, _, err := record.NewStore().RecordUndecodable(ctx, tx, record.IntakeMessage{
+			Project: project, Consumer: intake.NoticeReportConsumerName(project), Subject: topic, StreamSeq: 1, StoredAt: at, Payload: data,
+		}, 1, "test receipt to replay", at)
+		id = given.ID
+		return err
+	}); err != nil {
+		t.Fatalf("record the listener's receipt: %v", err)
+	}
+	giveUps, err := intake.NewGiveUps(intake.Records{
+		Pool: runner.pool, Spec: intake.ConsumerSpec{Project: project, Logger: runner.log},
+		Repositories: func() []ghrepo.Repository { return nil },
+	}, noticeReports{r: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := giveUps.Replay(t.Context(), record.IntakeSelector{ID: id}, "test")
+	if err != nil || len(replayed.Replayed) != 1 || replayed.Replayed[0].Outcome != intake.ReplayApplied {
+		t.Fatalf("the listener's receipt %q replayed as %+v, %v; want one applied take", key, replayed, err)
 	}
 }
 

@@ -66,13 +66,15 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 		name, token, sender, role, holder, key string
 		keep                                   *bool
 		bounded, owes, move                    bool
+		relayOffset                            time.Duration
 	}{
-		{"kept daemon notice", daemonToken, receiptDaemon, "live-receipt-daemon", "ses_live_receipt_daemon_holder", "legion-outbox:41", nil, false, true, true},
-		{"shared bearer naming the daemon session", "", receiptDaemon, "live-receipt-bearer", "ses_live_receipt_bearer_holder", "legion-outbox:42", nil, false, false, false},
-		{"agent under its own session", agentToken, agent, "live-receipt-agent", "ses_live_receipt_agent_holder", "legion-outbox:43", nil, false, false, false},
-		{"daemon with keep false", daemonToken, receiptDaemon, "live-receipt-unkept", "ses_live_receipt_unkept_holder", "legion-outbox:44", &keepNone, false, false, false},
-		{"bounded live-only daemon ask", daemonToken, receiptDaemon, "legion-example-example-1-implementer", "ses_live_receipt_bounded_holder", "legion-outbox:45", &keepNone, true, true, true},
-		{"bounded forward expires for its original holder", daemonToken, receiptDaemon, "legion-example-example-3-implementer", "ses_live_receipt_expired_holder", "legion-outbox:47", &keepNone, true, true, false},
+		{"kept daemon notice", daemonToken, receiptDaemon, "live-receipt-daemon", "ses_live_receipt_daemon_holder", "legion-outbox:41", nil, false, true, true, 0},
+		{"shared bearer naming the daemon session", "", receiptDaemon, "live-receipt-bearer", "ses_live_receipt_bearer_holder", "legion-outbox:42", nil, false, false, false, 0},
+		{"agent under its own session", agentToken, agent, "live-receipt-agent", "ses_live_receipt_agent_holder", "legion-outbox:43", nil, false, false, false, 0},
+		{"daemon with keep false", daemonToken, receiptDaemon, "live-receipt-unkept", "ses_live_receipt_unkept_holder", "legion-outbox:44", &keepNone, false, false, false, 0},
+		{"bounded live-only daemon ask", daemonToken, receiptDaemon, "legion-example-example-1-implementer", "ses_live_receipt_bounded_holder", "legion-outbox:45", &keepNone, true, true, true, 0},
+		{"bounded forward expires for its original holder", daemonToken, receiptDaemon, "legion-example-example-3-implementer", "ses_live_receipt_expired_holder", "legion-outbox:47", &keepNone, true, true, false, 0},
+		{"bounded forward is not copied when its role moves before the deadline", daemonToken, receiptDaemon, "legion-example-example-9-implementer", "ses_early_takeover_holder", "legion-outbox:49", &keepNone, true, true, true, -10 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			claimRoleFor(t, rig.deps.registry, rig.deps.sessions, row.holder, row.role, nil)
@@ -104,7 +106,7 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 				if row.bounded {
 					msgID = "bounded:" + strconv.FormatInt(bound.UnixMilli(), 10) + ":" + msgID
 				}
-				want = bus.KeptReceipt{ID: receiptKeyPrefix + row.role + "." + msgID, Key: row.key, Role: row.role}
+				want = bus.KeptReceipt{ID: "envoy.receipt." + row.role + "." + msgID, Key: row.key, Role: row.role}
 			}
 			if got := bus.KeepOf(forward.Header).Receipt; got != want {
 				t.Errorf("the forward to %s owes the receipt %+v (headers %v), want %+v", row.holder, got, forward.Header, want)
@@ -121,7 +123,7 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 			}
 			switch {
 			case row.bounded:
-				requireForwardEnd(t, rig, row.holder, row.role, forward.Sequence, bound, row.move, 0)
+				requireForwardEnd(t, rig, row.holder, row.role, forward.Sequence, bound.Add(row.relayOffset), row.move, 0)
 			case row.move:
 				requireForwardEnd(t, rig, row.holder, row.role, forward.Sequence, bound, row.move, 1)
 			}
@@ -223,10 +225,10 @@ func requireForwardEnd(t *testing.T, rig *brokerRig, holder, role string, seq ui
 	}
 	relays := &sessionRelays{cfg: *rig.deps.delivery, logger: rig.deps.delivery.logger, clock: clocktest.New(at)}
 	if result := relays.takeOverFrame(ctx, holder, msg, nil); !result.handled || !result.ended {
-		t.Fatalf("the relay did not end the forward at the deadline: %+v", result)
+		t.Fatalf("the relay did not end the forward at %s: %+v", at, result)
 	}
 	if got := len(storedEnvelopes(t, client, bus.KeptRoleSubject(role))); got != want {
-		t.Errorf("the takeover stored %d copies for role %s at the deadline, want %d", got, role, want)
+		t.Errorf("the takeover stored %d copies for role %s at %s, want %d", got, role, at, want)
 	}
 }
 

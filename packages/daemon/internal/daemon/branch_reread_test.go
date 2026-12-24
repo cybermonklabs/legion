@@ -11,7 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -89,12 +92,39 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			if got := r.pullRequestSet(); !slices.Equal(got, []string{drafted + " open"}) {
 				t.Fatalf("the record of %s after the boot holds %v, want the draft %s alone, open, as the earlier daemon left it", r.key, got, drafted)
 			}
+			architect := r.worker(claim.RoleArchitect)
+			role := string(architect.token)
+			r.notices.holds(role, architect.session)
+			taken := make(map[string]bool)
 
 			r.closeUnmerged(draft, claim.IssueBranch(r.key)+"-ci-base")
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
 			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
+				for _, sent := range r.notices.acceptedOn(notify.RoleTopicPrefix + role) {
+					if sent.DedupeKey == "" {
+						t.Fatal("the architect's notice has no original key")
+					}
+					if taken[sent.DedupeKey] {
+						continue
+					}
+					const text = "The architect took the notice."
+					topic := "notifications.legion." + r.cfg.Project + ".reports"
+					key := listenerwire.RoleReceiptKey(role, "publish."+sent.DedupeKey+":notifications.agent."+architect.session, 0)
+					data, err := json.Marshal(listenerwire.Envelope{
+						Source: "envoy", Topic: topic, EventID: key, SourceEventID: sent.DedupeKey,
+						DedupeKey: key, SourceDedupeKey: sent.DedupeKey, IssuedAt: time.Now().UnixMilli(),
+						Payload: text, PayloadSummary: text, TraceID: key,
+					})
+					if err != nil {
+						t.Fatalf("encode the take receipt for %q: %v", sent.DedupeKey, err)
+					}
+					if _, err := r.js.Publish(t.Context(), topic, data); err != nil {
+						t.Fatalf("publish the take receipt for %q: %v", sent.DedupeKey, err)
+					}
+					taken[sent.DedupeKey] = true
+				}
 				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)

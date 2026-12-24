@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A person's spec decision whose notice no architect of its tree takes is written on its issue
-// page with one alert, as every notice its recipient cannot take is, and it is kept for the root's
-// next architect start, which names it (keepIssueDecision, record.Store.AddParkedDecision). The kept
-// decision reaches the tree's own architect, so it carries no notice for anyone else, and no
-// controller notice is written. The row run again keeps the decision no second time. The control
-// is any other notice written on its issue page the same way, which keeps nothing.
 func TestASpecDecisionNobodyInItsTreeTakesIsWrittenOnItsIssueAndKeptForTheNextStart(t *testing.T) {
 	t.Parallel()
 	review := record.EventMark{Seq: 7, At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}

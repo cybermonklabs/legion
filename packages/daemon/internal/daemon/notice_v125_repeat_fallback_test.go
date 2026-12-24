@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,6 +19,16 @@ import (
 
 func TestARefusedMergeNoticeStaysOnItsIssueOnce(t *testing.T) {
 	t.Parallel()
+	refusedMergeNoticeOnce(t, nil)
+}
+
+func TestARefusedMergeNoticeIsNotRepeatedWhenItsIssueRefusesThePost(t *testing.T) {
+	t.Parallel()
+	refusedMergeNoticeOnce(t, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "the issue no longer exists"})
+}
+
+func refusedMergeNoticeOnce(t *testing.T, postErr error) {
+	t.Helper()
 	const issue, repo, head = "LEGION-208", "acme/widgets", "sha-1"
 	for _, kind := range []record.OutboxKind{record.OutboxKindMergeForward, record.OutboxKindRoleMessage} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -25,7 +36,10 @@ func TestARefusedMergeNoticeStaysOnItsIssueOnce(t *testing.T) {
 			publisher := &outboxPublisher{err: notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge,
 				Message: "bus: the message is too large: nats: maximum payload exceeded"}}
 			runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, nil)
-			board := &postingDispatch{t: t}
+			board := &noticeOutageIssueBoard{
+				refusingNoticeBoard: refusingNoticeBoard{postingDispatch: postingDispatch{t: t}},
+				postErr:             postErr,
+			}
 			runner.dispatch = board
 			merger := launchedClaim(t, sup, issue, issue, claim.RoleMerger)
 			pr := record.PullRequest{Issue: issue, Repo: repo, Number: 86, Branch: claim.IssueBranch(issue), Base: "main",
@@ -78,18 +92,27 @@ func TestARefusedMergeNoticeStaysOnItsIssueOnce(t *testing.T) {
 			board.mu.Lock()
 			posts := append([]string(nil), board.posted[issue]...)
 			board.mu.Unlock()
-			t.Logf("REFUSAL COUNTS kind=%s topic=%s publishes=%d issue_posts=%d row_ids=%v", kind, merger, len(publishes), len(posts), ran)
+			t.Logf("REFUSAL COUNTS kind=%s topic=%s publishes=%d issue_attempts=%d issue_posts=%d row_ids=%v",
+				kind, merger, len(publishes), len(board.attempts), len(posts), ran)
 			if len(publishes) == 0 || publishes[0].topic != notify.RoleTopicPrefix+string(merger) {
 				t.Fatalf("original row %d did not reach the refusing merger publish", original)
 			}
-			if len(publishes) != 1 || len(posts) != 1 || len(ran) != 1 {
-				t.Fatalf("after three sweeps: publishes=%d issue_posts=%d row_ids=%v; want one refused publish and one issue message for the original row", len(publishes), len(posts), ran)
+			wantPosts := 1
+			if postErr != nil {
+				wantPosts = 0
+			}
+			if len(publishes) != 1 || len(board.attempts) != 1 || len(posts) != wantPosts || len(ran) != 1 || ran[0] != original {
+				t.Fatalf("after three sweeps: publishes=%d issue_attempts=%d issue_posts=%d row_ids=%v; want one refused publish, one issue attempt, %d posts, and only original row %d",
+					len(publishes), len(board.attempts), len(posts), ran, wantPosts, original)
+			}
+			if remaining := outboxRowsOfKind(t, pool, issue, kind); remaining != 0 {
+				t.Fatalf("the original row ended but %d %s rows remain for the same launch", remaining, kind)
 			}
 			sent := publishes[0].message
-			if sent == "" || !strings.Contains(posts[0], "\n\n"+string(record.RoleMessageUndeliveredNotice)+": "+sent) ||
-				!strings.HasSuffix(posts[0], "\n\n"+record.MessageMarker(original)) {
-				t.Fatalf("the one issue message did not carry the refused %s request %q as its undelivered role message, closed by original row %d's marker: %s",
-					kind, sent, original, posts[0])
+			attempt := board.attempts[0]
+			if sent == "" || attempt.issue != issue || !strings.Contains(attempt.body, "\n\n"+string(record.RoleMessageUndeliveredNotice)+": "+sent) ||
+				!strings.HasSuffix(attempt.body, record.MessageMarker(original)) || wantPosts == 1 && posts[0] != attempt.body {
+				t.Fatalf("the one issue attempt did not carry the refused %s request %q and original row %d's marker: %+v", kind, sent, original, attempt)
 			}
 			var stored *record.PullRequest
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {

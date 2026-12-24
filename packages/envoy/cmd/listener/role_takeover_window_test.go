@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
@@ -80,7 +81,7 @@ func TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter(t *testi
 	}
 	var letters []contracts.Envelope
 	for _, item := range reportsOn(t, rig.client(), receiptReports) {
-		if strings.HasPrefix(item.DedupeKey, receiptKeyPrefix) {
+		if strings.HasPrefix(item.DedupeKey, listenerwire.RoleReceiptKeyPrefix) {
 			t.Fatalf("the daemon holds the receipt %+v for a copy no session took, want none", item)
 		}
 		if isDeadLetter(item) && item.SourceEventID == frame.EventID {

@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -61,7 +64,14 @@ func TestNoticeRuntimeRoutesOnlyToItsRecipientOrItsIssue(t *testing.T) {
 			} else if tc.fallback {
 				wantTopics = nil
 			}
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, clock))
+			row := mustOutboxRow(t, issue, payload, clock)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				row.ID, err = records.EnqueueID(ctx, tx, row)
+				return err
+			}); err != nil {
+				t.Fatalf("enqueue the original notice row: %v", err)
+			}
 			for range 3 {
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatalf("run the notice outbox: %v", err)
@@ -80,8 +90,8 @@ func TestNoticeRuntimeRoutesOnlyToItsRecipientOrItsIssue(t *testing.T) {
 			}
 			if tc.fallback {
 				if bodies := posts[issue]; len(posts) != 1 || len(bodies) != 1 || !strings.Contains(bodies[0], reason) ||
-					!strings.Contains(bodies[0], "to the architect of LEGION-1") {
-					t.Errorf("Dispatch accepted posts %v, want one message with the notice on %s", posts, issue)
+					!strings.HasSuffix(bodies[0], record.MessageMarker(row.ID)) {
+					t.Errorf("Dispatch accepted posts %v, want one message with the original notice from row %d on %s", posts, row.ID, issue)
 				}
 			} else if len(posts) != 0 {
 				t.Errorf("a reachable recipient also got issue posts %v", posts)

@@ -802,9 +802,15 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if got := holder.Claim(); got.Pending != nil {
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
+	if _, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{
+		Token: mustClaimToken(t, pathRoot, claim.RoleArchitect), Project: "legion", Tree: pathRoot,
+		Issue: pathRoot, Role: claim.RoleArchitect, State: supervise.StateIdle, Session: "ses-design-architect",
+	}, ""); err != nil {
+		t.Fatalf("create the live architect claim: %v", err)
+	}
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	roleMessages := r.run(ofKind(record.OutboxKindRoleMessage))
 	closed := r.publishedTo(token)
 	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed: version 5 of its spec document (artifact-800)") {
 		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
@@ -816,14 +822,14 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	roleMessages = append(roleMessages, r.run(ofKind(record.OutboxKindRoleMessage))...)
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
 	r.run(startOf(pathRoot, role, true))
 	sent := r.delivered(holder)
 	r.startTurn(holder)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	roleMessages = append(roleMessages, r.run(ofKind(record.OutboxKindRoleMessage))...)
 
 	addressed := r.seenSince(mark, addressedTo(pathRoot, role, token))
 	if len(addressed) != 1 || addressed[0].kind != record.OutboxKindSupervise || !addressed[0].payload.(record.SuperviseRequest).News {
@@ -833,8 +839,10 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s's role topic carried %q, want the closed message alone", role, published)
 	}
 	for _, post := range r.posts.postsOn(pathRoot) {
-		if strings.Contains(post, "could not give this notice to the "+string(role)+" of "+pathRoot) {
-			t.Fatalf("the live %s also got a fallback post: %q", role, post)
+		for _, row := range roleMessages {
+			if strings.HasSuffix(post, record.MessageMarker(row.id)) {
+				t.Errorf("role message row %d also got a fallback post on %s: %q", row.id, pathRoot, post)
+			}
 		}
 	}
 	prompted := promptsAfter(conn, promptsBefore)

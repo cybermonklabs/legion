@@ -466,26 +466,28 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 	t.Run("C1 a controller notice with no controller registered is written on its issue", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, false)
-		id := r.queue("LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning})
+		n := record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "The plan is held for its owner."}
+		id := r.queue("LEGION-2", n)
 		r.run()
 		r.onItsIssue("LEGION-2", "held", id)
-		if posts := r.dispatch.postsOn("LEGION-2"); !strings.Contains(posts[0], "to the controller of LEGION-2") {
-			t.Fatalf("the message %q does not name the controller as the notice's recipient", posts[0])
+		if posts := r.dispatch.postsOn("LEGION-2"); !strings.Contains(posts[0], n.Reason) {
+			t.Fatalf("row %d's fallback post %q does not carry the original notice %q", id, posts[0], n.Reason)
 		}
 	})
 	t.Run("C2 a controller notice the registered controller does not take is written on its issue at the core's bound", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		r.listener.holds(string(claim.ControllerToken("legion")), "ses_other")
-		id := r.queue("LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning})
+		n := record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "The plan is held for its owner."}
+		id := r.queue("LEGION-2", n)
 		r.run()
 		r.after(noticeKeep + time.Minute)
 		r.notOnItsIssue("LEGION-2")
 		r.after(noticeLag)
 		r.run()
-		if posts := r.dispatch.postsOn("LEGION-2"); len(posts) != 1 || !strings.Contains(posts[0], "held: ") ||
-			!strings.Contains(posts[0], "to the controller of LEGION-2") || !strings.HasSuffix(posts[0], record.MessageMarker(id)) {
-			t.Fatalf("messages on LEGION-2 %q at the core's bound, want the controller's held notice written there once\nlog:\n%s", posts, r.logged.String())
+		if posts := r.dispatch.postsOn("LEGION-2"); len(posts) != 1 || !strings.HasSuffix(posts[0], record.MessageMarker(id)) ||
+			!strings.Contains(posts[0], string(n.Kind)+": "+n.Reason) {
+			t.Fatalf("messages on LEGION-2 %q at the core's bound, want row %d's original notice %q once\nlog:\n%s", posts, id, n.Reason, r.logged.String())
 		}
 		requireNoFallbackAlerts(t, r.alerts)
 	})

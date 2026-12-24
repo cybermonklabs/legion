@@ -196,7 +196,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			if how != noticeReached {
 				r.releaseReviewHold(row.Issue, m.token, row.ID)
 				var afterLaunch uint64
-				if how == noticeToIssue {
+				if how == noticeToIssue || how == noticeIssueUnavailable {
 					afterLaunch = told
 					if afterLaunch == 0 {
 						afterLaunch = prepared.Generation

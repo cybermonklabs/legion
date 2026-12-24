@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -212,10 +213,7 @@ func noticeReportSubject(project string) string {
 	return "notifications.legion." + project + ".reports"
 }
 
-const (
-	envoyDeadLetterKeyPrefix = "envoy.dead-letter."
-	envoyReceiptKeyPrefix    = "envoy.receipt."
-)
+const envoyDeadLetterKeyPrefix = "envoy.dead-letter."
 
 func decodeNoticeReport(data []byte, subject, project string, now func() time.Time) (decodedMessage, error) {
 	var envelope struct {
@@ -233,7 +231,7 @@ func decodeNoticeReport(data []byte, subject, project string, now func() time.Ti
 	var kind, rest string
 	if suffix, found := strings.CutPrefix(envelope.DedupeKey, envoyDeadLetterKeyPrefix); found {
 		kind, rest = NoticeReportExpired, suffix
-	} else if suffix, found := strings.CutPrefix(envelope.DedupeKey, envoyReceiptKeyPrefix); found {
+	} else if suffix, found := strings.CutPrefix(envelope.DedupeKey, listenerwire.RoleReceiptKeyPrefix); found {
 		kind, rest = NoticeReportTaken, suffix
 	} else {
 		return decoded, nil
@@ -256,15 +254,11 @@ func decodeNoticeReport(data []byte, subject, project string, now func() time.Ti
 	var session string
 	var takeBefore int64
 	if kind == NoticeReportTaken {
-		if bounded, ok := strings.CutPrefix(suffix, "bounded:"); ok {
-			deadline, forward, found := strings.Cut(bounded, ":")
-			ms, err := strconv.ParseInt(deadline, 10, 64)
-			if !found || forward == "" || err != nil || ms <= 0 {
-				return decoded, nil
-			}
-			takeBefore, suffix = ms, forward
+		forward, deadline, ok := listenerwire.ParseRoleReceiptSuffix(suffix)
+		if !ok {
+			return decoded, nil
 		}
-		session = noticeTakingSession(suffix)
+		takeBefore, session = deadline, noticeTakingSession(forward)
 	}
 	decoded.Fact = NoticeReport{Kind: kind, Role: role, Session: session, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID, TakeBefore: takeBefore}
 	return decoded, nil

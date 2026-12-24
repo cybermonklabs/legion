@@ -2308,9 +2308,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 				return deliveryAnswer{}, wait.Errorf("the update ask no longer has a supervised claim")
 			}
 			var answer deliveryAnswer
-			outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, opened, func(ctx context.Context) (bool, error) {
+			outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, opened, func(ctx context.Context) error {
 				answer.delivery, answer.published = r.publishKeptNotice(ctx, row, notify.RoleTopicPrefix+role, message, message, key, keep, payload.Role)
-				return false, nil
+				return nil
 			})
 			if errors.Is(err, supervise.ErrMachineBusy) {
 				return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
@@ -2320,7 +2320,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 				return deliveryAnswer{}, fmt.Errorf("publish the ask of round %s for %s: %w", payload.Round, row.Issue, err)
 			}
 			switch outcome {
-			case supervise.UpdateAskUndelivered:
+			case supervise.UpdateAskAttempted:
 				if answer.published == nil && !answer.delivery.Kept {
 					r.log.Info("outbox update ask published to the role topic", fields...)
 				}
