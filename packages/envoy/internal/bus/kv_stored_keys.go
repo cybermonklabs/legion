@@ -37,6 +37,8 @@ func (page *subjectsPage) id() string {
 	return page.Config.Metadata[StreamIDMetadataKey]
 }
 
+// HeldEntries reads live values in stored-key order. It reads a key from the
+// stream leader if the watch missed it or saw its deletion after the listing.
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc

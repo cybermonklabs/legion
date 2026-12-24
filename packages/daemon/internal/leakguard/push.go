@@ -443,7 +443,7 @@ func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update
 	}
 	out, err := g.gitFed(ctx, child{
 		dir:   req.Dir,
-		env:   parent.env,
+		env:   slices.Concat(parent.env, untranslated),
 		stdin: io.MultiReader(strings.NewReader(fed), strings.NewReader(not), strings.NewReader(parent.not)),
 	}, nil, "rev-list", "--reverse", "--parents", "--stdin")
 	if err != nil {
@@ -591,7 +591,7 @@ func short(commit string) string {
 }
 
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitWith(ctx, dir, nil, args...)
+	return g.gitFed(ctx, child{dir: dir}, nil, args...)
 }
 
 var prepushRefReadBound = 5 * time.Second
@@ -630,10 +630,6 @@ func (g *Guard) DefaultBranchRef(ctx context.Context, dir, remote string, sameRe
 	return "", nil
 }
 
-func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
-	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
-}
-
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	c.argv = gitArgv(args...)
 	return g.gitRun(ctx, c, stdout)
@@ -641,54 +637,4 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 
 func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
-}
-
-func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {
-	var stderr bytes.Buffer
-	if c.stderr == nil {
-		c.stderr = &stderr
-	} else {
-		c.stderr = io.MultiWriter(&stderr, c.stderr)
-	}
-	var status int
-	var out string
-	var err error
-	if stdout == nil {
-		status, out, err = g.run(ctx, c)
-	} else {
-		status, err = g.readOutput(ctx, c, stdout)
-	}
-	if err != nil {
-		return "", procgroup.Said(err, gitSaid(stderr.String()))
-	}
-	if status != 0 {
-		return "", gitExited("git "+gitCommand(c.argv[1:]), status, stderr.String())
-	}
-	return out, nil
-}
-
-func gitCommand(args []string) string {
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "-c":
-			i++
-		case !strings.HasPrefix(args[i], "-"):
-			return args[i]
-		}
-	}
-	return ""
-}
-
-func gitExited(what string, status int, stderr string) error {
-	return fmt.Errorf("%s exited %d: %s", what, status, gitSaid(stderr))
-}
-
-const gitErrorBytes = 4096
-
-func gitSaid(stderr string) string {
-	said, cut := redact.Tail(strings.TrimSpace(stderr), gitErrorBytes)
-	if cut == 0 {
-		return said
-	}
-	return fmt.Sprintf("(%d bytes left out) …%s", cut, said)
 }
