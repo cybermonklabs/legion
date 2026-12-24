@@ -10,10 +10,7 @@
 # is not. Through a stand-in
 # Biome: the script exits with Biome's own status; and it exits 2, never reporting the tree clean,
 # when Biome prints no summary, checks no file, or prints a size diagnostic it cannot match to a
-# file. A tree with no Biome under node_modules exits 2 too. With --design, a design finding on a
-# line the change adds fails, a legacy finding on a line the change does not touch passes (the
-# control: it fails without the changed-lines scope), and a failing design run whose findings this
-# script cannot match to lines keeps Biome's status.
+# file. A tree with no Biome under node_modules exits 2 too.
 #
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
@@ -99,10 +96,6 @@ run_check() {
   set -e
 }
 
-# design_fixture <name>: a fixture with the design lint's Biome (scripts/node_modules), a
-# biome.design.jsonc over packages/dispatch/web/src, and one plugin that reports each call
-# `designBypass(<value>)`. The configuration and the plugin are git-ignored, so the whole-tree
-# check before the design lint does not read them.
 design_fixture() {
   local root
   root=$(fixture "$1") || return 1
@@ -125,14 +118,12 @@ language js(typescript, jsx)
   register_diagnostic(span=$value, message="design/planted: a design finding this fixture plants.")
 }
 GRIT
-  # Line 3 holds the legacy finding.
   printf 'const designBypass = (value: number): number => value;\n\nexport const legacy = designBypass(1);\nexport const kept = 2;\n' \
     > "$root/packages/dispatch/web/src/legacy.ts"
   git -C "$root" add .
   echo "$root"
 }
 
-# commit <root> <message>: commits the fixture's index and prints the commit.
 commit() {
   git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
     commit -q -m "$2"

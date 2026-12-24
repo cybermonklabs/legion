@@ -21,11 +21,6 @@
 # a summary of no file checked, or it printed a size diagnostic that this script cannot match to a
 # file. A run that read nothing is never reported clean.
 #
-# With --design and LEGION_BASE_SHA, the design plugins of biome.design.jsonc then lint the Dispatch
-# web and Proof Editor files changed since that base. A plugin finding fails the check only on a
-# line the change adds or changes (a line of a `git diff -U0` hunk against the base); Biome still
-# prints each finding on a line the change does not touch, and those do not fail (INFRA-8370).
-#
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
 # CI runs it as a step of ci.yaml's pr-title job on a pull request that is not a draft, and as the
 # test target //.github/scripts:check_biome_tree, which is external, so a merge group, the train and
@@ -185,11 +180,6 @@ if "$design_changed_only"; then
     echo "check-biome-tree: design lint not applicable (base=$design_base, files=0)"
     exit 0
   fi
-  # The lines this change adds or changes: the new side of each hunk of `git diff -U0`. A design
-  # finding fails only on such a line (INFRA-8370). A finding on a line the change does not touch
-  # is the migration owners' work: Biome still prints it, and it does not fail this check. The
-  # checkout is a partial clone (fetch-main-history.sh), so the first diff fetches the base's
-  # files in one batch; then each file is read alone, so that git never quotes its path.
   literal=()
   for path in "${design_paths[@]}"; do
     literal+=(":(literal)$path")
@@ -238,13 +228,6 @@ if [[ $design_status == 0 ]] || ! "$design_changed_only"; then
   exit "$design_status"
 fi
 
-# Biome failed. It passes only where each finding that fails it (an error, or a warning under
-# --error-on-warnings) is a plugin finding on a line this change does not add or change. Each
-# diagnostic starts with a header line `<path>:<line>:<column> <category>`, and the first line
-# after it that is not blank starts with the severity's mark: `i` for an info, `!` for a warning,
-# and `×` for an error. Biome counts the errors and the warnings in its summary lines
-# `Found <n> errors.` and `Found <n> warnings.`. Where those counts are not exactly the findings
-# this loop can set aside, Biome's status stands.
 reported=0
 while IFS= read -r line; do
   if [[ $line =~ ^Found\ ([0-9]+)\ (errors?|warnings?)\.$ ]]; then
