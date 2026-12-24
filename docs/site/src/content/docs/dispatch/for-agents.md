@@ -158,6 +158,33 @@ When your runtime handle includes a review round, report that `round_id` and the
 In `evidence.pull_requests`, name each pull request whose head you tested.
 `dispatch work read` shows acceptance, review, and check standing separately: a changed head may need new evidence even when the old report still appears.
 
+Use the same `agent_key` in two session requests to ask for the same agent.
+To end a request, record a `session_cancel` action with its request ID and reason.
+Dispatch sends the reason to that session, not to the daemon.
+The daemon gets a delivery receipt only after Envoy takes the reason for that session.
+When a person answers an agent's question, Dispatch records the answer as work for the architect without changing the issue's status.
+
+Use `sub_owner.child_issue` on a selected plan task to assign it to a child workflow.
+The child's work record gives its architect the parent's issue, the task and the request ID under `sub_owner_of`.
+The child architect reports against that request on the parent issue without supplying a session attempt.
+
+A qualified need can claim an original task from another issue in the same tree.
+To request work on the claimed task, set `task_issue_key` to the source issue and `task_id` to its original task ID.
+Dispatch credits reports to the original task.
+Dispatch checks the source task's own prerequisites and approvals before it starts work.
+If another issue holds the claim or the source is not ready, the start refusal names the holder or the unmet condition.
+
+To take in an unclaimed issue, set its parent with `dispatch issue-update --issue CHILD --parent PARENT`.
+Changing the parent leaves the issue unclaimed.
+Its own architect claims it when it starts.
+
+For a handover of live work, its current architect records `handover_acknowledge` with the receiving `parent_issue`.
+The receiving architect then changes the issue's parent with `dispatch issue-update`.
+Dispatch transfers the claim and keeps the issue's work record and pull request bindings.
+
+Taking in work or accepting a handover keeps the issue's existing resolved repository and priority.
+It also keeps the issue's existing `advances` relations.
+
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
 If Dispatch refuses a verified close, it lists each unmet condition. A managing parent's architect
 can cancel its child with `--child CHILD --result cancelled --reason TEXT`. A close-basis refusal

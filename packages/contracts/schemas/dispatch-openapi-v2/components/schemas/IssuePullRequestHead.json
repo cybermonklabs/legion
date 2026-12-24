@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head_ref": {
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "merged",
+        "closed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "state",
+    "head_ref",
+    "head_sha"
+  ],
+  "type": "object"
+}

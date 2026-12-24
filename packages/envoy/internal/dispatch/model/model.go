@@ -966,7 +966,7 @@ type IssueClaim struct {
 // IssueClaimEventPayload is the payload of issue.claimed and issue.released. Claim is the
 // claim now in force (nil on a release); Previous is the claim this one replaced or cleared,
 // so a takeover names whose work was taken and the outbox can tell that session. Reason is
-// "claimed", "takeover", "forced", "released", or "closed". Repo and ResolvedRepo are the
+// "claimed", "takeover", "forced", "released", "closed", or "handover". Repo and ResolvedRepo are the
 // issue's, as on every issue event. Ancestors is the issue's parent chain, parent first up to
 // the root ([] for a root), read in the write's own transaction as IssueEventPayload's is, and
 // absent from an event written before it existed.
@@ -2882,6 +2882,9 @@ type AskAnsweredEventPayload struct {
 	AskEventPayload
 	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`
 	NamedTargets   []string   `json:"named_targets,omitempty"`
+	AskID          string     `json:"ask_id,omitempty"`
+	AskerSession   *string    `json:"asker_session,omitempty"`
+	ObligationID   *string    `json:"obligation_id,omitempty"`
 }
 
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,

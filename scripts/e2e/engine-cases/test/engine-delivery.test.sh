@@ -33,6 +33,8 @@ jq -n '
   def plan: [{type:"plan_task",id:"left",attributes:[{name:"merges",value:"true"}]},
              {type:"plan_task",id:"right",attributes:[{name:"merges",value:"true"},{name:"needs",value:"dispatch://RIG-2/artifact/plan-md#b-build"}]}];
   def content_check($p): {checks:[check($p;"yes") | .block_id = "fixture-content"]};
+  def selected: {selected_tasks:[{task_id:"left",merges:true,needs:[]},
+    {task_id:"right",merges:true,needs:[{issue_key:"RIG-2",task_id:"build"}]}]};
   def wait($state): {session_id:"architect",issue_key:"RIG-1",attempt_id:"architect-attempt",wait_id:"wait",declared_event_seq:3,
     state:$state,deadline:"2026-01-01T00:01:00Z",delivered_at:"2026-01-01T00:00:10Z",ends_on:[{type:"pull_request.finalized"}]};
   def close($id; $origin; $target; $answer; $why; $result; $actor; $basis):
@@ -68,6 +70,7 @@ jq -n '
   | .samples.fresh.receipt.deliveries = [{seq:4,event_id:"dispatch-44",session_id:"architect",
       published_destinations:["notifications.agent.architect"],published_at:10,
       payload:(delivery($l;"left";"RIG-1") + {head:$l.head.sha})}]
+  | (.samples.separate.record,.samples.child_open.record).plan = selected
 ' >"$work/green.json"
 
 mutate() { jq "$1" "$work/green.json" >"$work/control.json"; }
@@ -111,6 +114,10 @@ done
 printf '{}\n' >"$work/empty.json"
 check 3 'UNKNOWN engine-delivery:' "$work/empty.json"
 check 0 'PASS engine-delivery: rows 1–5' "$work/green.json"
+mutate 'del(.samples.fresh.receipt.before, .samples.fresh.receipt.after)'
+check 0 'PASS engine-delivery: rows 1–5' "$work/control.json"
+mutate '.samples.child_open.record.plan.selected_tasks[1].needs = []'
+check 1 'FAIL row 4:' "$work/control.json"
 
 (
   root=$(cd "$root/../.." && pwd)

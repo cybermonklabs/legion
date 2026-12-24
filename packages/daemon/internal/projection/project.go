@@ -93,7 +93,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 	}
 	place := declaredPlaces(in.Experiments)
-	slots, err := in.Store.Slots(ctx, in.Tx)
+	slots, reservations, err := admissionSlots(ctx, in.Tx, in.Store, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -195,6 +195,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 
 	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken, claimViews, showIssue)
+	unrecorded = addUnrecordedHolders(listed, unrecorded, reservations)
 
 	issueCount := len(issues) + len(unrecorded)
 	if in.Issue != "" {
@@ -394,7 +395,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			own = append(own, issue)
 		}
 	}
-	projected.Admission = api.AdmissionOf(judged.Block)
+	projected.Admission = admissionView(judged.Block, slots, reservations)
 	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
 	type bandPart struct {
 		band string
@@ -551,7 +552,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		return api.State{}, err
 	}
 	entriesByIssue := byIssue(entryRuns)
-	slots, err := in.Store.Slots(ctx, in.Tx)
+	slots, reservations, err := admissionSlots(ctx, in.Tx, in.Store, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -561,17 +562,106 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	}
 	observeProject, _ := claim.ProjectToken(in.Project)
 	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject, nil, nil)
+	addUnrecordedHolders(listed, nil, reservations)
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
 	}
-	observed := api.State{Admission: api.AdmissionOf(judged.Block), Issues: make(map[string]api.Issue, len(listed))}
+	observed := api.State{Admission: admissionView(judged.Block, slots, reservations), Issues: make(map[string]api.Issue, len(listed))}
 	for key, entry := range listed {
 		view := api.Issue{Key: key}
 		entry.putListed(&view, views)
 		observed.Issues[key] = view
 	}
 	return observed, nil
+}
+
+func admissionSlots(ctx context.Context, tx pgx.Tx, store record.Store, project string) ([]record.Slot, []record.SlotReservation, error) {
+	reservations, err := store.SlotReservations(ctx, tx, project)
+	if err != nil {
+		return nil, nil, err
+	}
+	legacy, err := store.Slots(ctx, tx)
+	if err != nil || len(reservations) == 0 {
+		return legacy, reservations, err
+	}
+	byIssue := make(map[string]record.SlotReservation, len(reservations))
+	for _, row := range reservations {
+		byIssue[row.Issue] = row
+	}
+	slots := make([]record.Slot, 0, len(legacy)+len(reservations))
+	for _, slot := range legacy {
+		row, reserved := byIssue[slot.Issue]
+		if !reserved {
+			slots = append(slots, slot)
+			continue
+		}
+		delete(byIssue, slot.Issue)
+		if row.State == record.SlotCommitted {
+			mapped := slotOfReservation(row)
+			mapped.WaitsSince = slot.WaitsSince
+			slots = append(slots, mapped)
+		}
+	}
+	for _, row := range byIssue {
+		if row.State == record.SlotCommitted {
+			slots = append(slots, slotOfReservation(row))
+		}
+	}
+	slices.SortFunc(slots, func(a, b record.Slot) int {
+		if byIndex := cmp.Compare(a.Index, b.Index); byIndex != 0 {
+			return byIndex
+		}
+		return cmp.Compare(a.Issue, b.Issue)
+	})
+	return slots, reservations, nil
+}
+
+func slotOfReservation(row record.SlotReservation) record.Slot {
+	return record.Slot{Issue: row.Issue, Index: row.Index, AdmittedAt: row.ReservedAt.UTC()}
+}
+
+func admissionView(block record.AdmissionBlock, slots []record.Slot, reservations []record.SlotReservation) api.Admission {
+	view := api.AdmissionOf(block)
+	view.Reservations = api.ReservationViews(reservations)
+	if len(reservations) == 0 {
+		return view
+	}
+	active := make(map[string]struct{}, len(view.Active)+len(reservations))
+	for _, key := range view.Active {
+		active[key] = struct{}{}
+	}
+	for _, row := range reservations {
+		if row.State == record.SlotCommitted {
+			active[row.Issue] = struct{}{}
+		}
+	}
+	view.Active = view.Active[:0]
+	for _, slot := range slots {
+		if _, show := active[slot.Issue]; show {
+			view.Active = append(view.Active, slot.Issue)
+		}
+	}
+	return view
+}
+
+func addUnrecordedHolders(listed map[string]listedIssue, unrecorded []string, reservations []record.SlotReservation) []string {
+	for _, row := range reservations {
+		if row.State != record.SlotCommitted {
+			continue
+		}
+		entry, known := listed[row.Issue]
+		if !known {
+			entry.observed.Phase = api.Unrecorded
+			unrecorded = append(unrecorded, row.Issue)
+		}
+		if entry.slot == nil {
+			slot := slotOfReservation(row)
+			entry.slot = &slot
+			listed[row.Issue] = entry
+		}
+	}
+	return unrecorded
 }
 
 type listedIssue struct {

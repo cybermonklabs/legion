@@ -42,3 +42,26 @@ func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestAHeadIsWholeInItsStoresObjectFormat(t *testing.T) {
+	sha1 := strings.Repeat("0123456789abcdef", 2) + "01234567"
+	sha256 := strings.Repeat("0123456789abcdef", 4)
+	for _, tc := range []struct {
+		format, commit string
+		want           bool
+	}{
+		{"sha1", sha1, true},
+		{"sha1", sha256, false},
+		{"sha256", sha256, true},
+		{"sha256", sha1, false},
+		{"sha256", strings.ToUpper(sha256), false},
+		{"sha256", sha256[:63] + "g", false},
+	} {
+		if got := IsHeadIn(tc.format, tc.commit); got != tc.want {
+			t.Errorf("IsHeadIn(%s, %q) = %t, want %t", tc.format, tc.commit, got, tc.want)
+		}
+	}
+	if IsHead(sha256) || !IsObjectID(sha1) || !IsObjectID(sha256) || IsObjectID(sha1[:39]) {
+		t.Error("IsHead takes only a SHA-1 head, and IsObjectID takes a whole ID of either form")
+	}
+}

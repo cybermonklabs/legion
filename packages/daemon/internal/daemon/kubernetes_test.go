@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -562,6 +563,27 @@ func TestPrepareDerivesTheWorkerStreamAddressFromWorkerStreamPort(t *testing.T) 
 				t.Errorf("prepare's worker stream address = %q, want %q (bind and worker_stream_port)", p.stream, want)
 			}
 		})
+	}
+}
+
+func TestSandboxBootInstallsRuntimeHandleResolver(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{DispatchURL: "https://dispatch.example"}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan{prompts: composer, repositories: &repositories{}}
+	var got sandbox.Options
+	o := overrides{
+		environ:            []string{},
+		editSandboxOptions: func(opts *sandbox.Options) { got = *opts },
+	}
+	if err := prepareSandbox(cfg, o, sandboxReads{}, &p); err != nil {
+		t.Fatal(err)
+	}
+	if got.SessionWork.Resolver == nil || got.SessionWork.Prompts != p.prompts {
+		t.Fatalf("Sandbox boot did not install its configured session resolver and prompts: %+v", got.SessionWork)
 	}
 }
 

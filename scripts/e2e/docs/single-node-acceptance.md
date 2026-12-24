@@ -33,9 +33,12 @@ Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-s
 Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
-The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
-An operator's `NATS_AUTH=broker` would make a pane trade an identity the rig does not issue. Only `engine-events` sets NATS permissions for its proof users; the other scenarios continue without credentials.
-No process the run starts inherits an App credential: the two broker secrets and their read profiles, a review App key command or key, and every `*PRIVATE_KEY*` variable ([`lib/github-apps.sh`](lib/github-apps.md#libgithub-appssh)'s `app_credential_unsets`).
+The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it;
+the driver keeps them, since its `gh` is the proof human.
+An operator's `NATS_AUTH=broker` would make a pane trade an identity the rig does not issue.
+Only `engine-events` sets NATS permissions for its proof users; the other scenarios continue without credentials.
+No process the run starts inherits an App credential:
+the two broker secrets and their read profiles, a review App key command or key, and every `*PRIVATE_KEY*` variable ([`lib/github-apps.sh`](lib/github-apps.md#libgithub-appssh)'s `app_credential_unsets`).
 
 ## The scenarios
 
@@ -49,6 +52,7 @@ No process the run starts inherits an App credential: the two broker secrets and
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
+
 - `engine-events`: set a scratch issue to `todo`, read the typed event with the daemon broker identity, and prove the daemon and monitor NATS users see the same event while the daemon user without the engine subscription is refused.
 
 - [`architect-a2`](lib/architect-a2.md): one planned implementation step and one pull request to `main`.
@@ -78,7 +82,8 @@ A run whose plan registers fails when the issue does not reach `done` within 90 
 
 - The role Apps: both take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
   The implement App defaults to the deployment's own (`lib/github-apps.sh`), or `SINGLE_NODE_IMPLEMENT_APP_ID` and `SINGLE_NODE_IMPLEMENT_APP_SECRET`.
-  `two-merges` and `counter-control` also require a distinct review App (`SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET`). `engine-events` uses the implement App alone.
+  `two-merges` and `counter-control` also require a distinct review App (`SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET`).
+  `engine-events` uses the implement App alone.
   The rig proves the selected Apps against GitHub before it writes anything.
 
 - `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).

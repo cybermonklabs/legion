@@ -1,0 +1,49 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "admission.reservations",
+        "admission.reservations.*",
+        "admission.reservations.*.issue",
+        "admission.reservations.*.project",
+        "admission.reservations.*.requestId",
+        "admission.reservations.*.reservationId",
+        "admission.reservations.*.reservedAt",
+        "admission.reservations.*.route",
+        "admission.reservations.*.runEpoch",
+        "admission.reservations.*.state"
+      ],
+      "addValues": {
+        "admission.reservations.*.route": [
+          "grant",
+          "status_only"
+        ],
+        "admission.reservations.*.state": [
+          "committed",
+          "pending"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "admission.reservations.*.route",
+      "values": [
+        "grant",
+        "status_only"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "admission.reservations.*.state",
+      "values": [
+        "committed",
+        "pending"
+      ]
+    }
+  ]
+}

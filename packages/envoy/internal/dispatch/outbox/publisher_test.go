@@ -402,6 +402,45 @@ func TestEngineOnlyIssueFactNeverPublishesOnOrdinaryTopics(t *testing.T) {
 	}
 }
 
+func TestEngineProjectionDoesNotCarryIssueEnvelopeReplyMetadata(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	const asker = "session-asked"
+	const ask = "c7670420-d678-4119-bdac-7d1ff7039e82"
+	var engine engineevent.AskAnsweredEngine
+	engine.RunEpoch, engine.Mode, engine.ModeEpoch = 1, "a2", 1
+	engine.Payload.AskID, engine.Payload.AskerSession = ask, new(asker)
+	row := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: asker},
+		Payload: map[string]any{"id": ask, "question": "Owner-only question"},
+		Engine:  engine,
+	})
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, broker)
+	defer stop()
+	waitFor(t, "both answer projections published", func() bool { return publishedAt(t, database, row.ID) != nil })
+	var engineSeen, ownerSeen bool
+	for _, got := range publisher.all() {
+		switch got.Topic {
+		case "notifications.dispatch.engine.TT.T-1.ask.answered":
+			engineSeen = true
+			if got.SourceSession != "" || got.InReplyTo != "" || got.PayloadSummary != "" || !strings.Contains(got.Payload, asker) {
+				t.Errorf("engine transport carried owner metadata or lost its typed payload: %+v", got)
+			}
+		case "notifications.dispatch.issue.TT.T-1.ask.answered":
+			ownerSeen = true
+			if got.InReplyTo != ask || got.SourceSession != asker || !strings.Contains(got.Payload, "Owner-only question") {
+				t.Errorf("ordinary transport lost its thread or author: %+v", got)
+			}
+		}
+	}
+	if !engineSeen || !ownerSeen {
+		t.Fatalf("missing answer projection: engine=%t owner=%t", engineSeen, ownerSeen)
+	}
+}
+
 func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

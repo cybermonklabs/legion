@@ -267,7 +267,10 @@ test("an A2 worker can report, declare a wait and read the build", () => {
   expect(op).toMatchObject({ enum: ["report", "declare_wait", "read_build"] });
 });
 
-test("an A2 report retries the same request under the pane's own Dispatch identity", async () => {
+test.each([
+  ["implementer", null],
+  ["reviewer", "daf2c200-6e1a-4325-8cf4-036378c5e782"],
+] as const)("A2 %s report replays its launch identity", async (role, round) => {
   const writes: string[] = [];
   const request = "e115361e-9b32-48bd-a1d2-15ffe72d7132";
   const attempt = "0149118c-5d06-43bb-8027-50f529d29856";
@@ -316,23 +319,35 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
     dispatch: async () => client,
-    session: () => claimSession("implementer"),
+    session: () => claimSession(role),
     env: {
       LEGION_ISSUE_MODE: "a2",
-      LEGION_ROLE: "implementer",
+      LEGION_ROLE: role,
       LEGION_SESSION_REQUEST_ID: request,
       LEGION_SESSION_ATTEMPT: attempt,
       LEGION_RUN_EPOCH: "3",
       LEGION_MODE_EPOCH: "2",
+      ...(round ? { LEGION_REVIEW_ROUND_ID: round } : {}),
     },
   });
   const args = {
     op: "report",
-    outcome: "done",
+    outcome: round ? "pass" : "done",
     summary: "Sent the work.",
     evidence: {
       end_commit: "1111111111111111111111111111111111111111",
       link: "https://example.com/proof",
+      ...(round
+        ? {
+            pull_requests: [
+              {
+                repo: "acme/widgets",
+                number: 42,
+                head: "1111111111111111111111111111111111111111",
+              },
+            ],
+          }
+        : {}),
     },
   };
   expect((await tool.execute("", args, undefined, undefined, context())).isError).toBe(true);
@@ -348,7 +363,12 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
     expected_revision: 7,
     run_epoch: 3,
     mode_epoch: 2,
-    evidence: { start_commit: null, end_commit: args.evidence.end_commit, pull_requests: [] },
+    round_id: round,
+    evidence: {
+      start_commit: null,
+      end_commit: args.evidence.end_commit,
+      pull_requests: args.evidence.pull_requests ?? [],
+    },
   });
   const refused = await tool.execute(
     "",
@@ -2974,11 +2994,22 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
   });
 }
 
-test("an A2 architect declares a typed obligation wait", async () => {
+test.each([
+  { type: "work.obligation_opened" },
+  { type: "ask.answered", id: "1494c83a-cac2-4353-b228-ca237830e649" },
+  { type: "issue.status_changed", id: "LEGION-209" },
+  { type: "review.ready_changed", id: "1494c83a-cac2-4353-b228-ca237830e650" },
+  { type: "evidence.standing_changed", id: "1494c83a-cac2-4353-b228-ca237830e651" },
+  {
+    type: "session.fact_recorded",
+    request_id: "1494c83a-cac2-4353-b228-ca237830e652",
+    state: "running",
+  },
+])("an A2 architect declares a $type wait", async (predicate) => {
   const active = claimSession("architect");
   if (active.kind !== "architect") throw new Error("the fixture must hold an architect claim");
   const golden = waitGolden();
-  const endsOn = [{ type: "work.obligation_opened" }];
+  const endsOn = [predicate];
   const waitId = "wait-for-worker-report";
   const posted: unknown[] = [];
   const client = createLegionDaemonClient("http://daemon.test", {
@@ -3011,7 +3042,8 @@ test("an A2 architect declares a typed obligation wait", async () => {
     waitId,
     endsOn,
   };
-  expect((tool.parameters as z.ZodType).safeParse(params).success).toBe(true);
+  const schema = tool.parameters as z.ZodType;
+  expect(schema.parse(params)).toEqual(params);
   const answer = await tool.execute("", params, undefined, undefined, context());
   expect(answer.isError).not.toBe(true);
   expect(posted).toEqual([
@@ -3025,10 +3057,9 @@ test("an A2 architect declares a typed obligation wait", async () => {
       endsOn,
     },
   ]);
-  expect(declared).toEqual([waitId]);
-  const { waitId: _id, endsOn: _predicates, ...clockOnly } = params;
+  expect(declared).toEqual([]);
+  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
   for (const invalid of [
-    clockOnly,
     { ...clockOnly, endsOn },
     { ...clockOnly, waitId },
     { ...params, endsOn: [] },
@@ -3037,6 +3068,18 @@ test("an A2 architect declares a typed obligation wait", async () => {
     expect(rejected.isError).toBe(true);
   }
   expect(posted).toHaveLength(1);
+  expect(schema.parse(clockOnly)).toEqual(clockOnly);
+  const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
+  expect(clockAnswer.isError).not.toBe(true);
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual({
+    claimToken: active.claimToken,
+    sessionId: active.sessionID,
+    secret: active.secret,
+    waitingOn: "a deadline",
+    wakeAt: golden.wait.wakeAt,
+  });
+  expect(declared).toEqual([]);
 });
 
 test("declare_wait tells the host of no wait while the daemon has not answered, then of the wait the daemon recorded", async () => {

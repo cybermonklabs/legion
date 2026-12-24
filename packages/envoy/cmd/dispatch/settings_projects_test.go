@@ -166,4 +166,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME: the rule is on=%t (%v), want the rule on and no error", rule.On(), err)
 		}
 	},
+	"DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS": func(t *testing.T) {
+		const setting = "DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS"
+		if boot := resolveWith(t, map[string]string{setting: " BETA, ACME , BETA "}); !slices.Equal(boot.BlockerPolicyKeys, []string{"BETA", "ACME"}) {
+			t.Errorf("configured %s = %q, want [BETA ACME]", setting, boot.BlockerPolicyKeys)
+		}
+		for _, overrides := range []map[string]string{{}, {setting: " "}} {
+			if boot := resolveWith(t, overrides); boot.BlockerPolicyKeys != nil {
+				t.Errorf("%v: configured %s = %q, want no project", overrides, setting, boot.BlockerPolicyKeys)
+			}
+		}
+		for _, value := range []string{"acme", "ACME,,BETA", "ACME BETA"} {
+			refusedWith(t, map[string]string{setting: value}, setting)
+		}
+	},
 })

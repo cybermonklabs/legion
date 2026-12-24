@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
@@ -178,6 +177,8 @@ var tossedKeys = map[string]string{
 }
 
 var warnedKeys = map[string]string{
+	"admission_p0_bound":         "remove this key from legion.yaml",
+	"blocker_merge_ends_wait":    "Dispatch owns the blocker policy; remove this key from legion.yaml",
 	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
 	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -206,7 +207,6 @@ type fileConfig struct {
 	PostgresDSN      *string
 	StateDir         *string
 	AdmissionCap     *int
-	AdmissionP0Bound *int
 	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
@@ -217,8 +217,6 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
-
-	BlockerMergeEndsWait *bool
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -1053,12 +1051,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.AdmissionCap < 1 {
 		return Config{}, errors.New("admission_cap must be a positive integer")
 	}
-	if file.AdmissionP0Bound != nil {
-		if !store.ValidP0Bound(*file.AdmissionP0Bound) {
-			return Config{}, fmt.Errorf("admission_p0_bound must be %s, or left out for no bound", store.P0BoundRange)
-		}
-		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
-	}
 	cfg.FactScope = FactScopeTree
 	if file.FactScope != nil {
 		if *file.FactScope != FactScopeTree && *file.FactScope != FactScopeSerial {
@@ -1095,7 +1087,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
-	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}

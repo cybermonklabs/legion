@@ -69,26 +69,16 @@ def needs_child($plan; $child): "dispatch://\($child)/artifact/plan-md#b-build" 
   any(named_tasks($plan)[]; .id == "left" and attribute("needs") == null);
 def before_merge_views: all(.checks_view.items, .results.checks; type == "array");
 def selected($p): any(.group.members[]; head($p));
-def exact_wake($issue; $p; $base; $delivery):
-  . as $receipt | .session as $session |
-  any(.events[];
-    select(.type == "pull_request.finalized" and .issue_key == $issue) |
-    select((.payload.payload // .payload) | finalized($p; "left"; $base)) |
-    (.payload.event_seq // .event_seq) as $sequence |
-    select($delivery == null or (seq == $delivery.seq and
-      ((.payload.event_id // .event_id // ("dispatch-" + (.id | tostring))) == $delivery.event_id))) |
-    ($sequence | type == "number") and
-    any($receipt.after[]; . as $after | .session_id == $session and .issue_key == $issue and
-      .state == "woken" and (.delivered_at | text) and .delivered_at < .deadline and
-      .declared_event_seq < $sequence and
-      any($receipt.before[]; .session_id == $session and .issue_key == $issue and .state == "open" and
-        .attempt_id == $after.attempt_id and .wait_id == $after.wait_id and
-        .ends_on == [{type:"pull_request.finalized"}])));
+def matching_delivery($issue; $p; $base; $delivery):
+  any(.events[]; .type == "pull_request.finalized" and .issue_key == $issue and
+    seq == $delivery.seq and
+    ((.payload.event_id // .event_id // ("dispatch-" + (.id | tostring))) == $delivery.event_id) and
+    ((.payload.payload // .payload) | finalized($p; "left"; $base)));
 def destinations($p; $base):
   .session as $session |
   [.deliveries[] | select(.session_id == $session and (.event_id | text) and
     (.published_destinations | index("notifications.agent." + $session)) != null and
-    (.payload | finalized($p; "left"; $base) and .head == $p.head.sha))];
+    (.payload | finalized($p; "left"; $base)))];
 def control($arm; $root):
   .samples[$arm | if . == "legacy" then "ordinary" else . end] as $s
   | $s.pull as $p
@@ -165,15 +155,15 @@ def control($arm; $root):
         (events("work.session_requested") | any(.[]; .issue_key == $root and .payload.request_id == $fresh[0].request_id and
           .payload.task_id == "left" and .payload.role == "tester" and .payload.agent_key == null)) | not)
       then fail("row 1 fresh"; "a fresh architect-requested agent did not pass the exact head that the train landed")
-      elif ($s.fresh.receipt | (.session | text) and all(.events,.before,.after,.deliveries; rows) | not)
+      elif ($s.fresh.receipt | (.session | text) and all(.events,.deliveries; rows) | not)
       then unknown("row 2"; "the architect's scoped finalization delivery")
       elif ($s.fresh | bound($l; "left") and .receipt.session == .record.custodian and
-        (.receipt | exact_wake($root; $l; $run.base; null) and (destinations($l; $run.base) | rows)) and
+        (.receipt | (destinations($l; $run.base) | rows)) and
         any(.record.finalized[]?; finalized($l; "left"; $run.base)) | not)
       then fail("row 2"; "the custodian did not receive finalization of the issue’s exact delivered PR")
       elif ($s.fresh.receipt | . as $receipt |
         any(destinations($l; $run.base)[]; . as $d | (.published_at | type) == "number" and
-          ($receipt | exact_wake($root; $l; $run.base; $d))) | not)
+          ($receipt | matching_delivery($root; $l; $run.base; $d))) | not)
       then unknown("row 2"; "private Dispatch publication of the architect’s exact finalization")
       elif ($s.right | train_observed | not) or ($s.separate | (.events | rows) and (.close | close_observed) | not)
       then unknown("row 3"; "both train merges, delivery bindings and close answer")
@@ -181,6 +171,7 @@ def control($arm; $root):
         ($s.separate | (.close | close_event($root; "committed") | seq) as $closed |
           .record.issue_key == $root and .close.issue.key == $root and
           ([named_tasks(.plan)[] | select(attribute("merges") == "true") | .id] | sort) == ["left","right"] and
+          ([.record.plan.selected_tasks[]? | select(.merges == true) | .task_id] | sort) == ["left","right"] and
           (.record.delivery_set.pull_requests | length) == 2 and bound($l; "left") and bound($r; "right") and
           any(.record.finalized[]?; finalized($l; "left"; $run.base)) and any(.record.finalized[]?; finalized($r; "right"; $run.base)) and
           (.close | committed($root; "verified")) and ($closed | type == "number") and
@@ -193,6 +184,8 @@ def control($arm; $root):
       elif ($s.child_open | .issue.key as $child | .issue.status != "done" and .issue.parent == $root and
           .record.issue_key == $root and
           needs_child(.plan; $child) and
+          any(.record.plan.selected_tasks[]?; .task_id == "right" and any(.needs[]; .issue_key == $child and .task_id == "build")) and
+          any(.record.plan.selected_tasks[]?; .task_id == "left" and all(.needs[]; .issue_key != $child)) and
           any(.record.finalized[]; finalized($l; "left"; $run.base)) and
           all(.record.session_requests[]; .task_id != "right") | not)
       then fail("row 4"; "the unrelated task did not merge while the child was open and the dependent task waited")

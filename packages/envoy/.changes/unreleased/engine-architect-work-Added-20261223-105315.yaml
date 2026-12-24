@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    Dispatch records cancellation reasons for the assigned session, makes an architect's work
+    record reflect answered questions, and keeps a child architect's report or a claimed task's
+    work attached to the original task. An unclaimed issue stays unclaimed when an architect
+    takes it in, so its own architect can start and report to the parent.
+    Taking in work and acknowledged handovers keep the issue's resolved repository,
+    resolved priority, and existing advances when the parent changes.
+time: 2026-12-23T10:53:15Z
+custom:
+    Issue: INFRA-3570

@@ -2,6 +2,8 @@ package shimwire
 
 import "strings"
 
+const ReviewRoundVariable = "LEGION_REVIEW_ROUND_ID"
+
 const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
 
 const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"

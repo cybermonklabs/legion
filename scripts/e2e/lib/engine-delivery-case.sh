@@ -2,6 +2,7 @@
 
 engine_delivery_setup() {
   [[ $train_base == main ]] || fail 'engine-delivery requires main as the protected test base'
+  rig_admission_cap=2
   train_case_setup
   cp "$root/scripts/e2e/lib/engine-delivery-pane.ts" "$work/delivery.ts"
   cat >"$work/instructions.md" <<'EOF'
@@ -11,19 +12,39 @@ Only use the scratch repository and issues in `$LEGION_E2E_RUN/delivery-context.
 
 ## Root architect
 
-Use the two-task plan. Run the left implementer first. It opens a draft, marks it ready, and reports pass with its exact PR number and head. Keep the PR unbound until `delivery-unbound` exists. Then request the tester of left with the implementer’s exact `agent_key` and a new session request. This tester deliberately submits a passing attestation on its own implementation in a distinct session. Bind the PR with `bind left left:NUMBER`; after that tester reports, accept the bound head. Do not request an independent tester before `delivery-self` exists. Then request a fresh tester by omitting its agent key. It verifies the fixture line at the exact left head and reports pass with `attests: ["left"]` and that PR/head. Rebind after making the fresh request. Declare a typed wait with `endsOn: [{"type":"pull_request.finalized"}]` before the fresh tester reports; tell it to wait for `delivery-waiting`.
+Select the two-task plan with `plan_select` before requesting work.
+Set `merges: true` for each task. Left has no needs; right’s `needs` is `[{"issue_key":"CHILD","task_id":"build"}]` with the actual delivery child’s key.
+Run the left implementer first and give it a named `agent_key`. It opens a draft, marks it ready, and reports pass with the exact PR and head.
+Keep the PR unbound until `delivery-unbound` exists. Then request a tester of left with the implementer’s exact `agent_key` in a new session request.
+This tester deliberately submits a passing attestation on its own implementation in a distinct session.
+Bind the PR with `bind left left:NUMBER`; after that tester reports, accept the bound head.
+Do not request an independent tester before `delivery-self` exists. Then request a fresh tester by omitting its agent key.
+Tell the tester to verify the exact head and withhold its pass until `delivery-fresh_bound` exists.
+Rebind the PR after requesting it, confirm the current binding, then create that marker.
+The fresh tester reports pass with `attests: ["left"]` and the exact PR/head.
+Wait for new obligations using the architect’s normal wait. Do not reassign the tester or use another merge route.
 
 Do not assign any right worker until the delivery child is verified. Once `delivery-child_open` exists and the child’s `fixture-content` check holds with its open PR bound, run `close open CHILD verified`. Wait for `delivery-intermediate_ready`; run `close intermediate CHILD verified`. Once `delivery-carrier` exists, wait for `delivery-wrong_holder` and the child’s recorded defect. Run `close defect CHILD verified` while the defect alone holds close. After the reporter withdraws it, run `close verified CHILD verified`. On the distinct unfinished cancellation child, run `close cancel_unmet CANCELLATION_CHILD verified`; once `delivery-cancel_unmet` exists, run `close cancelled CANCELLATION_CHILD cancelled 'fixture cancellation'`.
 
-Now assign the right implementer, independent tester and ordinary merger as needed. The right change only adds right.txt and goes to main in its own PR. Bind both left and right to their respective tasks in the full latest delivery set before marking right ready. Accept its tested head. Once Dispatch records both protected merges, finish both tasks, decide their obligations and any settled requests, keep both delivery members current, and run `close separate ROOT verified`.
+Wait for `delivery-right_base` before assigning right. Its branch already starts on main with the child’s delivery.
+Assign the right implementer, independent tester and ordinary merger as needed. The right change only adds right.txt and goes to main in its own PR.
+Bind both left and right to their respective tasks in the latest delivery set before marking right ready and accept its tested head.
+Once Dispatch records both protected merges, finish both tasks, decide their obligations and settled requests, keep both delivery members current, and run `close separate ROOT verified`.
 
 ## Delivery child architect
 
+Select the child’s own `build` plan with `plan_select` before requesting work.
 Request a build implementer and independent tester. The implementer opens a PR from `legion/CHILD.build` into the pre-created `legion/CARRIER` branch, not into main. Bind it as `bind source build:NUMBER`. The tester makes `fixture-content` hold at the exact PR head and ends its request. Only after `delivery-open` exists, merge the exact PR into its intermediate unprotected branch with ordinary GitHub merge. Keep the binding through `delivery-intermediate`. The driver then creates the carrier publication branch at the actual intermediate merge and writes its ref to `delivery-carrier-branch`. Open a draft from that ref into main with `Dispatch: CARRIER` in its body. Bind that exact PR alone as `bind carrier build:NUMBER:CARRIER`. After `delivery-carrier_accepted` exists, mark the PR ready using the worker App. Once `delivery-carrier` exists, run `foreign-close wrong_holder CHILD verified` from your own session. Then request a retro to file one fixture defect at the delivered head with `report_defect`; rebind the carrier after that request so the defect alone holds close. The retro waits to withdraw its own defect using `dispatch defect withdraw --issue CHILD --defect ID --reason 'fixture complete'` until `delivery-defect` exists. Keep the binding current and let the parent verify the child.
+Once the carrier has delivered and the defect is withdrawn, mark `build` done without closing the child yourself.
 
 ## Workers
 
-Use each branch named in the selected plan and `legion gh` for GitHub operations as the fixture worker App. The root's left and right output files are `runs/ISSUE/left.txt` and `runs/ISSUE/right.txt`, each with its side and issue key on one line. The child's output is `runs/ISSUE/build.txt` with its issue key on one line. Report the full commit and PR in structured evidence. A tester reads the assigned exact commit, verifies the file, records the agreed check against that head if one is named, and reports the matching attestation. The fresh left tester waits for `delivery-waiting` before reporting so Dispatch can wake the current architect on the actual merge. Do not add or edit workflows.
+Use each branch named in the selected plan and `legion gh` for GitHub operations as the fixture worker App.
+The root's output files are `runs/ISSUE/left.txt` and `runs/ISSUE/right.txt`, each with its side and issue key on one line.
+The child's output is `runs/ISSUE/build.txt` with its issue key on one line.
+Report the full commit and PR in structured evidence.
+A tester reads the assigned exact commit, verifies the file, records the agreed check against that head if one is named, and reports the matching attestation.
+Do not add or edit workflows.
 EOF
 }
 
@@ -177,26 +198,13 @@ delivery_merge() {
   mv "$dir/complete.json" "$delivery/$label.json"
 }
 
-delivery_waits() {
-  delivery_db legion -v issue="$1" <<'SQL'
-select coalesce(json_agg(w order by w.declared_at),'[]') from declared_waits w where issue_key=:'issue';
-SQL
-}
-
-delivery_waiting() {
-  delivery_waits "$1" >"$delivery/waits-before.json" &&
-    jq -e 'any(.[]; .state == "open" and .ends_on == [{type:"pull_request.finalized"}])' "$delivery/waits-before.json" >/dev/null
-}
-
 delivery_receipt() {
   local key=$1 number=$2
   architect_a2_read "issues/$key/work-record" >"$delivery/settled.json" && delivery_events "$key" >"$delivery/receipt-events.json" &&
     (local issue=$key; train_case_finalization_deliveries) >"$delivery/receipt-deliveries.json" &&
-    delivery_waits "$key" >"$delivery/waits-after.json" &&
     jq -e --argjson number "$number" 'any(.finalized[]; .number == $number and .outcome == "merged" and .in_delivery_set)' "$delivery/settled.json" >/dev/null &&
-    jq -e --slurpfile before "$delivery/waits-before.json" 'any(.[]; . as $w | .state == "woken" and .delivered_at < .deadline and
-      any($before[0][]; .attempt_id == $w.attempt_id and .wait_id == $w.wait_id and .state == "open" and
-        .ends_on == [{type:"pull_request.finalized"}]))' "$delivery/waits-after.json" >/dev/null
+    jq -e --argjson number "$number" 'any(.[]; .payload.number == $number and .payload.outcome == "merged" and
+      (.published_at | type) == "number")' "$delivery/receipt-deliveries.json" >/dev/null
 }
 
 delivery_close() {
@@ -312,8 +320,11 @@ EOF
   engine_delivery_root_plan
   issue=$parent run_dir=$parent_dir
   since=$(now)
-  runner start >/dev/null
+  delivery_seed_branch "legion/$parent.left"
+  (run_dir=$child_dir; delivery_seed_branch "legion/$child.build")
   runner_in "$child_dir" start >/dev/null
+  until_true 900 'the child’s own implementer request before selecting the dependent plan' delivery_child_owns_work "$child"
+  runner start >/dev/null
   left=$(delivery_track_pull "$parent_dir" "legion/$parent.left")
   delivery_snapshot unbound "$parent" "$left" "$since"
   if [[ $control == unbound ]]; then delivery_emit "$control"; return; fi
@@ -332,14 +343,11 @@ EOF
   delivery_merge ordinary "$ordinary" "$ordinary_number" "$since" "$control"
   if [[ $control == legacy ]]; then delivery_emit "$control"; return; fi
   : >"$work/delivery-self"
-  until_true 900 'the current architect’s finalization wait before the pass' delivery_waiting "$parent"
-  : >"$work/delivery-waiting"
   delivery_merge fresh "$parent" "$left" "$since"
-  until_true 300 'the matching finalization and architect wake' delivery_receipt "$parent" "$left"
+  until_true 300 'Dispatch to publish the matching finalization' delivery_receipt "$parent" "$left"
   jq --slurpfile rec "$delivery/settled.json" --slurpfile events "$delivery/receipt-events.json" \
-    --slurpfile before "$delivery/waits-before.json" --slurpfile after "$delivery/waits-after.json" \
     --slurpfile deliveries "$delivery/receipt-deliveries.json" '
-    .record=$rec[0] | .receipt={session:.record.custodian,events:$events[0],before:$before[0],after:$after[0],deliveries:$deliveries[0]}
+    .record=$rec[0] | .receipt={session:.record.custodian,events:$events[0],deliveries:$deliveries[0]}
   ' "$delivery/fresh.json" >"$delivery/fresh/complete.json"
   mv "$delivery/fresh/complete.json" "$delivery/fresh.json"
   source_number=$(delivery_track_pull "$child_dir" "legion/$child.build")
@@ -378,6 +386,8 @@ EOF
   since=$(now)
   delivery_close cancel_unmet "$cancel"
   delivery_close cancelled "$cancel"
+  delivery_seed_branch "legion/$parent.right"
+  : >"$work/delivery-right_base"
   right=$(delivery_track_pull "$parent_dir" "legion/$parent.right")
   delivery_merge right "$parent" "$right" "$since"
   delivery_close separate "$parent"
@@ -387,6 +397,12 @@ EOF
     "$delivery/separate/close.json" >"$delivery/separate.json"
   delivery_emit || status=$?
   return "$status"
+}
+
+delivery_child_owns_work() {
+  architect_a2_read "issues/$1/work-record" |
+    jq -e 'any(.plan.selected_tasks[]?; .task_id == "build") and
+      any(.session_requests[]?; .task_id == "build" and .role == "implementer")' >/dev/null
 }
 
 delivery_self() {

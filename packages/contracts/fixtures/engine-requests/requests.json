@@ -15,6 +15,7 @@
       "run_epoch": 1,
       "mode_epoch": 1,
       "expected_revision": 1,
+      "eligibility_revision": 1,
       "authority_epoch": null,
       "slot_reservation_id": "slot-1",
       "experiment": { "experiment_id": "default-steps", "group": 2 }
@@ -24,6 +25,7 @@
       "run_epoch": 1,
       "mode_epoch": 1,
       "expected_revision": 1,
+      "eligibility_revision": 2,
       "authority_epoch": null,
       "slot_reservation_id": "slot-2",
       "experiment": null

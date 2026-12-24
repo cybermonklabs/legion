@@ -200,6 +200,9 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
 		answered, sessionID,
 	))
+	if err == nil && m.message.IssueKey == nil && row.State == model.DeliveryStateSent {
+		_, err = m.s.appendCancelDeliveryReceipt(ctx, tx, row)
+	}
 	return m.settled(row), err
 }
 

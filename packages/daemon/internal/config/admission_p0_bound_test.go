@@ -5,24 +5,25 @@ import (
 	"testing"
 )
 
-func TestAdmissionP0BoundReadsAPositiveIntegerAndRefusesLess(t *testing.T) {
-	t.Run("2", func(t *testing.T) {
-		cfg, err := Load(writeConfigFile(t, minimalFile+"admission_p0_bound: 2\n"), noEnv)
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		if cfg.AdmissionP0Bound == nil || *cfg.AdmissionP0Bound != 2 {
-			t.Fatalf("AdmissionP0Bound = %v, want 2", cfg.AdmissionP0Bound)
-		}
-	})
-	for _, value := range []string{"0", "-1", "two", "2147483648"} {
-		t.Run(value, func(t *testing.T) {
-			_, err := Load(writeConfigFile(t, minimalFile+"admission_p0_bound: "+value+"\n"), noEnv)
-			if err == nil {
-				t.Fatalf("Load took admission_p0_bound: %s, want a refusal naming the key", value)
+func TestRetiredP0BoundWarnsAndDoesNotSetAdmission(t *testing.T) {
+	for _, row := range []struct {
+		cap, bound string
+		wantCap    int
+	}{
+		{"12", "70", 12}, {"51", "23", 51}, {"10", "1", 10}, {"24", "2", 24},
+		{"3", "{unparsed: value}", 3},
+	} {
+		t.Run(row.bound, func(t *testing.T) {
+			body := minimalFile + "admission_cap: " + row.cap + "\nadmission_p0_bound: " + row.bound + "\n"
+			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !strings.Contains(err.Error(), "admission_p0_bound") {
-				t.Fatalf("Load error = %q, want it to name admission_p0_bound", err.Error())
+			if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], "setting admission_p0_bound changes nothing:") {
+				t.Errorf("Warnings = %q, want one warning that admission_p0_bound is ignored", cfg.Warnings)
+			}
+			if cfg.AdmissionCap != row.wantCap || cfg.AdmissionP0Bound != nil {
+				t.Errorf("admission cap = %d, P0 bound = %v; want cap %d and no configured P0 bound", cfg.AdmissionCap, cfg.AdmissionP0Bound, row.wantCap)
 			}
 		})
 	}

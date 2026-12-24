@@ -36,7 +36,6 @@ type virtualCopy struct {
 
 func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
 	cloneDir := workspace.Clone
-	workspaceName := filepath.Base(workspace.Dir)
 	remote := workspace.Bookmark + "@origin"
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
 	if err != nil {
@@ -102,6 +101,12 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
 		}
 	}
+	return registerWorkspace(ctx, run, workspace, revision, virtual)
+}
+
+func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string, virtual *virtualCopy) error {
+	cloneDir := workspace.Clone
+	workspaceName := filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
@@ -350,19 +355,28 @@ const removingSuffix = ".removing"
 func removingPath(dir string) string { return dir + removingSuffix }
 
 func RemoveIssue(ctx context.Context, run Runner, issue Workspace, store sync.Locker) error {
-	copies, err := TaskCopies(issue)
+	return removeIssue(ctx, run, issue, store, false)
+}
+
+func removeIssue(ctx context.Context, run Runner, issue Workspace, store sync.Locker, discard bool) error {
+	copies, err := issueCopies(issue, true)
 	if err != nil {
 		return err
 	}
-	for _, task := range copies {
-		if err := Remove(ctx, run, task, store); err != nil {
-			return fmt.Errorf("remove the working copy %s of a task of %s: %w", task.Dir, issue.Bookmark, err)
+	for _, copy := range copies {
+		part := strings.TrimPrefix(copy.Dir, issue.Dir+".")
+		if err := remove(ctx, run, copy, store, discard || isSessionCopyPart(part)); err != nil {
+			return fmt.Errorf("remove working copy %s of %s: %w", copy.Dir, issue.Bookmark, err)
 		}
 	}
-	return Remove(ctx, run, issue, store)
+	return remove(ctx, run, issue, store, discard)
 }
 
 func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Locker) error {
+	return remove(ctx, run, workspace, store, false)
+}
+
+func remove(ctx context.Context, run Runner, workspace Workspace, store sync.Locker, discard bool) error {
 	if !located(workspace) {
 		return fmt.Errorf("workspace to remove (%#v) is not a workspace Location names", workspace)
 	}
@@ -389,7 +403,7 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 			return err
 		}
 	}
-	if registered {
+	if registered && !discard {
 		own, err := runCheckedOnClone(ctx, run, cloneDir, "log", "-r", ownCommitsRevset(workspaceName), "--no-graph", "-T", `commit_id ++ "\n"`)
 		if err != nil {
 			return err
@@ -430,5 +444,6 @@ func workspaceRegistered(ctx context.Context, run Runner, cloneDir, workspaceNam
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(nonEmptyLines(out.Stdout), workspaceName), nil
+	names := nonEmptyLines(out.Stdout)
+	return slices.Contains(names, workspaceName) || slices.Contains(names, jjString(workspaceName)), nil
 }

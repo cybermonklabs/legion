@@ -1,9 +1,14 @@
 package runtime
 
-import "strconv"
+import (
+	"strconv"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
 
 const (
 	IssueModeVariable      = "LEGION_ISSUE_MODE"
+	ArchitectKindVariable  = "LEGION_ARCHITECT_KIND"
 	SessionRequestVariable = "LEGION_SESSION_REQUEST_ID"
 	SessionAttemptVariable = "LEGION_SESSION_ATTEMPT"
 	RunEpochVariable       = "LEGION_RUN_EPOCH"
@@ -22,5 +27,8 @@ func SessionVariables(start SessionStart, set func(string, string)) {
 	}
 	if start.RequestID != "" {
 		set(SessionRequestVariable, start.RequestID)
+	}
+	if start.Mode == "a2" && start.ReviewRoundID != "" {
+		set(shimwire.ReviewRoundVariable, start.ReviewRoundID)
 	}
 }

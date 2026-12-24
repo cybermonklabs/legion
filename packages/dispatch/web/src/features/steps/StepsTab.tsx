@@ -26,6 +26,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { EngineWorkTasks } from "./EngineWorkTasks";
 import {
   type PlannedStep,
   type ShownState,
@@ -341,7 +342,23 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
   }, [issueKey, queryClient, shown, visible]);
 }
 
-export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
+export function StepsTab({
+  active,
+  issueKey,
+  engine = false,
+}: {
+  active: boolean;
+  issueKey: string;
+  engine?: boolean;
+}): ReactNode {
+  return engine ? (
+    <EngineWorkTasks issueKey={issueKey} />
+  ) : (
+    <LegacyStepsTab active={active} issueKey={issueKey} />
+  );
+}
+
+function LegacyStepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useCatchUp(issueKey, active);
   const failure = query.isError ? (
