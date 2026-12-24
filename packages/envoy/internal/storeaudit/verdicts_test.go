@@ -12,7 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/storesites"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// relayLineAsWritten is a line, verbatim, of the webhook listener's output: its relay's line for a
+// copy reference it could not resolve on a hub that lacks ENVOY_CI_COPIES, as the binary writes it.
+const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WARN","msg":"listener could not resolve a CI copy reference; the consumer will retry it","machine_id":"gke","instance":"legion-rt-5bp6q-8gsl9","ts":"2026-12-24T09:19:24.402865377Z","session_id":"storeaudit-ci-follower","subject":"notifications.github.storeaudit.audit.ci.workflow_job.completed","stream_seq":2,"error":"ENVOY_CI_COPIES is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (nats: stream not found)"}`
 
 // TestTheAuditRequiresObservedRequestsAndCompleteRuns holds the audit's judgments to their inputs,
 // without a hub: a server-observed request needs a confirmed record of its own connection and
@@ -241,7 +246,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if _, err := namingMoment(failure, store, names); err == nil {
 			t.Fatal("an undated naming line supplied retry timing")
 		}
-		if got := repeatedEventsReaching(list, p.Name, settings, store); !slices.Equal(got, []string{"role-routed-outbox"}) {
+		if got := repeatedEventsReaching(t, list, p.Name, settings, store); !slices.Equal(got, []string{"role-routed-outbox"}) {
 			t.Fatalf("repeated events = %v", got)
 		}
 	})
@@ -252,39 +257,13 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		const store = "ENVOY_CI_COPIES"
 		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
 		names := func(line string) bool { return namesMissing(line, only) }
-		// The relay's line for a reference it could not resolve, as the listener's JSON handler writes
-		// it (cmd/listener's session relay), with the error resolveCICopy returns for a missing copy
-		// stream under ENVOY_STREAMS_OPERATOR_MADE=1.
-		naming := func(at string) string {
-			line, err := json.Marshal(struct {
-				Time      string `json:"time"`
-				Level     string `json:"level"`
-				Msg       string `json:"msg"`
-				MachineID string `json:"machine_id"`
-				Instance  string `json:"instance"`
-				SessionID string `json:"session_id"`
-				Subject   string `json:"subject"`
-				StreamSeq uint64 `json:"stream_seq"`
-				Error     string `json:"error"`
-			}{at, "WARN", "listener could not resolve a CI copy reference; the consumer will retry it", "gke", "storeaudit",
-				"storeaudit-ci-follower", "notifications.github.storeaudit.audit.ci.workflow_job.completed", 7,
-				store + notMadeByTheVariable + topologyJobRepair + " (nats: stream not found)"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(line) + "\n"
+		lines, err := relayNamingLines(relayLineAsWritten, names)
+		if err != nil || len(lines) != 1 {
+			t.Fatalf("the relay's own line names %s %d times: %v", store, len(lines), err)
 		}
-		clock := func(at string) time.Time {
-			parsed, err := time.Parse(time.RFC3339Nano, at)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return parsed
-		}
-		// A restarted listener's first read of a reference the durable redelivers, then the durable's
-		// next two redeliveries at the relay's longest delay.
-		gets := []time.Time{clock("2026-12-24T09:00:00.100Z"), clock("2026-12-24T09:00:30.110Z"), clock("2026-12-24T09:01:00.120Z")}
-		named := naming("2026-12-24T09:00:00.104Z")
+		namedAt := lines[0].at
+		gets := []time.Time{namedAt.Add(-4 * time.Millisecond), namedAt.Add(relayRedeliveryMax), namedAt.Add(2 * relayRedeliveryMax)}
+		named := relayLineAsWritten + "\n"
 		for _, row := range []struct {
 			name     string
 			output   string
@@ -315,7 +294,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if _, err := relayNamingLines(textForm, names); err == nil {
 			t.Fatal("a naming line in another form than the listener's gave a time")
 		}
-		if got := repeatedEventsReaching(list, p.Name, settings, store); !slices.Equal(got, []string{"ci-copy-reference"}) {
+		if got := repeatedEventsReaching(t, list, p.Name, settings, store); !slices.Equal(got, []string{"ci-copy-reference"}) {
 			t.Fatalf("repeated events = %v", got)
 		}
 	})
@@ -328,9 +307,12 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		kicked := make(chan bool, 1)
 		go func() {
-			time.Sleep(300 * time.Millisecond)
-			if _, err := os.Stat(path + ".gate"); err != nil {
-				t.Error("the recorder's gate was open while a candidate was still open")
+			if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
+				_, err := os.Stat(path + ".gate")
+				return err == nil
+			}) {
+				t.Error("the recorder's gate stayed open while a candidate was open")
+				return
 			}
 			select {
 			case <-kicked:
@@ -345,7 +327,12 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			_, _ = file.WriteString(ended)
 			_ = file.Close()
 		}()
-		if open := gatedKick(t, path, 10*time.Second, func() { kicked <- true }); len(open) > 0 {
+		if open := gatedKick(t, path, 10*time.Second, func() {
+			if open := openCandidates(t, path); len(open) > 0 {
+				t.Errorf("kicked while a candidate was still open: %s", describeCandidates(open))
+			}
+			kicked <- true
+		}); len(open) > 0 {
 			t.Fatalf("a candidate that ended was still open at the kick: %s", describeCandidates(open))
 		}
 		select {

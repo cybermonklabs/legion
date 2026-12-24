@@ -79,148 +79,16 @@ func ownHubRuns(list storesites.List, p storesites.Process) []ownHubRun {
 	return runs
 }
 
-// ownHubUnit is one of a process's own-hub runs under one grant: what a part takes.
-type ownHubUnit struct {
-	run   ownHubRun
-	grant string
-}
-
-// ownHubUnits are p's own-hub runs, each under each grant, in this order: ownHubRuns's order, each
-// under the release's grant and then the reduced one.
-func ownHubUnits(list storesites.List, p storesites.Process) []ownHubUnit {
-	var units []ownHubUnit
-	for _, hr := range ownHubRuns(list, p) {
-		for _, grant := range grants {
-			units = append(units, ownHubUnit{run: hr, grant: grant})
-		}
+// servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName, one of
+// ownHubRuns, on a cluster of the test's own.
+func servesOnItsOwnHub(t *testing.T, name, runName, grant string, b build) {
+	list, p, c := soleRun(t, name)
+	runs := ownHubRuns(list, p)
+	i := slices.IndexFunc(runs, func(hr ownHubRun) bool { return hr.name == runName })
+	if i < 0 {
+		t.Fatalf("%s has no own-hub run %s", name, runName)
 	}
-	return units
-}
-
-// ownHubParts is how many top-level tests split each process's own-hub runs, since the
-// repository's shards split a target by top-level test. One unit, a run under one grant in both
-// builds with a restart in each, measured 200 to 230 s for a listener and up to 330 s for Dispatch
-// in a builds Job, so two in one part would pass the 450 s a shard may take: each part takes one.
-var ownHubParts = map[string]int{
-	storesites.WebhookListener:  8,
-	storesites.DispatchListener: 2,
-	storesites.Dispatch:         2,
-}
-
-// ownHubPart are the units of part k, from 1 to parts, of units: those whose index falls to k
-// modulo parts.
-func ownHubPart(units []ownHubUnit, k, parts int) []ownHubUnit {
-	var part []ownHubUnit
-	for i, u := range units {
-		if i%parts == k-1 {
-			part = append(part, u)
-		}
-	}
-	return part
-}
-
-// The parts below, and the partition test after them, are in the shard deal's order (audit_test.go):
-// the partition test shares its shard with audit_test.go's first test.
-
-func TestTheWebhookListenerServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 1)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 2)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart3(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 3)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart4(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 4)
-}
-
-func TestDispatchServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.Dispatch, 1)
-}
-
-func TestDispatchServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.Dispatch, 2)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 1)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 2)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart5(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 5)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart6(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 6)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart7(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 7)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart8(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 8)
-}
-
-// TestEachOwnHubRunFallsInOnePart holds the split, without a hub: each own-hub run of each serving
-// process under each grant falls in exactly one of its process's parts, and no part is empty, so
-// each Part test makes a run.
-func TestEachOwnHubRunFallsInOnePart(t *testing.T) {
-	list := register(t)
-	for _, name := range []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch} {
-		parts := ownHubParts[name]
-		units := ownHubUnits(list, processNamed(t, list, name))
-		for _, u := range units {
-			in := 0
-			for k := 1; k <= parts; k++ {
-				if slices.ContainsFunc(ownHubPart(units, k, parts), func(v ownHubUnit) bool { return v.run.name == u.run.name && v.grant == u.grant }) {
-					in++
-				}
-			}
-			if in != 1 {
-				t.Errorf("%s's own-hub run %s/%s falls in %d of its %d parts", name, u.run.name, u.grant, in, parts)
-			}
-		}
-		for k := 1; k <= parts; k++ {
-			if len(ownHubPart(units, k, parts)) == 0 {
-				t.Errorf("%s's own-hub part %d of %d holds no run", name, k, parts)
-			}
-		}
-	}
-}
-
-// servesOnItsOwnHub runs each unit of part k of the process's own-hub runs as a subtest
-// <setting>=<value>/<grant>, in each build, on a cluster of the test's own, and fails t when a
-// filter left it no run.
-func servesOnItsOwnHub(t *testing.T, name string, k int) {
-	list := register(t)
-	p := processNamed(t, list, name)
-	part := ownHubPart(ownHubUnits(list, p), k, ownHubParts[name])
-	c := startCluster(t, len(part)*len(builds))
-	made := 0
-	for _, u := range part {
-		t.Run(u.run.name, func(t *testing.T) {
-			t.Run(u.grant, func(t *testing.T) {
-				for _, b := range builds {
-					t.Run(string(b), func(t *testing.T) {
-						made++
-						c.runOnOwnHub(t, list, p, u.run, u.grant, b)
-					})
-				}
-			})
-		})
-	}
-	if made == 0 {
-		t.Error("no subtest of this test made a run: a filter that selects none tests nothing")
-	}
+	c.runOnOwnHub(t, list, p, runs[i], grant, b)
 }
 
 // runOnOwnHub runs p under hr's settings and grant in build b on a fresh account filled as its own
@@ -246,7 +114,6 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
 	judgeOwnHub(t, list, release, p, hr.settings, held, res, w)
-	c.clearAccount(t, acc)
 }
 
 // fillOwnHub fills acc as p's own hub under run: R's start set for the run, each store made by its

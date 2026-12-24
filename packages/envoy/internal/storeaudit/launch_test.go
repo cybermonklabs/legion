@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/storesites"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // build is a build of the two programs: the untagged one the audit judges, or the storeaudit one,
@@ -135,6 +136,8 @@ type launch struct {
 	env      map[string]string
 	fd       string
 	apiToken string
+	// timing is the rig's timing setting in env (timingSettings), which the register does not name.
+	timing map[string]string
 }
 
 // connectionSettings is what the rig gives a launch: the run's servers and token file, and
@@ -193,7 +196,29 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 		t.Fatal(err)
 	}
 	l.env = env
+	setting, ok := timingSettings[p.Command[0]]
+	if !ok {
+		t.Fatalf("the rig has no timing setting of %s", p.Command[0])
+	}
+	if _, named := p.Settings[setting]; named || slices.ContainsFunc(p.Added, func(a storesites.Added) bool { return a.Setting == setting }) {
+		t.Fatalf("the register names %s, the rig's timing setting, for %s", setting, p.Name)
+	}
+	l.timing = map[string]string{setting: periodCap.String()}
+	l.env[setting] = periodCap.String()
 	return l
+}
+
+// periodCap is the value of the rig's timing setting in every launch: under it each periodic loop of
+// the process whose period is longer runs at periodCap, and the relay's redelivery delay and the
+// outbox's retry delay are at most periodCap.
+const periodCap = 3 * time.Second
+
+// timingSettings are the settings by which each program takes periodCap. Each changes when a loop
+// runs, never which store it touches, so the register names it for no process, a run under it is
+// still a run under production's settings, and a run without the added settings keeps it.
+var timingSettings = map[string]string{
+	"envoy-listener": "ENVOY_PERIOD_CAP",
+	"envoy-dispatch": "DISPATCH_PERIOD_CAP",
 }
 
 // environment is p's environment under run, from the register alone: each setting of run, a
@@ -275,8 +300,9 @@ func connectionSetting(key string) bool {
 	return false
 }
 
-// soonerSetting is a setting that only brings periodic work sooner: Dispatch's test hooks, which a
-// run without the added settings leaves out.
+// soonerSetting is an added setting that only brings periodic work sooner: Dispatch's test hooks,
+// which a run without the added settings leaves out. The rig's timing setting (timingSettings) also
+// brings periodic work sooner, but it is no added setting, and every run keeps it.
 func soonerSetting(key string) bool {
 	switch key {
 	case "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START":
@@ -374,13 +400,18 @@ func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool)
 		bearer = l.apiToken
 	}
 	end := time.Now().Add(bound)
-	for time.Now().Before(end) && !s.exited() && (stop == nil || !stop()) {
-		if status, err := s.probe(l.process.ServingPoint, bearer, 2*time.Second); err == nil && status == http.StatusOK {
-			return time.Since(s.began), true
+	var after time.Duration
+	served := false
+	testwait.Holds(bound, 100*time.Millisecond, func() bool {
+		if !time.Now().Before(end) || s.exited() || (stop != nil && stop()) {
+			return true
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return 0, false
+		if status, err := s.probe(l.process.ServingPoint, bearer, 2*time.Second); err == nil && status == http.StatusOK {
+			after, served = time.Since(s.began), true
+		}
+		return served
+	})
+	return after, served
 }
 
 // readiness reads l's production readiness probe, as the register records it, every 100 ms until

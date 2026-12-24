@@ -1,7 +1,6 @@
 package storeaudit_test
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -50,33 +49,11 @@ type siteRecord struct {
 // readRecords is each line of path; a start that sent no stream request leaves no file.
 func readRecords(t *testing.T, path string) []siteRecord {
 	t.Helper()
-	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var records []siteRecord
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 1<<20), 1<<24)
-	for scanner.Scan() {
-		var r siteRecord
-		if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
-			t.Fatalf("read a record of %s: %v: %s", path, err, scanner.Bytes())
-		}
-		records = append(records, r)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return records
+	return parseRecords(t, path, recordFile(t, path))
 }
 
-// openCandidates is each candidate of the record file at path that no terminal line ends yet, in
-// order. A last line the recorder is still writing is left for the next read.
-func openCandidates(t *testing.T, path string) []siteRecord {
+// recordFile is the record file at path, nil where there is none.
+func recordFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -85,19 +62,41 @@ func openCandidates(t *testing.T, path string) []siteRecord {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = data[:bytes.LastIndexByte(data, '\n')+1]
-	open := map[uint64]siteRecord{}
-	var order []uint64
+	return data
+}
+
+// parseRecords is each line of data, lines of the record file at path.
+func parseRecords(t *testing.T, path string, data []byte) []siteRecord {
+	t.Helper()
+	var records []siteRecord
 	for line := range bytes.Lines(data) {
 		var r siteRecord
 		if err := json.Unmarshal(line, &r); err != nil {
 			t.Fatalf("read a record of %s: %v: %s", path, err, line)
 		}
-		switch r.Event {
-		case "candidate":
+		records = append(records, r)
+	}
+	return records
+}
+
+// terminal is whether event, a record's, ends its candidate.
+func terminal(event string) bool {
+	return event == "confirmed" || event == "dropped"
+}
+
+// openCandidates is each candidate of the record file at path that no terminal line ends yet, in
+// order. A last line the recorder is still writing is left for the next read.
+func openCandidates(t *testing.T, path string) []siteRecord {
+	t.Helper()
+	data := recordFile(t, path)
+	open := map[uint64]siteRecord{}
+	var order []uint64
+	for _, r := range parseRecords(t, path, data[:bytes.LastIndexByte(data, '\n')+1]) {
+		switch {
+		case r.Event == "candidate":
 			open[r.ID] = r
 			order = append(order, r.ID)
-		case "confirmed", "dropped":
+		case terminal(r.Event):
 			delete(open, r.ID)
 		}
 	}
@@ -141,14 +140,14 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 			states[event.ID] = s
 			order = append(order, event.ID)
 		}
-		switch event.Event {
-		case "candidate":
+		switch {
+		case event.Event == "candidate":
 			if s.candidate || s.terminal {
 				problems = append(problems, fmt.Sprintf("duplicate or out-of-order candidate id %d", event.ID))
 				s.invalid = true
 			}
 			s.record, s.candidate = event, true
-		case "confirmed", "dropped":
+		case terminal(event.Event):
 			if !s.candidate || s.terminal {
 				problems = append(problems, fmt.Sprintf("duplicate or orphan terminal %s for candidate id %d", event.Event, event.ID))
 				s.invalid = true
