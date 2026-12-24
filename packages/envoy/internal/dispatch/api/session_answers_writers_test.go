@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -50,6 +51,7 @@ type writersListener struct {
 	modes        map[string]string
 	capabilities map[string][]string
 	successors   map[string][]string
+	roleHolders  map[string]string
 	url          string
 }
 
@@ -57,11 +59,18 @@ func newWritersListener(t *testing.T, sessions ...string) *writersListener {
 	t.Helper()
 	listener := &writersListener{
 		sessions: sessions, modes: map[string]string{}, capabilities: map[string][]string{}, successors: map[string][]string{},
+		roleHolders: map[string]string{},
 	}
 	server := httptest.NewServer(http.HandlerFunc(listener.serve))
 	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
 	return listener
+}
+
+func (l *writersListener) holdRole(role, session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roleHolders[role] = session
 }
 
 func (l *writersListener) answerSends(session, mode string) {
@@ -107,6 +116,31 @@ func (l *writersListener) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "successors": successors})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 		_ = json.NewEncoder(w).Encode(row(strings.TrimPrefix(r.URL.Path, "/v1/registry/")))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
+		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
+		l.mu.Lock()
+		holder := l.roleHolders[role]
+		l.mu.Unlock()
+		if holder == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(listenerwire.RoleHolder{
+			Role: role, Holder: holder, HolderState: envoy.StateLive, Title: "Title of " + holder,
+			Capabilities: []string{"aside", "btw", "steer"},
+		})
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+		var input listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"event_id": "kept-" + input.IdempotencyKey, "topic": input.Topic, "kept": true, "kept_reason": "unclaimed",
+			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
+		})
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
 		_, _ = w.Write([]byte(`[]`))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -384,6 +418,14 @@ func (rig *writersRig) runOutbox(t *testing.T, what string, done func() (string,
 	rig.runOutboxThrough(t, what, acceptingPublisher{}, true, done)
 }
 
+func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
+	t.Helper()
+	rig.runOutbox(t, what, func() (string, bool) {
+		unpublished := rig.count(t, `select count(*) from events where published_at is null`)
+		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
+	})
+}
+
 func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher outbox.Publisher, quiet bool, done func() (string, bool)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -599,7 +641,7 @@ func (rig *writersRig) replyTo(t *testing.T, post writersPost, session string, w
 		body["attempt"] = 1
 	}
 	body["actor"] = answersActor(session)
-	if post.kind == model.SessionAnswerKindComment {
+	if _, named := body["target"]; !named && post.kind == model.SessionAnswerKindComment {
 		body["target"] = "session:" + rig.session
 	}
 	response := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/reply", body)
@@ -785,6 +827,20 @@ func attemptChangeRows() []answersWriterRow {
 		rig.replyTo(t, post, rig.session, map[string]any{"error": "No migration tool on this host.", "attempt": 2})
 		rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateFailed)
 		rig.checkListing(t, "the session's error callback on the Retry's pending attempt", post, false)
+	})...)
+	rows = append(rows, perKindRows("a Retry's attempt sent and then failed by the session's error between two reads, after the first attempt failed", func(t *testing.T, rig *writersRig, kind string) {
+		rig.listener.answerSends(rig.session, sendRefused)
+		post := rig.pendingPost(t, kind)
+		rig.checkListing(t, "the post's own write", post, true)
+		rig.runOutbox(t, "the relay to fail the post's attempt", rig.settled(t, post.id))
+		rig.checkListing(t, "the relay's failed settlement", post, false)
+		rig.listener.answerSends(rig.session, sendTaken)
+		rig.retry(t, post, retryMode[kind])
+		rig.runOutbox(t, "the relay to send the Retry's attempt", rig.settled(t, post.id))
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateSent)
+		rig.replyTo(t, post, rig.session, map[string]any{"error": "No migration tool on this host.", "attempt": 2})
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateFailed)
+		rig.checkListing(t, "the Retry, the relay's send of its attempt and the session's error on it", post, false)
 	})...)
 	rows = append(rows, perKindRows("a Retry that supersedes the post's own pending attempt", func(t *testing.T, rig *writersRig, kind string) {
 		post := rig.pendingPost(t, kind)
@@ -1037,47 +1093,39 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkCatchUpRepeat(t, "the outbox's lookup path")
 			rig.requireListed(t, rig.session, comment, true)
 		}},
-		{name: "an older build's unmarked event the lookup path records while its publish backs off, then published", run: func(t *testing.T) {
+		{name: "an older build's unmarked event whose publish backs off having reached no session, then published", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.route(t, "session:"+rig.session)
+			rig.publishEveryEvent(t, "the outbox to publish the issue's earlier events")
 			comment := rig.personComment(t, rig.issue, "The shard moved back.")
 			event := commentEventID(t, rig.database, comment.id)
 			unmark(t, rig.database, event)
 			rig.rebase(t)
 			rig.requireListed(t, rig.session, comment, false)
-			lookupRows := func() int {
-				return rig.count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2 and not at_commit`, event, rig.session)
-			}
-			eventState := func() string {
-				var state string
+			rig.runOutboxThrough(t, "the outbox to try the event and back it off", failingPublisher{}, false, func() (string, bool) {
+				var attempts int
+				var retry bool
 				if err := rig.database.Pool.QueryRow(context.Background(), `
-					select format('published %s, %s attempts, next attempt %s', published_at is not null, attempt_count, coalesce(next_attempt_at::text, 'none'))
-					from events where id = $1
-				`, event).Scan(&state); err != nil {
+					select attempt_count, published_at is null and next_attempt_at is not null from events where id = $1
+				`, event).Scan(&attempts, &retry); err != nil {
 					t.Fatalf("read event %d: %v", event, err)
 				}
-				return state
-			}
-			rig.runOutboxThrough(t, "the outbox to record the event's rows while its publish fails", failingPublisher{}, false, func() (string, bool) {
-				unpublished := rig.count(t, `select count(*) from events where id = $1 and published_at is null`, event)
-				rows := lookupRows()
-				return fmt.Sprintf("%s; %d rows of %s", eventState(), rows, rig.session), unpublished == 1 && rows > 0
+				return fmt.Sprintf("%d attempts, retry scheduled %t", attempts, retry), attempts > 0 && retry
 			})
-			t.Logf("while every publish fails, the event of comment %s is %s", comment.id, eventState())
-			rig.checkListing(t, "the lookup path's rows of an event whose publish failed", comment, false)
+			if rows := rig.count(t, `select count(*) from event_recipients where event_id = $1 and not at_commit`, event); rows != 0 {
+				t.Fatalf("the lookup path wrote %d rows for the event of comment %s, which reached no destination", rows, comment.id)
+			}
+			rig.checkListing(t, "the lookup path's record of an event whose every send failed", comment, false)
 			rig.checkListing(t, "an idle read while the event stays unpublished", comment, false)
 			rig.runOutbox(t, "the outbox to publish the event", everyIntentTried)
 			rig.checkCatchUpRepeat(t, "the publish of the event")
 			rig.requireListed(t, rig.session, comment, true)
 			rig.checkListing(t, "an idle read once the event is published", comment, true)
 		}},
-		{name: "an older build's unmarked event its outbox published to the session's subject alone, then published", run: func(t *testing.T) {
+		{name: "an older build's unmarked event the lookup path sends to the session's subject alone, then published", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.route(t, "session:"+rig.session)
-			rig.runOutbox(t, "the outbox to publish the issue's earlier events", func() (string, bool) {
-				unpublished := rig.count(t, `select count(*) from events where published_at is null`)
-				return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
-			})
+			rig.publishEveryEvent(t, "the outbox to publish the issue's earlier events")
 			comment := rig.personComment(t, rig.issue, "The shard moved twice.")
 			event := commentEventID(t, rig.database, comment.id)
 			unmark(t, rig.database, event)
@@ -1124,6 +1172,54 @@ func otherWriterRows() []answersWriterRow {
 			if _, listed := rig.read[answersReader{session: rig.session, commandOutcomes: true}].items[model.SessionAnswerRef{Kind: command.kind, ID: command.id}]; listed {
 				t.Errorf("%s's full read with command_outcomes lists the command %s that never reached it", rig.session, command.id)
 			}
+		}},
+		{name: "a targeted message and a mention, both written and refused by the relay between two reads", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			rig.listener.answerSends(rig.session, sendRefused)
+			mention := rig.mention(t)
+			message := rig.issueMessage(t)
+			rig.runOutbox(t, "the relay to refuse both posts", rig.settled(t, mention.id, message.id))
+			rig.requireAttempts(t, mention.id, model.DeliveryStateFailed)
+			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
+			rig.checkListing(t, "the two posts' writes and the relay's refusals", mention, false)
+			rig.requireListed(t, rig.session, message, false)
+		}},
+		{name: "a role's kept copy whose first holder reports an error", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			role := legionclaim.RoleToken("ans", rig.issue, "reviewer")
+			comment := writersPost{kind: model.SessionAnswerKindComment, id: rig.post(t, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
+				"body": "Review this change.", "mentions": []map[string]any{{"target": "role:" + role}},
+			}, "alice")}
+			rig.runOutbox(t, "the relay to keep the role's copy", rig.settled(t, comment.id))
+			rig.requireAttempts(t, comment.id, model.DeliveryStateQueued)
+			rig.checkListing(t, "the relay's kept settlement", comment, false)
+			rig.listener.holdRole(role, rig.session)
+			rig.replyTo(t, comment, rig.session, map[string]any{"error": "No migration tool on this host.", "target": "role:" + role})
+			if failed := rig.count(t, `
+				select count(*) from comment_deliveries
+				where comment_id = $1 and session_id = $2 and state = 'failed' and envelope_id is not null
+			`, comment.id, rig.session); failed != 1 {
+				t.Fatalf("comment %s's attempt = %q, want it pinned to %s and failed with its envelope kept", comment.id, rig.attempts(t, comment.id), rig.session)
+			}
+			rig.checkListing(t, "the holder's error callback on the kept copy", comment, false)
+		}},
+		{name: "an edit that adds a first mention to a comment older than the window", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			comment := rig.personComment(t, rig.issue, "The pool needs a resize.")
+			if _, err := rig.database.Pool.Exec(context.Background(),
+				`update comments set created_at = now() - interval '30 days' where id = $1`, comment.id); err != nil {
+				t.Fatalf("age comment %s past the window: %v", comment.id, err)
+			}
+			rig.rebase(t)
+			rig.listener.answerSends(rig.session, sendRefused)
+			rig.write(t, http.MethodPatch, "/api/v1/comments/"+comment.id, map[string]any{
+				"body": "The pool needs a resize, [session](dispatch://agent/" + rig.session + ").",
+			}, "alice")
+			rig.requireAttempts(t, comment.id, model.DeliveryStatePending)
+			rig.checkListing(t, "the edit that adds a mention", comment, false)
+			rig.runOutbox(t, "the relay to refuse the mention", rig.settled(t, comment.id))
+			rig.requireAttempts(t, comment.id, model.DeliveryStateFailed)
+			rig.checkListing(t, "the relay's refusal of the mention", comment, false)
 		}},
 		{name: "the catch-up pass's row for an event an older build's outbox published, after a full read in its lag", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
