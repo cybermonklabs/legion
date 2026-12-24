@@ -22,13 +22,14 @@ Run each from this directory.
 
 ## Engine event schema
 
-Edit `schemas/engine-events.schema.json` by hand. `EngineSubjectEvent` selects the forms
+Edit `schemas/engine-events.source.json`. The generated `schemas/engine-events.schema.json`
+is the standalone runtime schema. Its `EngineSubjectEvent` definition selects the forms
 allowed on `notifications.dispatch.engine.*.>` for live delivery and replay. An empty
 `.engine` definition does not publish on that subject; only its `.architect` form is sent.
 
-The payload parity test compares the full ask answer and check state payloads with
-`AskAnsweredEventPayloadSchema` and `CheckStateChangedEventPayloadSchema`. If the test
-fails after a source schema changes, use its expected payload to update the JSON Schema.
+Edit `AskAnsweredEventPayloadSchema` and `CheckStateChangedEventPayloadSchema` in `src/`
+to change the fields the architect events share with Dispatch. The generator reads both Zod
+schemas and extends the architect ask payload with the fields from `ask.answered.engine`.
 
 `bun run gen:go` writes one Go file per `schemas/engine-*.schema.json` to
 `packages/envoy/engineevent` and writes the TypeScript architect payload types to

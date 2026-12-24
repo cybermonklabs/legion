@@ -24,6 +24,13 @@ _GENERATED = [
     "src/dispatch-api-v2.generated.ts",
 ]
 
+_ENGINE_SCHEMAS = [
+    "schemas/engine-events.schema.json",
+    "schemas/engine-events.source.json",
+    "schemas/engine-records.schema.json",
+    "schemas/engine-requests.schema.json",
+]
+
 _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/agent-interrupt-no-answer.json",
     "fixtures/agent-stream-stop.json",
@@ -43,16 +50,19 @@ bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(["**/*.test.ts"]),
-    data = _IMPORTED_TEST_FIXTURES + glob([
+    data = _IMPORTED_TEST_FIXTURES + _ENGINE_SCHEMAS + glob([
         "fixtures/approval-readers/*.json",
         "fixtures/daemon-api/**",
+        "fixtures/engine-requests/*.json",
         "fixtures/envoy-native/*.json",
         "fixtures/historical-tree/*.json",
         "testdata/entry-fixture-examples/**",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/engine-events/events.json",
         "fixtures/subject-project.json",
+        "scripts/gen-go-engine.ts",
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
@@ -112,7 +122,7 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob(["scripts/gen-go*.ts"]) + [
+    data = glob(["scripts/gen-go*.ts"]) + _ENGINE_SCHEMAS + [
         "fixtures/dispatch-frame-verdicts.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",

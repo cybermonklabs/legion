@@ -24,6 +24,7 @@
       "!!packages/contracts/fixtures/dispatch-frame-property.json",
       "!!packages/contracts/fixtures/dispatch-frame-verdicts.json",
       "!!packages/contracts/schemas/dispatch-frame.schema.json",
+      "!!packages/contracts/schemas/engine-events.schema.json",
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
       "!!packages/contracts/src/dispatch-engine-events.generated.ts",

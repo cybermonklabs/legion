@@ -12,7 +12,8 @@ The side that defines a shape holds its source; the other side is generated from
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, Dispatch engine events, requests and reads, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
   Dispatch and the daemon import the engine types from the same Go package, `packages/envoy/engineevent`.
-  The ask-answer and check-state Zod schemas own those payload shapes; a test checks their copies in the hand-written engine schema.
+  `schemas/engine-events.source.json` defines the common envelope and the fields that do not come from Zod.
+  The generator adds the ask-answer and check-state payload fields from their Dispatch Zod schemas and writes `schemas/engine-events.schema.json` for runtime validation.
   `src/dispatch-engine-events.generated.ts` is the TypeScript projection of the architect event payloads.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
@@ -25,7 +26,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
-The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/dispatch-engine-events.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
+The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/dispatch-engine-events.generated.ts`, `schemas/engine-events.schema.json` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 
 ## Invariants

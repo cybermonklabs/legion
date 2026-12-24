@@ -6,16 +6,11 @@ import fixtures from "../fixtures/engine-events/events.json";
 import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
 import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
-import { renderArchitectEvents } from "./gen-go-engine";
+import { engineGoOutputs, renderArchitectEvents } from "./gen-go-engine";
 
 const source = "engine-events.schema.json";
 const file = Bun.file(new URL(`../schemas/${source}`, import.meta.url));
-const schema = (await file.json()) as {
-  $defs: Record<
-    string,
-    { properties?: { payload?: { properties?: object; required?: string[] } } }
-  >;
-};
+const schema = (await file.json()) as { $defs: Record<string, unknown> };
 const ajv = new Ajv2020({ allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema, source);
@@ -44,44 +39,37 @@ function validatorFor(definition: string) {
   return validate;
 }
 
-function legacyPayload(schema: z.ZodType) {
-  const { $schema: _, ...payload } = z.toJSONSchema(schema, {
-    io: "output",
-    unrepresentable: "throw",
-    reused: "inline",
-  });
-  return payload;
-}
+test.each([
+  ["ask.answered.architect", "askAnswered", AskAnsweredEventPayloadSchema],
+  ["check.state_changed.architect", "checkStateChanged", CheckStateChangedEventPayloadSchema],
+] as const)("%s renders a new Zod field into each output", async (definition, key, payload) => {
+  const changed = payload.unwrap().extend({ source_probe: z.boolean().optional() }).readonly();
+  const outputs = await engineGoOutputs({ [key]: changed });
+  const go = outputs.find(({ path }) => path.endsWith("/engine_events_generated.go"))?.rendered;
+  const embedded = go?.match(/^const EventJSONSchema = (.+)$/m)?.[1];
+  if (!embedded) throw new Error("missing embedded runtime schema");
 
-test("architect ask and check payloads match their Dispatch schemas", () => {
-  const askEngine = schema.$defs["ask.answered.engine"].properties?.payload;
-  const askArchitect = schema.$defs["ask.answered.architect"].properties?.payload;
-  const checkArchitect = schema.$defs["check.state_changed.architect"].properties?.payload;
-  if (!askEngine?.properties || !askEngine.required || !askArchitect || !checkArchitect) {
-    throw new Error("missing ask or check event payload");
-  }
-  const { properties, required } = askEngine;
-  const withEngineFields = (askSchema: z.ZodType) => {
-    const ask = legacyPayload(askSchema);
-    expect(
-      Object.keys(properties).filter((key) => Object.hasOwn(ask.properties ?? {}, key))
-    ).toEqual([]);
-    return {
-      ...ask,
-      properties: { ...properties, ...ask.properties },
-      required: [...required, ...(ask.required ?? [])],
-    };
+  const [fixture] = fixtures[definition];
+  const withProbe = { ...fixture, payload: { ...fixture.payload, source_probe: true } };
+  const invalid = { ...fixture, payload: { ...fixture.payload, source_probe: "not a boolean" } };
+  const assertRuntimeSchema = (doc: object) => {
+    const compiler = new Ajv2020({ allErrors: true });
+    addFormats(compiler);
+    compiler.addSchema(doc, source);
+    const validate = compiler.getSchema(`${source}#/$defs/${definition}`);
+    if (!validate) throw new Error(`missing definition ${definition}`);
+    expect(validate(fixture)).toBe(true);
+    expect(validate(withProbe), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate(invalid)).toBe(false);
   };
-  expect(checkArchitect).toEqual(legacyPayload(CheckStateChangedEventPayloadSchema));
-  expect(askArchitect).toEqual(withEngineFields(AskAnsweredEventPayloadSchema));
-  const changed = AskAnsweredEventPayloadSchema.unwrap()
-    .extend({ probe: z.boolean().optional() })
-    .readonly();
-  const changedPayload = withEngineFields(changed);
-  expect(changedPayload.properties).toHaveProperty("probe", { type: "boolean" });
-  expect(askArchitect).not.toEqual(changedPayload);
-  const { probe: _, ...unchanged } = changedPayload.properties;
-  expect({ ...changedPayload, properties: unchanged }).toEqual(askArchitect);
+  assertRuntimeSchema(JSON.parse(JSON.parse(embedded)));
+
+  const json = outputs.find(({ path }) => path.endsWith(`/${source}`))?.rendered;
+  if (!json) throw new Error("missing standalone runtime schema");
+  assertRuntimeSchema(JSON.parse(json));
+  expect(go).toContain('SourceProbe *bool `json:"source_probe,omitempty"`');
+  const ts = outputs.find(({ path }) => path.endsWith("/dispatch-engine-events.generated.ts"));
+  expect(ts?.rendered).toContain('readonly "source_probe"?: boolean;');
 });
 
 test("every schema form has a fixture", () => {
@@ -128,8 +116,50 @@ for (const [definition, events] of Object.entries(fixtures)) {
     const [sample] = events;
     expect(validate({ ...sample, extra_header: true })).toBe(false);
     expect(validate({ ...sample, payload: { ...sample.payload, extra_field: true } })).toBe(false);
+    expect(validate({ ...sample, type: "other" })).toBe(false);
   });
 }
+
+test("the shared event envelope requires every field and a date-time", () => {
+  const [sample] = fixtures["issue.status_changed.engine"];
+  const validate = validatorFor("issue.status_changed.engine");
+  expect(validate(sample)).toBe(true);
+  for (const key of [
+    "event_id",
+    "event_seq",
+    "type",
+    "issue_key",
+    "project",
+    "revision",
+    "run_epoch",
+    "mode",
+    "mode_epoch",
+    "committed_at",
+    "payload",
+  ]) {
+    const missing = { ...sample };
+    Reflect.deleteProperty(missing, key);
+    expect(validate(missing), key).toBe(false);
+  }
+  expect(validate({ ...sample, committed_at: "yesterday" })).toBe(false);
+});
+
+test("the event envelope distinguishes issue, project and A1 events", () => {
+  const [issue] = fixtures["issue.status_changed.engine"];
+  const [project] = fixtures["rank.committed.engine"];
+  const [a1] = fixtures["work.round_outcome.engine"];
+  const validateIssue = validatorFor("issue.status_changed.engine");
+  const validateProject = validatorFor("rank.committed.engine");
+  const validateA1 = validatorFor("work.round_outcome.engine");
+  expect(validateIssue(issue)).toBe(true);
+  expect(validateProject(project)).toBe(true);
+  expect(validateA1(a1)).toBe(true);
+  expect(validateIssue({ ...issue, issue_key: null })).toBe(false);
+  expect(validateIssue({ ...issue, revision: null })).toBe(false);
+  expect(validateProject({ ...project, issue_key: "DEMO-1" })).toBe(false);
+  expect(validateProject({ ...project, revision: 0 })).toBe(false);
+  expect(validateA1({ ...a1, mode: "a2" })).toBe(false);
+});
 
 for (const [type, key] of [
   ["work.report_recorded", "evidence"],
